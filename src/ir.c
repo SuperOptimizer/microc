@@ -1244,6 +1244,23 @@ static u32 fold(Func *f, int op, int ty, u32 a, u32 b)
             return ir_const(f, IT_I32, x);
         if (ia->op == OP_SEXT32 || ia->op == OP_ZEXT32)
             return ia->a;
+        /* Two words put into one of 64 bits and taken out again: what is left of a record of two floats passed by
+           value (in one register, as the calling convention has it) once the function is inlined.
+           The low word of lo | hi << 32 is lo's; the high word, where lo has none of its own, is hi. */
+        if (ia->op == OP_OR) {
+            Ins *p = &f->ins[ia->a], *q = &f->ins[ia->b];
+            if (q->op == OP_SHL && ir_is_const(f, q->b, &x) && (x & 63) >= 32)
+                return ir_ins(f, OP_TRUNC, IT_I32, ia->a, 0);
+            if (p->op == OP_SHL && ir_is_const(f, p->b, &x) && (x & 63) >= 32)
+                return ir_ins(f, OP_TRUNC, IT_I32, ia->b, 0);
+        }
+        if ((ia->op == OP_SHR || ia->op == OP_SAR) && ir_is_const(f, ia->b, &x) && (x & 63) == 32 && f->ins[ia->a].op == OP_OR) {
+            Ins *o = &f->ins[ia->a], *p = &f->ins[o->a], *q = &f->ins[o->b];
+            if (q->op == OP_SHL && ir_is_const(f, q->b, &x) && (x & 63) == 32 && p->op == OP_ZEXT32)
+                return ir_ins(f, OP_TRUNC, IT_I32, q->a, 0);
+            if (p->op == OP_SHL && ir_is_const(f, p->b, &x) && (x & 63) == 32 && q->op == OP_ZEXT32)
+                return ir_ins(f, OP_TRUNC, IT_I32, p->a, 0);
+        }
         return 0;
     case OP_SITOF:
         if (ir_is_const(f, a, &x))

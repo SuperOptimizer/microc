@@ -444,7 +444,23 @@ static int grabbing;
 #define UNROLL_AUTO_N 32      /* a loop unrolled unasked runs at most this often */
 #define UNROLL_AUTO_SIZE 1200 /* and is at most this many tokens when unrolled */
 #define UNROLL_AUTO_INS 600   /* and this many instructions, as the body is first read */
+/* device code, a body that is one straight run of code: larger, as nvcc takes them. What the copies win is not the
+   counter (ptxas unrolls such a loop itself) but that it is a constant in each: a small local array read at [k & 7]
+   is then registers (32 rounds of 37 instructions over a record of three floats: 395 -> 270 us on sm_86, nvcc 247) */
+#define UNROLL_AUTO_LINE_SIZE 4800
+#define UNROLL_AUTO_LINE_INS 1500
 #define UNROLL_TID_N 8        /* a loop from threadIdx (unroll_var_tid): at most this many guarded copies */
+/* Device code: a loop that counts to a constant and is too long or too large to be unrolled whole becomes a loop of
+   UNROLL_PART_FAC copies of its body (4 or 2 where 8 are more than UNROLL_AUTO_INS instructions), after the few
+   single copies that make the rest a multiple, as nvcc's front end does: the counter's test and branch are paid once
+   for the copies. ptxas unrolls a loop of one block by itself and leaves one with branches inside as it is (seen on
+   sm_86: a loop with a break 1.23x nvcc's time, with if / else 1.19x, with a switch 1.20x).
+   A body that is one straight run of code is left to ptxas unless the loop is long (UNROLL_PART_LINE instructions in
+   all): 64 rounds of an integer hash it unrolls whole, and 8 copies in a loop were 1.15x that.
+   MCC_NOPUNROLL: off; MCC_PUNROLL=N: N copies. */
+#define UNROLL_PART_LINE 4096
+#define UNROLL_PART_N 1024    /* such a loop runs at most this often */
+#define UNROLL_PART_FAC 8
 /* host code at -O3: loops of a few trips (for d < 3 over coordinates), so the loop around them is one block the
    vectoriser takes, and the counter is a constant in each copy */
 #define UNROLL_HOST_N 16      /* (a loop over the 8 corners of a cell, 13 neighbours) */
@@ -456,6 +472,8 @@ static u32 au_n;
 static u32 auto_n; /* loops unrolled unasked so far (debugging: MCC_AUTOMAX, MCC_AUTOLOG) */
 static Sym *unroll_probe; /* C: the counter read as its constant while an unasked unroll reads the condition (C++ reads every
                              constant variable so) */
+static int opt_nopunroll = -1;
+static u32 opt_punroll;
 static u32 unroll_req; /* the for statement that follows was asked to be unrolled: so many times at most */
 static u32 id_mcc_unroll;
 
@@ -10357,10 +10375,24 @@ static int unroll_tid_cond(Sym *s, const Token *t, u32 n)
 /* A loop body that can be read more than once without asking for it: no labels, no static objects. */
 static int unroll_plain(const Token *t, u32 n)
 {
-    u32 k;
+    u32 k, depth = 0, sw = 0, swd[8];
+    int pend = 0; /* (a switch whose brace is still to come) */
     for (k = 0; k < n; k++) {
         int kd = t[k].kind;
-        if (kd == KW(KW_GOTO) || kd == KW(KW_STATIC) || kd == KW(KW_CASE) || kd == KW(KW_DEFAULT))
+        /* (case and default inside a switch that the body holds whole are that switch's) */
+        if (kd == KW(KW_SWITCH))
+            pend = 1;
+        else if (kd == T_LBRACE) {
+            depth++;
+            if (pend && sw < 8)
+                swd[sw++] = depth;
+            pend = 0;
+        } else if (kd == T_RBRACE) {
+            if (sw && swd[sw - 1] == depth)
+                sw--;
+            depth--;
+        }
+        if (kd == KW(KW_GOTO) || kd == KW(KW_STATIC) || ((kd == KW(KW_CASE) || kd == KW(KW_DEFAULT)) && !sw))
             return 0;
         if (kd == T_IDENT && k + 1 < n && t[k + 1].kind == T_COLON &&
             (k == 0 || t[k - 1].kind == T_SEMI || t[k - 1].kind == T_LBRACE || t[k - 1].kind == T_RBRACE || t[k - 1].kind == T_RPAREN))
@@ -10689,6 +10721,10 @@ static void statement(void)
         Sym *uv = 0;
         i64 uval = 0;
         unroll_req = 0;
+        if (opt_nopunroll < 0) {
+            opt_nopunroll = getenv("MCC_NOPUNROLL") != 0;
+            opt_punroll = getenv("MCC_PUNROLL") ? (u32)atoi(getenv("MCC_PUNROLL")) : 0;
+        }
         next();
         expect(T_LPAREN);
         push_scope();
@@ -10723,7 +10759,7 @@ static void statement(void)
             Token *ctk, *stk, *btk, semi;
             u32 cn, sn, bn, copies = 0, c, cnt, fac = 0, j;
             u64 cv = 0;
-            int done = 0;
+            int done = 0, pu = 0; /* (pu: fac copies in a loop, unasked) */
             grab_to(T_SEMI);
             next();
             ctk = grab_done(&cn, 0);
@@ -10745,8 +10781,11 @@ static void statement(void)
                 /* how often the loop runs, if reading the condition with the counter known tells */
                 i64 v = uval;
                 u32 k, keep = F->cur;
+                u32 kfull = cur_fn_dev ? UNROLL_AUTO_N : UNROLL_HOST_N;
+                int part = cur_fn_dev && !tidu && !opt_nopunroll; /* (may become a loop of several copies) */
+                u32 klim = part ? UNROLL_PART_N : kfull;
                 F->cur = ir_new_block(F); /* what reading the condition writes is never run */
-                for (k = 0; k <= (cur_fn_dev ? UNROLL_AUTO_N : UNROLL_HOST_N); k++) {
+                for (k = 0; k <= klim; k++) {
                     v = unroll_fit(uv->ty, v);
                     uv->cv = 1;
                     uv->val = v;
@@ -10763,10 +10802,13 @@ static void statement(void)
                         break;
                     }
                     if (!cv) {
+                        int fits, line;
                         if (opt_autolog && !(k && (u64)k * bn <= (cur_fn_dev ? UNROLL_AUTO_SIZE : UNROLL_HOST_SIZE) && unroll_plain(btk, bn)))
                             warn_at(for_loc, "loop %u: %u times %u tokens, or not plain", au_n, k, bn);
-                        if (k && (u64)k * bn <= (cur_fn_dev ? UNROLL_AUTO_SIZE : UNROLL_HOST_SIZE) && unroll_plain(btk, bn) && auto_n < opt_automax &&
-                            (!tidu || k <= UNROLL_TID_N)) {
+                        line = cur_fn_dev && !tidu && !opt_nopunroll && unroll_straight(btk, bn);
+                        fits = k && k <= kfull && (u64)k * bn <= (line ? UNROLL_AUTO_LINE_SIZE : cur_fn_dev ? UNROLL_AUTO_SIZE : UNROLL_HOST_SIZE);
+                        part = part && k >= 4;
+                        if ((fits || part) && unroll_plain(btk, bn) && auto_n < opt_automax && (!tidu || k <= UNROLL_TID_N)) {
                             /* how much code the body is, the loops inside it unrolled: it is read once, into
                                blocks that are never run */
                             u32 n0 = F->nins, s_break = break_blk, s_cont = cont_blk, grown;
@@ -10782,8 +10824,8 @@ static void statement(void)
                             break_level = s_bl;
                             cont_level = s_cl;
                             grown = F->nins - n0;
-                            if ((u64)grown * k <= (cur_fn_dev ? UNROLL_AUTO_INS : getenv("MCC_UNROLLINS") ? (u32)atoi(getenv("MCC_UNROLLINS")) : UNROLL_HOST_INS) ||
-                                (!cur_fn_dev && k >= 4 && (u64)grown * k <= UNROLL_HOST_LINE && unroll_straight(btk, bn))) {
+                            if (fits && ((u64)grown * k <= (line ? UNROLL_AUTO_LINE_INS : cur_fn_dev ? UNROLL_AUTO_INS : getenv("MCC_UNROLLINS") ? (u32)atoi(getenv("MCC_UNROLLINS")) : UNROLL_HOST_INS) ||
+                                (!cur_fn_dev && k >= 4 && (u64)grown * k <= UNROLL_HOST_LINE && unroll_straight(btk, bn)))) {
                                 auto_n++;
                                 ur = k + 1;
                                 if (tidu) {
@@ -10811,6 +10853,19 @@ static void statement(void)
                                 }
                                 if (opt_autolog)
                                     warn_at(tok.loc, "loop %u unrolled unasked: %u times %u instructions", auto_n, k, grown);
+                            } else if (part && (opt_punroll || (u64)grown * k > UNROLL_PART_LINE || !unroll_straight(btk, bn))) {
+                                u32 fc = opt_punroll ? opt_punroll : UNROLL_PART_FAC;
+                                while (fc > 1 && (fc * 2 > k || (!opt_punroll && (u64)grown * fc > UNROLL_AUTO_INS)))
+                                    fc >>= 1;
+                                if (fc > 1) {
+                                    auto_n++;
+                                    fac = fc;
+                                    ur = k % fc;
+                                    pu = 1;
+                                    if (opt_autolog)
+                                        warn_at(tok.loc, "loop %u: %u times %u instructions: a loop of %u copies", auto_n, k, grown, fc);
+                                } else if (opt_autolog)
+                                    warn_at(for_loc, "loop %u: %u times %u instructions: too many", au_n, k, grown);
                             } else if (opt_autolog) {
                                 warn_at(for_loc, "loop %u: %u times %u instructions: too many", au_n, k, grown);
                             }
@@ -10821,7 +10876,7 @@ static void statement(void)
                         i64 pv = v;
                         unroll_quiet = 1;
                         if (!unroll_step(uv, stk, sn, &v) || (tidu && v <= pv))
-                            k = UNROLL_AUTO_N;
+                            k = klim;
                         unroll_quiet = 0;
                     }
                 }
@@ -10944,7 +10999,7 @@ static void statement(void)
                 expect(T_SEMI);
                 F->cur = body;
                 F->blk[body].lhdr = 1;
-                F->blk[body].nounroll = fac != 0;
+                F->blk[body].nounroll = fac != 0 && !pu; /* (asked for: so many copies and no more) */
                 for (j = 0; j < (fac ? fac : 1); j++) {
                     /* (fac copies: the condition holds between them, the loop running a multiple of fac times) */
                     cnt = j + 1 < fac ? ir_new_block(F) : step;

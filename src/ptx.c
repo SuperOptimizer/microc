@@ -2714,6 +2714,10 @@ static void coalesce(const u8 *live)
                 if (!x || !live[bb->preds[k]] || xi->blk != b || !pos[x] || regno[x] || !used[x] || pos[x] < last[v] ||
                     cls_of(xi->ty) != cls_of(f->ins[v].ty))
                     continue;
+                if ((xrem && xrem[x]) || xlate[x])
+                    continue; /* (X is not written where it stands but where it is read: a block after the loop read
+                                 p + 1, and the way back, with no move, brought the phi nothing; #pragma unroll 8 of a
+                                 loop of 64 gave a kernel that ran its first 8 rounds 8 times) */
                 switch (xi->op) {
                 case OP_ADD: case OP_SUB: case OP_MUL: case OP_AND: case OP_OR: case OP_XOR:
                 case OP_FADD: case OP_FSUB: case OP_FDIV:
@@ -3839,6 +3843,13 @@ static void rg_of(u32 v, i64 *lo, i64 *hi)
         rg_of(i->c, &b0, &b1);
         l = a0 < b0 ? a0 : b0, h = a1 > b1 ? a1 : b1;
         break;
+    case OP_SDIV: case OP_UDIV: case OP_SREM: case OP_UREM:
+        /* (of what is not negative by what is positive, signed or not) */
+        rg_of(i->a, &a0, &a1);
+        rg_of(i->b, &b0, &b1);
+        if (a0 >= 0 && b0 > 0)
+            l = 0, h = i->op == OP_SDIV || i->op == OP_UDIV ? a1 : (a1 < b1 - 1 ? a1 : b1 - 1);
+        break;
     case OP_EQ: case OP_NE: case OP_SLT: case OP_SLE: case OP_SGT: case OP_SGE: case OP_ULT: case OP_ULE: case OP_UGT:
     case OP_UGE: case OP_FEQ: case OP_FNE: case OP_FLT: case OP_FLE: case OP_FGT: case OP_FGE:
         l = 0, h = 1;
@@ -3873,6 +3884,8 @@ static void rg_of(u32 v, i64 *lo, i64 *hi)
     *hi = h;
 }
 
+static int opt_noudiv = -1;
+
 /* x >> 31 (logical or arithmetic) of an x known not to be negative is 0, and so is what it is the bias of */
 static void range_fold(Func *f)
 {
@@ -3889,6 +3902,21 @@ static void range_fold(Func *f)
     memset(zero, 0, (size_t)n + 1);
     rg_depth = 0;
     opt_dom(f);
+    /* A signed division or remainder of 32 bits where neither side can be negative is the unsigned one, which the
+       device does in fewer instructions (it has no divider: nvcc writes div.u32 for (int)(v >> 1) / d, d = (v & 1023) + 3;
+       16 of each in a thread, sm_86: 538 -> 478 us). MCC_NOUDIV: off. */
+    if (opt_noudiv < 0)
+        opt_noudiv = getenv("MCC_NOUDIV") != 0;
+    for (v = 1; v < n && !opt_noudiv; v++) {
+        Ins *i = &f->ins[v];
+        i64 blo, bhi;
+        if (!i->blk || i->ty != IT_I32 || (i->op != OP_SDIV && i->op != OP_SREM))
+            continue;
+        rg_of(i->a, &lo, &hi);
+        rg_of(i->b, &blo, &bhi);
+        if (lo >= 0 && blo >= 0)
+            i->op = i->op == OP_SDIV ? OP_UDIV : OP_UREM;
+    }
     for (v = 1; v < n; v++) {
         Ins *i = &f->ins[v];
         u64 c;

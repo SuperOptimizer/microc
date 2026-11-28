@@ -20,6 +20,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <dlfcn.h>
 #include <pthread.h>
 #include <fcntl.h>
 #include <errno.h>
@@ -3201,6 +3202,17 @@ static int spec_enqueue(SpecSt *S, Kern *K, int v, int dev)
     pthread_mutex_lock(&spec_qlock);
     if (!spec_thread) {
         pthread_t th;
+        /* The driver's compiler is a library of its own, which the driver opens at its first compile and which
+           says then what is to be done when the program ends. Opened by that thread, that came after
+           spec_drain and ran before it: the program ended, the library put its things away, and the thread was
+           still in it (ufsm's bench_s2b: an abort or a SIGSEGV at the end of 4 runs of 6 whose kernels were
+           all in the cache, so that the thread's was the first compile). So it is opened here, first; where
+           it cannot be, the copies are compiled in the launches. */
+        if (!dlopen("libnvidia-ptxjitcompiler.so.1", RTLD_NOW | RTLD_GLOBAL)) {
+            spec_thread = -1;
+            pthread_mutex_unlock(&spec_qlock);
+            return 0;
+        }
         pre_quiet = 1;
         spec_busy = 1;
         if (pthread_create(&th, 0, spec_worker, 0) == 0) {

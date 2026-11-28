@@ -54,6 +54,7 @@ int main(void)
     struct rec a = {7, 5, 200, 3, 0x123456789abcLL, 2.5f, 99u}, b;
     unsigned i;
     setenv("MCUDA_SPEC", "2", 0);
+    setenv("MCUDA_SPEC_SYNC", "1", 0); /* (the copies made in the launch that asks, not behind the program: every later launch runs one) */
     for (i = 0; i < N; i++)
         hin[i] = i * 2246822519u + 12345u;
     cudaMalloc(&din, sizeof hin);

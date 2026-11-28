@@ -2123,8 +2123,11 @@ static int job_dump(Job *J)
    write: parallel processes can share the file. A test suite records which kernels each test runs, and warms just those
    (MCUDA_PRECOMPILE_ONLY=@FILE). */
 /* ---- MCUDA_SPEC=N ----
-   A kernel launched N times with the same integer arguments and the same block and grid (those its text reads)
-   gets a second module with those values written into its text as constants: ld.param becomes mov, %ntid.x a
+   On since 2026-11-28 with N = SPEC_DEFAULT (ufsm's bench_f4conv on an RTX 5060 Ti: 62 timings, geomean 0.916 of
+   the times without, 0.912 of nvcc's; the head's weight gradient 2.89 -> 2.20 ms, the stride-2 backward data of
+   8 -> 16 channels 6.9 -> 2.7; none slower by more than 4 %; every hash the same). MCUDA_SPEC=0: off.
+   A kernel launched N times (not only in a row: SPEC_PEND sets of values are counted at a time) with the same
+   integer arguments and the same block and grid (those its text reads) gets a second module with those values written into its text as constants: ld.param becomes mov, %ntid.x a
    number. The driver's compiler then folds what hangs on them: loops whose counts were arguments are unrolled,
    divisions by a stride become shifts, tests of a mode flag go. The arguments are taken as 32-bit words, those
    that an integer ld.param of the text reads: a record passed by value is its fields (ufsm's gnp_t, split_t), a
@@ -2134,8 +2137,11 @@ static int job_dump(Job *J)
    the driver does not take is forgotten and the kernel stays as it was. */
 #define SPEC_MAXW 250            /* words of arguments looked at; then block x y z, grid x y z */
 #define SPEC_NW (SPEC_MAXW + 6)
-#define SPEC_MAXV 4
-#define SPEC_DISTINCT 3
+#define SPEC_MAXV 8
+#define SPEC_DISTINCT 8
+#define SPEC_PEND 8              /* sets of values that are being counted */
+#define SPEC_NOVEL 3
+#define SPEC_DEFAULT 3
 typedef struct {
     unsigned char on[SPEC_NW];   /* the words that are constants */
     unsigned val[SPEC_NW];
@@ -2144,7 +2150,7 @@ typedef struct {
     SpecKey key;
     Kern K;
     unsigned maxdyn;
-    int state;                   /* 1 loaded, 2 failed */
+    int state;                   /* 1 loaded, 2 failed, 3 being compiled behind the program, 4 compiled: loaded when next wanted */
     unsigned long hits;
 } SpecVar;
 typedef struct {
@@ -2152,8 +2158,11 @@ typedef struct {
     unsigned nlive;
     unsigned seen[SPEC_NW][SPEC_DISTINCT];
     unsigned char nseen[SPEC_NW];
-    SpecKey pend;                /* the values of the last launches, and how many in a row had them */
-    unsigned npend;
+    SpecKey pend[SPEC_PEND];     /* sets of values launched with lately, and how often each (a network's layers take
+                                    turns in one kernel: "the same as last time" would never come) */
+    unsigned pn[SPEC_PEND];
+    unsigned npend, pclock;
+    int lastnew, novrun;         /* the one word that had a new value at the last launch, and for how many running */
     SpecVar v[SPEC_MAXV];
     int nv;
     unsigned long launches, hits;
@@ -2167,7 +2176,7 @@ static int spec_after(void)
     static int n = -1;
     if (n < 0) {
         const char *v = getenv("MCUDA_SPEC");
-        n = v && v[0] ? atoi(v) : 0;
+        n = v && v[0] ? atoi(v) : SPEC_DEFAULT;
         if (n < 0)
             n = 0;
     }
@@ -2601,6 +2610,7 @@ static int pre_cmp(const void *a, const void *b)
 /* A kernel that is loaded whole: compiled when loaded, and the driver keeps it in its own cache (CUDA_CACHE_PATH):
    loaded here once, and a mark left in mcuda's cache so that the next precompile does not load it again. 1: the
    driver did not take a text made of several (job_merge), and the kernel is to be linked from them. */
+static int pre_quiet; /* (the background of MCUDA_SPEC: nothing said) */
 static int pre_whole(Job *J)
 {
     char mark[1200], log[4096];
@@ -2621,7 +2631,8 @@ static int pre_whole(Job *J)
         hw.ModuleUnload(mod);
         if (J->have_path)
             cache_write(mark, "", 0);
-        fprintf(stderr, "mcuda: %s: compiled in %.2f s, %lu bytes of PTX, as a whole program\n", J->kname, now() - t0, (unsigned long)J->bytes);
+        if (!pre_quiet)
+            fprintf(stderr, "mcuda: %s: compiled in %.2f s, %lu bytes of PTX, as a whole program\n", J->kname, now() - t0, (unsigned long)J->bytes);
     } else
         fprintf(stderr, "mcuda: %s: the driver does not compile its PTX as a whole program (error %d)\n%s\n", J->kname, r, log);
     if (r && r != 2 && J->merged) {
@@ -2635,6 +2646,37 @@ static int pre_whole(Job *J)
         pre_made++;
     hw_unlock();
     return 0;
+}
+
+/* A kernel that is linked: its code into mcuda's cache, unless it is there. */
+static int pre_link(Job *J)
+{
+    CUhandle link = 0;
+    void *cubin = 0;
+    size_t size = 0;
+    double t0;
+    int r, lockfd = cache_lock(J->path);
+    if (access(J->path, R_OK) == 0) { /* (another process made it while this waited) */
+        cache_unlock(J->path, lockfd);
+        return 0;
+    }
+    t0 = now();
+    r = job_compile(J, &link, &cubin, &size);
+    if (!r)
+        cache_write(J->path, cubin, size);
+    cache_unlock(J->path, lockfd);
+    if (link)
+        hw.LinkDestroy(link);
+    hw_lock();
+    if (r)
+        pre_bad++;
+    else
+        pre_made++;
+    hw_unlock();
+    if (!r && !pre_quiet)
+        fprintf(stderr, "mcuda: %s: compiled in %.2f s, %lu bytes of PTX, %lu of code\n", J->kname, now() - t0, (unsigned long)J->bytes,
+                (unsigned long)size);
+    return r;
 }
 
 /* MCUDA_PRECOMPILE_ONLY=@FILE: the kernels named in FILE, one mangled name a line (as MCUDA_KLOG writes them) */
@@ -2752,34 +2794,8 @@ static void *pre_worker(void *arg)
             ;
         else if (job_whole(&J) && !pre_whole(&J))
             ;
-        else if (J.have_path && access(J.path, R_OK) != 0) {
-            CUhandle link = 0;
-            void *cubin = 0;
-            size_t size = 0;
-            double t0;
-            int r, lockfd = cache_lock(J.path);
-            if (access(J.path, R_OK) == 0) { /* (another process made it while this waited) */
-                cache_unlock(J.path, lockfd);
-                job_free(&J);
-                continue;
-            }
-            t0 = now();
-            r = job_compile(&J, &link, &cubin, &size);
-            if (!r)
-                cache_write(J.path, cubin, size);
-            cache_unlock(J.path, lockfd);
-            if (link)
-                hw.LinkDestroy(link);
-            hw_lock();
-            if (r)
-                pre_bad++;
-            else
-                pre_made++;
-            hw_unlock();
-            if (!r)
-                fprintf(stderr, "mcuda: %s: compiled in %.2f s, %lu bytes of PTX, %lu of code\n", J.kname, now() - t0, (unsigned long)J.bytes,
-                        (unsigned long)size);
-        }
+        else if (J.have_path && access(J.path, R_OK) != 0)
+            pre_link(&J);
         job_free(&J);
     }
     return 0;
@@ -3019,14 +3035,178 @@ static void spec_report(void)
             n, spec_failed, hits, all);
 }
 
+/* The copy is compiled behind the program, which goes on launching the kernel as it is: one thread takes the texts
+   in turn and has the driver compile each (pre_whole, pre_link: into the driver's cache or mcuda's, as a
+   precompile does); the launch after that loads it from there, which is quick. Without it a launch stood still for
+   the compile, 0.1 to 20 s a kernel the first time a program ran. MCUDA_SPEC_SYNC=1: compiled in the launch, as
+   before (and what a program that wants its copies at once sets: tests/cuda/spec). */
+#define SPEC_Q 256
+static struct {
+    SpecSt *S;
+    Kern *K;
+    int v, dev;
+} spec_q[SPEC_Q];
+static unsigned spec_qh, spec_qt;
+static int spec_busy, spec_stop, spec_thread;
+static pthread_mutex_t spec_qlock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t spec_qcond = PTHREAD_COND_INITIALIZER;
+
+static int spec_sync(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *v = getenv("MCUDA_SPEC_SYNC");
+        on = v && v[0] && v[0] != '0';
+    }
+    return on;
+}
+
+static void *spec_worker(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        SpecSt *S;
+        Kern *K;
+        Job J;
+        int v, dev, ok;
+        pthread_mutex_lock(&spec_qlock);
+        spec_busy = 0;
+        pthread_cond_broadcast(&spec_qcond);
+        while (spec_qh == spec_qt && !spec_stop)
+            pthread_cond_wait(&spec_qcond, &spec_qlock);
+        if (spec_stop) {
+            pthread_mutex_unlock(&spec_qlock);
+            return 0;
+        }
+        S = spec_q[spec_qh % SPEC_Q].S;
+        K = spec_q[spec_qh % SPEC_Q].K;
+        v = spec_q[spec_qh % SPEC_Q].v;
+        dev = spec_q[spec_qh % SPEC_Q].dev;
+        spec_qh++;
+        spec_busy = 1;
+        pthread_mutex_unlock(&spec_qlock);
+        if (hw_set_device(dev))
+            continue;
+        hw_lock();
+        ok = S->v[v].state == 3;
+        if (ok) {
+            job_prep(&J, K->mod, K->item);
+            if (!J.r)
+                spec_apply(&J, &S->v[v].key, K);
+        }
+        hw_unlock();
+        if (!ok)
+            continue;
+        if (!J.r) {
+            if (job_whole(&J) && !pre_whole(&J))
+                ;
+            else if (J.have_path && access(J.path, R_OK) != 0)
+                pre_link(&J);
+        }
+        hw_lock();
+        if (S->v[v].state == 3)
+            S->v[v].state = J.r ? 2 : 4;
+        job_free(&J);
+        hw_unlock();
+    }
+}
+
+/* the program ends: no compile is left half done in the driver */
+static void spec_drain(void)
+{
+    pthread_mutex_lock(&spec_qlock);
+    spec_stop = 1;
+    pthread_cond_broadcast(&spec_qcond);
+    while (spec_busy)
+        pthread_cond_wait(&spec_qcond, &spec_qlock);
+    pthread_mutex_unlock(&spec_qlock);
+}
+
+static int spec_enqueue(SpecSt *S, Kern *K, int v, int dev)
+{
+    int ok = 0;
+    pthread_mutex_lock(&spec_qlock);
+    if (!spec_thread) {
+        pthread_t th;
+        pre_quiet = 1;
+        spec_busy = 1;
+        if (pthread_create(&th, 0, spec_worker, 0) == 0) {
+            pthread_detach(th);
+            spec_thread = 1;
+            atexit(spec_drain);
+        } else {
+            spec_busy = 0;
+            spec_thread = -1;
+        }
+    }
+    if (spec_thread > 0 && !spec_stop && spec_qt - spec_qh < SPEC_Q) {
+        spec_q[spec_qt % SPEC_Q].S = S;
+        spec_q[spec_qt % SPEC_Q].K = K;
+        spec_q[spec_qt % SPEC_Q].v = v;
+        spec_q[spec_qt % SPEC_Q].dev = dev;
+        spec_qt++;
+        ok = 1;
+        pthread_cond_broadcast(&spec_qcond);
+    }
+    pthread_mutex_unlock(&spec_qlock);
+    return ok;
+}
+
+/* The copy V of f's kernel for the arguments it has its key from: loaded (compiled, unless a cache has it). */
+static Kern *spec_load(Fn *f, SpecSt *S, SpecVar *V, unsigned **maxdyn)
+{
+    Kern *K = f->K;
+    int v = 0;
+    double t0 = now();
+    memset(&V->K, 0, sizeof V->K);
+    spec_cur = &V->key;
+    spec_gen = K;
+    kload(&V->K, K->mod, K->item);
+    spec_cur = 0;
+    if (V->K.err) {
+        V->state = 2;
+        spec_failed++;
+        if (verbose())
+            fprintf(stderr, "mcuda: MCUDA_SPEC: %s: the driver does not take the text with its arguments in it (error %d); it stays as it is\n", f->kernel, V->K.err);
+        return K;
+    }
+    V->state = 1;
+    spec_made++;
+    hw.FuncGetAttribute(&v, 8 /* MAX_DYNAMIC_SHARED_SIZE_BYTES */, V->K.f);
+    V->maxdyn = (unsigned)v;
+    if (verbose())
+        fprintf(stderr, "mcuda: MCUDA_SPEC: %s: %u words made constants, %.2f s\n", f->kernel, S->nlive, now() - t0);
+    V->hits++;
+    S->hits++;
+    *maxdyn = &V->maxdyn;
+    return &V->K;
+}
+
+/* Word w is a parameter from here on, with the other half of its 64 bits, and the copies that fixed it are no use. */
+static void spec_gone(SpecSt *S, const Kern *K, SpecKey *cur, int w)
+{
+    int lo = w < SPEC_MAXW && K->pty[w] == 2 ? w - 1 : w, hi = w < SPEC_MAXW - 1 && K->pty[w + 1] == 2 ? w + 1 : w, x, j;
+    for (x = lo; x <= hi; x++)
+        if (S->live[x]) {
+            S->live[x] = 0;
+            S->nlive--;
+            cur->on[x] = 0;
+            cur->val[x] = 0;
+            for (j = 0; j < S->nv; j++)
+                if (S->v[j].key.on[x])
+                    S->v[j].state = 2;
+        }
+    S->npend = 0;
+}
+
 /* The launch's function: the kernel's own, or the copy made for these arguments (made now, if they have come
-   spec_after() times in a row). Lock held. */
+   spec_after() times). Lock held. */
 static Kern *spec_pick(Fn *f, const unsigned grid[3], const unsigned block[3], void **args, unsigned **maxdyn)
 {
     Kern *K = f->K;
     SpecSt *S = (SpecSt *)f->spec;
     SpecKey cur;
-    int k, j, w, same;
+    int k, j, w, same, nnew = 0, wnew = -1;
     static int registered;
     if (!S) {
         S = (SpecSt *)calloc(1, sizeof *S);
@@ -3064,35 +3244,40 @@ static Kern *spec_pick(Fn *f, const unsigned grid[3], const unsigned block[3], v
             else {
                 for (j = 0; j < S->nseen[w] && S->seen[w][j] != v; j++)
                     ;
+                if (j == S->nseen[w]) {
+                    nnew++;
+                    wnew = w;
+                }
                 if (j == S->nseen[w] && j < SPEC_DISTINCT)
                     S->seen[w][S->nseen[w]++] = v;
                 else if (j == S->nseen[w])
                     gone = 1; /* (one value too many) */
             }
             if (gone) {
-                /* a parameter from here on, with the other half of its 64 bits, and the copies that fixed it are no use */
-                int lo = w < SPEC_MAXW && K->pty[w] == 2 ? w - 1 : w, hi = w < SPEC_MAXW - 1 && K->pty[w + 1] == 2 ? w + 1 : w, x;
-                for (x = lo; x <= hi; x++)
-                    if (S->live[x]) {
-                        S->live[x] = 0;
-                        S->nlive--;
-                        cur.on[x] = 0;
-                        cur.val[x] = 0;
-                        for (j = 0; j < S->nv; j++)
-                            if (S->v[j].key.on[x])
-                                S->v[j].state = 2;
-                    }
-                S->npend = 0;
+                spec_gone(S, K, &cur, w);
                 continue;
             }
             cur.on[w] = 1;
             cur.val[w] = v;
         }
     }
+    /* A step's seed or count: the one word with a value not seen before, SPEC_NOVEL launches running. It need not
+       come SPEC_DISTINCT times to be known for what it is. */
+    if (nnew == 1 && S->launches > 1) {
+        S->novrun = S->lastnew == wnew ? S->novrun + 1 : 1;
+        S->lastnew = wnew;
+        if (S->novrun >= SPEC_NOVEL && S->live[wnew])
+            spec_gone(S, K, &cur, wnew);
+    } else if (nnew) {
+        S->novrun = 0;
+        S->lastnew = -1;
+    }
     if (!S->nlive)
         return K;
     for (j = 0; j < S->nv; j++)
         if (memcmp(&S->v[j].key, &cur, sizeof cur) == 0) {
+            if (S->v[j].state == 4)
+                return spec_load(f, S, &S->v[j], maxdyn);
             if (S->v[j].state != 1)
                 return K;
             S->v[j].hits++;
@@ -3100,42 +3285,40 @@ static Kern *spec_pick(Fn *f, const unsigned grid[3], const unsigned block[3], v
             *maxdyn = &S->v[j].maxdyn;
             return &S->v[j].K;
         }
-    same = S->npend && memcmp(&S->pend, &cur, sizeof cur) == 0;
-    if (!same) {
-        S->pend = cur;
-        S->npend = 1;
+    if (S->nv == SPEC_MAXV)
         return K;
+    same = -1;
+    for (j = 0; j < (int)S->npend; j++)
+        if (memcmp(&S->pend[j], &cur, sizeof cur) == 0)
+            same = j;
+    if (same < 0) {
+        /* a new set: in a free place, or in that of the set seen least (then the oldest) */
+        if (S->npend < SPEC_PEND)
+            same = (int)S->npend++;
+        else {
+            same = (int)(S->pclock++ % SPEC_PEND);
+            for (j = 0; j < SPEC_PEND; j++)
+                if (S->pn[j] < S->pn[same])
+                    same = j;
+        }
+        S->pend[same] = cur;
+        S->pn[same] = 0;
     }
-    if (++S->npend < (unsigned)spec_after() || S->nv == SPEC_MAXV)
+    if (++S->pn[same] < (unsigned)spec_after())
         return K;
     {
         SpecVar *V = &S->v[S->nv++];
-        int v = 0;
-        double t0 = now();
         memset(V, 0, sizeof *V);
         V->key = cur;
-        spec_cur = &V->key;
-        spec_gen = K;
-        kload(&V->K, K->mod, K->item);
-        spec_cur = 0;
-        S->npend = 0;
-        if (V->K.err) {
-            V->state = 2;
-            spec_failed++;
-            if (verbose())
-                fprintf(stderr, "mcuda: MCUDA_SPEC: %s: the driver does not take the text with its arguments in it (error %d); it stays as it is\n", f->kernel, V->K.err);
-            return K;
+        S->pend[same] = S->pend[S->npend - 1];
+        S->pn[same] = S->pn[S->npend - 1];
+        S->npend--;
+        if (!spec_sync()) {
+            V->state = 3;
+            if (spec_enqueue(S, K, S->nv - 1, f->dev))
+                return K;
         }
-        V->state = 1;
-        spec_made++;
-        hw.FuncGetAttribute(&v, 8 /* MAX_DYNAMIC_SHARED_SIZE_BYTES */, V->K.f);
-        V->maxdyn = (unsigned)v;
-        if (verbose())
-            fprintf(stderr, "mcuda: MCUDA_SPEC: %s: %u words made constants, %.2f s\n", f->kernel, S->nlive, now() - t0);
-        V->hits++;
-        S->hits++;
-        *maxdyn = &V->maxdyn;
-        return &V->K;
+        return spec_load(f, S, V, maxdyn);
     }
 }
 

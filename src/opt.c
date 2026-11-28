@@ -1319,6 +1319,7 @@ static int asm_mufu(u32 v)
    vain (MCC_IFCV=n, as MCC_IFC=n for the others). */
 static u32 *vary_seen, vary_stamp, vary_cap;
 static int ifc_lim;
+static u32 vary_why, ifc_cond; /* (MCC_IFCLOG: the value that made the condition one that varies; the condition) */
 
 static int varies(u32 v, int depth)
 {
@@ -1332,10 +1333,14 @@ static int varies(u32 v, int depth)
     case OP_CONST: case OP_FCONST: case OP_ADDR: case OP_SLOT: case OP_PARAM:
         return 0;
     case OP_CALL: case OP_ASMOUT: case OP_XI:
+        vary_why = v;
         return 1;
     case OP_LOAD:
-        if (f->ins[ir_resolve(f, i->a)].op == OP_ADDR)
+        if (f->ins[ir_resolve(f, i->a)].op == OP_ADDR) {
+            if (ptx_special(f->ins[ir_resolve(f, i->a)].a) == 0)
+                vary_why = v;
             return ptx_special(f->ins[ir_resolve(f, i->a)].a) == 0;
+        }
         return varies(i->a, depth + 1);
     case OP_PHI:
         if (v < vary_cap) {
@@ -1373,6 +1378,16 @@ static void ifc_limit(u32 c)
         vary_stamp = 0;
     }
     vary_stamp++;
+    vary_why = 0;
+    ifc_cond = c;
+    {
+        /* "if (x != 0)" around work is the source saying that x is often 0 and the work worth skipping (a weight of a
+           sparse layer, a code of an empty cell): left a branch */
+        Ins *ci = &f->ins[ir_resolve(f, c)];
+        u64 k = 1;
+        if (!getenv("MCC_IFCVZ") && (!(ci->op >= OP_EQ && ci->op <= OP_FGE) || ((ci->op == OP_NE || ci->op == OP_EQ) && ir_is_const(f, ci->b, &k) && k == 0)))
+            return;
+    }
     if (varies(c, 0))
         ifc_lim = ifcv;
 }
@@ -1380,7 +1395,30 @@ static void ifc_limit(u32 c)
 static int opt_ifcsh = -1;
 /* Is block b empty, or one or two instructions that are safe and cheap to
    execute unconditionally? */
+static int cheap_block1(u32 b, u32 *np);
 static int cheap_block(u32 b)
+{
+    u32 n = 0;
+    int r = cheap_block1(b, &n);
+    if (r && opt_dev_fn && n > (u32)opt_ifc && getenv("MCC_IFCLOG")) {
+        const char *file = "?", *wfile = "?";
+        u32 line = 0, col = 0, wline = 0, v = f->blk[b].first;
+        if (v && f->ins[v].loc)
+            loc_decode(f->ins[v].loc, &file, &line, &col);
+        if (vary_why && f->ins[vary_why].loc)
+            loc_decode(f->ins[vary_why].loc, &wfile, &wline, &col);
+        fprintf(stderr, "ifcv: %s: arm of %lu instructions at %s:%lu; cond op %d(%d,%d) varies by op %d at %s:%lu; ops", f->name ? f->name : "?",
+                (unsigned long)n, file, (unsigned long)line, (int)f->ins[ir_resolve(f, ifc_cond)].op,
+                (int)f->ins[ir_resolve(f, f->ins[ir_resolve(f, ifc_cond)].a)].op, (int)f->ins[ir_resolve(f, f->ins[ir_resolve(f, ifc_cond)].b)].op,
+                (int)f->ins[vary_why].op, wfile, (unsigned long)wline);
+        for (; v; v = f->ins[v].next)
+            fprintf(stderr, " %d", (int)f->ins[v].op);
+        fprintf(stderr, "\n");
+    }
+    return r;
+}
+
+static int cheap_block1(u32 b, u32 *np)
 {
     u32 v, n = 0;
     for (v = f->blk[b].first; v; v = f->ins[v].next) {
@@ -1420,6 +1458,7 @@ static int cheap_block(u32 b)
         if (!is_pure(op) || op == OP_MUL || (op >= OP_FADD && op <= OP_FDIV) || ++n > 2)
             return 0;
     }
+    *np = n;
     return 1;
 }
 

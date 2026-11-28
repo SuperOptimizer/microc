@@ -12,6 +12,7 @@
 #define MIX(h, v) ((h) = ((h) ^ (unsigned long long)(v)) * 0x100000001b3ull + 0x9e3779b97f4a7c15ull)
 
 __device__ static unsigned fbits(float f) { unsigned u; memcpy(&u, &f, 4); return u; }
+__device__ static unsigned near(float a, float b) { return fbits(a) - fbits(b) + 2u <= 4u ? 7u : 8u; }
 __device__ static unsigned long long dbits(double d) { unsigned long long u; memcpy(&u, &d, 8); return u; }
 
 __global__ void toint(const float *f, const double *d, unsigned long long *out)
@@ -87,9 +88,12 @@ __global__ void calls(const float *f, unsigned char *buf, unsigned long long *ou
     memcpy(tmp + 3, buf + (i & 7), 9);
     for (k = 0; k < 16; k++)
         MIX(h, tmp[k]);
-    MIX(h, e == e ? fbits(e) >> 3 : 1); /* (the last bits of exp and log are the library's) */
+    /* (the last bits of exp and log are the library's, and a device's are not the processor's: each is held
+       against the double function's value, which is the float nearest the truth, and may be 2 units off it;
+       cutting bits off instead parts two libraries wherever a multiple lies between them) */
+    MIX(h, e == e ? near(e, (float)exp((double)(f[i] * 0.001f))) : 1);
     MIX(h, s == s ? fbits(s) : 2);
-    MIX(h, l == l ? fbits(l) >> 3 : 3);
+    MIX(h, l == l ? near(l, (float)log((double)(fabsf(f[i]) + 1.0f))) : 3);
     MIX(h, isnan(f[i]) + 2 * isinf(f[i]));
     out[i] = h;
 }

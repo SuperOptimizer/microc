@@ -176,6 +176,8 @@ static int cvt_do(u32 spec, u64 a, u64 b, u64 *out)
                 mc_setfpcr(old);
                 if (ftz)
                     x.w = ftz32(x.w);
+                if (irnd && v != v) /* as the device has it (math1's note) */
+                    x.w = 0x7fffffffU;
             } else
                 x.d = v;
         }
@@ -2048,8 +2050,13 @@ int mc_builtin_call(Blk *b, Thr *t, int id, Ins *ip)
     default:
         if (fn >= BF_POW && fn <= BF_FDIM)
             r = retf(math2(fn, argf(a[0], single), argf(a[1], single)), single);
-        else
+        else {
             r = retf(math1(fn, argf(a[0], single)), single);
+            /* the device's float from rounding what is not a number (cvt.rni.f32.f32 and its kin, seen on an
+               RTX 3070): all the bits below the sign; a double keeps its own */
+            if (single && fn >= BF_FLOOR && fn <= BF_RINT && (r & 0x7fffffffU) > 0x7f800000U)
+                r = 0x7fffffffU;
+        }
         break;
     }
     if (nr)

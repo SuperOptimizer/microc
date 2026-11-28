@@ -282,6 +282,36 @@
     F(dladdr) \
     F(rename) \
     F(wcslen) \
+    /* and what the 580 ones import (older than both) */ \
+    F(_exit) \
+    F(creat) \
+    F(execl) \
+    F(kill) \
+    F(mkstemp) \
+    F(pclose) \
+    F(popen) \
+    F(pthread_rwlock_timedrdlock) \
+    F(pthread_rwlock_timedwrlock) \
+    F(sigaddset) \
+    F(signal) \
+    F(sigprocmask) \
+    F(umask) \
+    F(getcwd) \
+    F(iscntrl) \
+    F(perror) \
+    F(pthread_attr_destroy) \
+    F(pthread_attr_setdetachstate) \
+    F(pthread_attr_setinheritsched) \
+    F(pthread_attr_setschedparam) \
+    F(pthread_attr_setschedpolicy) \
+    F(pthread_attr_setstacksize) \
+    F(pthread_exit) \
+    F(rand) \
+    F(srand) \
+    F(system) \
+    A(__strtok_r, strtok_r) \
+    A(gnu_get_libc_version, __glibc_gnu_get_libc_version) \
+    A(sigemptyset, __glibc_sigemptyset) \
     /* end */
 #endif
 

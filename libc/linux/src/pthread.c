@@ -710,6 +710,37 @@ int pthread_rwlock_wrlock(pthread_rwlock_t *l)
     return 0;
 }
 
+int pthread_rwlock_timedrdlock(pthread_rwlock_t *l, const struct timespec *until)
+{
+    int r = 0;
+    pthread_mutex_lock(&l->__m);
+    while (!r && (l->__writer || l->__waiting_writers))
+        r = pthread_cond_timedwait(&l->__c, &l->__m, until);
+    if (!l->__writer && !l->__waiting_writers) {
+        l->__readers++;
+        r = 0;
+    }
+    pthread_mutex_unlock(&l->__m);
+    return r;
+}
+
+int pthread_rwlock_timedwrlock(pthread_rwlock_t *l, const struct timespec *until)
+{
+    int r = 0;
+    pthread_mutex_lock(&l->__m);
+    l->__waiting_writers++;
+    while (!r && (l->__writer || l->__readers))
+        r = pthread_cond_timedwait(&l->__c, &l->__m, until);
+    l->__waiting_writers--;
+    if (!l->__writer && !l->__readers) {
+        l->__writer = 1;
+        r = 0;
+    } else
+        pthread_cond_broadcast(&l->__c); /* readers held back by this writer may go on */
+    pthread_mutex_unlock(&l->__m);
+    return r;
+}
+
 int pthread_rwlock_trywrlock(pthread_rwlock_t *l)
 {
     int r = EBUSY;

@@ -142,6 +142,14 @@ int __glibc_pthread_rwlockattr_setpshared(pthread_rwlockattr_t *a, int shared)
     return 0;
 }
 
+/* the GNU library's sigset_t is 1024 bits, ours the kernel's 64 */
+int __glibc_sigemptyset(unsigned long *set)
+{
+    memset(set, 0, 16 * sizeof *set);
+    return 0;
+}
+const char *__glibc_gnu_get_libc_version(void) { return "2.35"; }
+
 /* the GNU one: the message itself, in buf only when it had to be made */
 char *__glibc_strerror_r(int err, char *buf, size_t n)
 {

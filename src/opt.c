@@ -1389,8 +1389,12 @@ static void ifc_limit(u32 c)
            sparse layer, a code of an empty cell): left a branch */
         Ins *ci = &f->ins[ir_resolve(f, c)];
         u64 k = 1;
-        if (!getenv("MCC_IFCVZ") && (!(ci->op >= OP_EQ && ci->op <= OP_FGE) || ((ci->op == OP_NE || ci->op == OP_EQ) && ir_is_const(f, ci->b, &k) && k == 0)))
-            return;
+        if (!getenv("MCC_IFCVZ") && (!(ci->op >= OP_EQ && ci->op <= OP_FGE) || ((ci->op == OP_NE || ci->op == OP_EQ) && ir_is_const(f, ci->b, &k) && k == 0))) {
+            /* (but a bit of a word, "if (v & 1)", is a test like any other) */
+            Ins *xi = ci->op >= OP_EQ && ci->op <= OP_FGE ? &f->ins[ir_resolve(f, ci->a)] : ci;
+            if (getenv("MCC_NOIFCVBIT") || xi->op != OP_AND || !ir_is_const(f, xi->b, &k))
+                return;
+        }
     }
     if (varies(c, 0))
         ifc_lim = ifcv;

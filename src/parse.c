@@ -473,6 +473,8 @@ static u32 auto_n; /* loops unrolled unasked so far (debugging: MCC_AUTOMAX, MCC
 static Sym *unroll_probe; /* C: the counter read as its constant while an unasked unroll reads the condition (C++ reads every
                              constant variable so) */
 static int opt_nopunroll = -1;
+static int opt_nogload;  /* MCC_NOGLOAD: a body with a load behind a test is still "one straight run" */
+static int opt_notidpu;  /* MCC_NOTIDPU: a loop from threadIdx that every thread runs equally often stays a loop of one */
 static u32 opt_punroll;
 static u32 unroll_req; /* the for statement that follows was asked to be unrolled: so many times at most */
 static u32 id_mcc_unroll;
@@ -4586,6 +4588,15 @@ static int builtin(Expr *e)
             if (F->ins[v].op == OP_LOAD)
                 F->ins[v].flags |= IF_NC;
             set_expr(e, unqual(t), v, 0);
+        } else if (cur_fn_dev && (t->kind == TY_FLOAT16 || t->kind == TY_BF16) && !getenv("MCC_NOLDGH")) {
+            /* a half: read as any half is (16 bits and a conversion), and that load marked. ufsm's ldx of __half and
+               bf16 (every gradient the head and the GN kernels read) had plain ld.global. MCC_NOLDGH: as before. */
+            u32 n0 = F->nins, addr = e->v, v;
+            set_expr(e, t, e->v, 1);
+            rvalue(e);
+            for (v = n0; v < F->nins; v++)
+                if (F->ins[v].op == OP_LOAD && F->ins[v].a == addr)
+                    F->ins[v].flags |= IF_NC;
         } else {
             set_expr(e, t, e->v, 1);
         }
@@ -10723,6 +10734,8 @@ static void statement(void)
         unroll_req = 0;
         if (opt_nopunroll < 0) {
             opt_nopunroll = getenv("MCC_NOPUNROLL") != 0;
+            opt_nogload = getenv("MCC_NOGLOAD") != 0;
+            opt_notidpu = getenv("MCC_NOTIDPU") != 0;
             opt_punroll = getenv("MCC_PUNROLL") ? (u32)atoi(getenv("MCC_PUNROLL")) : 0;
         }
         next();
@@ -10758,6 +10771,7 @@ static void statement(void)
                Where it is not known (or after ur times) what is left is an ordinary loop. */
             Token *ctk, *stk, *btk, semi;
             u32 cn, sn, bn, copies = 0, c, cnt, fac = 0, j;
+            u32 tidpu = 0, tidk = 0; /* a loop from threadIdx run tidk times by every thread: tidpu copies a round */
             u64 cv = 0;
             int done = 0, pu = 0; /* (pu: fac copies in a loop, unasked) */
             grab_to(T_SEMI);
@@ -10808,11 +10822,49 @@ static void statement(void)
                         line = cur_fn_dev && !tidu && !opt_nopunroll && unroll_straight(btk, bn);
                         fits = k && k <= kfull && (u64)k * bn <= (line ? UNROLL_AUTO_LINE_SIZE : cur_fn_dev ? UNROLL_AUTO_SIZE : UNROLL_HOST_SIZE);
                         part = part && k >= 4;
+                        if (tidu && k > UNROLL_TID_N && k <= UNROLL_PART_N && cur_fn_dev && cur_fn_maxntid && !opt_nopunroll && !opt_notidpu &&
+                            unroll_plain(btk, bn) && auto_n < opt_automax) {
+                            /* A loop from threadIdx too long for guarded copies, "for (e = threadIdx.x; e < 1536; e += 64)"
+                               under launch_bounds(64): if the last thread the kernel may have runs it as often as the
+                               first, every thread does, and it is a counted loop: copies in a loop, the test once a
+                               round. (ufsm's attention kernels stage 32 keys of 48 floats so, two loads a round, 24
+                               rounds a tile: k_attn_dq 7.0 -> 2.4 ms with the 48-value loop above, nvcc 2.7.) */
+                            i64 hv = (i64)cur_fn_maxntid - 1;
+                            u32 q, fc = UNROLL_PART_FAC;
+                            int same = 1;
+                            for (q = 0; q <= k && same; q++) {
+                                hv = unroll_fit(uv->ty, hv);
+                                uv->cv = 1;
+                                uv->val = hv;
+                                replay(ctk, cn);
+                                unroll_probe = uv;
+                                expr(&e);
+                                unroll_probe = 0;
+                                rvalue(&e);
+                                c = to_bool(&e);
+                                expect(T_SEMI);
+                                if (!ir_is_const(F, c, &cv) || (cv != 0) != (q < k))
+                                    same = 0;
+                                unroll_quiet = 1;
+                                if (!unroll_step(uv, stk, sn, &hv))
+                                    same = 0;
+                                unroll_quiet = 0;
+                            }
+                            while (fc > 1 && (fc * 2 > k || (u64)fc * bn > UNROLL_AUTO_SIZE))
+                                fc >>= 1;
+                            if (same && fc > 1) {
+                                auto_n++;
+                                tidpu = fc;
+                                tidk = k;
+                                if (opt_autolog)
+                                    warn_at(tok.loc, "loop %u from threadIdx: %u times for every thread: a loop of %u copies", auto_n, k, fc);
+                            }
+                        } else
                         if ((fits || part) && unroll_plain(btk, bn) && auto_n < opt_automax && (!tidu || k <= UNROLL_TID_N)) {
                             /* how much code the body is, the loops inside it unrolled: it is read once, into
                                blocks that are never run */
-                            u32 n0 = F->nins, s_break = break_blk, s_cont = cont_blk, grown;
-                            int s_bl = break_level, s_cl = cont_level;
+                            u32 n0 = F->nins, s_break = break_blk, s_cont = cont_blk, grown, nb0 = F->nblk, bq;
+                            int s_bl = break_level, s_cl = cont_level, gload = 0;
                             F->cur = ir_new_block(F);
                             break_blk = cont_blk = ir_new_block(F);
                             break_level = cont_level = level;
@@ -10824,6 +10876,18 @@ static void statement(void)
                             break_level = s_bl;
                             cont_level = s_cl;
                             grown = F->nins - n0;
+                            /* (a load behind a test, "x[d] = act ? in[d] : 0": one run of code to look at, but the
+                               load stays in its own block, ptxas does not unroll the loop, and the thread waits for
+                               memory once a round: ufsm's k_attn_dq copied 48 values so, 7.0 ms where nvcc's
+                               front end, which made 4 copies, had 2.7. Such a body is not left to ptxas.) */
+                            for (bq = nb0 + 2; bq < F->nblk && !gload && !opt_nogload; bq++) {
+                                u32 q;
+                                for (q = F->blk[bq].first; q; q = F->ins[q].next)
+                                    if (F->ins[q].op == OP_LOAD && F->ins[F->ins[q].a].op != OP_SLOT) {
+                                        gload = 1;
+                                        break;
+                                    }
+                            }
                             if (fits && ((u64)grown * k <= (line ? UNROLL_AUTO_LINE_INS : cur_fn_dev ? UNROLL_AUTO_INS : getenv("MCC_UNROLLINS") ? (u32)atoi(getenv("MCC_UNROLLINS")) : UNROLL_HOST_INS) ||
                                 (!cur_fn_dev && k >= 4 && (u64)grown * k <= UNROLL_HOST_LINE && unroll_straight(btk, bn)))) {
                                 auto_n++;
@@ -10853,7 +10917,7 @@ static void statement(void)
                                 }
                                 if (opt_autolog)
                                     warn_at(tok.loc, "loop %u unrolled unasked: %u times %u instructions", auto_n, k, grown);
-                            } else if (part && (opt_punroll || (u64)grown * k > UNROLL_PART_LINE || !unroll_straight(btk, bn))) {
+                            } else if (part && (opt_punroll || (u64)grown * k > UNROLL_PART_LINE || gload || !unroll_straight(btk, bn))) {
                                 u32 fc = opt_punroll ? opt_punroll : UNROLL_PART_FAC;
                                 while (fc > 1 && (fc * 2 > k || (!opt_punroll && (u64)grown * fc > UNROLL_AUTO_INS)))
                                     fc >>= 1;
@@ -10916,6 +10980,40 @@ static void statement(void)
                 F->cur = keep;
             }
             end = ir_new_block(F);
+            if (tidpu) {
+                /* tidk % tidpu single copies, then a loop of tidpu copies with the test at its end (the counter a variable) */
+                u32 hdr = 0, total = tidk % tidpu + tidpu;
+                for (j = 0; j < total; j++) {
+                    if (j == tidk % tidpu) {
+                        hdr = ir_new_block(F);
+                        ir_jmp(F, hdr);
+                        F->cur = hdr;
+                        F->blk[hdr].lhdr = 1;
+                    }
+                    cnt = ir_new_block(F);
+                    break_blk = end;
+                    break_level = level;
+                    cont_blk = cnt;
+                    cont_level = level;
+                    replay(btk, bn);
+                    statement();
+                    ir_jmp(F, cnt);
+                    F->cur = cnt;
+                    replay(stk, sn);
+                    if (tok.kind != T_SEMI)
+                        expr(&e);
+                    expect(T_SEMI);
+                }
+                replay(ctk, cn);
+                expr(&e);
+                rvalue(&e);
+                c = to_bool(&e);
+                expect(T_SEMI);
+                ir_br(F, c, hdr, end);
+                F->cur = end;
+                pop_scope();
+                break;
+            }
             if (tidu && au && ur > 1) {
                 /* ur - 1 guarded copies (the counter a variable): the test, the body, the step; the loop cannot run more often */
                 for (j = 0; j + 1 < ur; j++) {

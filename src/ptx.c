@@ -1147,6 +1147,42 @@ static const char *fast_tmpl(u32 v, const char *name, const char *tmpl)
     return "fma.rn.ftz.f32 $d, $0, $1, $2;";
 }
 
+/* Is the call v one that writes no memory: an instruction of arithmetic (ptx_pure_call), or a function of the device's
+   math library that this unit does not define itself (a device has no errno)? For the optimiser: what it knows of
+   memory stays known across such a call, and a loop with nothing else in it writes nothing. */
+int ptx_nowrite_call(Func *f, u32 v)
+{
+    static const char *const libm[] = {
+        "expf", "exp2f", "exp10f", "expm1f", "logf", "log2f", "log10f", "log1pf", "sinf", "cosf", "tanf", "tanhf", "sinhf", "coshf",
+        "asinf", "acosf", "atanf", "atan2f", "powf", "sqrtf", "rsqrtf", "cbrtf", "hypotf", "erff", "erfcf", "fabsf", "floorf", "ceilf",
+        "truncf", "roundf", "rintf", "nearbyintf", "fminf", "fmaxf", "fmodf", "copysignf", "fmaf", "ldexpf", "scalbnf", "lgammaf", "tgammaf",
+        "exp", "exp2", "exp10", "expm1", "log", "log2", "log10", "log1p", "sin", "cos", "tan", "tanh", "sinh", "cosh", "asin", "acos",
+        "atan", "atan2", "pow", "sqrt", "rsqrt", "cbrt", "hypot", "erf", "erfc", "fabs", "floor", "ceil", "trunc", "round", "rint",
+        "nearbyint", "fmin", "fmax", "fmod", "copysign", "fma", "ldexp", "scalbn", "lgamma", "tgamma",
+        "__expf", "__exp2f", "__exp10f", "__logf", "__log2f", "__log10f", "__sinf", "__cosf", "__tanf", "__powf", 0};
+    Ins *i = &f->ins[v], *c;
+    const char *name;
+    PSig *s;
+    u32 callee = i->c, k;
+    if (ptx_pure_call(f, v))
+        return 1;
+    if (i->op != OP_CALL || (i->flags & (IF_ASM | IF_ALLOCA | IF_ATOMIC | IF_SRET)) || !ptx_obj)
+        return 0;
+    while (f->ins[callee].op == OP_COPY)
+        callee = f->ins[callee].a;
+    c = &f->ins[callee];
+    if (c->op != OP_ADDR || c->b || !ptx_obj->syms[c->a].name)
+        return 0;
+    s = sig_find(c->a);
+    if (s && (s->defined || s->entry))
+        return 0;
+    name = intern_str(ptx_obj->syms[c->a].name);
+    for (k = 0; libm[k]; k++)
+        if (strcmp(libm[k], name) == 0)
+            return 1;
+    return 0;
+}
+
 /* -use_fast_math's float math, as nvcc writes it (MUFU ops, an FMUL for a base): expf / exp2f / exp10f by ex2.approx,
    logf / log2f / log10f by lg2.approx, sinf / cosf by sin / cos.approx, powf as __powf (ex2(y lg2 x)); the __ forms map
    to these names (mcuda_device.h MCUDA_DEV). tanf and tanhf stay the library's, as with nvcc. Without this every call
@@ -4561,6 +4597,8 @@ void ptx_gen(Func *f, Obj *o, int entry)
     Buf head;
     const char *name;
 
+    if (getenv("MCC_PTXIR"))
+        ir_dump(f); /* (the function as the PTX is written from it) */
     PO = o;
     PF = f;
     name = pname(f->sym);

@@ -906,6 +906,166 @@ static int select_loads(Func *f)
     return changed;
 }
 
+/* Device code: a small local array read or written at an index the program works out, "s[perm[d]] = x" for the
+   three axes of a voxel, keeps the array in the thread's local memory: memory a GPU has outside the chip, a store
+   and a load there for every element (ufsm's input_rad_k: 23 STL and 19 LDL a thread, 0.85 ms a window where
+   nvcc's kernel, whose arrays ptxas could take apart, had no local memory and 0.58). An array of up to IDX_MAX
+   elements, all read and written at one width, whose address goes nowhere else: the read is a choice between its
+   elements, the write a choice in each element between the value and what was there, and the elements are
+   locals that go into registers. An index outside the array chooses nothing (a read: the last element).
+   MCC_NOIDXSEL: off. Returns whether anything was changed. */
+#define IDX_MAX 4
+static int index_slots(Func *f)
+{
+    u32 b, v, k, n, *ops, *sum, nins0 = f->nins, ns = f->nslots, next;
+    u8 *bad, *es, *any;
+    int phis, changed = 0;
+    if (!ns || getenv("MCC_NOIDXSEL"))
+        return 0;
+    sum = (u32 *)xmalloc((f->nins + 1) * sizeof(u32)); /* a slot's address plus an index: 1 + the slot's address */
+    memset(sum, 0, (f->nins + 1) * sizeof(u32));
+    bad = (u8 *)xmalloc(ns * 3 + 3);
+    memset(bad, 0, ns * 3 + 3);
+    es = bad + ns + 1;  /* the width of its accesses */
+    any = es + ns + 1;  /* it has an access at an index */
+    for (b = 1; b < f->nblk; b++)
+        for (v = f->blk[b].first; v; v = f->ins[v].next) {
+            Ins *i = &f->ins[v];
+            if (i->op == OP_ADD) {
+                int sa = f->ins[i->a].op == OP_SLOT, sb = f->ins[i->b].op == OP_SLOT;
+                if (sa != sb)
+                    sum[v] = 1 + (sa ? i->a : i->b);
+            }
+        }
+    for (b = 1; b < f->nblk; b++) {
+        Block *bb = &f->blk[b];
+        for (phis = 1; phis >= 0; phis--)
+            for (v = phis ? bb->phis : bb->first; v; v = f->ins[v].next) {
+                Ins *i = &f->ins[v];
+                int acc = !phis && (i->op == OP_LOAD || i->op == OP_STORE) && !i->flags;
+                IR_OPS(f, i, ops, n);
+                if (i->op == OP_CALL) {
+                    if (f->ins[i->c].op == OP_SLOT)
+                        bad[f->ins[i->c].a] = 1;
+                    else if (sum[i->c])
+                        bad[f->ins[sum[i->c] - 1].a] = 1;
+                }
+                for (k = 0; k < n; k++) {
+                    u32 o = ops[k], sl;
+                    int direct = f->ins[o].op == OP_SLOT;
+                    if (!direct && !sum[o])
+                        continue;
+                    sl = direct ? f->ins[o].a : f->ins[sum[o] - 1].a;
+                    if (direct && sum[v] == 1 + o)
+                        continue; /* (the sum itself) */
+                    if (!phis && i->op == OP_MEMZERO && k == 0 && direct && !f->ins[o].b && i->c == f->slots[sl].size)
+                        continue; /* (the whole array cleared: a store of 0 to each element, below) */
+                    if (!acc || k != 0) {
+                        bad[sl] = 1;
+                        continue;
+                    }
+                    {
+                        u32 size = mem_size(i->mem), off = direct ? f->ins[o].b : f->ins[sum[o] - 1].b;
+                        if (!size || size > 8 || (es[sl] && es[sl] != size) || (i32)off < 0 || off % size)
+                            bad[sl] = 1;
+                        es[sl] = (u8)size;
+                        if (!direct)
+                            any[sl] = 1;
+                    }
+                }
+            }
+        if (bb->arg) {
+            if (f->ins[bb->arg].op == OP_SLOT)
+                bad[f->ins[bb->arg].a] = 1;
+            else if (sum[bb->arg])
+                bad[f->ins[sum[bb->arg] - 1].a] = 1;
+        }
+    }
+    for (k = 0; k < ns; k++)
+        if (!any[k] || !es[k] || f->slots[k].size % es[k] || f->slots[k].size / es[k] < 2 || f->slots[k].size / es[k] > IDX_MAX)
+            bad[k] = 1;
+    for (b = 1; b < f->nblk; b++)
+        for (v = f->blk[b].first; v; v = next) {
+            Ins *i = &f->ins[v];
+            u32 x, sa, sl, idx, cnt, size, r = 0, val;
+            int mem, ty, ity;
+            next = i->next;
+            if (v < nins0 && i->op == OP_MEMZERO && f->ins[i->a].op == OP_SLOT && !bad[f->ins[i->a].a]) {
+                sl = f->ins[i->a].a;
+                size = es[sl];
+                for (k = 0; k < f->slots[sl].size / size; k++) {
+                    u32 st = ir_raw(f, OP_STORE, IT_VOID, ir_slot_addr(f, sl, (i64)k * size), ir_const(f, size == 8 ? IT_I64 : IT_I32, 0));
+                    f->ins[st].mem = (u8)mem_int(size);
+                    ir_insert_before(f, v, st);
+                }
+                ir_remove(f, v);
+                changed = 1;
+                continue;
+            }
+            if (v >= nins0 || (i->op != OP_LOAD && i->op != OP_STORE) || i->a >= nins0 || !sum[i->a])
+                continue;
+            x = i->a;
+            sa = sum[x] - 1;
+            sl = f->ins[sa].a;
+            if (bad[sl])
+                continue;
+            idx = f->ins[x].a == sa ? f->ins[x].b : f->ins[x].a;
+            ity = f->ins[idx].ty;
+            mem = i->mem;
+            size = es[sl];
+            cnt = f->slots[sl].size / size;
+            if (i->op == OP_LOAD) {
+                ty = i->ty;
+                for (k = cnt; k-- > 0;) {
+                    u32 l = ir_raw(f, OP_LOAD, ty, ir_slot_addr(f, sl, (i64)k * size), 0), c, e;
+                    f->ins[l].mem = (u8)mem;
+                    ir_insert_before(f, v, l);
+                    if (k == cnt - 1) {
+                        r = l;
+                        continue;
+                    }
+                    c = ir_raw(f, OP_EQ, IT_I32, idx, ir_const(f, ity, (u64)((i64)k * size - (i64)(i32)f->ins[sa].b)));
+                    ir_insert_before(f, v, c);
+                    if (k == 0) {
+                        Ins *iv = &f->ins[v];
+                        iv->op = OP_SELECT;
+                        iv->mem = 0;
+                        iv->a = c;
+                        iv->b = l;
+                        iv->c = r;
+                        break;
+                    }
+                    e = ir_raw(f, OP_SELECT, ty, c, l);
+                    f->ins[e].c = r;
+                    ir_insert_before(f, v, e);
+                    r = e;
+                }
+            } else {
+                val = i->b;
+                ty = f->ins[val].ty;
+                for (k = 0; k < cnt; k++) {
+                    u32 at = ir_slot_addr(f, sl, (i64)k * size), l, c, e, st;
+                    l = ir_raw(f, OP_LOAD, ty, at, 0);
+                    f->ins[l].mem = (u8)mem;
+                    ir_insert_before(f, v, l);
+                    c = ir_raw(f, OP_EQ, IT_I32, idx, ir_const(f, ity, (u64)((i64)k * size - (i64)(i32)f->ins[sa].b)));
+                    ir_insert_before(f, v, c);
+                    e = ir_raw(f, OP_SELECT, ty, c, val);
+                    f->ins[e].c = l;
+                    ir_insert_before(f, v, e);
+                    st = ir_raw(f, OP_STORE, IT_VOID, at, e);
+                    f->ins[st].mem = (u8)mem;
+                    ir_insert_before(f, v, st);
+                }
+                ir_remove(f, v);
+            }
+            changed = 1;
+        }
+    free(sum);
+    free(bad);
+    return changed;
+}
+
 /* ---- x86-64: arrays carved out of records and frames ----
    An element of an array at a variable index (the frontend leaves the array's bytes in Ins.c of the sum, see
    parse.c) keeps the whole slot in memory, scalars and all: a decoder's state { bit reader; u32 x[2]; u32 k; }
@@ -1123,6 +1283,10 @@ int opt_split(Func *f)
     if (!nslots)
         return 0;
     if (opt_dev_fn && select_loads(f)) {
+        ir_resolve_all(f);
+        opt_dce(f);
+    }
+    if (opt_dev_fn && index_slots(f)) {
         ir_resolve_all(f);
         opt_dce(f);
     }

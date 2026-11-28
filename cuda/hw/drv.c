@@ -81,6 +81,18 @@ static int open_driver(void)
     int i, n, r;
     size_t ml, nl;
     name = path && path[0] ? path : "libcuda.so.1";
+    /* The driver's own cache of compiled programs holds the kernels that are loaded whole (mod.c, job_whole: most):
+       beside mcuda's where MCUDA_CACHE names one, and as large as the driver lets it be (its 1 GiB is less than
+       ufsm's kernels take; what does not fit is compiled again by every process). The user's own settings stay. */
+    {
+        const char *mc = getenv("MCUDA_CACHE");
+        char dir[900];
+        if (mc && mc[0] && strlen(mc) < 800 && !getenv("CUDA_CACHE_PATH")) {
+            sprintf(dir, "%s/driver", mc);
+            setenv("CUDA_CACHE_PATH", dir, 0);
+        }
+        setenv("CUDA_CACHE_MAXSIZE", "4294967296", 0);
+    }
     lib = dlopen(name, RTLD_NOW | RTLD_GLOBAL);
     if (!lib) {
         /* no such library ("...: libcuda.so.1", "libcuda.so.1: cannot open shared object file..."): absent */

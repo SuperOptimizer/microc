@@ -473,6 +473,8 @@ static void target_macros(void)
         pp_define("__MCC_FP_CONTRACT__"); /* a * b + c may be one rounding (-ffp-contract=fast, -ffast-math): tests/c/vec2.c */
     if (getenv("MCC_NOLDGV"))
         pp_define("__MCC_NOLDGV"); /* mcuda_device.h: __ldg of the vector types field by field (for the GPU A/B) */
+    if (getenv("MCC_WMMASOFT"))
+        pp_define("__MCC_WMMA_SOFT"); /* mma.h: nvcuda::wmma in plain arithmetic, no tensor core (the sums as before 2026-11-28) */
     if (opt_c99)
         pp_define("restrict=__restrict");
     if (opt_c23)

@@ -18,6 +18,7 @@
 #include <string.h>
 #include <time.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <pthread.h>
 #include <fcntl.h>
@@ -57,6 +58,10 @@ typedef struct Kern {
     int *kc;
     CUdeviceptr *kcd;
     int kcinit;       /* to be filled from the device's blocks at the next launch */
+    int mod, item;    /* MCUDA_SPEC: where its text is, */
+    unsigned char *pty; /* the words of its parameters (1: read as an integer; 2: the high half of one of 64 bits), */
+    unsigned short *pw; /* parameter k's first word pw[k] and its words pw[np + k], */
+    int np, nw, dims; /* and whether its text reads the block's (1) and the grid's (2) sizes */
 } Kern;
 
 typedef struct {
@@ -1678,11 +1683,40 @@ typedef struct {
     char path[1100], kname[300];
     int have_path, r;
     size_t bytes;
+    u64 h1, h2; /* (what the cache's name starts from: the program's part of it) */
+    int merged;  /* job_merge: texts[0] is all of them, and these are what it was: */
+    Str text0;
+    int ntext0;
 } Job;
+
+/* the cache's file for the job's texts as they are now, on this device under this driver */
+static void job_path(Job *J)
+{
+    u64 h1 = J->h1, h2 = J->h2;
+    char dn[256];
+    int i, ver = 0;
+    J->bytes = 0;
+    for (i = 0; i < J->ntext; i++) {
+        h1 = fnv(h1, J->texts[i].p, J->texts[i].len + 1);
+        h2 = fnv(h2 * 31 + 7, J->texts[i].p, J->texts[i].len + 1);
+        J->bytes += J->texts[i].len;
+    }
+    dn[0] = 0;
+    hw.DeviceGetName(dn, 255, hw_dev);
+    hw.DriverGetVersion(&ver);
+    h1 = fnv(h1, dn, strlen(dn));
+    h2 = fnv(h2, (const char *)&ver, sizeof ver);
+    J->have_path = cache_path(J->path, sizeof J->path, h1, h2);
+}
+
+static void job_merge(Job *J);
+static int idc(int c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$'; }
 
 static void job_free(Job *J)
 {
     int i;
+    if (J->merged)
+        free(J->text0.p);
     for (i = 0; i < J->ntext; i++)
         if (J->texts[i].cap)
             free(J->texts[i].p);
@@ -1844,21 +1878,10 @@ static void job_prep(Job *J, int mod, int item)
         J->tname[J->ntext++] = "mcuda device globals";
     }
 
-    for (i = 0; i < J->ntext; i++) {
-        h1 = fnv(h1, J->texts[i].p, J->texts[i].len + 1);
-        h2 = fnv(h2 * 31 + 7, J->texts[i].p, J->texts[i].len + 1);
-        J->bytes += J->texts[i].len;
-    }
-    {
-        char dn[256];
-        int ver = 0;
-        dn[0] = 0;
-        hw.DeviceGetName(dn, 255, hw_dev);
-        hw.DriverGetVersion(&ver);
-        h1 = fnv(h1, dn, strlen(dn));
-        h2 = fnv(h2, (const char *)&ver, sizeof ver);
-    }
-    J->have_path = cache_path(J->path, sizeof J->path, h1, h2);
+    J->h1 = h1;
+    J->h2 = h2;
+    job_merge(J);
+    job_path(J);
 out:
     for (j = 0; j < B.nneed; j++)
         free(B.need[j]);
@@ -1902,6 +1925,18 @@ static int job_compile(Job *J, CUhandle *link, void **cubin, size_t *size)
         fprintf(stderr, "mcuda: %s: the driver's linker does not start (error %d)\n", J->kname, r);
     for (i = 0; !r && i < J->ntext; i++) {
         r = hw.LinkAddData(*link, 1 /* CU_JIT_INPUT_PTX */, J->texts[i].p, J->texts[i].len + 1, J->tname[i], 0, 0, 0);
+        if (r == 222 /* CUDA_ERROR_UNSUPPORTED_PTX_VERSION */ && !getenv("MCUDA_NOPTXVER")) {
+            /* An older driver than the compiler wrote for (580 knows PTX 9.0, sm_120's text says 9.1): the text again
+               under the version the driver names. What of it the older ptxas does not know, it says. */
+            char *cur = strstr(log, "current version is '"), *v = strstr(J->texts[i].p, "\n.version ");
+            if (cur && v && v - J->texts[i].p < 256) {
+                size_t n = strcspn(cur + 20, "'"), m = strcspn(v + 10, "\n");
+                if (n && n == m) {
+                    memcpy(v + 10, cur + 20, n);
+                    r = hw.LinkAddData(*link, 1, J->texts[i].p, J->texts[i].len + 1, J->tname[i], 0, 0, 0);
+                }
+            }
+        }
         if (r)
             fprintf(stderr, "mcuda: %s: the driver does not take the PTX of %s (error %d)\n%s\n", J->kname, J->tname[i], r, log);
     }
@@ -1911,6 +1946,126 @@ static int job_compile(Job *J, CUhandle *link, void **cubin, size_t *size)
             fprintf(stderr, "mcuda: %s: linking failed (error %d)\n%s\n", J->kname, r, log);
     }
     return r;
+}
+
+/* A kernel of its unit's text and the device library's or the globals' (ufsm: 268 of 2424, each expf or erff that is
+   no instruction, each __constant__ table) was linked, and a linked kernel has more registers than the same code as
+   one program (job_whole). The texts become one: the library and the globals first, then the unit's without its
+   .extern lines for what they define. Only that shape: two units' texts stay apart, their own names being their own.
+   If the driver will not have the one text, the kernel is linked as before (job_unmerge).
+   MCUDA_MERGE=0: off (and with MCUDA_WHOLE=0, which wants the linker). */
+static int merge_defined(const Job *J, const char *name, size_t n)
+{
+    int i;
+    for (i = 1; i < J->ntext; i++) {
+        const char *t = J->texts[i].p, *q = t;
+        while ((q = strstr(q, name)) != 0) {
+            const char *l = q;
+            int c0 = q > t ? (unsigned char)q[-1] : ' ', c1 = (unsigned char)q[n];
+            if (memcmp(q, name, n) == 0 && !idc(c0) && !idc(c1)) {
+                while (l > t && l[-1] != '\n')
+                    l--;
+                if (strncmp(l, ".visible ", 9) == 0)
+                    return 1;
+            }
+            q += n;
+        }
+    }
+    return 0;
+}
+
+static void job_merge(Job *J)
+{
+    static int on = -1;
+    Str m;
+    const char *t, *b, *l;
+    int i;
+    if (on < 0) {
+        const char *e = getenv("MCUDA_MERGE"), *w = getenv("MCUDA_WHOLE");
+        on = !(e && e[0] && atoi(e) == 0) && !(w && w[0] && atoi(w) == 0);
+    }
+    if (!on || J->r || J->merged || J->ntext < 2 || J->ntext > 3)
+        return;
+    for (i = 1; i < J->ntext; i++)
+        if (!J->texts[i].p || (J->texts[i].p != J->lib.p && J->texts[i].p != J->data.p))
+            return;
+    t = J->texts[0].p;
+    b = strstr(t, ".address_size");
+    if (!b || !(b = strchr(b, '\n')))
+        return;
+    b++;
+    memset(&m, 0, sizeof m);
+    put(&m, t, (size_t)(b - t));
+    for (i = 1; i < J->ntext; i++) {
+        const char *q = strstr(J->texts[i].p, ".address_size");
+        if (!q || !(q = strchr(q, '\n'))) {
+            free(m.p);
+            return;
+        }
+        puts_(&m, q + 1);
+        puts_(&m, "\n");
+    }
+    for (l = b; *l;) {
+        const char *e = strchr(l, '\n');
+        size_t len = e ? (size_t)(e + 1 - l) : strlen(l);
+        int drop = 0;
+        if (strncmp(l, ".extern ", 8) == 0) {
+            /* its name: a function's, before its parameters (after the value's, if it has one); a variable's, before [ or ; */
+            const char *q = l + 8, *end = l + len, *nb, *ne;
+            if (strncmp(q, ".func ", 6) == 0) {
+                q += 6;
+                while (q < end && *q == ' ')
+                    q++;
+                if (q < end && *q == '(') {
+                    while (q < end && *q != ')')
+                        q++;
+                    q++;
+                }
+                while (q < end && *q == ' ')
+                    q++;
+                nb = q;
+                while (q < end && idc((unsigned char)*q))
+                    q++;
+                ne = q;
+            } else {
+                ne = l;
+                while (ne < end && *ne != '[' && *ne != ';')
+                    ne++;
+                nb = ne;
+                while (nb > l && idc((unsigned char)nb[-1]))
+                    nb--;
+            }
+            if (ne > nb && ne - nb < 400) {
+                char name[400];
+                memcpy(name, nb, (size_t)(ne - nb));
+                name[ne - nb] = 0;
+                drop = merge_defined(J, name, (size_t)(ne - nb));
+            }
+        }
+        if (!drop)
+            put(&m, l, len);
+        l += len;
+    }
+    J->text0 = J->texts[0];
+    J->ntext0 = J->ntext;
+    J->texts[0] = m;
+    J->texts[0].len = strlen(m.p);
+    J->texts[0].cap = 1;
+    J->ntext = 1;
+    J->merged = 1;
+}
+
+/* the texts as they were, for the linker */
+static void job_unmerge(Job *J)
+{
+    if (!J->merged)
+        return;
+    fprintf(stderr, "mcuda: %s: linked from its %d texts instead\n", J->kname, J->ntext0);
+    free(J->texts[0].p);
+    J->texts[0] = J->text0;
+    J->ntext = J->ntext0;
+    J->merged = 0;
+    job_path(J);
 }
 
 /* Whether the kernel is loaded as a whole program (cuModuleLoadDataEx on its PTX) instead of linked: a kernel that moves registers
@@ -1926,6 +2081,18 @@ static int job_whole(const Job *J)
         any |= J->texts[i].p && strstr(J->texts[i].p, "setmaxnreg") != 0;
     if (any && J->ntext > 1)
         fprintf(stderr, "mcuda: %s: its setmaxnreg are dropped (it is linked from %d texts: device library or globals)\n", J->kname, J->ntext);
+    /* Every kernel of one text, since 2026-11-28: the linker's way gives a kernel more registers than the same text
+       gets as a program (ufsm's conv1_to_mx_t_k<half, 7, 8>: 92, whole 64, as ptxas -O3 gives it), and with them
+       fewer threads at a time: its head backward-data 1.86 -> 1.18 ms on an RTX PRO 4000 (sm_120), with nvcc's text
+       1.60 -> 0.96. MCUDA_WHOLE=0: only those with setmaxnreg, as before. */
+    {
+        static int all = -1;
+        if (all < 0) {
+            const char *e = getenv("MCUDA_WHOLE");
+            all = e && e[0] ? atoi(e) != 0 : 1;
+        }
+        any |= all;
+    }
     return any && J->ntext == 1;
 }
 
@@ -1955,6 +2122,260 @@ static int job_dump(Job *J)
 /* MCUDA_KLOG=FILE: the name of every kernel a process loads (from the cache or compiled), a line each, appended by one
    write: parallel processes can share the file. A test suite records which kernels each test runs, and warms just those
    (MCUDA_PRECOMPILE_ONLY=@FILE). */
+/* ---- MCUDA_SPEC=N ----
+   A kernel launched N times with the same integer arguments and the same block and grid (those its text reads)
+   gets a second module with those values written into its text as constants: ld.param becomes mov, %ntid.x a
+   number. The driver's compiler then folds what hangs on them: loops whose counts were arguments are unrolled,
+   divisions by a stride become shifts, tests of a mode flag go. The arguments are taken as 32-bit words, those
+   that an integer ld.param of the text reads: a record passed by value is its fields (ufsm's gnp_t, split_t), a
+   size_t two words, of which the high one has to be 0 (an address stays a parameter, however often it comes
+   again). Floats stay parameters. Up to SPEC_MAXV sets of values per kernel; a word seen with more than
+   SPEC_DISTINCT values (a step's seed) is left a parameter. The texts go through the cache like any other. A text
+   the driver does not take is forgotten and the kernel stays as it was. */
+#define SPEC_MAXW 250            /* words of arguments looked at; then block x y z, grid x y z */
+#define SPEC_NW (SPEC_MAXW + 6)
+#define SPEC_MAXV 4
+#define SPEC_DISTINCT 3
+typedef struct {
+    unsigned char on[SPEC_NW];   /* the words that are constants */
+    unsigned val[SPEC_NW];
+} SpecKey;
+typedef struct {
+    SpecKey key;
+    Kern K;
+    unsigned maxdyn;
+    int state;                   /* 1 loaded, 2 failed */
+    unsigned long hits;
+} SpecVar;
+typedef struct {
+    unsigned char live[SPEC_NW]; /* the words not yet seen to change too often */
+    unsigned nlive;
+    unsigned seen[SPEC_NW][SPEC_DISTINCT];
+    unsigned char nseen[SPEC_NW];
+    SpecKey pend;                /* the values of the last launches, and how many in a row had them */
+    unsigned npend;
+    SpecVar v[SPEC_MAXV];
+    int nv;
+    unsigned long launches, hits;
+} SpecSt;
+static const SpecKey *spec_cur;  /* kload: the texts made over with these */
+static const Kern *spec_gen;     /* ... of this kernel (its parameters' places) */
+static unsigned long spec_made, spec_failed;
+
+static int spec_after(void)
+{
+    static int n = -1;
+    if (n < 0) {
+        const char *v = getenv("MCUDA_SPEC");
+        n = v && v[0] ? atoi(v) : 0;
+        if (n < 0)
+            n = 0;
+    }
+    return n;
+}
+
+/* An integer ld.param of kernel kn at l (the line's first word): its parameter, the offset in it, the bytes read
+   and whether they are signed; the register and its end. 0 if the line is not one. */
+static int spec_ldparam(const char *l, const char *le, const char *pat, size_t plen, int *k, long *off, int *bytes, int *sgn,
+                        const char **reg, const char **rege)
+{
+    const char *ty, *tye, *x, *r, *re, *c;
+    if (strncmp(l, "ld.param.", 9) != 0 || (x = strstr(l, pat)) == 0 || x >= le)
+        return 0;
+    ty = l + 9;
+    for (tye = ty; *tye && *tye != ' ' && *tye != '\t'; tye++)
+        ;
+    if (tye - ty < 2 || tye - ty > 3 || (ty[0] != 'u' && ty[0] != 's' && ty[0] != 'b'))
+        return 0;
+    *bytes = atoi(ty + 1) / 8;
+    if (*bytes != 1 && *bytes != 2 && *bytes != 4 && *bytes != 8)
+        return 0;
+    *sgn = ty[0] == 's';
+    for (r = tye; *r == ' ' || *r == '\t'; r++)
+        ;
+    for (re = r; *re && *re != ',' && re < le; re++)
+        ;
+    if (*re != ',' || re - r > 40 || r[0] != '%')
+        return 0;
+    c = x + plen;
+    if (*c < '0' || *c > '9')
+        return 0;
+    *k = (int)strtol(c, (char **)&c, 10);
+    *off = 0;
+    if (*c == '+')
+        *off = strtol(c + 1, (char **)&c, 10);
+    if (*c != ']' || *off < 0)
+        return 0;
+    /* (the register as wide as the value written into it: %r 32 bits, %rd 64) */
+    if ((*bytes == 8) != (r[1] == 'r' && r[2] == 'd') || r[1] != 'r')
+        return 0;
+    *reg = r;
+    *rege = re;
+    return 1;
+}
+
+/* The kernel's parameters from its text: where each one's words are, which words an integer ld.param reads (1; 2
+   the high half of 64 bits), and whether the block's and the grid's sizes are read. */
+static void spec_params(Kern *K, const Job *J)
+{
+    char pat[340];
+    int i, np = 0, k, bytes, sgn;
+    long off;
+    size_t plen;
+    const char *e = 0, *q, *reg, *rege;
+    unsigned nw = 0;
+    unsigned short pw[256], pn[256];
+    sprintf(pat, ".entry %.300s(", J->kname);
+    for (i = 0; i < J->ntext; i++) {
+        const char *t = J->texts[i].p, *h = t;
+        if (!t)
+            continue;
+        if (strstr(t, "%ntid."))
+            K->dims |= 1;
+        if (strstr(t, "%nctaid."))
+            K->dims |= 2;
+        while (!e && (h = strstr(h, pat)) != 0) {
+            const char *c = h + strlen(pat);
+            const char *end = strchr(c, ')');
+            if (end && end[1] != ';')
+                e = c; /* (the definition, not the declaration ahead of it) */
+            h = c;
+        }
+    }
+    if (!e)
+        return;
+    for (q = e; *q && *q != ')' && np < 256;) {
+        const char *pp = strstr(q, ".param"), *end = strchr(q, ')'), *stop, *br, *t;
+        unsigned size;
+        if (!pp || !end || pp > end)
+            break;
+        for (stop = pp + 6; stop < end && *stop != ','; stop++)
+            ;
+        /* .param .u64 name   .param .align 8 .b8 name[24] */
+        br = (const char *)memchr(pp, '[', (size_t)(stop - pp));
+        for (t = pp + 6; t < stop && !(t[0] == '.' && (t[1] == 'u' || t[1] == 's' || t[1] == 'b' || t[1] == 'f') && t[2] >= '0' && t[2] <= '9'); t++)
+            ;
+        size = t < stop ? (unsigned)atoi(t + 2) / 8 : 8;
+        if (br)
+            size *= (unsigned)atoi(br + 1);
+        pw[np] = (unsigned short)nw;
+        pn[np] = (unsigned short)(size / 4); /* (whole words: a short's or a byte's parameter stays one) */
+        if (nw + size / 4 > SPEC_MAXW)
+            pn[np] = 0;
+        nw += pn[np];
+        np++;
+        q = stop;
+    }
+    K->np = np;
+    K->nw = (int)nw;
+    K->pw = (unsigned short *)xrealloc(0, (size_t)(2 * np + 1) * sizeof *K->pw);
+    memcpy(K->pw, pw, (size_t)np * sizeof *pw);
+    memcpy(K->pw + np, pn, (size_t)np * sizeof *pn);
+    K->pty = (unsigned char *)xrealloc(0, (size_t)nw + 1);
+    memset(K->pty, 0, (size_t)nw + 1);
+    sprintf(pat, "[%.300s_param_", J->kname);
+    plen = strlen(pat);
+    for (i = 0; i < J->ntext; i++) {
+        const char *c = J->texts[i].p;
+        while (c && (c = strstr(c, "ld.param.")) != 0) {
+            const char *le = strchr(c, '\n');
+            if (!le)
+                le = c + strlen(c);
+            if (spec_ldparam(c, le, pat, plen, &k, &off, &bytes, &sgn, &reg, &rege) && k < np && (unsigned long)(off + bytes + 3) / 4 <= pn[k]) {
+                unsigned w = pw[k] + (unsigned)(off / 4);
+                if (!K->pty[w])
+                    K->pty[w] = 1;
+                if (bytes == 8 && off % 4 == 0)
+                    K->pty[w + 1] = 2;
+                else if (bytes == 8) /* (not on a word: both stay) */
+                    K->pty[w] = K->pty[w + 1] = K->pty[w + 2] = 3;
+            }
+            c = le;
+        }
+    }
+    for (i = 0; i < (int)nw; i++)
+        if (K->pty[i] == 3)
+            K->pty[i] = 0;
+}
+
+/* The job's texts with the key's values in them. */
+static void spec_apply(Job *J, const SpecKey *key, const Kern *G)
+{
+    static const char *dimname[6] = {"%ntid.x", "%ntid.y", "%ntid.z", "%nctaid.x", "%nctaid.y", "%nctaid.z"};
+    char pat[340];
+    size_t plen;
+    int i;
+    sprintf(pat, "[%.300s_param_", J->kname);
+    plen = strlen(pat);
+    for (i = 0; i < J->ntext; i++) {
+        const char *t = J->texts[i].p, *c = t;
+        Str o;
+        int changed = 0;
+        if (!t)
+            continue;
+        memset(&o, 0, sizeof o);
+        while (*c) {
+            const char *nl = strchr(c, '\n'), *le = nl ? nl + 1 : c + strlen(c), *l = c, *x, *reg, *rege;
+            int done = 0, d, k, bytes, sgn;
+            long off;
+            while (*l == ' ' || *l == '\t')
+                l++;
+            if (spec_ldparam(l, le, pat, plen, &k, &off, &bytes, &sgn, &reg, &rege) && k < G->np &&
+                (unsigned long)(off + bytes + 3) / 4 <= G->pw[G->np + k]) {
+                unsigned w = G->pw[k] + (unsigned)(off / 4), sh = (unsigned)(off % 4) * 8;
+                char line[200];
+                if (bytes == 8 && sh == 0 && key->on[w] && key->on[w + 1]) {
+                    sprintf(line, "\tmov.b64 %.*s, 0x%08x%08x;\n", (int)(rege - reg), reg, key->val[w + 1], key->val[w]);
+                    puts_(&o, line);
+                    done = changed = 1;
+                } else if (bytes <= 4 && sh + (unsigned)bytes * 8 <= 32 && key->on[w]) {
+                    unsigned v = key->val[w] >> sh;
+                    if (bytes < 4) {
+                        v &= (1u << (bytes * 8)) - 1;
+                        if (sgn && (v >> (bytes * 8 - 1) & 1))
+                            v |= ~0u << (bytes * 8);
+                    }
+                    sprintf(line, "\tmov.b32 %.*s, 0x%x;\n", (int)(rege - reg), reg, v);
+                    puts_(&o, line);
+                    done = changed = 1;
+                }
+            }
+            if (!done) {
+                const char *from = c;
+                for (x = c; x < le; x++) {
+                    if (*x != '%' || x[1] != 'n')
+                        continue;
+                    for (d = 0; d < 6; d++) {
+                        size_t dl = strlen(dimname[d]);
+                        if (key->on[SPEC_MAXW + d] && strncmp(x, dimname[d], dl) == 0 && !isid((unsigned char)x[dl])) {
+                            char num[24];
+                            put(&o, from, (size_t)(x - from));
+                            sprintf(num, "%u", key->val[SPEC_MAXW + d]);
+                            puts_(&o, num);
+                            from = x + dl;
+                            x = from - 1;
+                            changed = 1;
+                            break;
+                        }
+                    }
+                }
+                put(&o, from, (size_t)(le - from));
+            }
+            c = le;
+        }
+        if (!changed) {
+            free(o.p);
+            continue;
+        }
+        if (J->texts[i].cap)
+            free(J->texts[i].p);
+        J->texts[i] = o;
+        if (!J->texts[i].cap)
+            J->texts[i].cap = 1;
+    }
+    job_path(J);
+}
+
 static void klog(const Item *it)
 {
     static int fd = -2;
@@ -2001,9 +2422,16 @@ static void kload(Kern *K, int mod, int item)
     int whole, lockfd = -1, built;
 
     K->tried = 1;
-    klog(&mods[mod].items[item]);
+    K->mod = mod;
+    K->item = item;
+    if (!spec_cur)
+        klog(&mods[mod].items[item]);
     job_prep(&J, mod, item);
     r = J.r;
+    if (!r && spec_cur)
+        spec_apply(&J, spec_cur, spec_gen);
+    else if (!r && spec_after())
+        spec_params(K, &J);
     built = r; /* (the kernel's text cannot be made: a device function nothing defines, 218) */
     job_dump(&J);
     if (!r && getenv("MCUDA_SUBST")) { /* MCUDA_SUBST=DIR: DIR/KERNEL.N.ptx, where there is one, in place of text N */
@@ -2044,11 +2472,16 @@ static void kload(Kern *K, int mod, int item)
         r = hw.ModuleLoadDataEx(&K->module, J.texts[0].p, 2, opt, val);
         if (r)
             fprintf(stderr, "mcuda: %s: the driver does not compile its PTX as a whole program (error %d)\n%s\n", J.kname, r, log);
-        if (r && r != 2 /* (out of memory: not the text's fault) */)
+        if (r && r != 2 && J.merged) {
+            job_unmerge(&J);
+            whole = 0;
+            r = 0;
+        } else if (r && r != 2 /* (out of memory: not the text's fault) */)
             built = r;
         else if (verbose())
             fprintf(stderr, "mcuda: %s: compiled as a whole program (setmaxnreg) in %.2f s\n", J.kname, now() - t0);
-    } else if (!r && J.have_path) {
+    }
+    if (!whole && !r && J.have_path) {
         image = cache_read(J.path, &size);
         if (!image && (lockfd = cache_lock(J.path)) >= 0)
             image = cache_read(J.path, &size); /* (made while this waited) */
@@ -2138,7 +2571,7 @@ static void kload(Kern *K, int mod, int item)
     }
     job_free(&J);
     K->err = r;
-    if (built)
+    if (built && !spec_cur)
         load_fatal(J.kname, built);
 }
 
@@ -2152,6 +2585,7 @@ typedef struct {
 } PreJob;
 static PreJob *pre_list;
 static int pre_n, pre_next;
+static int pre_part, pre_parts; /* this process does the kernels pre_part (mod pre_parts) of the list; 0 parts: all */
 static unsigned long pre_seen, pre_made, pre_bad;
 
 /* (largest first: the big conv kernels take 20-90 s each in the driver's compiler and decide the wall time when one
@@ -2162,6 +2596,45 @@ static int pre_cmp(const void *a, const void *b)
     if (x->size != y->size)
         return x->size < y->size ? 1 : -1;
     return x->mod != y->mod ? x->mod - y->mod : x->item - y->item;
+}
+
+/* A kernel that is loaded whole: compiled when loaded, and the driver keeps it in its own cache (CUDA_CACHE_PATH):
+   loaded here once, and a mark left in mcuda's cache so that the next precompile does not load it again. 1: the
+   driver did not take a text made of several (job_merge), and the kernel is to be linked from them. */
+static int pre_whole(Job *J)
+{
+    char mark[1200], log[4096];
+    int opt[2] = {5, 6}, r;
+    void *val[2];
+    CUhandle mod = 0;
+    double t0 = now();
+    if (J->have_path) {
+        sprintf(mark, "%.1100s.whole", J->path);
+        if (access(mark, R_OK) == 0)
+            return 0;
+    }
+    val[0] = log;
+    val[1] = (void *)(size_t)sizeof log;
+    log[0] = 0;
+    r = hw.ModuleLoadDataEx(&mod, J->texts[0].p, 2, opt, val);
+    if (!r) {
+        hw.ModuleUnload(mod);
+        if (J->have_path)
+            cache_write(mark, "", 0);
+        fprintf(stderr, "mcuda: %s: compiled in %.2f s, %lu bytes of PTX, as a whole program\n", J->kname, now() - t0, (unsigned long)J->bytes);
+    } else
+        fprintf(stderr, "mcuda: %s: the driver does not compile its PTX as a whole program (error %d)\n%s\n", J->kname, r, log);
+    if (r && r != 2 && J->merged) {
+        job_unmerge(J);
+        return 1;
+    }
+    hw_lock();
+    if (r)
+        pre_bad++;
+    else
+        pre_made++;
+    hw_unlock();
+    return 0;
 }
 
 /* MCUDA_PRECOMPILE_ONLY=@FILE: the kernels named in FILE, one mangled name a line (as MCUDA_KLOG writes them) */
@@ -2262,6 +2735,8 @@ static void *pre_worker(void *arg)
         Job J;
         int have = 0;
         hw_lock();
+        while (pre_parts && pre_next < pre_n && pre_next % pre_parts != pre_part)
+            pre_next++; /* (another process's) */
         if (pre_next < pre_n) {
             job_prep(&J, pre_list[pre_next].mod, pre_list[pre_next].item);
             pre_next++;
@@ -2275,8 +2750,8 @@ static void *pre_worker(void *arg)
             pre_bad++;
         else if (job_dump(&J))
             ;
-        else if (job_whole(&J))
-            ; /* (compiled when loaded: the driver caches it) */
+        else if (job_whole(&J) && !pre_whole(&J))
+            ;
         else if (J.have_path && access(J.path, R_OK) != 0) {
             CUhandle link = 0;
             void *cubin = 0;
@@ -2310,13 +2785,84 @@ static void *pre_worker(void *arg)
     return 0;
 }
 
+/* The driver compiles one whole program at a time in a process (cuModuleLoadData: a core busy, whatever the threads),
+   and most kernels are loaded whole now: N at a time is N processes, this program started again N times, each taking
+   every N-th kernel of the list (MCUDA_PRECOMPILE_PART=k/N, set here) in one thread, with a context of its own; they
+   say what they did down a pipe. MCUDA_PRECOMPILE_THREADS=1: N threads in this process, as before. */
+static int pre_spawn(int n, double t0)
+{
+    char *argv[256], *buf = 0, part[64], fdv[32];
+    size_t len = 0, cap = 0;
+    int fd[2], k, na = 0, st, c;
+    unsigned long seen = 0, made = 0, bad = 0, a, b, d;
+    FILE *f = fopen("/proc/self/cmdline", "rb"), *in;
+    pid_t pid[64];
+    if (!f)
+        return 0;
+    while ((c = fgetc(f)) != EOF) {
+        if (len + 2 > cap) {
+            cap = 2 * cap + 256;
+            buf = (char *)xrealloc(buf, cap);
+        }
+        buf[len++] = (char)c;
+    }
+    fclose(f);
+    if (!len)
+        return 0;
+    buf[len] = 0;
+    {
+        size_t i = 0;
+        while (i < len && na < 255) {
+            argv[na++] = buf + i;
+            i += strlen(buf + i) + 1;
+        }
+        argv[na] = 0;
+    }
+    if (pipe(fd) != 0)
+        return 0;
+    sprintf(fdv, "%d", fd[1]);
+    for (k = 0; k < n; k++) {
+        pid[k] = fork();
+        if (pid[k] == 0) {
+            sprintf(part, "%d/%d", k, n);
+            setenv("MCUDA_PRECOMPILE_PART", part, 1);
+            setenv("MCUDA_PRECOMPILE_FD", fdv, 1);
+            close(fd[0]);
+            execv("/proc/self/exe", argv);
+            _exit(127);
+        }
+    }
+    close(fd[1]);
+    in = fdopen(fd[0], "r");
+    while (in && fscanf(in, "%lu %lu %lu", &a, &b, &d) == 3) {
+        seen += a;
+        made += b;
+        bad += d;
+    }
+    for (k = 0; k < n; k++)
+        if (pid[k] > 0 && (waitpid(pid[k], &st, 0) < 0 || !WIFEXITED(st) || WEXITSTATUS(st) > 1))
+            bad++; /* (one that died: counted, so that the whole says it failed) */
+    fprintf(stderr, "mcuda: %lu kernels, %lu compiled, %lu failed, %.1f s\n", seen, made, bad, now() - t0);
+    fflush(stderr);
+    _exit(bad ? 1 : 0);
+    return 1;
+}
+
 void hw_precompile(int n)
 {
     pthread_t th[64];
     int i, made = 0;
     double t0 = now();
+    const char *pt = getenv("MCUDA_PRECOMPILE_PART"), *thr = getenv("MCUDA_PRECOMPILE_THREADS");
     if (n > 64)
         n = 64;
+    if (pt && sscanf(pt, "%d/%d", &pre_part, &pre_parts) == 2 && pre_parts > 0)
+        n = 1;
+    else {
+        pre_parts = 0;
+        if (n > 1 && !(thr && thr[0] == '1') && !getenv("MCUDA_DUMP"))
+            pre_spawn(n, t0); /* (does not come back if it could start them) */
+    }
     hw_lock();
     take();
     pre_collect();
@@ -2327,7 +2873,13 @@ void hw_precompile(int n)
     pre_worker(0);
     for (i = 0; i < made; i++)
         pthread_join(th[i], 0);
-    fprintf(stderr, "mcuda: %lu kernels, %lu compiled, %lu failed, %.1f s\n", pre_seen, pre_made, pre_bad, now() - t0);
+    if (pre_parts && getenv("MCUDA_PRECOMPILE_FD")) {
+        char line[96];
+        int n2 = sprintf(line, "%lu %lu %lu\n", pre_seen, pre_made, pre_bad);
+        if (write(atoi(getenv("MCUDA_PRECOMPILE_FD")), line, (size_t)n2) < 0)
+            pre_bad++;
+    } else
+        fprintf(stderr, "mcuda: %lu kernels, %lu compiled, %lu failed, %.1f s\n", pre_seen, pre_made, pre_bad, now() - t0);
     fflush(stderr);
     _exit(pre_bad ? 1 : 0);
 }
@@ -2400,6 +2952,7 @@ typedef struct {
     unsigned long calls; /* MCUDA_PROFILE: launches, and the seconds they ran */
     double secs;
     double first;        /* the first launch, which loads the code: not in secs */
+    void *spec;          /* MCUDA_SPEC: its SpecSt */
 } Fn;
 static Fn *fns;
 static unsigned nfns, capfns;
@@ -2447,6 +3000,143 @@ static Fn *fn_get(struct __mcuda_module *m, const char *kernel, int *err)
     f->maxdyn = (unsigned)v;
     nfns++;
     return f;
+}
+
+static void spec_report(void)
+{
+    unsigned i;
+    int j;
+    unsigned long n = 0, hits = 0, all = 0;
+    for (i = 0; i < capfns; i++)
+        if (fns[i].kernel && fns[i].spec) {
+            SpecSt *S = (SpecSt *)fns[i].spec;
+            all += S->launches;
+            hits += S->hits;
+            for (j = 0; j < S->nv; j++)
+                n += S->v[j].state == 1;
+        }
+    fprintf(stderr, "mcuda: MCUDA_SPEC: %lu kernels made over for their arguments (%lu not taken by the driver), %lu of %lu launches ran one\n",
+            n, spec_failed, hits, all);
+}
+
+/* The launch's function: the kernel's own, or the copy made for these arguments (made now, if they have come
+   spec_after() times in a row). Lock held. */
+static Kern *spec_pick(Fn *f, const unsigned grid[3], const unsigned block[3], void **args, unsigned **maxdyn)
+{
+    Kern *K = f->K;
+    SpecSt *S = (SpecSt *)f->spec;
+    SpecKey cur;
+    int k, j, w, same;
+    static int registered;
+    if (!S) {
+        S = (SpecSt *)calloc(1, sizeof *S);
+        if (!S)
+            return K;
+        f->spec = S;
+        for (w = 0; w < K->nw; w++)
+            if (K->pty[w])
+                S->live[w] = 1, S->nlive++;
+        for (k = 0; k < 6; k++)
+            if (K->dims >> (k / 3) & 1)
+                S->live[SPEC_MAXW + k] = 1, S->nlive++;
+        if (!registered && verbose()) {
+            registered = 1;
+            atexit(spec_report);
+        }
+    }
+    S->launches++;
+    if (!S->nlive)
+        return K;
+    memset(&cur, 0, sizeof cur);
+    for (k = 0; k < K->np + 6; k++) {
+        int w0 = k < K->np ? K->pw[k] : SPEC_MAXW + (k - K->np), n = k < K->np ? K->pw[K->np + k] : 1;
+        for (w = w0; w < w0 + n; w++) {
+            unsigned v;
+            int gone = 0;
+            if (!S->live[w])
+                continue;
+            if (w < SPEC_MAXW)
+                memcpy(&v, (const char *)args[k] + 4 * (w - w0), 4);
+            else
+                v = w < SPEC_MAXW + 3 ? block[w - SPEC_MAXW] : grid[w - SPEC_MAXW - 3];
+            if (w < SPEC_MAXW && K->pty[w] == 2 && v)
+                gone = 1; /* (an address) */
+            else {
+                for (j = 0; j < S->nseen[w] && S->seen[w][j] != v; j++)
+                    ;
+                if (j == S->nseen[w] && j < SPEC_DISTINCT)
+                    S->seen[w][S->nseen[w]++] = v;
+                else if (j == S->nseen[w])
+                    gone = 1; /* (one value too many) */
+            }
+            if (gone) {
+                /* a parameter from here on, with the other half of its 64 bits, and the copies that fixed it are no use */
+                int lo = w < SPEC_MAXW && K->pty[w] == 2 ? w - 1 : w, hi = w < SPEC_MAXW - 1 && K->pty[w + 1] == 2 ? w + 1 : w, x;
+                for (x = lo; x <= hi; x++)
+                    if (S->live[x]) {
+                        S->live[x] = 0;
+                        S->nlive--;
+                        cur.on[x] = 0;
+                        cur.val[x] = 0;
+                        for (j = 0; j < S->nv; j++)
+                            if (S->v[j].key.on[x])
+                                S->v[j].state = 2;
+                    }
+                S->npend = 0;
+                continue;
+            }
+            cur.on[w] = 1;
+            cur.val[w] = v;
+        }
+    }
+    if (!S->nlive)
+        return K;
+    for (j = 0; j < S->nv; j++)
+        if (memcmp(&S->v[j].key, &cur, sizeof cur) == 0) {
+            if (S->v[j].state != 1)
+                return K;
+            S->v[j].hits++;
+            S->hits++;
+            *maxdyn = &S->v[j].maxdyn;
+            return &S->v[j].K;
+        }
+    same = S->npend && memcmp(&S->pend, &cur, sizeof cur) == 0;
+    if (!same) {
+        S->pend = cur;
+        S->npend = 1;
+        return K;
+    }
+    if (++S->npend < (unsigned)spec_after() || S->nv == SPEC_MAXV)
+        return K;
+    {
+        SpecVar *V = &S->v[S->nv++];
+        int v = 0;
+        double t0 = now();
+        memset(V, 0, sizeof *V);
+        V->key = cur;
+        spec_cur = &V->key;
+        spec_gen = K;
+        kload(&V->K, K->mod, K->item);
+        spec_cur = 0;
+        S->npend = 0;
+        if (V->K.err) {
+            V->state = 2;
+            spec_failed++;
+            if (verbose())
+                fprintf(stderr, "mcuda: MCUDA_SPEC: %s: the driver does not take the text with its arguments in it (error %d); it stays as it is\n", f->kernel, V->K.err);
+            return K;
+        }
+        V->state = 1;
+        spec_made++;
+        hw.FuncGetAttribute(&v, 8 /* MAX_DYNAMIC_SHARED_SIZE_BYTES */, V->K.f);
+        V->maxdyn = (unsigned)v;
+        if (verbose())
+            fprintf(stderr, "mcuda: MCUDA_SPEC: %s: %u words made constants, %.2f s\n", f->kernel, S->nlive, now() - t0);
+        V->hits++;
+        S->hits++;
+        *maxdyn = &V->maxdyn;
+        return &V->K;
+    }
 }
 
 /* MCUDA_PROFILE=1: every launch waits for the device before and after and its time is added up by kernel; the
@@ -2500,6 +3190,8 @@ int __mcuda_launch(struct __mcuda_module *m, const char *kernel, const unsigned 
                    unsigned long shared_bytes, void *stream, void **args)
 {
     Fn *f;
+    Kern *SK = 0;
+    unsigned *maxdyn = 0;
     CUhandle fh = 0;
     int r = hw_enter();
     if (!r && (!m || !kernel))
@@ -2507,8 +3199,12 @@ int __mcuda_launch(struct __mcuda_module *m, const char *kernel, const unsigned 
     if (!r) {
         hw_lock();
         f = fn_get(m, kernel, &r);
-        if (f && f->K && f->K->kcinit) { /* its __constant__ copies, from the device's blocks, in the launch's stream order */
-            Kern *K = f->K;
+        if (f && f->K && spec_after() && f->K->nw + f->K->dims)
+            SK = spec_pick(f, grid, block, args, &maxdyn);
+        else if (f)
+            SK = f->K;
+        if (f && SK && SK->kcinit) { /* its __constant__ copies, from the device's blocks, in the launch's stream order */
+            Kern *K = SK;
             int j;
             for (j = 0; !r && j < K->nkc; j++)
                 r = hw.MemcpyDtoDAsync(K->kcd[j], globs[K->kc[j]].dev[hw_cur()], globs[K->kc[j]].size, stream);
@@ -2517,11 +3213,13 @@ int __mcuda_launch(struct __mcuda_module *m, const char *kernel, const unsigned 
                 f = 0;
         }
         if (f) {
-            fh = f->f;
-            if (shared_bytes > f->maxdyn && shared_bytes < 0x7fffffffUL) {
+            fh = SK && SK != f->K ? SK->f : f->f;
+            if (!maxdyn)
+                maxdyn = &f->maxdyn;
+            if (shared_bytes > *maxdyn && shared_bytes < 0x7fffffffUL) {
                 /* (NVIDIA's run time wants cudaFuncSetAttribute for this; here the launch asks for it) */
                 if (hw.FuncSetAttribute(fh, 8, (int)shared_bytes) == 0)
-                    f->maxdyn = (unsigned)shared_bytes;
+                    *maxdyn = (unsigned)shared_bytes;
             }
         }
         hw_unlock();

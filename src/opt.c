@@ -689,6 +689,8 @@ static void mem_enter_loop(u32 b, u32 k)
                 mem_kill_used(ir_resolve(f, i->a), i->mem, 0, used); /* (gvn has not been here yet: the operand may be a copy) */
                 break;
             case OP_CALL:
+                if (opt_dev_fn && ptx_nowrite_call(f, v) && !getenv("MCC_NODEVPURE"))
+                    break;
                 if (!(i->flags & IF_PURE))
                     mem_kill_used(0, 0, call_nowrite(i) ? 3 : 1, used);
                 break;
@@ -1017,6 +1019,8 @@ static void gvn(void)
                         pure_add(v);
                     continue;
                 }
+                if (opt_dev_fn && ptx_nowrite_call(f, v) && !getenv("MCC_NODEVPURE"))
+                    continue; /* (device code: an instruction of arithmetic, ex2.approx or fma: memory is as it was) */
                 if (call_nowrite(i))
                     mem_kill_nowrite();
                 else
@@ -2223,8 +2227,35 @@ static int jt_partial(void)
         }
         if (d == 2)
             continue;
+        /* (not the join of a || b or a && b whose second test is a few instructions: p's branch around a block
+           that only makes b. That becomes one test of both, a | b, as NVIDIA's compiler writes it; threaded, it
+           stayed a branch a test: a 5-point stencil's border test, four of them, 23.4 -> 22.3 us on an RTX PRO
+           4000. MCC_NOJTPOR: threaded all the same.) */
+        if (bb->npreds == 2 && bb->phis && !f->ins[bb->phis].next && !getenv("MCC_NOJTPOR")) {
+            u32 m = bb->preds[1 - pk];
+            Block *mb = &f->blk[m];
+            if (mb->term == TERM_JMP && mb->npreds == 1 && mb->preds[0] == p && !mb->phis && chain_block(m))
+                continue;
+        }
         Sd = bb->succ[d];
         So = bb->succ[1 - d];
+        /* (nor a guard around a load and little else, "x[c] = c < C ? in[c] : 0" over unrolled c: left alone, the GPU's
+           assembler makes every such load a predicated one and has them all in flight together; threaded, each
+           guard's way out stood between one load and the next, and the kernel waited for memory once per load. ufsm's
+           conv1_to_mx_t_k, seven inputs: 1.18 -> 0.97 ms, nvcc 0.96. MCC_NOJTPLD: threaded all the same.) */
+        if (f->blk[So].npreds == 1 && f->blk[So].term == TERM_JMP && f->blk[So].succ[0] == Sd && !f->blk[So].phis && !getenv("MCC_NOJTPLD")) {
+            u32 nl = 0, ni = 0;
+            for (v = f->blk[So].first; v; v = f->ins[v].next) {
+                int op = f->ins[v].op;
+                if (op == OP_LOAD)
+                    nl++;
+                else if (!is_pure(op) && !(op == OP_CALL && ptx_pure_call(f, v))) /* (a half's conversion is a call) */
+                    break;
+                ni++;
+            }
+            if (!v && nl && ni <= 12)
+                continue;
+        }
         if (f->blk[So].npreds != 1 || f->blk[Sd].npreds >= JT_MAXP || Sd == p ||
             (f->blk[p].term == TERM_BR && (f->blk[p].succ[0] == Sd || f->blk[p].succ[1] == Sd)))
             continue;
@@ -3670,6 +3701,35 @@ static int opt_licmcalls = -1;
 int opt_licm_phi = -1;
 int opt_licm_cost = -1; /* MCC_LICMCOST=0: every pure value of a device loop may go (see licm) */
 
+/* Device code, the default (no MCC_LICM, no MCC_LICMPHI): the one thing taken out of loops is a load, with what makes
+   its address, from a loop that writes no memory and calls nothing but arithmetic, in a block every trip runs. The
+   GPU's assembler does not do this (it cannot know that nothing else writes there; the program, which has no
+   __syncthreads in the loop, says so), and NVIDIA's front end does: ufsm's k_attn_dq and k_attn_dkv read their
+   thread's 96 values of q and of the gradient from shared memory again for each of a tile's 32 keys, 5.8 ms where
+   nvcc's kernel, which holds them in registers (225 of them), took 2.7. Up to DEVLOAD_MAX loads of a loop, and none
+   where they and what the loop carries round are more than DEVLOAD_REGS values: a kernel that runs out of registers
+   loses more than the loads cost. MCC_NODEVLOAD: off; MCC_DEVLOAD=N: N in place of DEVLOAD_MAX. */
+#define DEVLOAD_MAX 128
+#define DEVLOAD_REGS 176
+static int licm_devload;
+static u8 *dl_inv;
+static u32 dl_n;
+
+/* v, which is made in the loop of head h from what does not change in it, and what it is made of: before the loop */
+static void dl_hoist(u32 v, const u32 *mark, u32 h, u32 pre, int depth)
+{
+    Ins *i = &f->ins[v];
+    u32 *ops, n, q;
+    if (v >= dl_n || !dl_inv[v] || !i->blk || mark[i->blk] != h || depth > 48)
+        return;
+    IR_OPS(f, i, ops, n);
+    for (q = 0; q < n; q++)
+        dl_hoist(ir_resolve(f, ops[q]), mark, h, pre, depth + 1);
+    dl_inv[v] = 0;
+    ir_remove(f, v);
+    ir_append(f, pre, v);
+}
+
 static int licm(void)
 {
     u32 *mark, *stack, k, j, p, v, nx, sp, nblk0 = f->nblk;
@@ -3695,7 +3755,7 @@ static int licm(void)
         int clobbers_all = 0, replaced = 0, has_call = 0;
         Block *hb = &f->blk[h];
 
-        if (opt_dev_fn && !opt_dolicm) {
+        if (opt_dev_fn && !opt_dolicm && !licm_devload) {
             int nph = 0;
             for (v = hb->phis; v && nph <= opt_licm_phi; v = f->ins[v].next)
                 nph++;
@@ -3833,7 +3893,9 @@ static int licm(void)
             }
             for (v = f->blk[b].first; v; v = f->ins[v].next) {
                 Ins *i = &f->ins[v];
-                if ((i->op == OP_CALL && !(i->flags & IF_PURE && !opt_nopurelicm)) || (i->op == OP_XI && (i->flags & XI_EFFECT))) {
+                if (i->op == OP_CALL && licm_devload && ptx_nowrite_call(f, v)) {
+                    ; /* (device code: an instruction of arithmetic) */
+                } else if ((i->op == OP_CALL && !(i->flags & IF_PURE && !opt_nopurelicm)) || (i->op == OP_XI && (i->flags & XI_EFFECT))) {
                     /* A call writes only where an escaped address points (call_spares), but a load taken out of a
                        loop with calls has its value in a callee-saved register or, more often, in a stack slot read
                        after every call: no fewer loads, and a test of memory becomes a load and a test (ufsm
@@ -3877,6 +3939,72 @@ static int licm(void)
                 }
                 q = v || f->blk[q].npreds != 1 ? 0 : f->blk[q].preds[0];
             }
+        }
+        if (licm_devload) {
+            u32 cand[DEVLOAD_MAX], ncand = 0, nph = 0, lim = getenv("MCC_DEVLOAD") ? (u32)atoi(getenv("MCC_DEVLOAD")) : DEVLOAD_MAX;
+            int over = clobbers_all || nstores || has_call;
+            if (lim > DEVLOAD_MAX)
+                lim = DEVLOAD_MAX;
+            for (v = hb->phis; v; v = f->ins[v].next)
+                nph++;
+            for (j = k; j < nrpo && !over; j++) {
+                u32 b = rpo[j];
+                int always = nexiting >= 1 && nexiting <= 8;
+                if (b == pre || mark[b] != h)
+                    continue;
+                for (p = 0; always && p < nexiting; p++)
+                    if (!dominates(b, exiting[p]))
+                        always = 0;
+                for (v = f->blk[b].first; v && !over; v = f->ins[v].next) {
+                    Ins *i = &f->ins[v];
+                    u32 *ops, n, q, a;
+                    int ok = 1;
+                    if (v >= dl_n)
+                        continue;
+                    if (is_pure(i->op)) {
+                        IR_OPS(f, i, ops, n);
+                        for (q = 0; q < n && ok; q++) {
+                            a = ir_resolve(f, ops[q]);
+                            ok = defined_outside(a, mark, h) || (a < dl_n && dl_inv[a]);
+                        }
+                        dl_inv[v] = (u8)ok;
+                    } else if (i->op == OP_LOAD && always && !(i->flags & ~(IF_NC | IF_ALIGN))) {
+                        a = ir_resolve(f, i->a);
+                        if (defined_outside(a, mark, h) || (a < dl_n && dl_inv[a])) {
+                            if (ncand == lim)
+                                over = 1;
+                            else {
+                                cand[ncand++] = v;
+                                dl_inv[v] = 1; /* (what is read at an address made from it goes too: s[threadIdx.x][d]) */
+                            }
+                        }
+                    }
+                }
+            }
+            if (!over && ncand && ncand + nph <= DEVLOAD_REGS) {
+                for (p = 0; p < ncand; p++) {
+                    Ins *i = &f->ins[cand[p]];
+                    u32 q;
+                    for (q = 0; q < p; q++) {
+                        Ins *o = &f->ins[cand[q]];
+                        if (o->op == OP_LOAD && ir_resolve(f, o->a) == ir_resolve(f, i->a) && o->mem == i->mem && o->ty == i->ty && o->flags == i->flags)
+                            break;
+                    }
+                    if (q < p) {
+                        ir_replace(f, cand[p], cand[q]);
+                        continue;
+                    }
+                    dl_hoist(cand[p], mark, h, pre, 0); /* (unless it went with a load that reads at it) */
+                }
+                any_replaced = 1;
+            }
+            /* (the marks are this loop's: an outer loop looks again) */
+            for (j = k; j < nrpo; j++)
+                if (mark[rpo[j]] == h)
+                    for (v = f->blk[rpo[j]].first; v; v = f->ins[v].next)
+                        if (v < dl_n)
+                            dl_inv[v] = 0;
+            continue;
         }
         /* the loop's blocks, then preheaders made for the loops inside it */
         for (j = k; j < nrpo + (f->nblk - nblk0); j++) {
@@ -5886,6 +6014,30 @@ static int const_loads(void)
     return n != 0;
 }
 
+/* Device code: __builtin_mcuda_device() is 1. The call was left for the back end to answer (a function made for
+   both sides is kept once), which wrote "mov 1" and tested it: mcuda_device.h's __ldg, "if (device) return
+   __builtin_mcc_ldg(p); return *p;", came out as both loads and a select, the plain one first, and so no ld.global.nc
+   where the type was not a vector's (ufsm's ldx of __half: seven in conv1_to_mx_t_k). Known here, once the function is
+   in the kernel, the other side goes before anything is merged. MCC_NOISDEV: off. */
+static int dev_isdev(void)
+{
+    u32 v;
+    int n = 0;
+    if (!opt_dev_fn || !opt_obj || getenv("MCC_NOISDEV"))
+        return 0;
+    for (v = 1; v < f->nins; v++) {
+        Ins *i = &f->ins[v], *c;
+        if (i->op != OP_CALL || !i->blk || (i->flags & (IF_ASM | IF_ALLOCA)))
+            continue;
+        c = &f->ins[ir_resolve(f, i->c)];
+        if (c->op == OP_ADDR && c->a < opt_obj->nsyms && opt_obj->syms[c->a].isdev) {
+            ir_replace(f, v, ir_const(f, IT_I32, 1));
+            n++;
+        }
+    }
+    return n;
+}
+
 static void run_passes(Func *fn)
 {
     int round;
@@ -5910,6 +6062,8 @@ static void run_passes(Func *fn)
         ir_resolve_all(f);
     }
     f = fn;
+    if (dev_isdev())
+        ir_resolve_all(f);
     if (const_loads())
         ir_resolve_all(f);
     gvn();
@@ -5975,6 +6129,22 @@ static void run_passes(Func *fn)
         opt_licm_phi = getenv("MCC_LICMPHI") ? atoi(getenv("MCC_LICMPHI")) : LICM_PHI_DEFAULT;
     if (!(opt_dev_fn && !opt_dolicm && !opt_licm_phi) && !(opt_cuda && opt_nolicm) && licm())
         ir_resolve_all(f);
+    else if (opt_dev_fn && !opt_dolicm && !opt_licm_phi && !getenv("MCC_NODEVLOAD")) {
+        int any;
+        dl_n = f->nins;
+        dl_inv = (u8 *)xmalloc(dl_n + 1);
+        memset(dl_inv, 0, dl_n + 1);
+        licm_devload = 1;
+        any = licm();
+        licm_devload = 0;
+        free(dl_inv);
+        dl_inv = 0;
+        if (any) {
+            ir_resolve_all(f);
+            gvn();
+            ir_resolve_all(f);
+        }
+    }
     /* x86-64: the tests of an || / && chain that the loop does not change, now outside it, grouped, so the group
        leaves the loop too */
     if (!opt_dev_fn && !opt_cuda && opt_arch == ARCH_X64 && opt_level >= 2 && !getenv("MCC_NOREGROUP")) {

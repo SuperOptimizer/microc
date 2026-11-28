@@ -318,6 +318,7 @@ extern int arm64_text_sec;
 void opt_run(Func *f); /* the whole pipeline, from freshly parsed IR */
 int ptx_special(u32 sym);           /* ptx.c: which of threadIdx, blockIdx, blockDim, gridDim a symbol is, or -1 */
 int ptx_pure_call(Func *f, u32 v); /* ptx.c: a call that is an instruction of arithmetic in device code */
+int ptx_nowrite_call(Func *f, u32 v); /* ptx.c: ... or a function of the device's math library: it writes no memory */
 extern Obj *ptx_obj;
 extern int opt_strict_aliasing;
 int opt_alias_roots(void); /* opt.c: addresses are told apart by the object they are in (x86-64 host; MCC_NOALIASROOT: off) */

@@ -2142,6 +2142,7 @@ static int job_dump(Job *J)
 #define SPEC_PEND 8              /* sets of values that are being counted */
 #define SPEC_NOVEL 3
 #define SPEC_DEFAULT 3
+#define SPEC_TRIAL 4             /* timed launches of each before a copy is kept */
 typedef struct {
     unsigned char on[SPEC_NW];   /* the words that are constants */
     unsigned val[SPEC_NW];
@@ -2150,7 +2151,10 @@ typedef struct {
     SpecKey key;
     Kern K;
     unsigned maxdyn;
-    int state;                   /* 1 loaded, 2 failed, 3 being compiled behind the program, 4 compiled: loaded when next wanted */
+    int state;                   /* 1 loaded, 2 failed, 3 being compiled behind the program, 4 compiled: loaded when next wanted,
+                                    5 loaded and found no faster than the kernel as it is */
+    int trial;                   /* launches still to be timed: the kernel as it is and the copy take turns */
+    double tg, tv;               /* the least time of each */
     unsigned long hits;
 } SpecVar;
 typedef struct {
@@ -2169,7 +2173,24 @@ typedef struct {
 } SpecSt;
 static const SpecKey *spec_cur;  /* kload: the texts made over with these */
 static const Kern *spec_gen;     /* ... of this kernel (its parameters' places) */
-static unsigned long spec_made, spec_failed;
+static unsigned long spec_made, spec_failed, spec_slower;
+
+/* A copy is not always the faster code: with a count known the driver's compiler unrolls further, and a kernel that
+   then wants more registers runs fewer threads at a time (ufsm's loss_grad_k: 1.08 ms as it is, 1.20 made over).
+   So each copy is tried where it runs: its next 2 x SPEC_TRIAL launches wait for the device before and after and
+   take turns between the kernel as it is and the copy, and the copy is kept if its least time is under the
+   other's (by SPEC_KEEP). The launches are the program's own, with its data; nothing is run twice.
+   MCUDA_SPEC_TUNE=0: every copy is kept. */
+#define SPEC_KEEP 0.99
+static int spec_tune(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *v = getenv("MCUDA_SPEC_TUNE");
+        on = !(v && v[0] == '0');
+    }
+    return on;
+}
 
 static int spec_after(void)
 {
@@ -3031,8 +3052,8 @@ static void spec_report(void)
             for (j = 0; j < S->nv; j++)
                 n += S->v[j].state == 1;
         }
-    fprintf(stderr, "mcuda: MCUDA_SPEC: %lu kernels made over for their arguments (%lu not taken by the driver), %lu of %lu launches ran one\n",
-            n, spec_failed, hits, all);
+    fprintf(stderr, "mcuda: MCUDA_SPEC: %lu kernels made over for their arguments (%lu not taken by the driver, %lu no faster and dropped), %lu of %lu launches ran one\n",
+            n, spec_failed, spec_slower, hits, all);
 }
 
 /* The copy is compiled behind the program, which goes on launching the kernel as it is: one thread takes the texts
@@ -3153,7 +3174,7 @@ static int spec_enqueue(SpecSt *S, Kern *K, int v, int dev)
 }
 
 /* The copy V of f's kernel for the arguments it has its key from: loaded (compiled, unless a cache has it). */
-static Kern *spec_load(Fn *f, SpecSt *S, SpecVar *V, unsigned **maxdyn)
+static Kern *spec_load(Fn *f, SpecSt *S, SpecVar *V, unsigned **maxdyn, SpecVar **timed)
 {
     Kern *K = f->K;
     int v = 0;
@@ -3171,11 +3192,17 @@ static Kern *spec_load(Fn *f, SpecSt *S, SpecVar *V, unsigned **maxdyn)
         return K;
     }
     V->state = 1;
+    V->trial = spec_tune() ? 2 * SPEC_TRIAL : 0;
+    V->tg = V->tv = 1e30;
     spec_made++;
     hw.FuncGetAttribute(&v, 8 /* MAX_DYNAMIC_SHARED_SIZE_BYTES */, V->K.f);
     V->maxdyn = (unsigned)v;
     if (verbose())
         fprintf(stderr, "mcuda: MCUDA_SPEC: %s: %u words made constants, %.2f s\n", f->kernel, S->nlive, now() - t0);
+    if (V->trial) {
+        *timed = V; /* (the first timed launch is the copy's) */
+        V->trial--;
+    }
     V->hits++;
     S->hits++;
     *maxdyn = &V->maxdyn;
@@ -3201,7 +3228,7 @@ static void spec_gone(SpecSt *S, const Kern *K, SpecKey *cur, int w)
 
 /* The launch's function: the kernel's own, or the copy made for these arguments (made now, if they have come
    spec_after() times). Lock held. */
-static Kern *spec_pick(Fn *f, const unsigned grid[3], const unsigned block[3], void **args, unsigned **maxdyn)
+static Kern *spec_pick(Fn *f, const unsigned grid[3], const unsigned block[3], void **args, unsigned **maxdyn, SpecVar **timed)
 {
     Kern *K = f->K;
     SpecSt *S = (SpecSt *)f->spec;
@@ -3277,9 +3304,14 @@ static Kern *spec_pick(Fn *f, const unsigned grid[3], const unsigned block[3], v
     for (j = 0; j < S->nv; j++)
         if (memcmp(&S->v[j].key, &cur, sizeof cur) == 0) {
             if (S->v[j].state == 4)
-                return spec_load(f, S, &S->v[j], maxdyn);
+                return spec_load(f, S, &S->v[j], maxdyn, timed);
             if (S->v[j].state != 1)
                 return K;
+            if (S->v[j].trial) {
+                *timed = &S->v[j];
+                if (S->v[j].trial-- & 1)
+                    return K; /* (the kernel's turn) */
+            }
             S->v[j].hits++;
             S->hits++;
             *maxdyn = &S->v[j].maxdyn;
@@ -3318,7 +3350,7 @@ static Kern *spec_pick(Fn *f, const unsigned grid[3], const unsigned block[3], v
             if (spec_enqueue(S, K, S->nv - 1, f->dev))
                 return K;
         }
-        return spec_load(f, S, V, maxdyn);
+        return spec_load(f, S, V, maxdyn, timed);
     }
 }
 
@@ -3376,6 +3408,7 @@ int __mcuda_launch(struct __mcuda_module *m, const char *kernel, const unsigned 
     Kern *SK = 0;
     unsigned *maxdyn = 0;
     CUhandle fh = 0;
+    SpecVar *timed = 0;
     int r = hw_enter();
     if (!r && (!m || !kernel))
         r = 1;
@@ -3383,7 +3416,7 @@ int __mcuda_launch(struct __mcuda_module *m, const char *kernel, const unsigned 
         hw_lock();
         f = fn_get(m, kernel, &r);
         if (f && f->K && spec_after() && f->K->nw + f->K->dims)
-            SK = spec_pick(f, grid, block, args, &maxdyn);
+            SK = spec_pick(f, grid, block, args, &maxdyn, &timed);
         else if (f)
             SK = f->K;
         if (f && SK && SK->kcinit) { /* its __constant__ copies, from the device's blocks, in the launch's stream order */
@@ -3407,7 +3440,7 @@ int __mcuda_launch(struct __mcuda_module *m, const char *kernel, const unsigned 
         }
         hw_unlock();
     }
-    if (!r && profiling()) {
+    if (!r && (profiling() || timed)) {
         static int registered;
         double t0;
         hw.CtxSynchronize();
@@ -3417,13 +3450,30 @@ int __mcuda_launch(struct __mcuda_module *m, const char *kernel, const unsigned 
         t0 = now() - t0;
         hw_lock();
         f = fn_get(m, kernel, &r);
-        if (f) {
+        if (f && timed && timed->state == 1) {
+            if (fh == f->f) {
+                if (t0 < timed->tg)
+                    timed->tg = t0;
+            } else if (t0 < timed->tv)
+                timed->tv = t0;
+            if (!timed->trial) {
+                int keep = timed->tv < timed->tg * SPEC_KEEP;
+                if (verbose())
+                    fprintf(stderr, "mcuda: MCUDA_SPEC: %s: %.1f us as it is, %.1f us made over: %s\n", kernel, timed->tg * 1e6, timed->tv * 1e6,
+                            keep ? "kept" : "not kept");
+                if (!keep) {
+                    timed->state = 5;
+                    spec_slower++;
+                }
+            }
+        }
+        if (f && profiling()) {
             if (f->calls++)
                 f->secs += t0;
             else
                 f->first = t0;
         }
-        if (!registered) {
+        if (!registered && profiling()) {
             registered = 1;
             atexit(profile_print);
         }

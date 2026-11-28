@@ -3281,6 +3281,755 @@ static int moves_early(const u8 *live, u32 b, u32 s, u32 t)
     return ok;
 }
 
+
+/* ---- registers in place (the function's text, after it is written) ----
+   The driver's compiler (ptxas) numbers values through its own passes, but not through a register written in more
+   than one place: what nvcc gives it is LLVM's text out of SSA, where a value changed on one path of an "if" is
+   the same register written again, and a float read as bits is a mov.b32 where it is read. mcc wrote every value
+   into a register of its own with copies between them, and ptxas then saw that a mask of one of them worked out
+   again 400 lines on (on purpose: xrem) was the one it already had, and held it to there. ufsm's
+   conv_bwd_w_f8_k<2, 1, mx8, mx8, 4> (bench_f4conv's wgrad stem 4 -> 32): the |q| of 32 values, made for a minimum
+   before a chain of 32 conditional roundings and again inside it, were 32 registers held through the chain, at 94
+   registers a thread 47 places in local memory (the 24 accumulators with them) where nvcc's text has 21; 3.53 ms
+   a step on an RTX PRO 4000, with this 2.82 (nvcc 2.80).
+   Two things, on the text as it stands (so that whatever wrote a statement, what it reads and writes is what
+   counts):
+   - a register that is the bits of another of the other kind (mov.b32 %r, %f; each written once, the one right
+     after the other) is read from the other where it is used in another block: a mov.b32 there (MCC_NOBITFWD);
+   - two registers with a copy between them that are never both wanted (neither is written while the other's
+     value is still to be read, the copy itself aside) become one, and the copy goes (MCC_NOINPLACE: neither).
+   Statements this does not know (a call, an opcode not in ip_dst) keep their registers as they are. */
+typedef struct {
+    char *t;     /* the text, without its semicolon (a label's: with its colon); 0: dropped */
+    u32 ops;     /* its registers in ip_r: nd written, then nu read */
+    u32 nd, nu;
+    u32 blk;
+    long tgt;    /* a branch's label (a statement), or -1 */
+    u8 kind;     /* 0 a statement, 1 a label, 2 a line kept as it is */
+    u8 flow;     /* 1: goes on to the next statement, 2: jumps to tgt (3: either) */
+    u8 copy;     /* mov of a register into one of its kind, with no guard */
+    u8 bits;     /* mov.b32 / mov.b64 of a register into one of the other kind, with no guard */
+} IpSt;
+
+static IpSt *ip_s;
+static u32 ip_ns, ip_caps;
+static u32 *ip_r;
+static u32 ip_nr, ip_capr;
+static u32 ip_maxreg; /* register ids are 4 * number + class */
+static u8 *ip_pin;
+static u32 ip_pincap;
+static int ip_bad;
+static int opt_noinplace = -1, opt_nobitfwd = -1;
+
+/* the register named at p ('%'): its id + 1 and where the name ends; 0: something else */
+static u32 ip_reg(const char *p, const char **e)
+{
+    int c;
+    const char *q;
+    u32 n = 0;
+    if (p[1] == 'r' && p[2] == 'd')
+        c = 1, q = p + 3;
+    else if (p[1] == 'f' && p[2] == 'd')
+        c = 3, q = p + 3;
+    else if (p[1] == 'r')
+        c = 0, q = p + 2;
+    else if (p[1] == 'f')
+        c = 2, q = p + 2;
+    else
+        return 0;
+    if (*q < '0' || *q > '9')
+        return 0;
+    while (*q >= '0' && *q <= '9' && n < 0x3000000UL)
+        n = n * 10 + (u32)(*q++ - '0');
+    if ((*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z') || *q == '_' || *q == '.' || (*q >= '0' && *q <= '9'))
+        return 0;
+    *e = q;
+    return n * 4 + (u32)c + 1;
+}
+
+static void ip_addr(u32 id)
+{
+    if (ip_nr == ip_capr) {
+        ip_capr = ip_capr ? 2 * ip_capr : 4096;
+        ip_r = (u32 *)xrealloc(ip_r, ip_capr * sizeof(u32));
+    }
+    ip_r[ip_nr++] = id;
+    if (id >= ip_maxreg)
+        ip_maxreg = id + 1;
+}
+
+/* opcodes whose first operand (a register, or registers in braces) is what they write */
+static int ip_dst(const char *op, size_t n)
+{
+    static const char *const k[] = {"mov", "add", "sub", "mul", "mad", "fma", "div", "rem", "abs", "neg", "min", "max", "and", "or", "xor",
+                                    "not", "cnot", "shl", "shr", "shf", "selp", "slct", "cvt", "cvta", "ld", "ldmatrix", "mma", "atom",
+                                    "popc", "clz", "bfind", "brev", "bfe", "bfi", "bmsk", "szext", "sqrt", "rsqrt", "rcp", "sin", "cos",
+                                    "lg2", "ex2", "tanh", "copysign", "sad", "addc", "subc", "madc", "mul24", "mad24", "shfl", "redux",
+                                    "vote", "match", "activemask", "dp2a", "dp4a", "fns", "ldu", 0};
+    size_t i, m = 0;
+    while (m < n && op[m] != '.')
+        m++;
+    for (i = 0; k[i]; i++)
+        if (strlen(k[i]) == m && !memcmp(k[i], op, m))
+            return 1;
+    return 0;
+}
+
+/* opcodes that write no register */
+static int ip_nodst(const char *op, size_t n)
+{
+    static const char *const k[] = {"st", "bra", "bar", "red", "cp", "prefetch", "prefetchu", "trap", "ret", "exit", "membar", "setp", "testp",
+                                    "isspacep", "stmatrix", "setmaxnreg", "nop", "brkpt", "pmevent", "getmaxnreg", 0};
+    size_t i, m = 0;
+    while (m < n && op[m] != '.')
+        m++;
+    for (i = 0; k[i]; i++)
+        if (strlen(k[i]) == m && !memcmp(k[i], op, m))
+            return 1;
+    return 0;
+}
+
+static void ip_pinreg(u32 id)
+{
+    if (id >= ip_pincap) {
+        u32 nc = ip_pincap ? ip_pincap : 4096;
+        while (nc <= id)
+            nc *= 2;
+        ip_pin = (u8 *)xrealloc(ip_pin, nc);
+        memset(ip_pin + ip_pincap, 0, nc - ip_pincap);
+        ip_pincap = nc;
+    }
+    ip_pin[id] = 1;
+}
+
+/* One statement's registers and what it does to the flow (its label is looked up later: tgt = 0 for "has one"). */
+static void ip_parse(IpSt *s)
+{
+    const char *p = s->t, *op, *e, *q;
+    size_t on;
+    int guard = 0, known, nodst, opaque = 0;
+    u32 d0, k, id;
+    s->ops = ip_nr;
+    s->nd = s->nu = 0;
+    s->tgt = -1;
+    s->flow = 1;
+    s->copy = s->bits = 0;
+    if (s->kind == 2) {
+        /* (a line kept as it is: what it names is read and written, and stays) */
+        d0 = ip_nr;
+        for (q = s->t; *q; q++)
+            if (*q == '%' && (id = ip_reg(q, &e)) != 0) {
+                ip_addr(id - 1);
+                ip_pinreg(id - 1);
+                q = e - 1;
+            }
+        s->nd = ip_nr - d0;
+        for (k = 0; k < s->nd; k++)
+            ip_addr(ip_r[d0 + k]);
+        s->nu = s->nd;
+        return;
+    }
+    if (s->kind)
+        return;
+    if (*p == '@') {
+        guard = 1;
+        while (*p && *p != ' ' && *p != '\t')
+            p++;
+        while (*p == ' ' || *p == '\t')
+            p++;
+    }
+    op = p;
+    while (*p && *p != ' ' && *p != '\t')
+        p++;
+    on = (size_t)(p - op);
+    while (*p == ' ' || *p == '\t')
+        p++;
+    if (on >= 3 && !memcmp(op, "brx", 3)) {
+        ip_bad = 1;
+        return;
+    }
+    if (on >= 3 && !memcmp(op, "bra", 3)) {
+        s->flow = guard ? 3 : 2;
+        s->tgt = 0;
+        return;
+    }
+    if ((on == 3 && !memcmp(op, "ret", 3)) || (on == 4 && !memcmp(op, "exit", 4))) {
+        s->flow = guard ? 1 : 0;
+        return;
+    }
+    known = ip_dst(op, on);
+    nodst = ip_nodst(op, on);
+    if (!known && !nodst)
+        opaque = 1;
+    /* what it writes */
+    d0 = ip_nr;
+    if (known && !opaque) {
+        if (*p == '{') {
+            for (q = p + 1; *q && *q != '}'; q++)
+                if (*q == '%' && (id = ip_reg(q, &e)) != 0) {
+                    ip_addr(id - 1);
+                    q = e - 1;
+                }
+            if (!*q)
+                opaque = 1;
+        } else if (*p == '%' && (id = ip_reg(p, &e)) != 0) {
+            ip_addr(id - 1);
+        } else if (!(p[0] == '%' && p[1] == 'p') && !(p[0] == '%' && p[1] == 'h')) {
+            opaque = 1; /* (a destination this does not read) */
+        }
+    }
+    if (opaque) {
+        /* every register it names is written and read, and stays as it is */
+        ip_nr = d0;
+        for (q = s->t; *q; q++)
+            if (*q == '%' && (id = ip_reg(q, &e)) != 0) {
+                ip_addr(id - 1);
+                ip_pinreg(id - 1);
+                q = e - 1;
+            }
+        s->nd = ip_nr - d0;
+        for (k = 0; k < s->nd; k++)
+            ip_addr(ip_r[d0 + k]);
+        s->nu = s->nd;
+        return;
+    }
+    s->nd = ip_nr - d0;
+    /* what it reads: every register after the destination, and under a guard the destination's old value */
+    if (known) {
+        if (*p == '{') {
+            while (*p && *p != '}')
+                p++;
+        } else {
+            while (*p && *p != ',')
+                p++;
+        }
+    }
+    {
+        const char *rest = p;
+        u32 u0 = ip_nr, nrd = 0;
+        for (q = rest; *q; q++)
+            if (*q == '%' && (id = ip_reg(q, &e)) != 0) {
+                ip_addr(id - 1);
+                nrd++;
+                q = e - 1;
+            }
+        if (guard)
+            for (k = 0; k < s->nd; k++)
+                ip_addr(ip_r[d0 + k]);
+        s->nu = ip_nr - u0;
+        if (!guard && s->nd == 1 && nrd == 1 && on >= 4 && !memcmp(op, "mov.", 4)) {
+            /* mov %a, %b and nothing else */
+            const char *c = rest;
+            u32 a = ip_r[d0], b = ip_r[u0];
+            while (*c == ',' || *c == ' ' || *c == '\t')
+                c++;
+            if (*c == '%' && ip_reg(c, &e) == b + 1) {
+                while (*e == ' ' || *e == '\t')
+                    e++;
+                if (!*e) {
+                    if ((a & 3) == (b & 3))
+                        s->copy = 1;
+                    else if ((a & 1) == (b & 1) && (on == 7 && (!memcmp(op, "mov.b32", 7) || !memcmp(op, "mov.b64", 7))))
+                        s->bits = 1;
+                }
+            }
+        }
+    }
+}
+
+static u32 ip_hash(const char *s, size_t n)
+{
+    u32 h = 2166136261UL;
+    while (n--)
+        h = (h ^ (u8)*s++) * 16777619UL;
+    return h;
+}
+
+/* The text cut into statements (ip_s), each parsed, the blocks numbered; 0 if it is not to be touched. */
+static int ip_read(const char *t, size_t len)
+{
+    const char *p = t, *end = t + len;
+    u32 i, hs, *ht, b;
+    for (i = 0; i < ip_ns; i++)
+        free(ip_s[i].t);
+    ip_ns = ip_nr = 0;
+    ip_maxreg = 0;
+    ip_bad = 0;
+    if (ip_pin)
+        memset(ip_pin, 0, ip_pincap);
+    while (p < end) {
+        const char *nl = (const char *)memchr(p, '\n', (size_t)(end - p)), *le = nl ? nl : end, *a = p, *z = le;
+        int verb = 0, many;
+        while (a < z && (*a == ' ' || *a == '\t'))
+            a++;
+        while (z > a && (z[-1] == ' ' || z[-1] == '\t' || z[-1] == '\r'))
+            z--;
+        p = nl ? nl + 1 : end;
+        if (a == z)
+            continue;
+        if (*a == '.' || *a == '{' || *a == '}' || memchr(a, '"', (size_t)(z - a)) || memchr(a, '/', (size_t)(z - a)))
+            verb = 1;
+        many = 1;
+        while (a < z) {
+            const char *sc = verb ? 0 : (const char *)memchr(a, ';', (size_t)(z - a)), *se = sc ? sc : z, *x = a;
+            IpSt *s;
+            while (x < se && (*x == ' ' || *x == '\t'))
+                x++;
+            while (se > x && (se[-1] == ' ' || se[-1] == '\t'))
+                se--;
+            if (se > x) {
+                if (ip_ns == ip_caps) {
+                    ip_caps = ip_caps ? 2 * ip_caps : 1024;
+                    ip_s = (IpSt *)xrealloc(ip_s, ip_caps * sizeof(IpSt));
+                }
+                s = &ip_s[ip_ns++];
+                s->t = (char *)xmalloc((size_t)(se - x) + 1);
+                memcpy(s->t, x, (size_t)(se - x));
+                s->t[se - x] = 0;
+                s->kind = verb ? 2 : (!sc && se[-1] == ':' && many == 1 && !memchr(x, ' ', (size_t)(se - x))) ? 1 : 0;
+                if (!verb && !sc && s->kind == 0) {
+                    /* (a statement with no semicolon: not something this knows) */
+                    s->kind = 2;
+                }
+                ip_parse(s);
+                if (ip_bad)
+                    return 0;
+            }
+            many++;
+            if (!sc)
+                break;
+            a = sc + 1;
+        }
+    }
+    if (!ip_ns)
+        return 0;
+    /* labels, and the branches to them */
+    hs = 64;
+    while (hs < 4 * ip_ns)
+        hs *= 2;
+    ht = (u32 *)xmalloc(hs * sizeof(u32));
+    memset(ht, 0, hs * sizeof(u32));
+    for (i = 0; i < ip_ns; i++)
+        if (ip_s[i].kind == 1) {
+            size_t n = strlen(ip_s[i].t) - 1;
+            u32 h = ip_hash(ip_s[i].t, n) & (hs - 1);
+            while (ht[h])
+                h = (h + 1) & (hs - 1);
+            ht[h] = i + 1;
+        }
+    for (i = 0; i < ip_ns && !ip_bad; i++)
+        if (ip_s[i].kind == 0 && ip_s[i].tgt == 0) {
+            const char *z = ip_s[i].t + strlen(ip_s[i].t), *a = z;
+            u32 h;
+            while (a > ip_s[i].t && a[-1] != ' ' && a[-1] != '\t')
+                a--;
+            h = ip_hash(a, (size_t)(z - a)) & (hs - 1);
+            ip_s[i].tgt = -1;
+            while (ht[h]) {
+                const char *l = ip_s[ht[h] - 1].t;
+                if (strlen(l) == (size_t)(z - a) + 1 && !memcmp(l, a, (size_t)(z - a))) {
+                    ip_s[i].tgt = (long)ht[h] - 1;
+                    break;
+                }
+                h = (h + 1) & (hs - 1);
+            }
+            if (ip_s[i].tgt < 0)
+                ip_bad = 1; /* (a branch out of the function, or to something this did not see as a label) */
+        }
+    free(ht);
+    if (ip_bad)
+        return 0;
+    for (i = 0, b = 0; i < ip_ns; i++) {
+        if (i && (ip_s[i].kind == 1 || (ip_s[i - 1].kind == 0 && ip_s[i - 1].flow != 1)))
+            b++;
+        ip_s[i].blk = b;
+    }
+    return 1;
+}
+
+static u32 ip_nb, ip_w;
+static u32 *ip_in, *ip_out;
+static u32 *ip_cid; /* a register's place among those looked at (the operands of the copies and bit moves), + 1 */
+static u32 ip_ncid;
+
+/* what is alive on the way into and out of each block, of the registers that have a place in ip_cid */
+static void ip_live(void)
+{
+    u32 nb = ip_s[ip_ns - 1].blk + 1, w, i, k, b, *gen, *kill, *first, *last;
+    int ch;
+    ip_cid = (u32 *)xmalloc(((size_t)ip_maxreg + 1) * sizeof(u32));
+    memset(ip_cid, 0, ((size_t)ip_maxreg + 1) * sizeof(u32));
+    ip_ncid = 0;
+    for (i = 0; i < ip_ns; i++)
+        if (ip_s[i].copy || ip_s[i].bits)
+            for (k = 0; k < 2; k++)
+                if (!ip_cid[ip_r[ip_s[i].ops + k]])
+                    ip_cid[ip_r[ip_s[i].ops + k]] = ++ip_ncid;
+    w = (ip_ncid + 32) / 32;
+    ip_nb = nb;
+    ip_w = w;
+    ip_in = (u32 *)xmalloc((size_t)nb * w * 4 * sizeof(u32));
+    memset(ip_in, 0, (size_t)nb * w * 4 * sizeof(u32));
+    ip_out = ip_in + (size_t)nb * w;
+    gen = ip_out + (size_t)nb * w;
+    kill = gen + (size_t)nb * w;
+    first = (u32 *)xmalloc(2 * (size_t)nb * sizeof(u32));
+    last = first + nb;
+    for (i = 0; i < ip_ns; i++) {
+        IpSt *s = &ip_s[i];
+        u32 *g = gen + (size_t)s->blk * w, *kl = kill + (size_t)s->blk * w;
+        if (!i || ip_s[i - 1].blk != s->blk)
+            first[s->blk] = i;
+        last[s->blk] = i;
+        for (k = 0; k < s->nu; k++) {
+            u32 r = ip_cid[ip_r[s->ops + s->nd + k]];
+            if (r-- && !(kl[r >> 5] >> (r & 31) & 1))
+                g[r >> 5] |= (u32)1 << (r & 31);
+        }
+        for (k = 0; k < s->nd; k++) {
+            u32 r = ip_cid[ip_r[s->ops + k]];
+            if (r--)
+                kl[r >> 5] |= (u32)1 << (r & 31);
+        }
+    }
+    do {
+        ch = 0;
+        for (b = nb; b-- > 0;) {
+            IpSt *s = &ip_s[last[b]];
+            u32 *o = ip_out + (size_t)b * w, *in = ip_in + (size_t)b * w;
+            int flow = s->kind == 0 ? s->flow : 1;
+            if ((flow & 1) && b + 1 < nb)
+                for (k = 0; k < w; k++)
+                    o[k] |= ip_in[(size_t)(b + 1) * w + k];
+            if ((flow & 2) && s->tgt >= 0)
+                for (k = 0; k < w; k++)
+                    o[k] |= ip_in[(size_t)ip_s[s->tgt].blk * w + k];
+            for (k = 0; k < w; k++) {
+                u32 v = gen[(size_t)b * w + k] | (o[k] & ~kill[(size_t)b * w + k]);
+                if (v != in[k]) {
+                    in[k] = v;
+                    ch = 1;
+                }
+            }
+        }
+    } while (ch);
+    free(first);
+}
+
+/* the text again from the statements, each register by name(id); a statement with t == 0 is left out */
+static void ip_write(Buf *o, const u32 *map)
+{
+    u32 i;
+    o->len = 0;
+    for (i = 0; i < ip_ns; i++) {
+        IpSt *s = &ip_s[i];
+        const char *q, *e, *from;
+        if (!s->t)
+            continue;
+        if (s->kind == 1) {
+            buf_put(o, s->t, strlen(s->t));
+            buf_put(o, "\n", 1);
+            continue;
+        }
+        buf_put(o, "\t", 1);
+        from = s->t;
+        if (map && s->kind == 0)
+            for (q = s->t; *q; q++) {
+                u32 id;
+                if (*q == '%' && (id = ip_reg(q, &e)) != 0) {
+                    if (map[id - 1] != id - 1) {
+                        char nm[32];
+                        buf_put(o, from, (size_t)(q - from));
+                        sprintf(nm, "%s%u", cls_stem[map[id - 1] & 3], (unsigned)(map[id - 1] >> 2));
+                        buf_put(o, nm, strlen(nm));
+                        from = e;
+                    }
+                    q = e - 1;
+                }
+            }
+        buf_put(o, from, strlen(from));
+        buf_put(o, s->kind == 2 ? "\n" : ";\n", s->kind == 2 ? 1 : 2);
+    }
+}
+
+static u32 *ip_par;
+static u32 ip_find(u32 x)
+{
+    while (ip_par[x] != x) {
+        ip_par[x] = ip_par[ip_par[x]];
+        x = ip_par[x];
+    }
+    return x;
+}
+
+static void ip_run(Buf *fbuf)
+{
+    u32 i, k, nreg0, *ndef, *dstm;
+    Buf nb;
+    if (opt_noinplace < 0) {
+        opt_noinplace = getenv("MCC_NOINPLACE") != 0;
+        opt_nobitfwd = getenv("MCC_NOBITFWD") != 0;
+    }
+    if (opt_noinplace || !fbuf->len)
+        return;
+    if (!ip_read((const char *)fbuf->p, fbuf->len))
+        return;
+    memset(&nb, 0, sizeof nb);
+
+    /* ---- the bits of a register of the other kind, read from it where they are used ---- */
+    if (!opt_nobitfwd) {
+        u32 *src, *sblk, nfw = 0;
+        ip_live();
+        nreg0 = ip_maxreg;
+        ndef = (u32 *)xmalloc(4 * (size_t)nreg0 * sizeof(u32));
+        dstm = ndef + nreg0;
+        src = dstm + nreg0;
+        sblk = src + nreg0;
+        memset(ndef, 0, 4 * (size_t)nreg0 * sizeof(u32));
+        for (i = 0; i < ip_ns; i++)
+            for (k = 0; k < ip_s[i].nd; k++) {
+                ndef[ip_r[ip_s[i].ops + k]]++;
+                dstm[ip_r[ip_s[i].ops + k]] = i;
+            }
+        for (i = 0; i < ip_ns; i++) {
+            IpSt *s = &ip_s[i];
+            u32 a, b, j;
+            int ok = 1;
+            if (!s->bits)
+                continue;
+            a = ip_r[s->ops];
+            b = ip_r[s->ops + 1];
+            if (ndef[a] != 1 || ndef[b] != 1 || (a < ip_pincap && ip_pin[a]) || (b < ip_pincap && ip_pin[b]))
+                continue;
+            /* b is made earlier in this block, and a's value is wanted nowhere before this (so that wherever a is
+               read, b still is what a was made from) */
+            if (ip_s[dstm[b]].blk != s->blk || dstm[b] >= i || (ip_in[(size_t)s->blk * ip_w + ((ip_cid[a] - 1) >> 5)] >> ((ip_cid[a] - 1) & 31) & 1))
+                continue;
+            for (j = i; j-- > 0 && ip_s[j].blk == s->blk && ok;)
+                for (k = 0; k < ip_s[j].nu; k++)
+                    if (ip_r[ip_s[j].ops + ip_s[j].nd + k] == a)
+                        ok = 0;
+            if (!ok)
+                continue;
+            src[a] = b + 1;
+            sblk[a] = s->blk;
+            nfw++;
+        }
+        if (nfw) {
+            int any = 0;
+            for (i = 0; i < ip_ns; i++) {
+                IpSt *s = &ip_s[i];
+                const char *q, *e, *from;
+                if (!s->t)
+                    continue;
+                if (s->kind == 0) {
+                    /* (the movs first: one for each such register this statement reads) */
+                    u32 done[8], nd2 = 0, t[8], j;
+                    for (k = 0; k < s->nu && nd2 < 8; k++) {
+                        u32 r = ip_r[s->ops + s->nd + k];
+                        char line[96];
+                        if (r >= nreg0 || !src[r] || sblk[r] == s->blk)
+                            continue;
+                        for (j = 0; j < nd2 && done[j] != r; j++)
+                            ;
+                        if (j < nd2)
+                            continue;
+                        done[nd2] = r;
+                        t[nd2] = nreg[r & 3]++;
+                        sprintf(line, "\tmov.b%d %s%u, %s%u;\n", (r & 1) ? 64 : 32, cls_stem[r & 3], (unsigned)t[nd2], cls_stem[(src[r] - 1) & 3],
+                                (unsigned)((src[r] - 1) >> 2));
+                        buf_put(&nb, line, strlen(line));
+                        nd2++;
+                        any = 1;
+                    }
+                    if (nd2) {
+                        buf_put(&nb, "\t", 1);
+                        from = s->t;
+                        for (q = s->t; *q; q++) {
+                            u32 id;
+                            if (*q == '%' && (id = ip_reg(q, &e)) != 0) {
+                                for (j = 0; j < nd2 && done[j] != id - 1; j++)
+                                    ;
+                                if (j < nd2) {
+                                    char nm[32];
+                                    buf_put(&nb, from, (size_t)(q - from));
+                                    sprintf(nm, "%s%u", cls_stem[(id - 1) & 3], (unsigned)t[j]);
+                                    buf_put(&nb, nm, strlen(nm));
+                                    from = e;
+                                }
+                                q = e - 1;
+                            }
+                        }
+                        buf_put(&nb, from, strlen(from));
+                        buf_put(&nb, ";\n", 2);
+                        continue;
+                    }
+                }
+                if (s->kind == 1) {
+                    buf_put(&nb, s->t, strlen(s->t));
+                    buf_put(&nb, "\n", 1);
+                } else {
+                    buf_put(&nb, "\t", 1);
+                    buf_put(&nb, s->t, strlen(s->t));
+                    buf_put(&nb, s->kind == 2 ? "\n" : ";\n", s->kind == 2 ? 1 : 2);
+                }
+            }
+            if (any) {
+                fbuf->len = 0;
+                buf_put(fbuf, nb.p, nb.len);
+            }
+        }
+        free(ndef);
+        free(ip_in);
+        free(ip_cid);
+        ip_in = 0;
+        if (!ip_read((const char *)fbuf->p, fbuf->len)) {
+            buf_free(&nb);
+            return;
+        }
+    }
+
+    /* ---- two registers with a copy between them, never both wanted: one ---- */
+    {
+        u32 nr, sw, nc, *ci, *row, *doff, *dlist, *nextm, *cur, b, ncopy = 0, merged = 0;
+        for (i = 0; i < ip_ns; i++) {
+            ip_s[i].bits = 0;
+            if (ip_s[i].copy) {
+                u32 a = ip_r[ip_s[i].ops], c = ip_r[ip_s[i].ops + 1];
+                if (a == c || (a < ip_pincap && ip_pin[a]) || (c < ip_pincap && ip_pin[c]))
+                    ip_s[i].copy = 0;
+                else
+                    ncopy++;
+            }
+        }
+        sw = (ip_ns + 31) / 32;
+        if (!ncopy || (double)(2 * ncopy) * sw > 48e6) {
+            buf_free(&nb);
+            return;
+        }
+        ip_live();
+        nr = ip_maxreg;
+        ci = ip_cid;
+        nc = ip_ncid;
+        doff = (u32 *)xmalloc(3 * (size_t)(nr + 1) * sizeof(u32));
+        nextm = doff + nr + 1;
+        ip_par = nextm + nr + 1;
+        for (i = 0; i < nr; i++) {
+            ip_par[i] = i;
+            nextm[i] = 0xffffffffUL;
+        }
+        row = (u32 *)xmalloc((size_t)nc * sw * sizeof(u32));
+        memset(row, 0, (size_t)nc * sw * sizeof(u32));
+        cur = (u32 *)xmalloc((size_t)ip_w * sizeof(u32));
+        /* the statements after which each of them is still wanted */
+        for (b = ip_nb, i = ip_ns; b-- > 0;) {
+            memcpy(cur, ip_out + (size_t)b * ip_w, (size_t)ip_w * sizeof(u32));
+            while (i > 0 && ip_s[i - 1].blk == b) {
+                IpSt *s = &ip_s[--i];
+                u32 x;
+                for (k = 0; k < ip_w; k++) {
+                    u32 m = cur[k];
+                    while (m) {
+                        u32 bit = 0;
+                        while (!(m >> bit & 1))
+                            bit++;
+                        m &= m - 1;
+                        x = k * 32 + bit;
+                        row[(size_t)x * sw + (i >> 5)] |= (u32)1 << (i & 31);
+                    }
+                }
+                for (k = 0; k < s->nd; k++) {
+                    x = ci[ip_r[s->ops + k]];
+                    if (x--)
+                        cur[x >> 5] &= ~((u32)1 << (x & 31));
+                }
+                for (k = 0; k < s->nu; k++) {
+                    x = ci[ip_r[s->ops + s->nd + k]];
+                    if (x--)
+                        cur[x >> 5] |= (u32)1 << (x & 31);
+                }
+            }
+        }
+        /* where each is written */
+        memset(doff, 0, (size_t)(nr + 1) * sizeof(u32));
+        for (i = 0; i < ip_ns; i++)
+            for (k = 0; k < ip_s[i].nd; k++)
+                doff[ip_r[ip_s[i].ops + k] + 1]++;
+        for (i = 0; i < nr; i++)
+            doff[i + 1] += doff[i];
+        dlist = (u32 *)xmalloc(((size_t)doff[nr] + 1) * sizeof(u32));
+        {
+            u32 *fill = (u32 *)xmalloc(((size_t)nr + 1) * sizeof(u32));
+            memcpy(fill, doff, ((size_t)nr + 1) * sizeof(u32));
+            for (i = 0; i < ip_ns; i++)
+                for (k = 0; k < ip_s[i].nd; k++)
+                    dlist[fill[ip_r[ip_s[i].ops + k]]++] = i;
+            free(fill);
+        }
+        for (i = 0; i < ip_ns; i++) {
+            IpSt *s = &ip_s[i];
+            u32 a, c, side, bad = 0;
+            if (!s->copy)
+                continue;
+            a = ip_find(ip_r[s->ops]);
+            c = ip_find(ip_r[s->ops + 1]);
+            if (a == c)
+                continue;
+            for (side = 0; side < 2 && !bad; side++) {
+                u32 x = side ? c : a, y = side ? a : c, m, j;
+                const u32 *ry = row + (size_t)(ci[y] - 1) * sw;
+                for (m = x; m != 0xffffffffUL && !bad; m = nextm[m])
+                    for (j = doff[m]; j < doff[m + 1] && !bad; j++) {
+                        IpSt *d = &ip_s[dlist[j]];
+                        u32 q;
+                        /* (a statement that writes both; or one that writes x while y's value is wanted after it,
+                           unless it is the copy of y into x) */
+                        for (q = 0; q < d->nd; q++)
+                            if (ip_find(ip_r[d->ops + q]) == y)
+                                bad = 1;
+                        if (d->copy && ip_find(ip_r[d->ops + 1]) == y)
+                            continue;
+                        if (ry[dlist[j] >> 5] >> (dlist[j] & 31) & 1)
+                            bad = 1;
+                    }
+            }
+            if (bad)
+                continue;
+            /* a into c */
+            {
+                u32 *ra = row + (size_t)(ci[a] - 1) * sw, *rc = row + (size_t)(ci[c] - 1) * sw, m;
+                for (k = 0; k < sw; k++)
+                    rc[k] |= ra[k];
+                for (m = c; nextm[m] != 0xffffffffUL; m = nextm[m])
+                    ;
+                nextm[m] = a;
+                ip_par[a] = c;
+                merged++;
+            }
+        }
+        if (merged) {
+            for (i = 0; i < nr; i++)
+                ip_par[i] = ip_find(i);
+            for (i = 0; i < ip_ns; i++)
+                if (ip_s[i].copy && ip_par[ip_r[ip_s[i].ops]] == ip_par[ip_r[ip_s[i].ops + 1]]) {
+                    free(ip_s[i].t);
+                    ip_s[i].t = 0;
+                }
+            ip_write(&nb, ip_par);
+            fbuf->len = 0;
+            buf_put(fbuf, nb.p, nb.len);
+        }
+        free(dlist);
+        free(cur);
+        free(row);
+        free(doff);
+        free(ci);
+        free(ip_in);
+        ip_in = 0;
+    }
+    buf_free(&nb);
+}
+
 /* The place among the PTX parameters of the function's parameter k. */
 static u32 param_index(Func *f, u32 k)
 {
@@ -5025,6 +5774,7 @@ void ptx_gen(Func *f, Obj *o, int entry)
     }
     remat = 0;
 
+    ip_run(&fb);
     memset(&head, 0, sizeof head);
     s = sig_find(f->sym); /* the table may have moved since: the body's calls add to it */
     proto(&head, s, name, 1);

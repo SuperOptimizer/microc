@@ -1316,7 +1316,11 @@ static int asm_mufu(u32 v)
    threads of a warp mostly go round together), and so is one too deep to follow.
    A branch that the threads of a warp take differently costs them both arms, one after the other, and the turns; one
    they all take the same way costs the arm taken. So the arms of the first kind are worth more instructions done in
-   vain (MCC_IFCV=n, as MCC_IFC=n for the others). */
+   vain: 12 (MCC_IFCV=n; MCC_NOIFCV: as the others, MCC_IFC=n, 6). On an RTX 3070: a kernel of 32 rounds of if / else if
+   on loaded bits 386 -> 269 us (nvcc 338); ufsm's weight gradients -3 %, conv_fwd_f4u_k -12 %, nothing over +1.3 % in
+   135 timings. Not where the test is against 0 (ifc_limit): those arms, done unasked, were -24 % in ufsm's 2:4 sparse
+   and wide forward kernels and +20 to +46 % in its stride-2 backward and one fused-up shape, as the data has zeros
+   (MCC_IFCVZ: them too). MCC_IFCLOG lists the arms the larger limit takes. */
 static u32 *vary_seen, vary_stamp, vary_cap;
 static int ifc_lim;
 static u32 vary_why, ifc_cond; /* (MCC_IFCLOG: the value that made the condition one that varies; the condition) */
@@ -1367,7 +1371,7 @@ static void ifc_limit(u32 c)
 {
     static int ifcv = -1;
     if (ifcv < 0)
-        ifcv = getenv("MCC_IFCV") ? atoi(getenv("MCC_IFCV")) : 0;
+        ifcv = getenv("MCC_NOIFCV") ? 0 : getenv("MCC_IFCV") ? atoi(getenv("MCC_IFCV")) : 12;
     ifc_lim = opt_ifc;
     if (!opt_dev_fn || ifcv <= opt_ifc)
         return;

@@ -3949,6 +3949,28 @@ static void rg_of(u32 v, i64 *lo, i64 *hi)
 }
 
 static int opt_noudiv = -1;
+static int blk_in_loop(Func *f, u32 b);
+
+/* Is v made from what does not change in a thread's run: constants, parameters, the thread's and the block's numbers,
+   values made outside every loop, and arithmetic on those? (What is written before the loops whatever block it is in.) */
+static int once_only(Func *f, u32 v, int depth)
+{
+    Ins *i;
+    u32 k, n, *p;
+    v = RV(v);
+    i = &f->ins[v];
+    if (!v || !i->blk)
+        return 1; /* (constants, addresses) */
+    if (i->op == OP_PARAM || special_load(v) || !blk_in_loop(f, i->blk))
+        return 1;
+    if (depth > 6 || i->op == OP_PHI || i->op == OP_LOAD || i->op == OP_CALL || i->op == OP_ASMOUT || i->op >= OP_STORE)
+        return 0;
+    IR_OPS(f, i, p, n);
+    for (k = 0; k < n; k++)
+        if (!once_only(f, p[k], depth + 1))
+            return 0;
+    return 1;
+}
 
 /* Can block b be reached from itself? */
 static int blk_in_loop(Func *f, u32 b)
@@ -4000,7 +4022,7 @@ static void range_fold(Func *f)
         i64 blo, bhi;
         if (!i->blk || i->ty != IT_I32 || (i->op != OP_SDIV && i->op != OP_SREM))
             continue;
-        if (!blk_in_loop(f, i->blk))
+        if (!blk_in_loop(f, i->blk) || (once_only(f, i->a, 0) && once_only(f, i->b, 0)))
             continue; /* (done once in a thread it wins nothing, and any change to a kernel that has all 255 registers
                          moves ptxas's choices: ufsm's conv_fwd_f4u_k, one div and one rem of its prologue, 82 -> 92 ms) */
         rg_of(i->a, &lo, &hi);

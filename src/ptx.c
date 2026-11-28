@@ -36,7 +36,7 @@ extern char opt_cuda_target[24];
 int opt_dev_fn;
 int opt_norange, opt_nofastexp, opt_noifasm, opt_shsym, opt_nocondrec, opt_nodivcse, opt_nohoist, opt_nofastcall, opt_nolocal, opt_nored, opt_nonc, opt_nolatch, opt_nounroll, opt_unrollpeel, opt_nosplit, opt_noauto, opt_nolicm, opt_autolog;
 u32 opt_automax = 0xffffffffU, opt_aumax = 0xffffffffU;
-int opt_dev_code, opt_dolicm, opt_slotcheck, opt_norounds, opt_nosh32, opt_nochain, opt_nowide, opt_dev_parse, opt_plaindiv, opt_noasmco, opt_nopred, opt_nodist, opt_noifcall, opt_nolocal, opt_noxrem, opt_nowiden, opt_nominmax, opt_noselk, opt_noglobal, opt_premat, opt_nospecial1, opt_ifc = 6, opt_noparm;
+int opt_dev_code, opt_dolicm, opt_slotcheck, opt_norounds, opt_nosh32, opt_nochain, opt_nowide, opt_dev_parse, opt_plaindiv, opt_noasmco, opt_nopred, opt_nodist, opt_noifcall, opt_nolocal, opt_noxrem, opt_nowiden, opt_nominmax, opt_noselk, opt_noglobal, opt_premat, opt_nospecial1, opt_ifc = 6, opt_noparm, opt_noumax, opt_nonswd;
 u32 ptx_maxntid;
 u32 ptx_cluster;
 u32 ptx_maxnreg;
@@ -319,6 +319,9 @@ static u8 *pm_s;
 static u32 param_index(Func *f, u32 k);
 static const char *addr_const(u32 v);
 static const char *param_const(u32 v);
+static int fn_entry; /* the function being written is a kernel */
+static int opt_noparmw = -1;
+static int opt_nosprem = -1;
 static int premat; /* a kernel's parameters are read where they are used (MCC_PREMAT), not held from the start */
 
 static u32 *xc_seg;         /* where (xseg) a value was last worked out again, */
@@ -340,7 +343,9 @@ static const char *reg(u32 v)
         return param_const(v);
     if (remat && xrem && xrem[v] && (xrem[v] != 3 || redir_v)) {
         Ins *xi = &PF->ins[v];
-        const char *t = temp(cls_of(xi->ty)), *a = reg(xi->a);
+        const char *t = temp(cls_of(xi->ty));
+        /* (the operand is named here only where it is read here: a special register's load has an address for one) */
+        const char *a = xi->op == OP_SEXT32 || xi->op == OP_ZEXT32 || xrem[v] < 2 ? reg(xi->a) : 0;
         int w = xi->ty == IT_I64 ? 64 : 32;
         u64 c = 0;
         if (xi->op == OP_SEXT32 || xi->op == OP_ZEXT32) {
@@ -2183,7 +2188,35 @@ static void emit_ins(u32 v)
             return; /* every reader is a wide product, which reads the 32 bits (mul.wide) */
         P("\tcvt.%s %s, %s;\n", i->op == OP_SEXT32 ? "s64.s32" : "u64.u32", reg(v), ropnd(i->a));
         return;
-    case OP_TRUNC: P("\tcvt.u32.u64 %s, %s;\n", reg(v), ropnd(i->a)); return;
+    case OP_TRUNC: {
+        /* A 32-bit half of a doubleword of a kernel's record parameter is read as that: ld.param.u32 of its place.
+           ptxas reads a parameter again where it is wanted (a load from the constant bank) but holds what was
+           worked out from one in a register for as long as it lives: sp.sr, the seed in the high half of a word
+           of ufsm's split_t, was a register held through the whole of conv_bwd_w_f8_k's loop, and so the Co, the
+           flags and the counts of every kernel that takes a gnp_t or a split_t. MCC_NOPARMW: cvt, as before. */
+        u32 a = RV(i->a), pv = 0, hi = 0;
+        Ins *ia = &PF->ins[a];
+        u64 c;
+        if (opt_noparmw < 0)
+            opt_noparmw = getenv("MCC_NOPARMW") != 0;
+        if (fn_entry && !premat && !opt_noparmw) {
+            if (ia->op == OP_PARAM)
+                pv = a;
+            else if (ia->op == OP_SHR && ir_is_const(PF, ia->b, &c) && c == 32 && PF->ins[RV(ia->a)].op == OP_PARAM) {
+                pv = RV(ia->a);
+                hi = 4;
+            }
+            if (pv && (PF->param_ty[PF->ins[pv].a] & 0xc0)) {
+                u32 pk = PF->ins[pv].a, h = pk;
+                while (PF->param_ty[h] & 0x40)
+                    h--;
+                P("\tld.param.u32 %s, [%s_param_%u+%u];\n", reg(v), kern_name, param_index(PF, h), 8 * (pk - h) + hi);
+                return;
+            }
+        }
+        P("\tcvt.u32.u64 %s, %s;\n", reg(v), ropnd(i->a));
+        return;
+    }
     case OP_SITOF:
     case OP_UITOF:
         oty = PF->ins[RV(i->a)].ty;
@@ -4804,6 +4837,17 @@ void ptx_gen(Func *f, Obj *o, int entry)
         edge_sink(f, live);
         if (opt_noxrem < 2)
             xrem_live(f, live);
+        /* A member of threadIdx or blockIdx is read from its special register in every stretch of code that
+           wants it, not held in a register of the program's from the kernel's start to its last use: nvcc
+           writes mov %r, %tid.x where it is used, and what conv_bwd_w_f8_k of ufsm held through its loop
+           (tid twice, ctaid.y, ctaid.z) were four of the registers its accumulators had to make room for.
+           MCC_NOSPREM: read once. */
+        if (opt_nosprem < 0)
+            opt_nosprem = getenv("MCC_NOSPREM") != 0;
+        if (!opt_nosprem)
+            for (v = 1; v < f->nins; v++)
+                if (used[v] && !xrem[v] && f->ins[v].blk && live[f->ins[v].blk] && special_load(v))
+                    xrem[v] = 2;
     }
 
     lc_s = 0;
@@ -4873,6 +4917,7 @@ void ptx_gen(Func *f, Obj *o, int entry)
         }
 
     premat = entry && opt_premat;
+    fn_entry = entry;
     /* prologue: parameters, then the addresses the code uses */
     kern_name = name;
     for (v = 1; v < f->nins; v++)

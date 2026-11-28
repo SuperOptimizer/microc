@@ -2082,6 +2082,8 @@ static void binop(int op, Expr *l, Expr *r, u32 loc)
                 if (l->v >= nins0 && ni->blk && it == IT_I32 && opt_arch == ARCH_X64 && !cur_fn_dev && !opt_dev_parse && !opt_cuda &&
                     !opt_wrapv)
                     ni->flags |= IF_NSW;
+                if (l->v >= nins0 && ni->blk && it == IT_I32 && (cur_fn_dev || opt_dev_parse) && !opt_wrapv && !opt_nonswd)
+                    ni->flags |= IF_NSWD;
                 nsw_vals[nsw_at % NNSW] = l->v;
                 nsw_fns[nsw_at % NNSW] = F;
                 nsw_blks[nsw_at++ % NNSW] = F->cur;

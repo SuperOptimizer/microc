@@ -85,6 +85,8 @@ enum { VM_SQRT, VM_FLOOR, VM_CEIL, VM_TRUNC, VM_RINT, VM_NEARBYINT };
 #define IF_NSW 1 /* OP_ADD, OP_SUB of I32, x86-64 host: where this stands, a signed int sum of the program's was worked out,
                     so it did not wrap there. Set by the parser on a sum it made new; gone as soon as the instruction
                     is taken out of its block (ir_remove: moved, perhaps to where the program did not add) */
+#define IF_NSWD 2 /* the same, device code (kept apart: opt.c's counters read IF_NSW for the host only). ir.c's fold
+                     takes a constant out of the sum's sign extension by it (MCC_NONSWD: not set) */
 #define IF_SRET 1 /* OP_CALL: first argument is the struct return pointer */
 #define IF_ALLOCA 4 /* OP_CALL: the one argument is a byte count, the result that much new stack */
 #define IF_ATOMIC 8 /* OP_CALL: an atomic operation done in line. The callee is a constant: ATOM_* kind,
@@ -332,7 +334,7 @@ extern int opt_fmad; /* CUDA device code: a product and a sum become one fused o
 extern int opt_noparamfwd;
 extern int opt_norange, opt_nofastexp, opt_noifasm, opt_shsym, opt_nocondrec, opt_nodivcse, opt_nohoist, opt_nofastcall, opt_nolocal, opt_nored, opt_nonc, opt_nolatch, opt_nounroll, opt_unrollpeel, opt_nosplit, opt_noauto, opt_nolicm, opt_autolog;
 extern u32 opt_automax, opt_aumax;
-extern int opt_slotcheck, opt_norounds, opt_nosh32, opt_nochain, opt_nowide, opt_dev_parse, opt_plaindiv, opt_nominmax, opt_noasmco, opt_nopred, opt_nodist, opt_noifcall, opt_nolocal, opt_noxrem, opt_nowiden, opt_noselk, opt_noglobal, opt_premat, opt_nospecial1, opt_ifc, opt_noparm;
+extern int opt_slotcheck, opt_norounds, opt_nosh32, opt_nochain, opt_nowide, opt_dev_parse, opt_plaindiv, opt_nominmax, opt_noasmco, opt_nopred, opt_nodist, opt_noifcall, opt_nolocal, opt_noxrem, opt_nowiden, opt_noselk, opt_noglobal, opt_premat, opt_nospecial1, opt_ifc, opt_noparm, opt_noumax, opt_nonswd;
 extern int opt_dev_code, opt_dolicm; /* the function being read is device code only; MCC_LICM: its loops are hoisted from all the same */ /* debugging: MCC_NOUNROLL, MCC_NOSPLIT in the environment */
 extern int opt_dev_fn; /* the function being optimised is device code */
 extern int opt_fastmath; /* CUDA device code, nvcc's -use_fast_math: single precision flushes denormal numbers to zero

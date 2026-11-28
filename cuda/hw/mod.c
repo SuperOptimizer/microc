@@ -64,6 +64,7 @@ typedef struct Kern {
     unsigned short *pw; /* parameter k's first word pw[k] and its words pw[np + k], */
     int np, nw, dims; /* and whether its text reads the block's (1) and the grid's (2) sizes */
     int nocap;        /* its text sets its registers itself (.maxnreg, setmaxnreg): no cap is tried on it */
+    int hasmin;       /* its text asks for so many blocks a processor (.minnctapersm), which caps its registers too */
 } Kern;
 
 typedef struct {
@@ -2203,8 +2204,13 @@ static unsigned long spec_made, spec_failed, spec_slower;
    what nvcc's text reads from shared memory again (46), 0.89 ms where with ".maxnreg 48" it takes 0.77. What the
    right number is the device says: after the copy with the values, copies of at most SPEC_CAPS registers are
    tried against the best so far, and the fastest stays. Kernels that set their registers themselves are left.
+   SPEC_FREE is the other way: a kernel written __launch_bounds__(n, blocks) is tried without the blocks, which is
+   how the driver's compiler is told its registers (ufsm's conv_bwd_w_f8_k of 288 threads and 2 blocks: 94, and at
+   94 it puts the 24 accumulators and some 20 more in memory, 3.53 ms a step of bench_f4conv's "wgrad stem 4 -> 32"
+   on an RTX PRO 4000; with all the registers it wants, 164, and one block a processor, 2.87; nvcc 2.80).
    MCUDA_SPEC_CAPS=0: no caps tried. */
-static const int spec_caps[] = {64, 48};
+#define SPEC_FREE (-1)
+static const int spec_caps[] = {SPEC_FREE, 64, 48};
 #define SPEC_NCAPS ((int)(sizeof spec_caps / sizeof spec_caps[0]))
 static int spec_capson(void)
 {
@@ -2303,6 +2309,8 @@ static void spec_params(Kern *K, const Job *J)
             continue;
         if (strstr(t, "maxnreg"))
             K->nocap = 1;
+        if (strstr(t, ".minnctapersm"))
+            K->hasmin = 1;
         if (strstr(t, "%ntid."))
             K->dims |= 1;
         if (strstr(t, "%nctaid."))
@@ -2396,10 +2404,16 @@ static void spec_apply(Job *J, const SpecKey *key, const Kern *G, int cap)
                 l++;
             if (cap && !inent && c == l && le - c > 2 && le[-2] != ';' && strstr(c, ent) && strstr(c, ent) < le)
                 inent = 1; /* (the kernel's definition: what stands before its body) */
-            else if (cap && inent == 1 && *l == '{') {
-                char line[40];
-                sprintf(line, ".maxnreg %d\n", cap);
-                puts_(&o, line);
+            else if (cap == SPEC_FREE && inent == 1 && !strncmp(l, ".minnctapersm", 13)) {
+                c = le; /* (the line is left out) */
+                changed = 1;
+                continue;
+            } else if (cap && inent == 1 && *l == '{') {
+                if (cap != SPEC_FREE) {
+                    char line[40];
+                    sprintf(line, ".maxnreg %d\n", cap);
+                    puts_(&o, line);
+                }
                 inent = 2;
                 changed = 1;
             }
@@ -3293,6 +3307,11 @@ static void spec_next(Fn *f, SpecSt *S, SpecVar *V)
     if (!spec_capson() || !spec_tune() || f->K->nocap || V->step >= SPEC_NCAPS)
         return;
     V->cap = spec_caps[V->step++];
+    if (V->cap == SPEC_FREE && !f->K->hasmin) { /* (nothing to take away) */
+        if (V->step >= SPEC_NCAPS)
+            return;
+        V->cap = spec_caps[V->step++];
+    }
     if (spec_sync()) {
         V->state = 4; /* (compiled in the launch that next has these values) */
         return;
@@ -3341,7 +3360,7 @@ static Kern *spec_load(Fn *f, SpecSt *S, SpecVar *V, unsigned **maxdyn, SpecVar 
     hw.FuncGetAttribute(&v, 8 /* MAX_DYNAMIC_SHARED_SIZE_BYTES */, V->K.f);
     V->maxdyn = (unsigned)v;
     if (verbose())
-        fprintf(stderr, "mcuda: MCUDA_SPEC: %s: %u words made constants, %d registers at most, %.2f s\n", f->kernel, S->nlive, V->cap, now() - t0);
+        fprintf(stderr, "mcuda: MCUDA_SPEC: %s: %u words made constants, %d registers at most (0: as the kernel says, -1: as many as it wants), %.2f s\n", f->kernel, S->nlive, V->cap, now() - t0);
     if (!spec_tune()) {
         /* (untried: it is the best) */
         V->B = V->K;

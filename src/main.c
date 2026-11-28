@@ -1089,6 +1089,8 @@ static int cc_main(const char *argv0, int argc, char **argv)
         opt_noasmco = getenv("MCC_NOASMCO") != 0;
         opt_nopred = getenv("MCC_NOPRED") != 0;
         opt_nodist = getenv("MCC_NODIST") != 0;
+        opt_nonswd = getenv("MCC_NONSWD") != 0; /* device code: int sums not marked as not wrapping (ir.h IF_NSWD) */
+        opt_noumax = getenv("MCC_NOUMAX") != 0; /* no shift, mask or division by 2^k folded by the bound of its operand (ir.c fold) */
         opt_noifcall = getenv("MCC_NOIFCALL") != 0;
         opt_nolocal = getenv("MCC_NOLOCAL") != 0;
         opt_noparm = getenv("MCC_NOPARM") != 0;

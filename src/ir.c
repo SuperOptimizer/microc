@@ -917,6 +917,11 @@ static u32 fold(Func *f, int op, int ty, u32 a, u32 b)
             return ir_ins(f, op, ty, b, a);
         if (op == OP_SUB && ca && !(ty == IT_I32 ? (u32)x : x))
             return ir_ins(f, OP_NEG, ty, b, 0);
+        /* the distance of two places in one object: (char *)(p + n) - (char *)p with p an array's name, which
+           ufsm writes to round an offset in its shared memory up ("an integer round trip would make every
+           access below a generic load"); the base that follows is then the object's name and a number */
+        if (op == OP_SUB && ty == IT_I64 && ia->op == OP_ADDR && ib->op == OP_ADDR && ia->a == ib->a && !opt_noumax)
+            return ir_const(f, ty, (u64)((i64)(i32)ia->b - (i64)(i32)ib->b));
         if (a == b && !ca) {
             if (op == OP_SUB || op == OP_XOR)
                 return ir_const(f, ty, 0);
@@ -980,6 +985,9 @@ static u32 fold(Func *f, int op, int ty, u32 a, u32 b)
                     return w;
             }
         }
+        if (cb && op == OP_AND && ty == IT_I32 && !opt_noumax && ((u32)y & ((u32)y + 1)) == 0 && (u32)y &&
+            umax_of(f, a, 4) <= (u32)y)
+            return a; /* (a mask of low bits over a value that has no others) */
         if (cb) {
             if (ty == IT_I32)
                 y = (u64)(i64)(i32)y;
@@ -1010,6 +1018,15 @@ static u32 fold(Func *f, int op, int ty, u32 a, u32 b)
             case OP_SAR:
                 if (y == 0)
                     return a;
+                /* a value known to be below 2^y, shifted right by y, is 0: lane / 32 with lane = tid & 31 (ufsm's
+                   conv_bwd_w_f8_k: "part" of a tile 32 channels wide, and with it the offset every element's
+                   rounding key is made from; the 32 keys were 32 64-bit products, 4 -> 32 weight gradient
+                   5.00 -> 4.3 ms on an RTX 5060 Ti, nvcc 4.01). MCC_NOUMAX: not. */
+                if ((op == OP_SHR || op == OP_SAR) && ty == IT_I32 && y < 32 && !opt_noumax) {
+                    u64 m = umax_of(f, a, 4);
+                    if (m < 0x80000000UL && (m >> y) == 0)
+                        return ir_const(f, ty, 0);
+                }
                 if (op == OP_SHL && DEV_SUMS && !opt_nodist && ia->op == OP_ADD && ir_is_const(f, ia->b, &x) && y < 32)
                 {
                     u32 aa = ia->a, k2 = ir_const(f, ty, x << y);
@@ -1051,6 +1068,9 @@ static u32 fold(Func *f, int op, int ty, u32 a, u32 b)
                 /* signed division by 2^k rounds toward zero: bias negative values */
                 if (y > 1 && (y & (y - 1)) == 0 && y < ((u64)1 << (ty == IT_I32 ? 30 : 62))) {
                     u32 k = log2u64(y), bits = ty == IT_I32 ? 32 : 64, t, q;
+                    if (ty == IT_I32 && !opt_noumax && umax_of(f, a, 4) < 0x80000000UL) /* (never negative: no bias) */
+                        return op == OP_SDIV ? ir_ins(f, OP_SHR, ty, a, ir_const(f, ty, k))
+                                             : ir_ins(f, OP_AND, ty, a, ir_const(f, ty, y - 1));
                     t = k == 1 ? a : ir_ins(f, OP_SAR, ty, a, ir_const(f, ty, bits - 1));
                     t = ir_ins(f, OP_SHR, ty, t, ir_const(f, ty, bits - k));
                     t = ir_ins(f, OP_ADD, ty, a, t);
@@ -1226,6 +1246,16 @@ static u32 fold(Func *f, int op, int ty, u32 a, u32 b)
                 u32 aa = ia->a, k2 = ir_const(f, IT_I64, (u64)(i64)(i32)(u32)k);
                 return ir_ins(f, OP_ADD, IT_I64, ir_ins(f, OP_SEXT32, IT_I64, aa, 0), k2);
             }
+        }
+        /* device code: the program added two ints there (IF_NSWD), so the sum did not wrap, and its constant goes
+           outside: (uint64_t)(ox0 + c) for c = 0 .. 15 is one widening and 16 constants (the keys of ufsm's
+           conv_bwd_w_f8_k again: a multiply-add, a shift and an add each, where nvcc has an add) */
+        if ((opt_dev_fn || opt_dev_parse) && (ia->flags & IF_NSWD) && (ia->op == OP_ADD || ia->op == OP_SUB) &&
+            ia->ty == IT_I32 && ir_is_const(f, ia->b, &x) && !ir_is_const(f, ia->a, &y) && (u32)x != 0x80000000UL) {
+            u32 aa = ia->a, k2;
+            i64 k = (i64)(i32)(u32)x;
+            k2 = ir_const(f, IT_I64, (u64)(ia->op == OP_SUB ? -k : k));
+            return ir_ins(f, OP_ADD, IT_I64, ir_ins(f, OP_SEXT32, IT_I64, aa, 0), k2);
         }
         /* a value that cannot be negative is zero-extended, which is often free */
         if (ia->op == OP_ZEXT8 || ia->op == OP_ZEXT16 || is_cmp(ia->op) ||

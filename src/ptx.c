@@ -2309,6 +2309,7 @@ static void emit_ins(u32 v)
 
 /* The moves that give the phis of block s their values on the edge from p; nth tells apart
    two edges between the same pair of blocks. */
+static u8 *esink; /* values that edge_sink put on their edge */
 static int edge_dry; /* 1: edge_moves only finds out whether there is any move, and makes it 2 if so */
 
 static void edge_moves(u32 p, u32 s, u32 nth)
@@ -2331,6 +2332,14 @@ static void edge_moves(u32 p, u32 s, u32 nth)
             continue;
         if (PF->ins[src].op == OP_PHI && PF->ins[src].blk == s && src != v)
             clash = 1;
+        if (xrem && xrem[src] == 1) {
+            /* (made here, on the edge, from a value that may be a phi of s which a move before this one has changed) */
+            u32 lf = src, d;
+            for (d = 0; d < 8 && lf && xrem[lf] == 1; d++)
+                lf = RV(PF->ins[lf].a);
+            if (PF->ins[lf].op == OP_PHI && PF->ins[lf].blk == s)
+                clash = 1;
+        }
         if (regno[src] && PF->ins[src].op == OP_ASMOUT && regno[src] != regno[v]) {
             u32 u; /* a result that took over a phi's register (coalesce_asm) */
             for (u = sb->phis; u; u = PF->ins[u].next)
@@ -2349,6 +2358,11 @@ static void edge_moves(u32 p, u32 s, u32 nth)
             return;
         }
         if (!clash) {
+            if (xrem && xrem[src] == 1 && PF->ins[src].op == OP_ADD && PF->ins[RV(PF->ins[src].b)].op == OP_CONST && esink && esink[src]) {
+                /* (edge_sink: the sum is made into the phi's register) */
+                P("\tadd.%s %s, %s, %s;\n", ity(PF->ins[src].ty, 's'), reg(v), ropnd(PF->ins[src].a), opnd(PF->ins[src].b));
+                continue;
+            }
             P("\t%s %s, %s;\n", mov_of(PF->ins[v].ty), reg(v), opnd(src));
             continue;
         }
@@ -3281,6 +3295,49 @@ static void xrem_mark(Func *f, u32 x, u32 b, int depth)
           (xi->op == OP_SHL && xi->ty == IT_I32)))) {
         xrem[x] = 1;
         xrem_mark(f, xi->a, b, depth + 1);
+    }
+}
+
+/* p + k that only a phi reads, on one of the two ways out of the block that makes it, is made on that way: the other
+   way does not pay for it. A loop of 8 copies of a body with a break (parse.c's UNROLL_PART) counts its rounds so: each
+   copy made the counter + j that only its break hands on, 7 sums in every round of 8 (nvcc has them where the loop is
+   left; the Mandelbrot set, 64 rounds, sm_86: 94 -> 86 us). Not on a way back to a loop's head, where the sum is made in
+   the phi's own register and costs no move. MCC_NOESINK: off. */
+static int opt_noesink = -1;
+
+static void edge_sink(Func *f, const u8 *live)
+{
+    u32 nb = f->nblk, b, v, k;
+    if (opt_noesink < 0)
+        opt_noesink = getenv("MCC_NOESINK") != 0;
+    free(esink);
+    esink = 0;
+    if (opt_noesink || !xrem)
+        return;
+    esink = (u8 *)xmalloc((size_t)f->nins + 1);
+    memset(esink, 0, (size_t)f->nins + 1);
+    opt_dom(f);
+    for (b = 1; b < nb; b++) {
+        Block *sb = &f->blk[b];
+        if (!live[b])
+            continue;
+        for (v = sb->phis; v; v = f->ins[v].next) {
+            if (!used[v])
+                continue;
+            for (k = 0; k < f->ins[v].b; k++) {
+                u32 x = RV(f->xargs[f->ins[v].a + k]), pb = sb->preds[k];
+                Ins *xi = &f->ins[x];
+                Block *pbb = &f->blk[pb];
+                if (!x || !live[pb] || xi->blk != pb || pbb->term != TERM_BR || pbb->succ[0] == pbb->succ[1] || nuse[x] != 1 || !used[x] ||
+                    xrem[x] || xlate[x] || fused[x] || ptree[x] || regno[x] || opt_dominates(b, pb))
+                    continue;
+                if (xi->op != OP_ADD || (xi->ty != IT_I32 && xi->ty != IT_I64) || f->ins[RV(xi->b)].op != OP_CONST ||
+                    f->ins[RV(xi->a)].op == OP_CONST || sh_any(x) || sh_any(xi->a) || (nuse[x] < 255 && nuse[x] == ause[x]))
+                    continue;
+                xrem[x] = 1;
+                esink[x] = 1;
+            }
+        }
     }
 }
 
@@ -4650,6 +4707,7 @@ void ptx_gen(Func *f, Obj *o, int entry)
             if (bb->arg)
                 xrem_mark(f, bb->arg, b, 0);
         }
+        edge_sink(f, live);
         if (opt_noxrem < 2)
             xrem_live(f, live);
     }

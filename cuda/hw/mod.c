@@ -2137,9 +2137,13 @@ static int job_dump(Job *J)
    write: parallel processes can share the file. A test suite records which kernels each test runs, and warms just those
    (MCUDA_PRECOMPILE_ONLY=@FILE). */
 /* ---- MCUDA_SPEC=N ----
-   On since 2026-11-28 with N = SPEC_DEFAULT (ufsm's bench_f4conv on an RTX 5060 Ti: 62 timings, geomean 0.916 of
-   the times without, 0.912 of nvcc's; the head's weight gradient 2.89 -> 2.20 ms, the stride-2 backward data of
-   8 -> 16 channels 6.9 -> 2.7; none slower by more than 4 %; every hash the same). MCUDA_SPEC=0: off.
+   Off unless asked for (SPEC_DEFAULT 0; MCUDA_SPEC=3 is what was measured). What it gives where a program runs
+   long: ufsm's bench_f4conv on an RTX 5060 Ti, 62 timings, geomean 0.916 of the times without and 0.912 of
+   nvcc's (the head's weight gradient 2.89 -> 2.20 ms, the stride-2 backward data of 8 -> 16 channels 6.9 -> 2.7,
+   every hash the same); a training step of bench_l0_ring 1.10 -> 1.02 s once it has settled. What it costs at the
+   start: a few hundred modules compiled behind the program and loaded in its launches, and the launches that try
+   them wait for the device; bench_l0_ring's first 3 steps were between 1.04 and 1.8 s each, and of 30 steps the
+   mean was between 1.03 and 1.6. A run of minutes does not get that back, so it is not the default.
    A kernel launched N times (not only in a row: SPEC_PEND sets of values are counted at a time) with the same
    integer arguments and the same block and grid (those its text reads) gets a second module with those values written into its text as constants: ld.param becomes mov, %ntid.x a
    number. The driver's compiler then folds what hangs on them: loops whose counts were arguments are unrolled,
@@ -2155,7 +2159,7 @@ static int job_dump(Job *J)
 #define SPEC_DISTINCT 8
 #define SPEC_PEND 8              /* sets of values that are being counted */
 #define SPEC_NOVEL 3
-#define SPEC_DEFAULT 3
+#define SPEC_DEFAULT 0
 #define SPEC_TRIAL 4             /* timed launches of each before a copy is kept */
 typedef struct {
     unsigned char on[SPEC_NW];   /* the words that are constants */
@@ -2490,7 +2494,9 @@ static void load_fatal(const char *kname, int r)
     abort();
 }
 
-static void kload(Kern *K, int mod, int item)
+/* (sk: the texts made over with these values, of kernel gen, and cap registers at most; drop: the lock is let go
+   while the driver compiles and loads, for the thread that makes copies behind the program) */
+static void kload_x(Kern *K, int mod, int item, const SpecKey *sk, const Kern *gen, int cap, int drop)
 {
     Job J;
     int j, r;
@@ -2503,12 +2509,12 @@ static void kload(Kern *K, int mod, int item)
     K->tried = 1;
     K->mod = mod;
     K->item = item;
-    if (!spec_cur)
+    if (!sk)
         klog(&mods[mod].items[item]);
     job_prep(&J, mod, item);
     r = J.r;
-    if (!r && spec_cur)
-        spec_apply(&J, spec_cur, spec_gen, spec_capv);
+    if (!r && sk)
+        spec_apply(&J, sk, gen, cap);
     else if (!r && spec_after())
         spec_params(K, &J);
     built = r; /* (the kernel's text cannot be made: a device function nothing defines, 218) */
@@ -2539,6 +2545,8 @@ static void kload(Kern *K, int mod, int item)
             fprintf(stderr, "mcuda: %s: text %d from %s\n", J.kname, j, fn);
         }
     }
+    if (drop)
+        hw_unlock();
     whole = !r && job_whole(&J);
     if (whole) {
         char log[8192];
@@ -2596,6 +2604,8 @@ static void kload(Kern *K, int mod, int item)
             hw.LinkDestroy(link);
     }
     cache_unlock(J.path, lockfd);
+    if (drop)
+        hw_lock();
     free(image);
     if (verbose() && (locals_slots || locals_fwds)) {
         fprintf(stderr, "mcuda: %s: %lu locals in registers, %lu loads taken from the store before\n", J.kname, locals_slots, locals_fwds);
@@ -2652,8 +2662,13 @@ static void kload(Kern *K, int mod, int item)
     }
     job_free(&J);
     K->err = r;
-    if (built && !spec_cur)
+    if (built && !sk)
         load_fatal(J.kname, built);
+}
+
+static void kload(Kern *K, int mod, int item)
+{
+    kload_x(K, mod, item, spec_cur, spec_gen, spec_capv, 0);
 }
 
 /* ---- MCUDA_PRECOMPILE=N ----
@@ -3110,8 +3125,9 @@ static void spec_report(void)
 }
 
 /* The copy is compiled behind the program, which goes on launching the kernel as it is: one thread takes the texts
-   in turn and has the driver compile each (pre_whole, pre_link: into the driver's cache or mcuda's, as a
-   precompile does); the launch after that loads it from there, which is quick. Without it a launch stood still for
+   in turn and has the driver compile each in a context of its own (pre_whole, pre_link: into the driver's cache
+   or mcuda's, as a precompile does); the launch after that loads it from there, which is quick. Without it a
+   launch stood still for
    the compile, 0.1 to 20 s a kernel the first time a program ran. MCUDA_SPEC_SYNC=1: compiled in the launch, as
    before (and what a program that wants its copies at once sets: tests/cuda/spec). */
 #define SPEC_Q 256
@@ -3141,6 +3157,8 @@ static void *spec_worker(void *arg)
     for (;;) {
         SpecSt *S;
         Kern *K;
+        static CUhandle ctx[HW_MAXDEV];
+        static char noctx[HW_MAXDEV];
         Job J;
         int v, dev, ok;
         pthread_mutex_lock(&spec_qlock);
@@ -3159,10 +3177,27 @@ static void *spec_worker(void *arg)
         spec_qh++;
         spec_busy = 1;
         pthread_mutex_unlock(&spec_qlock);
-        if (hw_set_device(dev))
+        /* A context of the thread's own on the launch's device: the driver lets no kernel be launched in a context
+           while a text is compiled in it (ufsm's bench_l0_ring, compiled in the program's context by this thread:
+           6.4 s a step for as long as there were copies to make, 1.1 with them made), and what is compiled in
+           another context is in the caches all the same. Without one (the device's memory, or its mode) the
+           copy is compiled in the launch that wants it. */
+        if (dev < 0 || dev >= HW_MAXDEV || hw_set_device(dev))
             continue;
+        if (!ctx[dev] && !noctx[dev]) {
+            typedef int (*Create)(CUhandle *, unsigned, CUdevice);
+            Create create = (Create)hw_entry("cuCtxCreate_v2");
+            if (!create || create(&ctx[dev], 0, hw_devs[dev]) != 0) {
+                ctx[dev] = 0;
+                noctx[dev] = 1;
+            }
+        }
         hw_lock();
         ok = S->v[v].state == 3;
+        if (ok && noctx[dev]) {
+            S->v[v].state = 4;
+            ok = 0;
+        }
         if (ok) {
             job_prep(&J, K->mod, K->item);
             if (!J.r)
@@ -3171,7 +3206,7 @@ static void *spec_worker(void *arg)
         hw_unlock();
         if (!ok)
             continue;
-        if (!J.r) {
+        if (!J.r && hw.CtxSetCurrent(ctx[dev]) == 0) {
             if (job_whole(&J) && !pre_whole(&J))
                 ;
             else if (J.have_path && access(J.path, R_OK) != 0)
@@ -3252,6 +3287,9 @@ static Kern *spec_best(Fn *f, SpecSt *S, SpecVar *V, unsigned **maxdyn)
 static void spec_next(Fn *f, SpecSt *S, SpecVar *V)
 {
     V->state = 6;
+    if (V->K.module && !(V->has && V->B.module == V->K.module) && !V->K.nkc)
+        hw.ModuleUnload(V->K.module); /* (the copy that was tried and not kept) */
+    memset(&V->K, 0, sizeof V->K);
     if (!spec_capson() || !spec_tune() || f->K->nocap || V->step >= SPEC_NCAPS)
         return;
     V->cap = spec_caps[V->step++];
@@ -3270,33 +3308,32 @@ static Kern *spec_load(Fn *f, SpecSt *S, SpecVar *V, unsigned **maxdyn, SpecVar 
     Kern *K = f->K;
     int v = 0;
     double t0 = now();
-    if (V->state == 4 && !spec_sync()) {
-        /* (the compiler is busy with another copy: this one is loaded at a later launch, which does not wait) */
-        if (pthread_mutex_trylock(&jit_mu))
-            return spec_best(f, S, V, maxdyn);
-        pthread_mutex_unlock(&jit_mu);
-    }
-    if (V->K.module && !(V->has && V->B.module == V->K.module) && !V->K.nkc) {
-        hw.ModuleUnload(V->K.module); /* (the copy tried before, which was not kept) */
-    }
-    memset(&V->K, 0, sizeof V->K);
-    spec_cur = &V->key;
-    spec_gen = K;
-    spec_capv = V->cap;
-    kload(&V->K, K->mod, K->item);
-    spec_cur = 0;
-    spec_capv = 0;
-    if (V->K.err) {
-        spec_failed++;
-        if (verbose())
-            fprintf(stderr, "mcuda: MCUDA_SPEC: %s: the driver does not take the text with its arguments in it (error %d); it stays as it is\n", f->kernel, V->K.err);
-        memset(&V->K, 0, sizeof V->K);
-        if (V->step == 0 && !V->has) {
-            V->state = 2;
-            return K;
+    if (!V->K.f) {
+        if (V->state == 4 && !spec_sync()) {
+            /* (the compiler is busy with another copy: this one is loaded at a later launch, which does not wait) */
+            if (pthread_mutex_trylock(&jit_mu))
+                return spec_best(f, S, V, maxdyn);
+            pthread_mutex_unlock(&jit_mu);
         }
-        spec_next(f, S, V);
-        return spec_best(f, S, V, maxdyn);
+        memset(&V->K, 0, sizeof V->K);
+        spec_cur = &V->key;
+        spec_gen = K;
+        spec_capv = V->cap;
+        kload(&V->K, K->mod, K->item);
+        spec_cur = 0;
+        spec_capv = 0;
+        if (V->K.err) {
+            spec_failed++;
+            if (verbose())
+                fprintf(stderr, "mcuda: MCUDA_SPEC: %s: the driver does not take the text with its arguments in it (error %d); it stays as it is\n", f->kernel, V->K.err);
+            memset(&V->K, 0, sizeof V->K);
+            if (V->step == 0 && !V->has) {
+                V->state = 2;
+                return K;
+            }
+            spec_next(f, S, V);
+            return spec_best(f, S, V, maxdyn);
+        }
     }
     V->state = 1;
     V->tg = V->tv = 1e30;

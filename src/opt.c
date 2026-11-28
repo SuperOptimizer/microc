@@ -1310,6 +1310,73 @@ static int asm_mufu(u32 v)
     return 0;
 }
 
+/* Device code: can value v differ between the threads of a warp? Not if it is made of constants, the kernel's
+   parameters, the block's own numbers and what is loaded from addresses made of those; a thread's number, what is loaded
+   from an address that differs, and the result of a call can. A value that goes round a loop is taken not to (the
+   threads of a warp mostly go round together), and so is one too deep to follow.
+   A branch that the threads of a warp take differently costs them both arms, one after the other, and the turns; one
+   they all take the same way costs the arm taken. So the arms of the first kind are worth more instructions done in
+   vain (MCC_IFCV=n, as MCC_IFC=n for the others). */
+static u32 *vary_seen, vary_stamp, vary_cap;
+static int ifc_lim;
+
+static int varies(u32 v, int depth)
+{
+    Ins *i;
+    u32 k, n;
+    v = ir_resolve(f, v);
+    i = &f->ins[v];
+    if (!v || depth > 24)
+        return 0;
+    switch (i->op) {
+    case OP_CONST: case OP_FCONST: case OP_ADDR: case OP_SLOT: case OP_PARAM:
+        return 0;
+    case OP_CALL: case OP_ASMOUT: case OP_XI:
+        return 1;
+    case OP_LOAD:
+        if (f->ins[ir_resolve(f, i->a)].op == OP_ADDR)
+            return ptx_special(f->ins[ir_resolve(f, i->a)].a) == 0;
+        return varies(i->a, depth + 1);
+    case OP_PHI:
+        if (v < vary_cap) {
+            if (vary_seen[v] == vary_stamp)
+                return 0;
+            vary_seen[v] = vary_stamp;
+        }
+        for (k = 0; k < i->b; k++)
+            if (varies(f->xargs[i->a + k], depth + 1))
+                return 1;
+        return 0;
+    default:
+        break;
+    }
+    n = ir_opcount(f, v);
+    for (k = 0; k < n; k++)
+        if (varies(*ir_opref(f, v, k), depth + 1))
+            return 1;
+    return 0;
+}
+
+/* The most instructions an arm of the branch on c may hold and still be done unasked (cheap_block's ifc_lim). */
+static void ifc_limit(u32 c)
+{
+    static int ifcv = -1;
+    if (ifcv < 0)
+        ifcv = getenv("MCC_IFCV") ? atoi(getenv("MCC_IFCV")) : 0;
+    ifc_lim = opt_ifc;
+    if (!opt_dev_fn || ifcv <= opt_ifc)
+        return;
+    if (vary_cap < f->nins) {
+        vary_cap = f->nins + 1024;
+        vary_seen = (u32 *)xrealloc(vary_seen, vary_cap * sizeof(u32));
+        memset(vary_seen, 0, vary_cap * sizeof(u32));
+        vary_stamp = 0;
+    }
+    vary_stamp++;
+    if (varies(c, 0))
+        ifc_lim = ifcv;
+}
+
 static int opt_ifcsh = -1;
 /* Is block b empty, or one or two instructions that are safe and cheap to
    execute unconditionally? */
@@ -1324,23 +1391,23 @@ static int cheap_block(u32 b)
             if (op == OP_ASMOUT)
                 continue;
             if (op == OP_CALL && (f->ins[v].flags & IF_ASM) && (opt_ifc > 6 || (!opt_noifasm && asm_mufu(v))) && asm_arith(v)) {
-                if ((n += 2) > (u32)opt_ifc)
+                if ((n += 2) > (u32)ifc_lim)
                     return 0;
                 continue;
             }
             if (op == OP_CALL && !opt_noifcall && ptx_pure_call(f, v)) {
-                if (++n > (u32)opt_ifc)
+                if (++n > (u32)ifc_lim)
                     return 0;
                 continue;
             }
             if (op >= OP_SDIV && op <= OP_UREM && !opt_nodivcse) {
                 /* (an integer division does not trap on a GPU: done in vain it costs time only, about 4 instructions
                    by a constant, a dozen by a value; gn_row's slab row behind its "if (!gp.ns)") */
-                if ((n += 4) > (u32)opt_ifc)
+                if ((n += 4) > (u32)ifc_lim)
                     return 0;
                 continue;
             }
-            if ((!is_pure(op) && (op != OP_SELECT || opt_noifcall)) || op == OP_FDIV || ++n > (u32)opt_ifc)
+            if ((!is_pure(op) && (op != OP_SELECT || opt_noifcall)) || op == OP_FDIV || ++n > (u32)ifc_lim)
                 return 0;
             continue;
         }
@@ -2945,7 +3012,7 @@ static int simplify_cfg(void)
             if (bb->term == TERM_BR && bb->succ[0] != bb->succ[1]) {
                 u32 t = bb->succ[0], e = bb->succ[1], j = 0, pt, pe, nphi = 0;
                 Block *tb = &f->blk[t], *eb = &f->blk[e];
-                int t_empty = tb->term == TERM_JMP && cheap_block(t) && !tb->phis && tb->npreds == 1 && t != b;
+                int t_empty = (ifc_limit(bb->arg), tb->term == TERM_JMP) && cheap_block(t) && !tb->phis && tb->npreds == 1 && t != b;
                 int e_empty = eb->term == TERM_JMP && cheap_block(e) && !eb->phis && eb->npreds == 1 && e != b;
                 if (t_empty && e_empty && tb->succ[0] == eb->succ[0])
                     j = tb->succ[0];

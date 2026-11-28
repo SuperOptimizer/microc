@@ -253,6 +253,9 @@ static int special_of(u32 sym)
     return -1;
 }
 
+/* (for opt.c: 0 threadIdx, 1 blockIdx, 2 blockDim, 3 gridDim, -1 another object) */
+int ptx_special(u32 sym) { return special_of(sym); }
+
 static void host_ref(u32 sym)
 {
     u32 k;
@@ -3947,6 +3950,30 @@ static void rg_of(u32 v, i64 *lo, i64 *hi)
 
 static int opt_noudiv = -1;
 
+/* Can block b be reached from itself? */
+static int blk_in_loop(Func *f, u32 b)
+{
+    u32 nb = f->nblk, sp = 0, k, *stack = (u32 *)xmalloc((nb + 1) * sizeof(u32));
+    u8 *seen = (u8 *)xmalloc(nb + 1);
+    int r = 0;
+    memset(seen, 0, nb + 1);
+    stack[sp++] = b;
+    while (sp && !r) {
+        Block *cb = &f->blk[stack[--sp]];
+        u32 ns = cb->term == TERM_BR ? 2 : cb->term == TERM_JMP ? 1 : 0;
+        for (k = 0; k < ns; k++) {
+            u32 t = cb->succ[k];
+            if (t == b)
+                r = 1;
+            else if (!seen[t])
+                seen[t] = 1, stack[sp++] = t;
+        }
+    }
+    free(stack);
+    free(seen);
+    return r;
+}
+
 /* x >> 31 (logical or arithmetic) of an x known not to be negative is 0, and so is what it is the bias of */
 static void range_fold(Func *f)
 {
@@ -3973,6 +4000,9 @@ static void range_fold(Func *f)
         i64 blo, bhi;
         if (!i->blk || i->ty != IT_I32 || (i->op != OP_SDIV && i->op != OP_SREM))
             continue;
+        if (!blk_in_loop(f, i->blk))
+            continue; /* (done once in a thread it wins nothing, and any change to a kernel that has all 255 registers
+                         moves ptxas's choices: ufsm's conv_fwd_f4u_k, one div and one rem of its prologue, 82 -> 92 ms) */
         rg_of(i->a, &lo, &hi);
         rg_of(i->b, &blo, &bhi);
         if (lo >= 0 && blo >= 0)

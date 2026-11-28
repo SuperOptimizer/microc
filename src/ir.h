@@ -316,6 +316,7 @@ void opt_finish(Func *f); /* last changes before code generation */
 /* opt.c */
 extern int arm64_text_sec;
 void opt_run(Func *f); /* the whole pipeline, from freshly parsed IR */
+int ptx_special(u32 sym);           /* ptx.c: which of threadIdx, blockIdx, blockDim, gridDim a symbol is, or -1 */
 int ptx_pure_call(Func *f, u32 v); /* ptx.c: a call that is an instruction of arithmetic in device code */
 extern Obj *ptx_obj;
 extern int opt_strict_aliasing;

@@ -3298,6 +3298,10 @@ static int moves_early(const u8 *live, u32 b, u32 s, u32 t)
      after the other) is read from the other where it is used in another block: a mov.b32 there (MCC_NOBITFWD);
    - two registers with a copy between them that are never both wanted (neither is written while the other's
      value is still to be read, the copy itself aside) become one, and the copy goes (MCC_NOINPLACE: neither).
+   The sums of a tensor operation (mma), and what is copied into or out of them, are left: ufsm's conv_fwd_f4v_k
+   with its 16 x 4 sums in one register each round the loop took 18.5 ms a step of bench_f4conv's wide fwd
+   256 -> 256 where it had taken 17.9 (ptxas then stores some in memory in the loop); without them 17.6
+   (MCC_NOIPACC: they are made one too).
    Statements this does not know (a call, an opcode not in ip_dst) keep their registers as they are. */
 typedef struct {
     char *t;     /* the text, without its semicolon (a label's: with its colon); 0: dropped */
@@ -3319,7 +3323,7 @@ static u32 ip_maxreg; /* register ids are 4 * number + class */
 static u8 *ip_pin;
 static u32 ip_pincap;
 static int ip_bad;
-static int opt_noinplace = -1, opt_nobitfwd = -1;
+static int opt_noinplace = -1, opt_nobitfwd = -1, opt_noipacc;
 
 /* the register named at p ('%'): its id + 1 and where the name ends; 0: something else */
 static u32 ip_reg(const char *p, const char **e)
@@ -3389,7 +3393,14 @@ static int ip_nodst(const char *op, size_t n)
     return 0;
 }
 
+static void ip_pinreg2(u32 id, int v);
 static void ip_pinreg(u32 id)
+{
+    ip_pinreg2(id, 1);
+}
+
+/* (v: 1 the register stays as it is everywhere; 2 it is not made one with another) */
+static void ip_pinreg2(u32 id, int v)
 {
     if (id >= ip_pincap) {
         u32 nc = ip_pincap ? ip_pincap : 4096;
@@ -3399,7 +3410,7 @@ static void ip_pinreg(u32 id)
         memset(ip_pin + ip_pincap, 0, nc - ip_pincap);
         ip_pincap = nc;
     }
-    ip_pin[id] = 1;
+    ip_pin[id] |= (u8)v;
 }
 
 /* One statement's registers and what it does to the flow (its label is looked up later: tgt = 0 for "has one"). */
@@ -3494,6 +3505,9 @@ static void ip_parse(IpSt *s)
         return;
     }
     s->nd = ip_nr - d0;
+    if (on >= 4 && !memcmp(op, "mma.", 4) && !opt_noipacc)
+        for (k = 0; k < s->nd; k++)
+            ip_pinreg2(ip_r[d0 + k], 2); /* (a tensor operation's sums: see ip_run) */
     /* what it reads: every register after the destination, and under a guard the destination's old value */
     if (known) {
         if (*p == '{') {
@@ -3769,6 +3783,7 @@ static void ip_run(Buf *fbuf)
     if (opt_noinplace < 0) {
         opt_noinplace = getenv("MCC_NOINPLACE") != 0;
         opt_nobitfwd = getenv("MCC_NOBITFWD") != 0;
+        opt_noipacc = getenv("MCC_NOIPACC") != 0;
     }
     if (opt_noinplace || !fbuf->len)
         return;
@@ -3799,7 +3814,7 @@ static void ip_run(Buf *fbuf)
                 continue;
             a = ip_r[s->ops];
             b = ip_r[s->ops + 1];
-            if (ndef[a] != 1 || ndef[b] != 1 || (a < ip_pincap && ip_pin[a]) || (b < ip_pincap && ip_pin[b]))
+            if (ndef[a] != 1 || ndef[b] != 1 || (a < ip_pincap && (ip_pin[a] & 1)) || (b < ip_pincap && (ip_pin[b] & 1)))
                 continue;
             /* b is made earlier in this block, and a's value is wanted nowhere before this (so that wherever a is
                read, b still is what a was made from) */
@@ -3892,6 +3907,20 @@ static void ip_run(Buf *fbuf)
     /* ---- two registers with a copy between them, never both wanted: one ---- */
     {
         u32 nr, sw, nc, *ci, *row, *doff, *dlist, *nextm, *cur, b, ncopy = 0, merged = 0;
+        int more;
+        /* (what is a copy of a tensor operation's sum, or copied into one, is one of them) */
+        do {
+            more = 0;
+            for (i = 0; i < ip_ns; i++)
+                if (ip_s[i].copy) {
+                    u32 a = ip_r[ip_s[i].ops], c = ip_r[ip_s[i].ops + 1];
+                    int pa = a < ip_pincap && (ip_pin[a] & 2), pc = c < ip_pincap && (ip_pin[c] & 2);
+                    if (pa != pc) {
+                        ip_pinreg2(pa ? c : a, 2);
+                        more = 1;
+                    }
+                }
+        } while (more);
         for (i = 0; i < ip_ns; i++) {
             ip_s[i].bits = 0;
             if (ip_s[i].copy) {
@@ -5590,9 +5619,10 @@ void ptx_gen(Func *f, Obj *o, int entry)
            wants it, not held in a register of the program's from the kernel's start to its last use: nvcc
            writes mov %r, %tid.x where it is used, and what conv_bwd_w_f8_k of ufsm held through its loop
            (tid twice, ctaid.y, ctaid.z) were four of the registers its accumulators had to make room for.
-           MCC_NOSPREM: read once. */
+           Off unless MCC_SPREM is set: ufsm's conv_fwd_f4v_k (wide fwd 256 -> 256) took 18.8 ms with it and 17.6
+           without, and nothing measured gained. */
         if (opt_nosprem < 0)
-            opt_nosprem = getenv("MCC_NOSPREM") != 0;
+            opt_nosprem = getenv("MCC_SPREM") == 0;
         if (!opt_nosprem)
             for (v = 1; v < f->nins; v++)
                 if (used[v] && !xrem[v] && f->ins[v].blk && live[f->ins[v].blk] && special_load(v))

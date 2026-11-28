@@ -1,5 +1,5 @@
 /* Folds by what a value can be at most, and what a kernel no longer holds in registers (2026-11-28; src/ir.c fold
-   MCC_NOUMAX and MCC_NONSWD, src/ptx.c MCC_NOPARMW and MCC_NOSPREM): a shift, a mask and a division by 2^k of a
+   MCC_NOUMAX and MCC_NONSWD, src/ptx.c MCC_NOPARMW and MCC_SPREM): a shift, a mask and a division by 2^k of a
    masked value, the distance of two places in one array, the 64-bit widening of an int sum with a constant,
    the 32-bit halves of a record parameter's words, and threadIdx / blockIdx read in several blocks. The device's
    results against the host's, with values at the edges (a mask that is the whole value, negative ints, sums

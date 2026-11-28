@@ -2316,7 +2316,8 @@ static void edge_moves(u32 p, u32 s, u32 nth)
 {
     Block *sb = &PF->blk[s];
     u32 k, v, n = 0, seen = 0, pi = 0;
-    const char *tmp[64], *dst[64];
+    static char (*tmp)[48], (*dst)[48]; /* (copies: the names' own buffers are reused after 2048 more) */
+    static u32 cap;
     int clash = 0;
     if (!sb->phis)
         return;
@@ -2366,10 +2367,13 @@ static void edge_moves(u32 p, u32 s, u32 nth)
             P("\t%s %s, %s;\n", mov_of(PF->ins[v].ty), reg(v), opnd(src));
             continue;
         }
-        if (n == 64)
-            die("ptx: %s: too many phis", fname);
-        tmp[n] = temp(cls_of(PF->ins[v].ty));
-        dst[n] = reg(v);
+        if (n == cap) { /* (a block of an unrolled loop has hundreds) */
+            cap = cap ? 2 * cap : 64;
+            tmp = (char (*)[48])xrealloc(tmp, (size_t)cap * sizeof *tmp);
+            dst = (char (*)[48])xrealloc(dst, (size_t)cap * sizeof *dst);
+        }
+        strcpy(tmp[n], temp(cls_of(PF->ins[v].ty)));
+        strcpy(dst[n], reg(v));
         P("\t%s %s, %s;\n", mov_of(PF->ins[v].ty), tmp[n], opnd(src));
         n++;
     }

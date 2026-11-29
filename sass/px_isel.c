@@ -408,6 +408,53 @@ static const char *sfx_ld(const char *t)
     return "";
 }
 
+/* The members of vector operand k (n of them: 2 or 4) in registers that follow each other; kind 3 on failure. */
+static struct val gather(struct is *s, const struct px_stmt *st, int k, int n)
+{
+    static const char *const in4[] = {"MOV @0, $1", "MOV @0x, $1", "MOV @0y, $1", "MOV @0z, $1"};
+    const struct px_opnd *vec = arg(s, st, k);
+    struct val q, bad;
+    int i;
+    bad.kind = 3;
+    bad.v = 0;
+    bad.imm = 0;
+    if (!vec || vec->kind != PX_O_VEC || vec->n != n) {
+        fail(s, "a vector of another length than the operation takes", st);
+        return bad;
+    }
+    q = R(newv(s, n == 4 ? PX_R_B128 : PX_R_B64));
+    for (i = 0; i < n; i++) {
+        struct val m;
+        if (vec[i + 1].kind == PX_O_REG)
+            m = R(vec[i + 1].reg);
+        else if (vec[i + 1].kind == PX_O_IMM || vec[i + 1].kind == PX_O_FIMM)
+            m = I(vec[i + 1].v & 0xffffffffUL);
+        else {
+            fail(s, "a vector with a member that is neither a register nor a constant", st);
+            return bad;
+        }
+        E(s, n == 4 ? in4[i] : i ? "MOV @0h, $1" : "MOV @0, $1", 2, q, m);
+    }
+    return q;
+}
+
+/* the registers of q into the members of vector operand k */
+static void scatter(struct is *s, const struct px_stmt *st, int k, struct val q)
+{
+    static const char *const out4[] = {"MOV @0, $1", "MOV @0, $1x", "MOV @0, $1y", "MOV @0, $1z"};
+    const struct px_opnd *vec = arg(s, st, k);
+    int i;
+    for (i = 0; i < vec->n; i++)
+        E(s, vec->n == 4 ? out4[i] : i ? "MOV @0, $1h" : "MOV @0, $1", 2, R(vec[i + 1].reg), q);
+}
+
+/* both members of vector operand k are the constant 0 */
+static int zeros2(struct is *s, const struct px_stmt *st, int k)
+{
+    const struct px_opnd *vec = arg(s, st, k);
+    return vec && vec->kind == PX_O_VEC && vec->n == 2 && vec[1].kind == PX_O_IMM && !vec[1].v && vec[2].kind == PX_O_IMM && !vec[2].v;
+}
+
 /* a / b and a % b of two unsigned 32-bit registers, b not 0, as ptxas computes them: 2^32 / b from the
    reciprocal of b as a float rounded up, made exact by one step, then the quotient corrected twice */
 static void udiv32(struct is *s, struct val a, struct val b, struct val *q, struct val *r)
@@ -1000,7 +1047,12 @@ static void sel(struct is *s, const struct px_stmt *st)
             {"neg.s64", "IADD.64 @0, RZ, -$1", PX_R_B64},
             {"cvt.rzi.u64.f64", "F2I.U64.F64.TRUNC @0, $1", PX_R_B64}, {"cvt.rn.f64.u64", "I2F.F64.U64 @0, $1", PX_R_B64},
             {"cvt.rn.f16x2.e4m3x2", "F2FP.F16.E4M3.UNPACK_B @0, $1", PX_R_B32},
-            {"cvt.rn.satfinite.e4m3x2.f32", "F2FP.SATFINITE.E4M3.F32.PACK_AB_MERGE_C @0, $1, $2, RZ", PX_R_B32}, {0, 0, 0}};
+            {"cvt.rn.satfinite.e4m3x2.f32", "F2FP.SATFINITE.E4M3.F32.PACK_AB_MERGE_C @0, $1, $2, RZ", PX_R_B32},
+            /* (a .b8 register is a machine register whose lowest byte counts) */
+            {"cvt.rn.satfinite.e2m1x2.f32", "F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C @0, $1, $2, RZ", PX_R_B32},
+            {"cvt.rn.f16x2.e2m1x2", "F2FP.F16.E2M1.UNPACK_B @0, $1", PX_R_B32},
+            {"cvt.u16.u8", "LOP3.LUT @0, $1, 0xff, RZ, 0xc0, !PT", PX_R_B32}, {"cvt.u32.u8", "LOP3.LUT @0, $1, 0xff, RZ, 0xc0, !PT", PX_R_B32},
+            {"cvt.u8.u32", "LOP3.LUT @0, $1, 0xff, RZ, 0xc0, !PT", PX_R_B32}, {0, 0, 0}};
         int k;
         for (k = 0; one[k].ptx; k++)
             if (!strcmp(st->name, one[k].ptx)) {
@@ -1187,6 +1239,59 @@ static void sel(struct is *s, const struct px_stmt *st)
         E(s, "WARPSYNC.ALL", 0);
         E(s, "BAR.SYNC.DEFER_BLOCKING $0", 1, V(s, st, 0));
         return;
+    }
+    /* The matrix products of a warp. The fragments are vectors of registers that follow each other: d, a, b, c;
+       the block-scaled kinds take the two scale words after them (their selectors {0, 0} only). */
+    if (!strcmp(op, "mma") && !has(&o, "sp::ordered_metadata")) {
+        static const struct {
+            const char *ptx, *fmt;
+            int nd, na, nb, scaled;
+        } mm[] = {
+            {"mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32", "HMMA.16816.F32 @0, $1, $2, $3", 4, 4, 2, 0},
+            {"mma.sync.aligned.m16n8k16.row.col.f16.f16.f16.f16", "HMMA.16816.F16 @0, $1, $2, $3", 2, 4, 2, 0},
+            {"mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32", "HMMA.16816.F32.BF16 @0, $1, $2, $3", 4, 4, 2, 0},
+            {"mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32", "HMMA.1688.F32.TF32 @0, $1, $2, $3", 4, 4, 2, 0},
+            {"mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32", "IMMA.16832.S8.S8 @0, $1.ROW, $2.COL, $3", 4, 4, 2, 0},
+            {"mma.sync.aligned.m16n8k64.row.col.kind::mxf4.block_scale.scale_vec::2X.f32.e2m1.e2m1.f32.ue8m0",
+             "OMMA.SF.16864.F32.E2M1.E2M1.E8 @0, $1, $2, $3, $4, $5, URZ", 4, 4, 2, 1},
+            {"mma.sync.aligned.m16n8k64.row.col.kind::mxf4nvf4.block_scale.scale_vec::4X.f32.e2m1.e2m1.f32.ue8m0",
+             "OMMA.SF.16864.F32.E2M1.E2M1.E8.4X @0, $1, $2, $3, $4, $5, URZ", 4, 4, 2, 1},
+            {"mma.sync.aligned.m16n8k32.row.col.kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e4m3.e4m3.f32.ue8m0",
+             "QMMA.SF.16832.F32.E4M3.E4M3.E8 @0, $1, $2, $3, $4, $5, URZ", 4, 4, 2, 1},
+            {0, 0, 0, 0, 0, 0}};
+        int k;
+        for (k = 0; mm[k].ptx && strcmp(mm[k].ptx, st->name); k++)
+            ;
+        if (mm[k].ptx && na == (mm[k].scaled ? 8 : 4) && !st->guard) {
+            const struct px_opnd *dv = arg(s, st, 0);
+            struct val a, b, c, d;
+            int j;
+            if (!dv || dv->kind != PX_O_VEC || dv->n != mm[k].nd) {
+                fail(s, "a matrix product whose result is not a vector of the length expected", st);
+                return;
+            }
+            for (j = 1; j <= dv->n; j++)
+                if (dv[j].kind != PX_O_REG) {
+                    fail(s, "a matrix product whose result is not in registers", st);
+                    return;
+                }
+            if (mm[k].scaled && (!zeros2(s, st, 5) || !zeros2(s, st, 7))) {
+                fail(s, "a block-scaled matrix product with selectors other than {0, 0}: not selected yet", st);
+                return;
+            }
+            a = gather(s, st, 1, mm[k].na);
+            b = gather(s, st, 2, mm[k].nb);
+            c = gather(s, st, 3, mm[k].nd);
+            if (a.kind == 3 || b.kind == 3 || c.kind == 3)
+                return;
+            d = R(newv(s, mm[k].nd == 4 ? PX_R_B128 : PX_R_B64));
+            if (mm[k].scaled)
+                E(s, mm[k].fmt, 6, d, a, b, c, VR(s, st, 4, PX_R_B32), VR(s, st, 6, PX_R_B32));
+            else
+                E(s, mm[k].fmt, 4, d, a, b, c);
+            scatter(s, st, 0, d);
+            return;
+        }
     }
     /* vectors: loads into, and stores from, registers that follow each other */
     if ((!strcmp(op, "ld") || !strcmp(op, "st") || !strcmp(op, "ldmatrix")) && (has(&o, "v2") || has(&o, "v4") || op[2] == 'm') && na == 2) {

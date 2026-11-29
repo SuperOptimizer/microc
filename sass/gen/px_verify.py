@@ -9,25 +9,31 @@ statement runs, and its results are folded into one word stored at out[thread]. 
 same. OUT.names: kernel, shape."""
 import re, sys
 
-KIND = {'r': '.b32', 'rd': '.b64', 'f': '.f32', 'fd': '.f64', 'h': '.b16', 'p': '.pred'}
+KIND = {'r': '.b32', 'rd': '.b64', 'f': '.f32', 'fd': '.f64', 'h': '.b16', 'p': '.pred', 'b': '.b8'}
 SKIP = ('bra', 'ret', 'call', 'trap', 'exit', 'bar', 'brx', 'ld', 'st', 'red', 'atom', 'cp', 'membar', 'prefetch',
-        'shfl', 'redux', 'vote', 'match', 'mma', 'ldmatrix', 'cvta', 'nop', 'pmevent')
+        'shfl', 'redux', 'vote', 'match', 'ldmatrix', 'cvta', 'nop', 'pmevent')
 
 def regs_of(s):
-    return re.findall(r'%(rd|fd|r|f|h|p)(\d+)\b', s)
+    return re.findall(r'%(rd|fd|r|f|h|p|b)(\d+)\b', s)
 
 def kernel(name, shape, example, raw):
     st = example.rstrip(';')
+    # (a .b8 register the compilers name t or u)
+    if 'e2m1x2' in st or '.u8' in st.split()[0] or 'cvt.u8.' in st:
+        st = re.sub(r'(?<![%\w.:])t(?![\w:])', '%b1', st)
+        st = re.sub(r'(?<![%\w.:])u(?![\w:])', '%b2', st)
     m = re.match(r'@(!?)%p(\d+)\s+(.*)', st)
     body = (m.group(3) if m else st).split(None, 1)
     op, args = body[0], body[1] if len(body) > 1 else ''
     base = op.split('.')[0]
-    if base in SKIP or any(c in args for c in '[{(|'):
+    if base in SKIP or any(c in args for c in '[(|') or 'sp::' in op:
         return None
-    toks = [t.strip() for t in args.split(',')]
+    first = re.match(r'\s*(\{[^}]*\}|[^,]*)', args).group(1)
+    toks = [t.strip() for t in args.replace('{', '').replace('}', '').split(',')]
     for t in toks:
-        if not (re.fullmatch(r'!?%(rd|fd|r|f|h|p)\d+', t) or re.fullmatch(r'-?\d+|0[fF][0-9a-fA-F]{8}|0[dD][0-9a-fA-F]{16}|0x[0-9a-fA-F]+', t)):
+        if not (re.fullmatch(r'!?%(rd|fd|r|f|h|p|b)\d+', t) or re.fullmatch(r'-?\d+|0[fF][0-9a-fA-F]{8}|0[dD][0-9a-fA-F]{16}|0x[0-9a-fA-F]+', t)):
             return None
+    toks[0] = first
     allr = []
     for r in regs_of(st):
         if r not in allr:
@@ -58,6 +64,8 @@ def kernel(name, shape, example, raw):
             P('\tmov.u32 %s, %%x2;' % reg)
         elif k == 'h':
             P('\tcvt.u16.u32 %s, %%x2;' % reg)
+        elif k == 'b':
+            P('\tcvt.u8.u32 %s, %%x2;' % reg)
         elif k == 'p':
             P('\tand.b32 %%x3, %%x2, 1;\n\tsetp.ne.u32 %s, %%x3, 0;' % reg)
         elif k == 'f':
@@ -86,6 +94,8 @@ def kernel(name, shape, example, raw):
             P('\txor.b32 %%x5, %%x5, %s;' % reg)
         elif k == 'h':
             P('\tcvt.u32.u16 %%x3, %s;\n\txor.b32 %%x5, %%x5, %%x3;' % reg)
+        elif k == 'b':
+            P('\tcvt.u32.u8 %%x3, %s;\n\txor.b32 %%x5, %%x5, %%x3;' % reg)
         elif k == 'p':
             P('\tselp.b32 %%x3, 1, 0, %s;\n\txor.b32 %%x5, %%x5, %%x3;' % reg)
         elif k == 'f':
@@ -100,7 +110,7 @@ def kernel(name, shape, example, raw):
     return '\n'.join(L)
 
 def main():
-    out = ['.version 9.0', '.target sm_120a', '.address_size 64', '']
+    out = ['.version 9.1', '.target sm_120a', '.address_size 64', '']
     names = []
     n = 0
     for line in open(sys.argv[1]):

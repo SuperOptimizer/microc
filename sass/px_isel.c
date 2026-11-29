@@ -2377,6 +2377,27 @@ static void sel(struct is *s, const struct px_stmt *st)
         offs[0] = 0;
         if (a->off)
             sprintf(offs, a->off < 0 ? "-0x%lx" : "+0x%lx", a->off < 0 ? -a->off : a->off);
+        if (!strcmp(ro, "add") && (!strcmp(t, "u64") || !strcmp(t, "s64")) && !st->guard) {
+            /* (nor 64-bit integers: the same way) */
+            struct val old = R(newv(s, PX_R_B64)), nw = R(newv(s, PX_R_B64)), p = R(newv(s, PX_R_PRED)), ad = R(newv(s, PX_R_B32));
+            struct val x = VR(s, st, 1, PX_R_B64);
+            int again = s->o->nlab++;
+            struct px_minsn *mi;
+            if (a->off)
+                E(s, "IADD @0, $1, $2", 3, ad, R(s->rb + a->reg), I((px_u64)a->off & 0xffffffffUL));
+            else
+                E(s, "MOV @0, $1", 2, ad, R(s->rb + a->reg));
+            mi = newi(s);
+            mi->label = again;
+            E(s, "LDS.64 @0, [$1]", 2, old, ad);
+            E(s, "IADD.64 @0, $1, $2", 3, nw, old, x);
+            E(s, "ATOMS.CAST.SPIN.64 @0, [$1], $2, $3", 4, p, ad, old, nw);
+            mi = E(s, "BRA", 0);
+            mi->target = again;
+            mi->guard = p.v;
+            mi->gneg = 1;
+            return;
+        }
         if (!strcmp(ro, "add") && !strcmp(t, "f32") && !st->guard) {
             /* (no instruction adds floats there: read, add, and write if nobody wrote in between) */
             struct val old = R(newv(s, PX_R_B32)), nw = R(newv(s, PX_R_B32)), p = R(newv(s, PX_R_PRED)), ad = R(newv(s, PX_R_B32));

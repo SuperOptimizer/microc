@@ -1,0 +1,315 @@
+/* px_cc.c - our own ptxas, end to end for the kernels all of whose statements are selected: PTX text to
+ * instructions (px_parse, px_isel, px_ra, px_asm), and the instructions into a cubin.
+ *
+ * The cubin is still one ptxas made from the same PTX (px_install): its sections describe the kernel's
+ * parameters, constants and shared memory, which are the same for our code, and what describes the code is
+ * rewritten: the section's size and the symbol's, the register count, the places of the EXITs and of the
+ * reads of SR_CgaCtaId. A kernel whose attributes name places in the code that are not understood here
+ * keeps ptxas's code. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "px.h"
+#include "px_isel.h"
+#include "px_asm.h"
+#include "px_cc.h"
+#include "cubin.h"
+#include "pass.h"
+
+void px_code_free(struct px_code *c)
+{
+    free(c->in);
+    free(c->tgt);
+    c->in = 0;
+    c->tgt = 0;
+}
+
+int px_compile(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err)
+{
+    static char errbuf[400];
+    struct px_mfunc *o;
+    int j, n = 0, pre, *pos, *labpos, ok = 0;
+    char line[PX_MTEXT + 80];
+    memset(out, 0, sizeof *out);
+    if (!f->entry) {
+        *err = "not a kernel";
+        return 0;
+    }
+    if (!(o = px_isel(m, f, err)))
+        return 0;
+    if (!px_ra(o, err)) {
+        px_mfree(o);
+        return 0;
+    }
+    pre = 1 + (o->uses_desc != 0);
+    pos = (int *)malloc((size_t)(o->ni + 1) * sizeof *pos);
+    labpos = (int *)malloc((size_t)(o->nlab + 1) * sizeof *labpos);
+    for (j = 0; j < o->nlab; j++)
+        labpos[j] = -1;
+    for (j = 0; j < o->ni; j++) {
+        pos[j] = pre + n;
+        if (o->i[j].label >= 0)
+            labpos[o->i[j].label] = pre + n;
+        n += o->i[j].text[0] != 0;
+    }
+    out->n = pre + n;
+    out->nregs = o->nregs < 2 ? 2 : o->nregs;
+    out->in = (struct sass_insn *)calloc((size_t)out->n, sizeof *out->in);
+    out->tgt = (int *)malloc((size_t)out->n * sizeof *out->tgt);
+    for (j = 0; j < out->n; j++)
+        out->tgt[j] = -1;
+    if (!px_asm("LDC R1, c[0x0][0x37c]", 0, &out->in[0], err))
+        goto done;
+    if (o->uses_desc && !px_asm("LDCU.64 UR4, c[0x0][0x358]", 16, &out->in[1], err))
+        goto done;
+    for (j = 0; j < o->ni; j++) {
+        const struct px_minsn *mi = &o->i[j];
+        int k;
+        if (!mi->text[0])
+            continue;
+        k = px_mprint_phys(o, mi, line);
+        if (mi->target >= 0) {
+            char *p = strrchr(line, '.');
+            int t = mi->target < o->nlab ? labpos[mi->target] : -1;
+            if (t < 0 || t >= out->n || !p || p[1] != 'L') {
+                sprintf(errbuf, "%.100s: a branch to a label that is no instruction's place", f->name);
+                *err = errbuf;
+                goto done;
+            }
+            sprintf(p, "0x%x", (unsigned)t * 16);
+            out->tgt[pos[j]] = t;
+        }
+        (void)k;
+        if (!px_asm(line, (sass_u64)pos[j] * 16, &out->in[pos[j]], err))
+            goto done;
+    }
+    ok = 1;
+done:
+    free(pos);
+    free(labpos);
+    px_mfree(o);
+    if (!ok)
+        px_code_free(out);
+    return ok;
+}
+
+static unsigned rd32(const unsigned char *p)
+{
+    return (unsigned)p[0] | (unsigned)p[1] << 8 | (unsigned)p[2] << 16 | (unsigned)p[3] << 24;
+}
+
+static void wr32(unsigned char *p, unsigned v)
+{
+    p[0] = (unsigned char)v;
+    p[1] = (unsigned char)(v >> 8);
+    p[2] = (unsigned char)(v >> 16);
+    p[3] = (unsigned char)(v >> 24);
+}
+
+static void wr64(unsigned char *p, unsigned long v)
+{
+    wr32(p, (unsigned)v);
+    wr32(p + 4, (unsigned)(v >> 32));
+}
+
+/* the function's own attribute section: -1 none */
+static int info_of(const struct cubin *cu, int sec)
+{
+    int k;
+    for (k = 1; k < cu->nsec; k++) {
+        const struct cu_sec *t = &cu->sec[k];
+        if (t->type == CU_SHT_CUDA_INFO && (t->flags & CU_SHF_INFO_LINK) && (int)t->info == sec && t->data)
+            return k;
+    }
+    return -1;
+}
+
+/* attributes of the code's places that are not rewritten here: its number, or 0 */
+static int foreign_attr(const struct cu_sec *t)
+{
+    struct cu_attr a[256];
+    int n = cubin_attrs(t, a, 256), i;
+    if (n < 0 || n >= 256)
+        return 0xff;
+    for (i = 0; i < n; i++)
+        switch (a[i].attr) {
+        case 0x28: case 0x31: case 0x1f: case 0x25: case 0x27: case 0x44: case 0x55: case 0x34:
+            return a[i].attr;
+        }
+    return 0;
+}
+
+/* the lists of places (EXIT_INSTR_OFFSETS 0x1c, S2RCTAID_INSTR_OFFSETS 0x1d) written anew */
+static void put_places(struct cu_sec *t, const struct px_code *c)
+{
+    struct cu_attr a[260];
+    int n = cubin_attrs(t, a, 256), i, j, m = 0, ne = 0, ns = 0, at = -1;
+    unsigned char *ex = (unsigned char *)malloc((size_t)c->n * 4 + 4), *s2 = (unsigned char *)malloc((size_t)c->n * 4 + 4), *data;
+    size_t len;
+    struct cu_attr b[260];
+    for (i = 0; i < c->n; i++) {
+        {
+            char buf[400];
+            const char *p;
+            sass_print(&c->in[i], 0, buf);
+            p = buf[0] == '@' ? strchr(buf, ' ') + 1 : buf;
+            if (!strncmp(p, "EXIT", 4))
+                wr32(ex + 4 * ne++, (unsigned)i * 16);
+            if (!strncmp(p, "S2R ", 4) && strstr(p, "SR_CgaCtaId"))
+                wr32(s2 + 4 * ns++, (unsigned)i * 16);
+        }
+    }
+    for (i = 0; i < n; i++) {
+        if (a[i].attr == 0x1c || a[i].attr == 0x1d) {
+            if (at < 0)
+                at = m;
+            continue;
+        }
+        b[m++] = a[i];
+    }
+    if (at < 0)
+        at = m;
+    /* (both lists go where the first of them was) */
+    for (j = m - 1; j >= at; j--)
+        b[j + (ne != 0) + (ns != 0)] = b[j];
+    i = at;
+    if (ns) {
+        b[i].fmt = 4;
+        b[i].attr = 0x1d;
+        b[i].val = (cu_u16)(ns * 4);
+        b[i].payload = s2;
+        b[i].off = 0;
+        i++;
+    }
+    if (ne) {
+        b[i].fmt = 4;
+        b[i].attr = 0x1c;
+        b[i].val = (cu_u16)(ne * 4);
+        b[i].payload = ex;
+        b[i].off = 0;
+        i++;
+    }
+    m += (ne != 0) + (ns != 0);
+    len = cubin_put_attrs(0, b, m);
+    data = (unsigned char *)malloc(len + 1);
+    cubin_put_attrs(data, b, m);
+    free(t->data);
+    t->data = data;
+    t->size = len;
+    free(ex);
+    free(s2);
+}
+
+int px_install(const unsigned char *img, size_t len, const char *ptx, size_t ptxlen, unsigned char **out, size_t *olen,
+               FILE *log, char *why)
+{
+    struct cubin c;
+    struct px_module *m;
+    const char *err;
+    int i, k, done = 0, r = 0;
+    *out = 0;
+    *olen = 0;
+    if (!(m = px_parse(ptx, ptxlen, &err))) {
+        sprintf(why, "%.200s", err);
+        return -1;
+    }
+    if (cubin_read(img, len, &c, why)) {
+        px_free(m);
+        return -1;
+    }
+    for (i = 1; i < c.nsec && !r; i++) {
+        struct cu_sec *s = &c.sec[i];
+        const struct px_func *f = 0;
+        struct px_code code;
+        struct sp_func sf;
+        int info, fa, symidx = -1, *ids, j;
+        if (s->type != CU_SHT_PROGBITS || !(s->flags & CU_SHF_EXEC) || (s->flags & CU_SHF_MERC) || !s->size)
+            continue;
+        if (strncmp(s->name, ".text.", 6))
+            continue;
+        for (k = 0; k < m->nfn; k++)
+            if (m->fn[k].defined && m->fn[k].entry && !strcmp(m->fn[k].name, s->name + 6))
+                f = &m->fn[k];
+        if (!f)
+            continue;
+        if (!px_compile(m, f, &code, &err)) {
+            if (log)
+                fprintf(log, "px: %s: kept (%.200s)\n", f->name, err);
+            continue;
+        }
+        info = info_of(&c, i);
+        fa = info < 0 ? 0xff : foreign_attr(&c.sec[info]);
+        if (fa || code.nregs + 3 > 255) {
+            if (log)
+                fprintf(log, "px: %s: kept (attribute 0x%02x of its code is not rewritten yet)\n", f->name, fa);
+            px_code_free(&code);
+            continue;
+        }
+        if (sp_lift(&c, i, &sf, why)) {
+            if (log)
+                fprintf(log, "px: %s: kept (%.200s)\n", f->name, why);
+            px_code_free(&code);
+            continue;
+        }
+        while (sf.n)
+            sp_delete(&sf, sf.n - 1);
+        ids = (int *)malloc((size_t)code.n * sizeof *ids);
+        for (j = 0; j < code.n; j++)
+            ids[j] = sp_insert(&sf, sf.n, &code.in[j], 0)->id;
+        for (j = 0; j < code.n; j++)
+            if (code.tgt[j] >= 0)
+                sf.v[j].tgt = ids[code.tgt[j]];
+        free(ids);
+        r = sp_emit(&sf, why);
+        sp_free(&sf);
+        if (r) {
+            px_code_free(&code);
+            break;
+        }
+        s = &c.sec[i];
+        /* the symbol's size, and which symbol it is */
+        for (k = 1; k < c.nsec; k++) {
+            struct cu_sec *t = &c.sec[k];
+            cu_u64 o;
+            if (t->type != CU_SHT_SYMTAB || !t->data)
+                continue;
+            for (o = 0; o + 24 <= t->size; o += 24) {
+                unsigned char *y = t->data + o;
+                if ((int)(y[6] | y[7] << 8) == i && (y[4] & 15) == 2) {
+                    wr64(y + 16, (unsigned long)s->size);
+                    symidx = (int)(o / 24);
+                }
+            }
+        }
+        /* the register count: two more than are named, and what ptxas wrote if that is more */
+        for (k = 1; k < c.nsec; k++) {
+            struct cu_sec *t = &c.sec[k];
+            struct cu_attr a[1024];
+            int n, q;
+            if (t->type != CU_SHT_CUDA_INFO || (t->flags & CU_SHF_INFO_LINK) || !t->data)
+                continue;
+            n = cubin_attrs(t, a, 1024);
+            for (q = 0; q < n; q++)
+                if (a[q].fmt == 4 && a[q].attr == 0x2f && a[q].val >= 8 && (int)rd32(a[q].payload) == symidx &&
+                    (int)rd32(a[q].payload + 4) < code.nregs + 3)
+                    wr32(t->data + a[q].off + 8, (unsigned)code.nregs + 3);
+        }
+        put_places(&c.sec[info], &code);
+        if (log)
+            fprintf(log, "px: %s: ours, %d instructions, %d registers\n", f->name, code.n, code.nregs);
+        px_code_free(&code);
+        done++;
+    }
+    if (!r && cubin_layout(&c, why))
+        r = 1;
+    if (!r) {
+        *olen = cubin_write(&c, out);
+        if (!*out) {
+            strcpy(why, "out of memory");
+            r = 1;
+        }
+    }
+    cubin_free(&c);
+    px_free(m);
+    return r ? -1 : done;
+}

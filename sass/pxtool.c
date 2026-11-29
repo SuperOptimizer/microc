@@ -6,12 +6,18 @@
  *                       its count and one example
  *   pxtool isel FILE... the instructions selected for each function (virtual registers), or what stops it;
  *                       at the end how many functions and statements were selected
- *   pxtool missing FILE...  the shapes of the statements that are not selected yet, with counts */
+ *   pxtool missing FILE...  the shapes of the statements that are not selected yet, with counts
+ *   pxtool cc IN.cubin FILE.ptx OUT.cubin   the kernels of the PTX that are compiled here replace ptxas's in the
+ *                       cubin made from it (px_cc.c); a line for each kernel
+ *   pxtool asmrt        the output of `sasstool dis` on standard input: every instruction's text is assembled
+ *                       again (px_asm) and must give the fields its words decode to */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "px.h"
 #include "px_isel.h"
+#include "px_asm.h"
+#include "px_cc.h"
 
 static char *slurp(const char *path, size_t *n)
 {
@@ -182,6 +188,67 @@ static void shape(const struct px_func *f, const struct px_stmt *s, char *b)
     b[n] = 0;
 }
 
+/* lines of sasstool dis: the address in a comment, the scheduling fields in brackets, the text, and the two
+   words (upper, lower) in a comment */
+static int asmrt_main(void)
+{
+    static char line[1024];
+    long n = 0, bad = 0, unk = 0, hidden = 0;
+    while (fgets(line, sizeof line, stdin)) {
+        char *a = strstr(line, "/*"), *b, *t, *w;
+        unsigned long pc, hi, lo;
+        struct sass_insn in, got;
+        const char *err;
+        int k, same;
+        if (!a || sscanf(a, "/*%lx*/", &pc) != 1)
+            continue;
+        t = strchr(a, ']');
+        w = t ? strstr(t, "/*") : 0;
+        if (!t || !w || sscanf(w, "/* %lx %lx */", &hi, &lo) != 2)
+            continue;
+        t++;
+        while (*t == ' ')
+            t++;
+        *w = 0;
+        b = w;
+        while (b > t && b[-1] == ' ')
+            *--b = 0;
+        if (sass_decode(lo, hi, &in) != SASS_OK) {
+            unk++;
+            continue;
+        }
+        n++;
+        if (!px_asm(t, pc, &got, &err)) {
+            if (bad++ < 12)
+                fprintf(stderr, "%s\n", err);
+            count(sass_classes[in.cls].name, t);
+            continue;
+        }
+        same = got.cls == in.cls && got.pg == in.pg && got.pg_not == in.pg_not && (!in.noyield || got.ex == in.ex);
+        for (k = 0; same && k < sass_classes[in.cls].nf; k++)
+            same = got.f[k] == in.f[k];
+        if (!same) {
+            /* fields the text does not show may differ: then the text of what was assembled is the same */
+            char back[400];
+            sass_print(&got, pc, back);
+            if (!strcmp(back, t)) {
+                hidden++;
+                continue;
+            }
+            if (bad++ < 12)
+                fprintf(stderr, "differs (%s read as %s): %s\n", sass_classes[in.cls].name, sass_classes[got.cls].name, t);
+            count(sass_classes[in.cls].name, t);
+        }
+    }
+    {
+        int i;
+        for (i = 0; i < ncnt && i < 40; i++)
+            printf("%8ld %s\t%s\n", cnts[i].n, cnts[i].name, cnts[i].ex);
+    }
+    printf("%ld instructions, %ld not assembled to the same text, %ld to the same text with other fields, %ld unknown to the tables\n", n, bad, hidden, unk);
+    return bad != 0;
+}
+
 static long nmiss, nall;
 static int cmpcnt(const void *a, const void *b);
 static void shape(const struct px_func *f, const struct px_stmt *s, char *b);
@@ -265,6 +332,30 @@ int main(int argc, char **argv)
 {
     int a, bad = 0, ops, shapes;
     long nfn = 0, nst = 0;
+    if (argc == 5 && !strcmp(argv[1], "cc")) {
+        size_t n, pn, on;
+        char *img = slurp(argv[2], &n), *ptx = slurp(argv[3], &pn), why[256];
+        unsigned char *o;
+        FILE *fo;
+        int r;
+        if (!img || !ptx) {
+            fprintf(stderr, "pxtool: cannot read the cubin or the PTX\n");
+            return 2;
+        }
+        r = px_install((const unsigned char *)img, n, ptx, pn, &o, &on, stdout, why);
+        if (r < 0) {
+            fprintf(stderr, "pxtool: %s\n", why);
+            return 1;
+        }
+        if (!(fo = fopen(argv[4], "wb")) || fwrite(o, 1, on, fo) != on || fclose(fo)) {
+            fprintf(stderr, "pxtool: cannot write %s\n", argv[4]);
+            return 2;
+        }
+        printf("%d kernels are ours\n", r);
+        return 0;
+    }
+    if (argc >= 2 && !strcmp(argv[1], "asmrt"))
+        return asmrt_main();
     if (argc >= 3 && (!strcmp(argv[1], "isel") || !strcmp(argv[1], "missing")))
         return isel_main(argc, argv);
     if (argc < 3 || (strcmp(argv[1], "rt") && strcmp(argv[1], "ops") && strcmp(argv[1], "shapes"))) {

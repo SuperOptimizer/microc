@@ -32,6 +32,7 @@ struct px_mfunc {
     unsigned char *vkind; /* of each virtual register: PX_R_... (the first f->nreg are PTX's own) */
     int nv;
     int nlab;             /* labels are numbered below this */
+    long frame;           /* bytes of local memory (the .local variables), a multiple of 16; R1 is its lowest address */
     unsigned char uses_desc; /* global memory is read or written: UR4/UR5 must hold c[0x0][0x358] */
     int *phys;            /* px_ra: the machine register of each virtual one (a 64-bit one: the lower), or -1 */
     int nregs;            /* px_ra: registers R0 ... R<nregs-1> are used */

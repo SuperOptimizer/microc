@@ -352,6 +352,46 @@ static long shared_off(struct is *s, const char *name)
     return -1;
 }
 
+/* Where a .local variable of the function stands in its frame, or -1; *total: the frame's size. The variables
+   in the order they are declared, each at a multiple of its alignment (mcc declares one, __local_depot<n>). */
+static long local_off(struct is *s, const char *name, long *total)
+{
+    long off = 0, at = -1;
+    int i;
+    for (i = 0; i < s->f->nst; i++) {
+        const struct px_stmt *d = &s->f->st[i];
+        const char *p, *q;
+        long al = 0, esz, cnt = 1;
+        size_t nl;
+        if (d->kind != PX_S_DECL || strncmp(d->name, ".local", 6))
+            continue;
+        p = d->name + 6;
+        if ((q = strstr(p, ".align")) != 0) {
+            al = strtol(q + 6, (char **)&p, 10);
+        }
+        while (*p == ' ' || *p == '\t')
+            p++;
+        if (*p != '.')
+            continue;
+        esz = strstr(p, "64") == p + 2 ? 8 : strstr(p, "32") == p + 2 ? 4 : strstr(p, "16") == p + 2 ? 2 : 1;
+        while (*p && *p != ' ' && *p != '\t')
+            p++;
+        while (*p == ' ' || *p == '\t')
+            p++;
+        nl = strcspn(p, "[; \t");
+        if (p[nl] == '[')
+            cnt = strtol(p + nl + 1, 0, 10);
+        if (!al)
+            al = esz;
+        off = (off + al - 1) / al * al;
+        if (strlen(name) == nl && !strncmp(p, name, nl))
+            at = off;
+        off += esz * (cnt ? cnt : 1);
+    }
+    *total = (off + 15) / 16 * 16;
+    return at;
+}
+
 static const char *sfx_ld(const char *t)
 {
     /* the width suffix of a load or a store of PTX type t */
@@ -458,8 +498,20 @@ static void sel(struct is *s, const struct px_stmt *st)
         }
         if (a && a->kind == PX_O_SYM) {
             /* the address of a variable in shared memory: its place, and the block's number in the upper byte */
-            long off = shared_off(s, a->sym);
-            struct val tmp = R(newv(s, PX_R_B32)), d = V(s, st, 0);
+            long off = shared_off(s, a->sym), tot, loff = local_off(s, a->sym, &tot);
+            struct val tmp, d = V(s, st, 0);
+            if (loff >= 0) {
+                /* a local variable: R1 is the frame's lowest address (in local memory: 32 bits) */
+                s->o->frame = tot;
+                if (loff + a->off)
+                    E(s, "IADD @0, R1, $1", 2, d, I((px_u64)(loff + a->off)));
+                else
+                    E(s, "MOV @0, R1", 1, d);
+                if (is64(t))
+                    E(s, "MOV @0h, RZ", 1, d);
+                return;
+            }
+            tmp = R(newv(s, PX_R_B32));
             if (off < 0) {
                 fail(s, "the address of something that is not a shared variable: not selected yet", st);
                 return;
@@ -710,6 +762,40 @@ static void sel(struct is *s, const struct px_stmt *st)
     }
     if (na == 4 && !strcmp(st->name, "fma.rn.f16x2")) {
         E(s, "HFMA2 @0, $1, $2, $3", 4, V(s, st, 0), VR(s, st, 1, PX_R_B32), VR(s, st, 2, PX_R_B32), VR(s, st, 3, PX_R_B32));
+        return;
+    }
+    /* an address in local memory to a generic one and back: the window's base is c[0x0][0x2f8] (64 bits) */
+    if (na == 2 && (!strcmp(st->name, "cvta.local.u64") || !strcmp(st->name, "cvta.to.local.u64"))) {
+        struct val b = R(newv(s, PX_R_B64));
+        E(s, "LDC.64 @0, c[0x0][0x2f8]", 1, b);
+        E(s, st->name[5] == 'l' ? "IADD.64 @0, $1, $2" : "IADD.64 @0, $1, -$2", 3, V(s, st, 0), VR(s, st, 1, PX_R_B64), b);
+        return;
+    }
+    /* a shared address made generic: the upper half is the window's */
+    if (na == 2 && !strcmp(st->name, "cvta.shared.u64")) {
+        struct val hi = R(newv(s, PX_R_B32)), a = VR(s, st, 1, PX_R_B64);
+        E(s, "S2R @0, SR_SWINHI", 1, hi);
+        E(s, "MOV @0, $1", 2, V(s, st, 0), a);
+        E(s, "MOV @0h, $1", 2, V(s, st, 0), hi);
+        return;
+    }
+    if ((!strcmp(op, "ld") || !strcmp(op, "st")) && has(&o, "local") && o.n == 3) {
+        int ld = op[0] == 'l';
+        const struct px_opnd *a = arg(s, st, ld ? 1 : 0);
+        struct val x = ld ? V(s, st, 0) : VR(s, st, 1, is64(t) ? PX_R_B64 : PX_R_B32);
+        char offs[40];
+        if (!a || a->kind != PX_O_MEM || a->reg < 0) {
+            fail(s, "a local address that is not a register: not selected yet", st);
+            return;
+        }
+        offs[0] = 0;
+        if (a->off)
+            sprintf(offs, a->off < 0 ? "-0x%lx" : "+0x%lx", a->off < 0 ? -a->off : a->off);
+        if (ld)
+            sprintf(fmt, "LDL%s @0, [$1%s]", sfx_ld(t), offs);
+        else
+            sprintf(fmt, "STL%s [$1%s], $0", sfx_ld(t), offs);
+        E(s, fmt, 2, x, R(a->reg));
         return;
     }
     if ((!strcmp(op, "ld") || !strcmp(op, "st")) && has(&o, "shared") && o.n == 3) {

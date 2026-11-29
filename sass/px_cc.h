@@ -11,6 +11,7 @@ struct px_code {
     int *tgt;  /* of each instruction: the index of the one its pc-relative operand names, or -1 */
     int n;
     int nregs; /* R0 ... R<nregs-1> are named */
+    long frame; /* bytes of local memory */
 };
 
 /* Selection, registers and assembly of one function; every instruction waits for all before it (the schedule

@@ -41,7 +41,8 @@ int px_compile(const struct px_module *m, const struct px_func *f, struct px_cod
         px_mfree(o);
         return 0;
     }
-    pre = 1 + (o->uses_desc != 0);
+    pre = 1 + (o->frame != 0) + (o->uses_desc != 0);
+    out->frame = o->frame;
     pos = (int *)malloc((size_t)(o->ni + 1) * sizeof *pos);
     labpos = (int *)malloc((size_t)(o->nlab + 1) * sizeof *labpos);
     for (j = 0; j < o->nlab; j++)
@@ -60,7 +61,12 @@ int px_compile(const struct px_module *m, const struct px_func *f, struct px_cod
         out->tgt[j] = -1;
     if (!px_asm("LDC R1, c[0x0][0x37c]", 0, &out->in[0], err))
         goto done;
-    if (o->uses_desc && !px_asm("LDCU.64 UR4, c[0x0][0x358]", 16, &out->in[1], err))
+    if (o->frame) {
+        sprintf(line, "IADD R1, R1, -0x%lx", o->frame);
+        if (!px_asm(line, 16, &out->in[1], err))
+            goto done;
+    }
+    if (o->uses_desc && !px_asm("LDCU.64 UR4, c[0x0][0x358]", 0, &out->in[pre - 1], err))
         goto done;
     for (j = 0; j < o->ni; j++) {
         const struct px_minsn *mi = &o->i[j];
@@ -290,9 +296,13 @@ int px_install(const unsigned char *img, size_t len, const char *ptx, size_t ptx
                 continue;
             n = cubin_attrs(t, a, 1024);
             for (q = 0; q < n; q++)
-                if (a[q].fmt == 4 && a[q].attr == 0x2f && a[q].val >= 8 && (int)rd32(a[q].payload) == symidx &&
-                    (int)rd32(a[q].payload + 4) < code.nregs + 3)
-                    wr32(t->data + a[q].off + 8, (unsigned)code.nregs + 3);
+                if (a[q].fmt == 4 && a[q].val >= 8 && (int)rd32(a[q].payload) == symidx) {
+                    if (a[q].attr == 0x2f && (int)rd32(a[q].payload + 4) < code.nregs + 3)
+                        wr32(t->data + a[q].off + 8, (unsigned)code.nregs + 3);
+                    /* FRAME_SIZE, MIN_STACK_SIZE: ptxas may have done without the frame */
+                    if ((a[q].attr == 0x11 || a[q].attr == 0x12) && (long)rd32(a[q].payload + 4) < code.frame)
+                        wr32(t->data + a[q].off + 8, (unsigned)code.frame);
+                }
         }
         put_places(&c.sec[info], &code);
         if (log)

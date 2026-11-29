@@ -1,0 +1,44 @@
+.version 9.0
+.target sm_120a
+.address_size 64
+
+.visible .entry k_loc(.param .u64 p_o, .param .u32 p_n)
+{
+	.local .align 16 .b8 __local_depot0[64];
+	.reg .b64 %SP;
+	.reg .b64 %SPL;
+	.reg .b32 %r<16>;
+	.reg .b64 %rd<16>;
+	.reg .f32 %f<4>;
+	.reg .pred %p<2>;
+	mov.u64 %SPL, __local_depot0;
+	cvta.local.u64 %SP, %SPL;
+	ld.param.u64 %rd1, [p_o];
+	ld.param.u32 %r1, [p_n];
+	mov.u32 %r2, %tid.x;
+	st.local.u32 [%SPL+0], %r2;
+	st.local.u32 [%SPL+4], %r1;
+	st.local.u64 [%SPL+8], %rd1;
+	st.local.u8 [%SPL+17], %r2;
+	and.b32 %r3, %r2, 1;
+	cvt.u64.u32 %rd2, %r3;
+	shl.b64 %rd3, %rd2, 2;
+	add.u64 %rd4, %SP, %rd3;
+	ld.u32 %r4, [%rd4];
+	add.u64 %rd5, %SPL, %rd3;
+	ld.local.u32 %r5, [%rd5+0];
+	ld.local.s8 %r6, [%SPL+17];
+	ld.local.u64 %rd6, [%SPL+8];
+	add.u64 %rd9, %SP, 32;
+	st.u32 [%rd9], %r6;
+	cvta.to.local.u64 %rd10, %rd9;
+	ld.local.u32 %r8, [%rd10];
+	add.u32 %r7, %r4, %r5;
+	add.u32 %r7, %r7, %r6;
+	add.u32 %r7, %r7, %r8;
+	cvt.u64.u32 %rd7, %r2;
+	shl.b64 %rd7, %rd7, 2;
+	add.u64 %rd8, %rd6, %rd7;
+	st.global.u32 [%rd8], %r7;
+	ret;
+}

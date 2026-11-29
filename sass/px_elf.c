@@ -462,7 +462,7 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
         const struct px_func *f = k[i].f;
         struct buf *b = &e.s[k[i].info].d, *tx = &e.s[k[i].text].d;
         unsigned w[3], *ex, *s2, *co, *on, *ww;
-        int nex = 0, ns2 = 0, nco = 0, nww = 0, bar = 0;
+        int nex = 0, ns2 = 0, nco = 0, nww = 0, bar = 0, arv = -1;
         long po = 0;
         char line[320];
         struct sass_insn nop;
@@ -479,6 +479,13 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
             if (starts(line, "S2R ") && strstr(line, "SR_CgaCtaId"))
                 s2[ns2++] = (unsigned)j * 16;
             if (starts(line, "SHFL") || starts(line, "REDUX") || starts(line, "MATCH") || (starts(line, "VOTE") && !starts(line, "VOTEU"))) {
+                co[nco] = (unsigned)j * 16;
+                on[nco++] = 0xffffffffu;
+            }
+            /* (arriving at a cluster's barrier: the NOP that the branch after it goes over) */
+            if (starts(line, "UCGABAR_ARV"))
+                arv = j + 2;
+            if (j == arv && starts(line, "NOP")) {
                 co[nco] = (unsigned)j * 16;
                 on[nco++] = 0xffffffffu;
             }
@@ -531,6 +538,18 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
                 attr_words(b, 0x17, w, 3);
             }
             free(offs);
+        }
+        {
+            /* (.reqnctapercluster: the blocks of a cluster) */
+            const char *cl = f->attrs ? strstr(f->attrs, ".reqnctapercluster") : 0;
+            if (cl) {
+                char *e2;
+                cl += 18;
+                w[0] = (unsigned)strtoul(cl, &e2, 10);
+                w[1] = *e2 == ',' ? (unsigned)strtoul(e2 + 1, &e2, 10) : 1;
+                w[2] = *e2 == ',' ? (unsigned)strtoul(e2 + 1, &e2, 10) : 1;
+                attr_words(b, 0x3d, w, 3);
+            }
         }
         attr_val(b, 3, 0x50, 0);
         attr_val(b, 3, 0x1b, 0xff);

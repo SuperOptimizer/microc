@@ -2574,6 +2574,72 @@ static void sel(struct is *s, const struct px_stmt *st)
         }
         return;
     }
+    if (na == 0 && !st->guard && (!strcmp(st->name, "barrier.cluster.arrive.release.aligned") || !strcmp(st->name, "barrier.cluster.wait.acquire.aligned") ||
+                                  !strcmp(st->name, "barrier.cluster.arrive.aligned") || !strcmp(st->name, "barrier.cluster.wait.aligned"))) {
+        /* The barrier of a cluster. c[0x0][0x36c] is 1 where the kernel runs in clusters; where it does not,
+           arriving is nothing and waiting is the block's barrier 0. */
+        struct val f = R(newv(s, PX_R_B32)), p = R(newv(s, PX_R_PRED));
+        int l1 = s->o->nlab++, l2 = s->o->nlab++;
+        struct px_minsn *mi;
+        E(s, "LDC @0, c[0x0][0x36c]", 1, f);
+        E(s, "ISETP.EQ.U32.AND @0, PT, $1, 0x1, PT", 2, p, f);
+        mi = E(s, "BRA", 0), mi->target = l1, mi->guard = p.v, mi->gneg = 1;
+        if (st->name[16] == 'a') {
+            if (strstr(st->name, "release")) {
+                E(s, "MEMBAR.ALL.GPU", 0);
+                E(s, "ERRBAR", 0);
+                E(s, "CGAERRBAR", 0);
+            }
+            /* (and a branch over a NOP whose place the kernel's attributes name: px_elf.c) */
+            E(s, "UCGABAR_ARV", 0);
+            mi = E(s, "BRA", 0), mi->target = l1;
+            E(s, "NOP", 0);
+            mi = newi(s), mi->label = l1;
+        } else {
+            E(s, "UCGABAR_WAIT", 0);
+            if (strstr(st->name, "acquire"))
+                E(s, "CCTL.IVALL", 0);
+            mi = E(s, "BRA", 0), mi->target = l2;
+            mi = newi(s), mi->label = l1;
+            E(s, "BAR.SYNC.DEFER_BLOCKING 0x0", 0);
+            mi = newi(s), mi->label = l2;
+        }
+        return;
+    }
+    if (na == 3 && (!strcmp(st->name, "mapa.shared::cluster.u32") || !strcmp(st->name, "mapa.u32")) && !isimm(s, st, 1)) {
+        /* (the address of the same place in the shared memory of another block of the cluster: its rank in
+           the address's upper byte) */
+        struct val rk = R(newv(s, PX_R_B32));
+        E(s, "MOV @0, $1", 2, rk, V(s, st, 2));
+        E(s, "PRMT @0, $1, 0x654, $2", 3, V(s, st, 0), rk, VR(s, st, 1, PX_R_B32));
+        return;
+    }
+    if (na == 0 && !st->guard && (!strcmp(st->name, "fence.acq_rel.cluster") || !strcmp(st->name, "fence.sc.cluster"))) {
+        E(s, st->name[6] == 's' ? "MEMBAR.SC.GPU" : "MEMBAR.ALL.GPU", 0);
+        E(s, "ERRBAR", 0);
+        E(s, "CGAERRBAR", 0);
+        E(s, "CCTL.IVALL", 0);
+        return;
+    }
+    if (na == 2 && (!strncmp(st->name, "st.shared::cluster.", 19) || !strncmp(st->name, "ld.shared::cluster.", 19)) && !st->guard &&
+        (!strcmp(t, "u32") || !strcmp(t, "s32") || !strcmp(t, "b32") || !strcmp(t, "f32"))) {
+        /* (a block's shared memory from another block of the cluster: the address with the shared window's
+           upper half, as any memory) */
+        int ld = st->name[0] == 'l';
+        const struct px_opnd *a = arg(s, st, ld ? 1 : 0);
+        if (a && a->kind == PX_O_MEM && a->reg >= 0) {
+            struct val ad = R(newv(s, PX_R_B64));
+            char offs[40];
+            offs[0] = 0;
+            if (a->off)
+                sprintf(offs, a->off < 0 ? "-0x%lx" : "+0x%lx", a->off < 0 ? -a->off : a->off);
+            E(s, "MOV ^0, $1", 2, ad, R(s->rb + a->reg));
+            E(s, "S2R @0h, SR_SWINHI", 1, ad);
+            sprintf(fmt, ld ? "LD.E @0, [$1%s]" : "ST.E [$1%s], $0", offs);
+            E(s, fmt, 2, ld ? V(s, st, 0) : VR(s, st, 1, PX_R_B32), ad);
+            return;
+        }
+    }
     if (na == 2 && !strcmp(st->name, "bfind.u32")) {
         E(s, "FLO.U32 @0, $1", 2, V(s, st, 0), VR(s, st, 1, PX_R_B32));
         return;

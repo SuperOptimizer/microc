@@ -3428,15 +3428,66 @@ static void cl_begin(struct px_mfunc *o, const int *blk, int i, int ni)
         }
 }
 
+/* May the instruction stand under a guard g in place of a branch over it? */
+static int cl_conv(const struct px_minsn *mi, int g)
+{
+    int k;
+    if (mi->guard >= 0 || mi->target >= 0 || mi->label >= 0 || strchr(mi->text, '%'))
+        return 0;
+    if (!(plain(mi) || (!strncmp(mi->text, "LD", 2) && strncmp(mi->text, "LDSM", 4)) || (!strncmp(mi->text, "ST", 2) && strncmp(mi->text, "STAS", 4))))
+        return 0;
+    for (k = 0; k < mi->nop; k++)
+        if (mi->op[k].v == g && mi->op[k].def)
+            return 0;
+    return 1;
+}
+
 static void cleanup(struct px_mfunc *o)
 {
     struct cl c;
     int ni = o->ni, nb = 0, i, j, k, b, round, w, ch;
-    int *blk, *first, *last, *lab2blk, *cp, *act, nact = 0;
+    int *blk, *first, *last, *lab2blk, *cp, *act, nact = 0, *refs;
     unsigned *in, *out, *live;
     unsigned char *gone;
     if (getenv("PX_NOOPT") || ni < 2)
         return;
+    /* A branch on a condition over a branch ("if p goto A; goto B; A:") is one branch on the opposite
+       condition, and a label no branch names is none: the blocks are longer for what follows. */
+    {
+        int n2 = 0;
+        refs = (int *)calloc((size_t)o->nlab + 1, sizeof(int));
+        for (i = 0; i + 2 < ni; i++) {
+            struct px_minsn *a = &o->i[i], *bb = &o->i[i + 1];
+            if (strcmp(a->text, "BRA") || a->guard < 0 || a->target < 0 || a->fall || strcmp(bb->text, "BRA") || bb->guard >= 0 || bb->target < 0 ||
+                bb->fall || bb->label >= 0)
+                continue;
+            for (j = i + 2; j < ni && o->i[j].label != a->target && !o->i[j].text[0] && o->i[j].target < 0; j++)
+                ;
+            if (j < ni && o->i[j].label == a->target) {
+                a->gneg = (unsigned char)!a->gneg;
+                a->target = bb->target;
+                bb->text[0] = 0;
+                bb->target = -1;
+                bb->label = -2; /* (goes, below) */
+            }
+        }
+        for (i = 0; i < ni; i++)
+            if (o->i[i].target >= 0 && o->i[i].target < o->nlab)
+                refs[o->i[i].target]++;
+        for (i = 0; i < ni; i++) {
+            struct px_minsn *a = &o->i[i];
+            if (a->label >= 0 && a->label < o->nlab && !refs[a->label] && i)
+                a->label = -1;
+            if (a->label == -2 || (!a->text[0] && a->label < 0 && a->target < 0 && i)) {
+                continue;
+            }
+            o->i[n2++] = *a;
+        }
+        for (i = 0; i < n2; i++)
+            if (o->i[i].label == -2)
+                o->i[i].label = -1;
+        o->ni = ni = n2;
+    }
     gone = (unsigned char *)calloc((size_t)ni + 1, 1);
     c.o = o;
     c.ub = (int *)malloc((size_t)(o->nv + 1) * sizeof(int));
@@ -3567,7 +3618,7 @@ static void cleanup(struct px_mfunc *o)
     in = (unsigned *)malloc(((size_t)(2 * nb + 1) * (size_t)w) * sizeof(unsigned));
     out = in + (size_t)nb * w;
     live = out + (size_t)nb * w;
-    for (round = 0; round < 4; round++) {
+    for (round = 0; round < 8; round++) {
         int removed = 0;
         for (i = 0; i < o->nlab; i++)
             lab2blk[i] = -1;
@@ -3658,13 +3709,149 @@ static void cleanup(struct px_mfunc *o)
             memcpy(live, out + (size_t)b * w, (size_t)w * sizeof(unsigned));
             CL_STEP(1)
         }
-        if (!removed) {
-            for (b = 0; b < nb; b++) {
-                memcpy(live, out + (size_t)b * w, (size_t)w * sizeof(unsigned));
-                CL_STEP(2)
-            }
+        if (!removed)
             break;
+    }
+    /* (with the liveness of the last round: what was removed in it may still count as read, no more) */
+    {
+        int removed = 0;
+    for (b = 0; b < nb; b++) {
+        memcpy(live, out + (size_t)b * w, (size_t)w * sizeof(unsigned));
+        CL_STEP(2)
+    }
+    /* A branch over a few instructions that only compute, load or store: they get its condition as
+       their guard and the branch goes, and with it the point where the threads meet again
+       (PX_NOIFC: kept). What such an instruction writes and nothing reads after them is a value of
+       the guarded stretch alone (4: it begins there). */
+    for (i = 0; i < ni && !getenv("PX_NOIFC"); i++) {
+        struct px_minsn *br = &o->i[i];
+        int ia[2][8], na[2], e = -1, join = -1, lt = -1, ok = 1, g = br->guard, arm, x, q;
+        int un[2][96], us[2][96], nun[2];
+        na[0] = na[1] = nun[0] = nun[1] = 0;
+        if (gone[i] || strcmp(br->text, "BRA") || g < 0 || br->target < 0 || br->target >= o->nlab || br->fall)
+            continue;
+        for (j = i + 1; j < ni && ok; j++) {
+            const struct px_minsn *mi = &o->i[j];
+            if (mi->label == br->target) {
+                join = j;
+                break;
+            }
+            if (mi->label >= 0) {
+                ok = 0;
+                break;
+            }
+            if (gone[j] || !mi->text[0])
+                continue;
+            if (!strcmp(mi->text, "BRA") && mi->guard < 0 && mi->target >= 0 && mi->target < o->nlab && !mi->fall) {
+                e = j;
+                break;
+            }
+            if (!cl_conv(mi, g) || na[0] == 8)
+                ok = 0;
+            else
+                ia[0][na[0]++] = j;
         }
+        if (!ok || (join < 0 && e < 0))
+            continue;
+        if (e >= 0) {
+            for (j = e + 1; j < ni && (gone[j] || (!o->i[j].text[0] && o->i[j].label < 0)); j++)
+                ;
+            if (j >= ni || o->i[j].label != br->target || refs[br->target] != 1 || o->i[e].target == br->target)
+                continue;
+            lt = j;
+            for (; j < ni && ok; j++) {
+                const struct px_minsn *mi = &o->i[j];
+                if (j != lt && mi->label == o->i[e].target) {
+                    join = j;
+                    break;
+                }
+                if (j != lt && mi->label >= 0) {
+                    ok = 0;
+                    break;
+                }
+                if (gone[j] || !mi->text[0])
+                    continue;
+                if (!cl_conv(mi, g) || na[1] == 8)
+                    ok = 0;
+                else
+                    ia[1][na[1]++] = j;
+            }
+            if (!ok || join < 0)
+                continue;
+        }
+        if (na[0] + na[1] == 0)
+            continue;
+        /* (of each arm: the units it writes before it reads them, 1, and those it reads first, 2) */
+        for (arm = 0; arm < 2 && ok; arm++)
+            for (x = 0; x < na[arm] && ok; x++) {
+                const struct px_minsn *mi = &o->i[ia[arm][x]];
+                int pl = plain(mi), pass;
+                for (pass = 0; pass < 2; pass++)
+                    for (k = 0; k < mi->nop; k++) {
+                        int u0, nn, use, def, u, st;
+                        cl_op(&c, mi, pl, k, &u0, &nn, &use, &def);
+                        if ((pass == 0) != (use != 0))
+                            continue;
+                        st = use || def != 2 ? 2 : 1;
+                        for (u = u0; u < u0 + nn; u++) {
+                            for (q = 0; q < nun[arm] && un[arm][q] != u; q++)
+                                ;
+                            if (q == nun[arm]) {
+                                if (q == 96) {
+                                    ok = 0;
+                                    break;
+                                }
+                                un[arm][q] = u;
+                                us[arm][q] = st;
+                                nun[arm]++;
+                            }
+                        }
+                    }
+            }
+        if (!ok)
+            continue;
+        for (arm = 0; arm < 2; arm++)
+            for (x = 0; x < na[arm]; x++) {
+                struct px_minsn *mi = &o->i[ia[arm][x]];
+                for (k = 0; k < mi->nop; k++)
+                    if (mi->op[k].def) {
+                        int v = mi->op[k].v, wd = cl_width(o->vkind[v]), u, y, z, firstv = 1, mine = 1, livej = 0, other = 1;
+                        for (y = 0; y <= x && firstv; y++)
+                            for (z = 0; z < o->i[ia[arm][y]].nop; z++)
+                                if (o->i[ia[arm][y]].op[z].v == v && (y < x || z < k))
+                                    firstv = 0;
+                        for (u = c.ub[v]; u < c.ub[v] + wd; u++) {
+                            for (q = 0; q < nun[arm] && un[arm][q] != u; q++)
+                                ;
+                            if (q == nun[arm] || us[arm][q] != 1)
+                                mine = 0;
+                            for (q = 0; q < nun[!arm] && un[!arm][q] != u; q++)
+                                ;
+                            if (q == nun[!arm] || us[!arm][q] != 1)
+                                other = 0;
+                            if (in[(size_t)blk[join] * w + (u >> 5)] >> (u & 31) & 1)
+                                livej = 1;
+                        }
+                        if (firstv && mine && (!livej || (arm == 0 && other)))
+                            mi->op[k].def = 4;
+                    }
+                mi->guard = g;
+                mi->gneg = (unsigned char)(arm == 0 ? !br->gneg : br->gneg);
+            }
+        refs[br->target]--;
+        gone[i] = 1;
+        br->text[0] = 0;
+        br->nop = 0;
+        br->guard = -1;
+        br->target = -1;
+        if (e >= 0) {
+            refs[o->i[e].target]--;
+            gone[e] = 1;
+            o->i[e].text[0] = 0;
+            o->i[e].target = -1;
+            o->i[lt].label = -1;
+        }
+    }
     }
 #undef CL_STEP
     /* the removed ones go, but for the places of labels; where the first write of a register written by parts
@@ -3678,6 +3865,7 @@ static void cleanup(struct px_mfunc *o)
     }
     o->ni = ni = j;
     free(gone);
+    free(refs);
     free(in);
     free(lab2blk);
     free(first);

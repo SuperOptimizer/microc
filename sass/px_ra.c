@@ -223,12 +223,12 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
         /* (what is read first; a 64-bit register written by halves, or anything written under a guard, is read too) */
         for (k = 0; k < mi->nop; k++) {
             /* (a write of one part of a wider register by a MOV keeps the rest: it is read too) */
-            int v = mi->op[k].v, partial = mi->op[k].def && (mi->guard >= 0 || mi->op[k].def != 2) && (mi->guard >= 0 || mi->op[k].def == 3 || (wide(o->vkind[v]) && (mi->op[k].half || !strncmp(mi->text, "MOV \1", 5))));
+            int v = mi->op[k].v, partial = mi->op[k].def && mi->op[k].def != 4 && (mi->guard >= 0 || mi->op[k].def != 2) && (mi->guard >= 0 || mi->op[k].def == 3 || (wide(o->vkind[v]) && (mi->op[k].half || !strncmp(mi->text, "MOV \1", 5))));
             if ((!mi->op[k].def || partial) && !BIT(kill, b, v))
                 SET(gen, b, v);
         }
         for (k = 0; k < mi->nop; k++)
-            if (mi->op[k].def && mi->guard < 0)
+            if (mi->op[k].def && (mi->guard < 0 || mi->op[k].def == 4))
                 SET(kill, b, mi->op[k].v);
     }
     do {
@@ -454,7 +454,7 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
             for (i = last[b]; i >= first[b]; i--) {
                 const struct px_minsn *mi = &o->i[i];
                 int noshare = strstr(mi->text, "MMA") || !strncmp(mi->text, "LDSM", 4) || !strncmp(mi->text, "ATOM", 4);
-#define PARTIAL(k_) (mi->op[k_].def && (mi->guard >= 0 || mi->op[k_].def != 2) && (mi->guard >= 0 || mi->op[k_].def == 3 || \
+#define PARTIAL(k_) (mi->op[k_].def && mi->op[k_].def != 4 && (mi->guard >= 0 || mi->op[k_].def != 2) && (mi->guard >= 0 || mi->op[k_].def == 3 || \
                      (wide(o->vkind[mi->op[k_].v]) && (mi->op[k_].half || !strncmp(mi->text, "MOV \1", 5)))))
                 for (k = 0; k < mi->nop; k++)
                     if (mi->op[k].def && !PARTIAL(k)) {
@@ -1225,7 +1225,10 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
                 int n3 = 0;
                 for (j = 0; j < n2; j++) {
                     w[n3++] = o->i[j];
-                    if (o->i[j].text[0]) {
+                    /* (PX_NOPS=a-b: only after the instructions of the statements on lines a to b) */
+                    if (o->i[j].text[0] && (!strchr(getenv("PX_NOPS"), '-') ||
+                                            (o->i[j].stmt >= 0 && o->i[j].stmt < o->f->nst && o->f->st[o->i[j].stmt].line >= atol(getenv("PX_NOPS")) &&
+                                             o->f->st[o->i[j].stmt].line <= atol(strchr(getenv("PX_NOPS"), '-') + 1)))) {
                         memset(&w[n3], 0, sizeof *w);
                         strcpy(w[n3].text, "NOP");
                         w[n3].guard = w[n3].label = w[n3].target = -1;

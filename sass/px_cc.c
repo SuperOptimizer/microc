@@ -402,7 +402,7 @@ int px_install_texts(const char *const *text, int ntext, const unsigned char *im
         }
         info = info_of(&c, i);
         fa = info < 0 ? 0xff : foreign_attr(&c.sec[info]);
-        if (fa || code.nregs + 3 > 255) {
+        if (fa || code.nregs + 2 > 255) {
             if (log)
                 fprintf(log, "px: %s: kept (attribute 0x%02x of its code is not rewritten yet)\n", f->name, fa);
             px_code_free(&code);

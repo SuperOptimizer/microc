@@ -44,7 +44,6 @@ static int cmp_iv(const void *x, const void *y)
     return p->a != q->a ? (p->a < q->a ? -1 : 1) : (p->v < q->v ? -1 : p->v > q->v);
 }
 
-#define NVICT 24
 
 /* How many registers the function may name. A kernel says how many threads a block has at most (.maxntid) and
    how many blocks must fit a multiprocessor at once (.minnctapersm): the multiprocessor's 65536 registers are
@@ -52,7 +51,7 @@ static int cmp_iv(const void *x, const void *y)
    named. .maxnreg is a limit by itself. */
 static int reg_limit(const struct px_func *f)
 {
-    long lim = NREG, thr = 1, k;
+    long lim = NREG - 2, thr = 1, k; /* (the count the cubin states, two more, is at most 255) */
     if (f->maxnreg && (long)f->maxnreg - 2 < lim)
         lim = (long)f->maxnreg - 2;
     if (f->maxntid[0]) {
@@ -101,7 +100,7 @@ static int copy_of(const struct px_minsn *mi, int v)
 }
 
 /* one try; 0 with *nvict registers to put in memory (none: it cannot be helped) */
-static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nospill, int nns, int *vict, int *nvict)
+static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nospill, int nns, int **vict, int *nvict)
 {
     static char errbuf[200];
     int ni = o->ni, nv = o->nv, nb = 0, i, k, b, w = (nv + 31) / 32, ch, nstmt = o->nlab;
@@ -111,8 +110,9 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
     double *cost;
     int *labpos, *depth;
     unsigned char usedr[NREG + 1], usedp[NPRED];
-    int nreg = reg_limit(o->f);
+    int nreg = reg_limit(o->f), *vl = 0, nvl = 0, capvl = 0;
     *nvict = 0;
+    *vict = 0;
     free(o->phys);
     o->phys = (int *)malloc((size_t)(nv + 1) * sizeof(int));
     o->nregs = 2;
@@ -186,11 +186,15 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
     }
 #define EXT(v, p) do { if ((p) < lo[v]) lo[v] = (p); if ((p) > hi[v]) hi[v] = (p); } while (0)
     for (b = 0; b < nb; b++)
-        for (k = 0; k < nv; k++) {
-            if (BIT(in, b, k))
-                EXT(k, first[b]);
-            if (BIT(out, b, k))
-                EXT(k, last[b]);
+        for (k = 0; k < w; k++) {
+            unsigned x = in[(size_t)b * w + k], y = out[(size_t)b * w + k];
+            int q;
+            for (q = 0; q < 32 && (x | y) >> q; q++) {
+                if (x >> q & 1)
+                    EXT(k * 32 + q, first[b]);
+                if (y >> q & 1)
+                    EXT(k * 32 + q, last[b]);
+            }
         }
     for (i = 0; i < ni; i++) {
         if (o->i[i].guard >= 0)
@@ -260,6 +264,7 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
                 act[k++] = act[j];
         }
         nact = k;
+    retry:
         if (kind == PX_R_PRED) {
             for (j = 0; j < NPRED && r < 0; j++)
                 if (!usedp[j])
@@ -298,44 +303,113 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
             }
         }
         if (r < 0) {
-            sprintf(errbuf, "%s: more %s alive at once than the machine has (at instruction %d of %d)", o->f->name,
-                    kind == PX_R_PRED ? "predicates" : "registers", ivs[i].a, ni);
-            *err = errbuf;
-            if (kind != PX_R_PRED) {
-                /* the ones alive here that may go to memory, those that end last first */
-                int n = 0, q, x;
-                for (j = 0; j < nact; j++) {
-                    int u = ivs[act[j]].v;
-                    if (o->vkind[u] == PX_R_PRED || o->vkind[u] == PX_R_B128 || (u < nns && nospill[u]))
-                        continue;
-                    /* (vict holds interval numbers: first the one whose uses are fewest for the length it still
-                       has from here, of equals the one that ends last) */
-#define DENS(x) (cost[ivs[x].v] / (double)(ivs[x].b - ivs[i].a + 1))
-#define WORSE(x, y) (getenv("PX_RA0") ? ivs[x].b < ivs[y].b : DENS(x) > DENS(y) || (DENS(x) == DENS(y) && ivs[x].b < ivs[y].b))
-                    for (q = n; q > 0 && WORSE(vict[q - 1], act[j]); q--)
-                        if (q < NVICT)
-                            vict[q] = vict[q - 1];
-                    if (q < NVICT)
-                        vict[q] = act[j];
-                    if (n < NVICT)
-                        n++;
+            /* None is free. Of the registers alive here that may go to memory (not predicates, not vectors of
+               four, not the ones made for a single instruction) the one whose uses are fewest for the length
+               it still has goes, this one itself if it is that, and the allocation goes on: all that must go
+               are found in one pass. */
+            int bj = -1, self;
+            double bd = 0;
+#define DENS(x) (getenv("PX_RA0") ? -(double)ivs[x].b : cost[ivs[x].v] / (double)(ivs[x].b - ivs[i].a + 1))
+            for (j = 0; kind != PX_R_PRED && j < nact; j++) {
+                int u = ivs[act[j]].v;
+                if (o->vkind[u] == PX_R_PRED || o->vkind[u] == PX_R_B128 || (u < nns && nospill[u]))
+                    continue;
+                if (bj < 0 || DENS(act[j]) < bd || (DENS(act[j]) == bd && ivs[act[j]].b > ivs[act[bj]].b)) {
+                    bj = j;
+                    bd = DENS(act[j]);
                 }
-                for (x = 0; x < n; x++)
-                    vict[x] = ivs[vict[x]].v;
-                if (getenv("PX_NVICT") && atoi(getenv("PX_NVICT")) > 0 && atoi(getenv("PX_NVICT")) < n)
-                    n = atoi(getenv("PX_NVICT"));
-                *nvict = n;
             }
-            free(blk);
-            free(first);
-            free(lab2blk);
-            free(in);
-            free(lo);
-            free(ivs);
-            free(act);
-            free(cost);
-            free(labpos);
-            return 0;
+            if (wide(kind)) {
+                /* (a wider one needs registers that follow each other from a multiple of its width: the
+                   block that is cheapest to clear) */
+                int owner[NREG + 1], p, bp = -1, wd = width(kind), x, y, cant = kind == PX_R_B128 || (v < nns && nospill[v]);
+                double pd = 0;
+                for (j = 0; j <= NREG; j++)
+                    owner[j] = usedr[j] ? -2 : -1;
+                for (j = 0; j < nact; j++) {
+                    int u = ivs[act[j]].v, q;
+                    if (o->vkind[u] == PX_R_PRED)
+                        continue;
+                    for (q = 0; q < width(o->vkind[u]); q++)
+                        owner[o->phys[u] + q] = o->vkind[u] == PX_R_B128 || (u < nns && nospill[u]) ? -2 : j;
+                }
+                for (p = wd == 4 ? 4 : 2; p + wd <= nreg; p += wd) {
+                    double d = 0;
+                    for (x = 0; x < wd && owner[p + x] != -2; x++) {
+                        for (y = 0; y < x && owner[p + y] != owner[p + x]; y++)
+                            ;
+                        if (owner[p + x] >= 0 && y == x)
+                            d += DENS(act[owner[p + x]]);
+                    }
+                    if (x == wd && (bp < 0 || d < pd)) {
+                        bp = p;
+                        pd = d;
+                    }
+                }
+                if (bp >= 0 && (cant || pd <= DENS(i))) {
+                    /* (by register: taking one out of the active ones renumbers them) */
+                    int uu[4], nu = 0;
+                    for (x = 0; x < wd; x++)
+                        if (owner[bp + x] >= 0) {
+                            int u = ivs[act[owner[bp + x]]].v;
+                            for (y = 0; y < nu && uu[y] != u; y++)
+                                ;
+                            if (y == nu)
+                                uu[nu++] = u;
+                        }
+                    for (x = 0; x < nu; x++) {
+                        int q;
+                        for (j = 0; j < nact && ivs[act[j]].v != uu[x]; j++)
+                            ;
+                        if (nvl == capvl) {
+                            capvl = capvl ? 2 * capvl : 64;
+                            vl = (int *)realloc(vl, (size_t)capvl * sizeof *vl);
+                        }
+                        vl[nvl++] = uu[x];
+                        for (q = 0; q < width(o->vkind[uu[x]]); q++)
+                            usedr[o->phys[uu[x]] + q] = 0;
+                        o->phys[uu[x]] = -1;
+                        act[j] = act[--nact];
+                    }
+                    goto retry;
+                }
+                if (bp >= 0)
+                    bj = -1; /* (this one itself is the cheapest) */
+            }
+            self = kind != PX_R_PRED && kind != PX_R_B128 && !(v < nns && nospill[v]) && (bj < 0 || DENS(i) < bd);
+            if (bj < 0 && !self) {
+                sprintf(errbuf, "%s: more %s alive at once than the machine has (at instruction %d of %d)", o->f->name,
+                        kind == PX_R_PRED ? "predicates" : "registers", ivs[i].a, ni);
+                *err = errbuf;
+                free(blk);
+                free(first);
+                free(lab2blk);
+                free(in);
+                free(lo);
+                free(ivs);
+                free(act);
+                free(cost);
+                free(labpos);
+                *vict = vl;
+                *nvict = nvl;
+                return 0;
+            }
+            if (nvl == capvl) {
+                capvl = capvl ? 2 * capvl : 64;
+                vl = (int *)realloc(vl, (size_t)capvl * sizeof *vl);
+            }
+            if (self) {
+                vl[nvl++] = v;
+                continue;
+            } else {
+                int u = ivs[act[bj]].v, q;
+                vl[nvl++] = u;
+                for (q = 0; q < width(o->vkind[u]); q++)
+                    usedr[o->phys[u] + q] = 0;
+                o->phys[u] = -1;
+                act[bj] = act[--nact];
+                goto retry;
+            }
         }
         o->phys[v] = r;
         act[nact++] = i;
@@ -349,7 +423,9 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
     free(act);
     free(cost);
     free(labpos);
-    return 1;
+    *vict = vl;
+    *nvict = nvl;
+    return nvl == 0;
 }
 
 static int newvreg(struct px_mfunc *o, int kind, int *capv)
@@ -660,7 +736,7 @@ done:
 int px_ra(struct px_mfunc *o, const char **err)
 {
     unsigned char *nospill = 0;
-    int nns = 0, vict[NVICT], nvict, round, capv = 0;
+    int nns = 0, *vict = 0, nvict, round, capv = 0;
     long *slot = 0; /* of a register in memory: its place from R1, else -1 */
     long top = o->frame;
     o->phys = 0;
@@ -668,7 +744,8 @@ int px_ra(struct px_mfunc *o, const char **err)
     for (round = 0; round < 40000; round++) {
         struct px_minsn *ni;
         int i, k, n = 0, x, nv0 = o->nv;
-        if (ra_try(o, err, nospill, nns, vict, &nvict)) {
+        free(vict);
+        if (ra_try(o, err, nospill, nns, &vict, &nvict)) {
             /* copies of a register to itself go */
             int j, n2 = 0;
             for (j = 0; j < o->ni; j++) {
@@ -683,6 +760,7 @@ int px_ra(struct px_mfunc *o, const char **err)
             o->frame = (top + 15) / 16 * 16;
             free(nospill);
             free(slot);
+            free(vict);
             return 1;
         }
         if (!nvict)
@@ -764,6 +842,7 @@ int px_ra(struct px_mfunc *o, const char **err)
     }
     free(nospill);
     free(slot);
+    free(vict);
     return 0;
 }
 

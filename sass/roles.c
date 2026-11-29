@@ -104,6 +104,7 @@ void sass_roles(const struct sass_insn *in, struct sass_ru *o)
     const char *t;
     int i, dw = 1, sw = 1, cw = 1, bw = 1, aw = 1, isnodest = 0, data16 = 0, wide_last = -1, maydef = 0, allp = 0;
     size_t l;
+    unsigned pmask = 0x7f;
 
     memset(o, 0, sizeof *o);
     if (in->cls < 0) {
@@ -154,6 +155,11 @@ void sass_roles(const struct sass_insn *in, struct sass_ru *o)
     } else if (base_is(mn, "LD") || base_is(mn, "LDG") || base_is(mn, "LDL") || base_is(mn, "LDS") ||
                base_is(mn, "LDC") || base_is(mn, "LDCU") || base_is(mn, "LDSM")) {
         dw = size_tok(mn);
+        if (base_is(mn, "LDSM")) {
+            /* LDSM.16.M88.4: the last modifier is the number of registers (1, 2 or 4 matrices' worth) */
+            size_t n = strlen(mn);
+            dw = n >= 2 && mn[n - 2] == '.' && (mn[n - 1] == '4' || mn[n - 1] == '2') ? mn[n - 1] - '0' : 1;
+        }
         if (has(mn, "256")) data16 = 2; /* two destinations, at 64 and at 16 */
     } else if (base_is(mn, "ST") || base_is(mn, "STG") || base_is(mn, "STL") || base_is(mn, "STS")) {
         bw = size_tok(mn);
@@ -198,7 +204,13 @@ void sass_roles(const struct sass_insn *in, struct sass_ru *o)
     if (sw == 2) aw = bw = cw = 2;
 
     if (maydef) o->flags |= SASS_RU_MAYDEF;
+    if (allp) {
+        /* (a constant for the mask names the predicates that are meant) */
+        for (i = 0; i < c->nf; i++)
+            if (c->f[i].kind == SASS_K_HEX && c->f[i].r[0][0] == 32) pmask = (unsigned)in->f[i] & 0x7f;
+    }
     for (i = 0; allp && i < 7; i++) {
+        if (!(pmask >> i & 1)) continue;
         if (allp <= 2) add(o->use, &o->nu, SASS_MAXUSE, allp == 1 ? SASS_RK_P : SASS_RK_UP, (unsigned)i, 1);
         else add(o->def, &o->nd, SASS_MAXDEF + 7, allp == 3 ? SASS_RK_P : SASS_RK_UP, (unsigned)i, 1);
     }

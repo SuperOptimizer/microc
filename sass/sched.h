@@ -14,7 +14,10 @@
 struct ss_key {
     char *name;
     long n, nbar, ndef, nctl; /* instances; with a barrier of their own; that write; that are control flow */
-    long nwb;                 /* with a write barrier */
+    long nwb;                 /* with a write barrier and no read barrier */
+    long nwa, nrb;            /* with a write barrier; with a read barrier */
+    long hist[16];            /* by stall count */
+    long npad;                /* followed by a NOP with stall 15 */
 };
 struct ss_cpair {
     int p, c; /* keys */
@@ -41,7 +44,13 @@ struct ss_tkey {
     const char *name;
     unsigned char pure; /* it may get a stall count: writes a register, never seen with a barrier */
     unsigned char full; /* the gap after which its result is there for any reader */
-    unsigned char bar;  /* it may hold a write barrier until its result is there (a load, S2R, MUFU ...) */
+    unsigned char bar;  /* what ptxas gives it: 1 a write barrier every second time or more, 2 a read barrier one
+                           time in 10 or more (it reads its operands late: a store, a load from global memory),
+                           4 it was seen 20 times or more (the other two mean something), 8 a write barrier and
+                           never a read barrier (the former meaning), 16 ptxas lets a NOP with stall count 15
+                           follow it one time in 10 or more (arithmetic of doubles), 32 a write barrier one time
+                           in 50 or more */
+    unsigned char smin; /* the smallest stall count it commonly has (one instance in 50 has that or less) */
 };
 struct ss_pair {
     int p, c; /* indices into ss_tab_keys */

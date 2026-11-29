@@ -238,6 +238,20 @@ static CUresult load_elf(CUmodule *m, const unsigned char *img)
     dump("in", n, img, len);
     if (!pass || !pass[0] || !strcmp(pass, "none"))
         return real_load(m, img);
+    {
+        /* SASS_MODS=lo:hi: the pass only for modules lo .. hi-1, in the order they are loaded (to find the
+           one a pass breaks) */
+        const char *e = getenv("SASS_MODS");
+        int lo = 0, hi = 0x7fffffff;
+        if (e) {
+            /* (by hand: the C library the tests run with has neither sscanf nor strtol as glibc's headers name them) */
+            const char *q = e;
+            for (lo = 0; *q >= '0' && *q <= '9'; q++) lo = lo * 10 + (*q - '0');
+            if (*q == ':')
+                for (hi = 0, q++; *q >= '0' && *q <= '9'; q++) hi = hi * 10 + (*q - '0');
+            if (n < lo || n >= hi) return real_load(m, img);
+        }
+    }
     if (!strcmp(pass, "px")) {
         /* a cubin of a link that is still there: its texts; any other (the run time's cache): untouched */
         struct lk *l = 0;

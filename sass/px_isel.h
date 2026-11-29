@@ -33,6 +33,10 @@ struct px_mfunc {
     unsigned char uses_desc; /* global memory is read or written: UR4/UR5 must hold c[0x0][0x358] */
 };
 
+/* When set, a statement that is not selected is reported here and selection goes on (for counting what is
+   missing): the function px_isel returns is then not complete. */
+extern void (*px_isel_survey)(const struct px_func *f, const struct px_stmt *st, const char *why);
+
 /* 0 and *err (a static buffer naming the statement) when something is not selected yet. */
 struct px_mfunc *px_isel(const struct px_module *m, const struct px_func *f, const char **err);
 void px_mfree(struct px_mfunc *o);

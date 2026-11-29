@@ -5,7 +5,8 @@
  *   pxtool shapes FILE...  the statements by opcode and kinds of operands ("add.s32 r32,r32,i"), each with
  *                       its count and one example
  *   pxtool isel FILE... the instructions selected for each function (virtual registers), or what stops it;
- *                       at the end how many functions and statements were selected */
+ *                       at the end how many functions and statements were selected
+ *   pxtool missing FILE...  the shapes of the statements that are not selected yet, with counts */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -181,10 +182,27 @@ static void shape(const struct px_func *f, const struct px_stmt *s, char *b)
     b[n] = 0;
 }
 
+static long nmiss, nall;
+static int cmpcnt(const void *a, const void *b);
+static void shape(const struct px_func *f, const struct px_stmt *s, char *b);
+static void survey(const struct px_func *f, const struct px_stmt *st, const char *why)
+{
+    char sh[PX_MAXLINE], line[PX_MAXLINE];
+    (void)why;
+    shape(f, st, sh);
+    px_print(f, st, line);
+    count(sh, line);
+    nmiss++;
+}
+
 static int isel_main(int argc, char **argv)
 {
-    int a, i, j, quiet = getenv("PX_QUIET") != 0;
+    int a, i, j, quiet = getenv("PX_QUIET") != 0, sv = !strcmp(argv[1], "missing");
     long nfn = 0, ok = 0;
+    if (sv) {
+        px_isel_survey = survey;
+        quiet = 1;
+    }
     for (a = 2; a < argc; a++) {
         size_t n;
         char *text = slurp(argv[a], &n), line[PX_MTEXT + 80];
@@ -199,6 +217,8 @@ static int isel_main(int argc, char **argv)
             if (!m->fn[i].defined)
                 continue;
             nfn++;
+            for (j = 0; j < m->fn[i].nst; j++)
+                nall += m->fn[i].st[j].kind == PX_S_INSN;
             o = px_isel(m, &m->fn[i], &err);
             if (!o) {
                 count(strncmp(err, "not selected yet: ", 18) ? err : "not selected yet", err);
@@ -223,6 +243,13 @@ static int isel_main(int argc, char **argv)
         px_free(m);
         free(text);
     }
+    if (sv) {
+        qsort(cnts, (size_t)ncnt, sizeof *cnts, cmpcnt);
+        for (i = 0; i < ncnt; i++)
+            printf("%8ld %s\t%s\n", cnts[i].n, cnts[i].name, cnts[i].ex);
+        printf("%ld statements, %ld not selected (%d shapes)\n", nall, nmiss, ncnt);
+        return 0;
+    }
     printf("%ld functions, %ld selected\n", nfn, ok);
     return 0;
 }
@@ -231,7 +258,7 @@ int main(int argc, char **argv)
 {
     int a, bad = 0, ops, shapes;
     long nfn = 0, nst = 0;
-    if (argc >= 3 && !strcmp(argv[1], "isel"))
+    if (argc >= 3 && (!strcmp(argv[1], "isel") || !strcmp(argv[1], "missing")))
         return isel_main(argc, argv);
     if (argc < 3 || (strcmp(argv[1], "rt") && strcmp(argv[1], "ops") && strcmp(argv[1], "shapes"))) {
         fprintf(stderr, "usage: pxtool rt FILE... | ops FILE... | shapes FILE...\n");

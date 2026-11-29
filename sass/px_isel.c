@@ -25,6 +25,7 @@ struct is {
     int capi, capv, capl;
     char err[400];
     int bad;
+    int surveyed; /* (the statement being selected has been reported) */
     int *lab; /* PTX label (statement index) -> our label number; by name through labname */
     int ntid_v[3]; /* (unused yet) */
 };
@@ -36,11 +37,19 @@ struct val {
     px_u64 imm;
 };
 
+void (*px_isel_survey)(const struct px_func *f, const struct px_stmt *st, const char *why);
+
 static void fail(struct is *s, const char *why, const struct px_stmt *st)
 {
     char line[PX_MAXLINE];
     if (s->bad)
         return;
+    if (px_isel_survey && st) {
+        if (!s->surveyed)
+            px_isel_survey(s->f, st, why);
+        s->surveyed = 1;
+        return;
+    }
     s->bad = 1;
     if (st) {
         px_print(s->f, st, line);
@@ -505,7 +514,163 @@ static void sel(struct is *s, const struct px_stmt *st)
             return;
         }
     }
-    (void)isimm;
+    if (na == 2 && !strcmp(op, "abs") && !strcmp(t, "f32")) {
+        sprintf(fmt, "FADD%s @0, -RZ, |$1|", ftz ? ".FTZ" : "");
+        E(s, fmt, 2, V(s, st, 0), VR(s, st, 1, PX_R_F32));
+        return;
+    }
+    if (na == 2 && !strcmp(op, "neg") && !strcmp(t, "f32")) {
+        E(s, "FADD @0, -RZ, -$1", 2, V(s, st, 0), VR(s, st, 1, PX_R_F32));
+        return;
+    }
+    if (na == 2 && !strcmp(op, "neg") && (!strcmp(t, "s32") || !strcmp(t, "u32"))) {
+        E(s, "IADD @0, RZ, -$1", 2, V(s, st, 0), VR(s, st, 1, PX_R_B32));
+        return;
+    }
+    if (na == 2 && (!strcmp(op, "tanh") || !strcmp(op, "ex2")) && !strcmp(t, "f32") && has(&o, "approx")) {
+        sprintf(fmt, "MUFU.%s @0, $1", op[0] == 't' ? "TANH" : "EX2");
+        E(s, fmt, 2, V(s, st, 0), VR(s, st, 1, PX_R_F32));
+        return;
+    }
+    if (na == 3 && !strcmp(op, "mul") && has(&o, "hi") && (!strcmp(t, "s32") || !strcmp(t, "u32"))) {
+        sprintf(fmt, "IMAD.HI%s @0, $1, $2, RZ", t[0] == 'u' ? ".U32" : "");
+        E(s, fmt, 3, V(s, st, 0), VR(s, st, 1, PX_R_B32), V(s, st, 2));
+        return;
+    }
+    if (na == 3 && !strcmp(op, "mul") && has(&o, "lo") && is64(t)) {
+        /* (a 64-bit product from three 32-bit ones) */
+        struct val a = VR(s, st, 1, PX_R_B64), b = VR(s, st, 2, PX_R_B64), tmp = R(newv(s, PX_R_B64));
+        if (a.kind != 0 || b.kind != 0) {
+            fail(s, "a 64-bit product with a zero: not selected yet", st);
+            return;
+        }
+        E(s, "IMAD.WIDE.U32 @0, $1, $2, RZ", 3, tmp, a, b);
+        E(s, "IMAD @0h, $1h, $2, $0h", 3, tmp, a, b);
+        E(s, "IMAD @0h, $1, $2h, $0h", 3, tmp, a, b);
+        E(s, "MOV.64 @0, $1", 2, V(s, st, 0), tmp);
+        return;
+    }
+    if (na == 3 && (!strcmp(op, "shr") || !strcmp(op, "shl")) && is64(t) && isimm(s, st, 2)) {
+        struct val d = V(s, st, 0), a = VR(s, st, 1, PX_R_B64), tmp = R(newv(s, PX_R_B64));
+        unsigned long k = (unsigned long)(V(s, st, 2).imm & 63);
+        if (a.kind != 0) {
+            fail(s, "a 64-bit shift of a constant: not selected yet", st);
+            return;
+        }
+        if (op[2] == 'r' && t[0] == 's') {
+            fail(s, "an arithmetic 64-bit shift: not selected yet", st);
+            return;
+        }
+        if (op[2] == 'r') {
+            if (k < 32) {
+                E(s, "SHF.R.U64 @0, $1, $2, $1h", 3, tmp, a, I(k));
+                E(s, "SHF.R.U32.HI @0h, RZ, $2, $1h", 3, tmp, a, I(k));
+            } else {
+                E(s, "SHF.R.U32.HI @0, RZ, $2, $1h", 3, tmp, a, I(k - 32));
+                E(s, "MOV @0h, RZ", 1, tmp);
+            }
+        } else {
+            if (k < 32) {
+                E(s, "SHF.L.U64.HI @0h, $1, $2, $1h", 3, tmp, a, I(k));
+                E(s, "SHF.L.U32 @0, $1, $2, RZ", 3, tmp, a, I(k));
+            } else {
+                E(s, "SHF.L.U32 @0h, $1, $2, RZ", 3, tmp, a, I(k - 32));
+                E(s, "MOV @0, RZ", 1, tmp);
+            }
+        }
+        E(s, "MOV.64 @0, $1", 2, d, tmp);
+        return;
+    }
+    if (na == 3 && !strcmp(op, "setp") && o.n == 3 && (!strcmp(t, "s64") || !strcmp(t, "u64") || !strcmp(t, "b64"))) {
+        static const char *const cc[][2] = {{"eq", "EQ"}, {"ne", "NE"}, {"lt", "LT"}, {"le", "LE"}, {"gt", "GT"}, {"ge", "GE"}, {0, 0}};
+        struct val b = V(s, st, 2);
+        int k;
+        if (b.kind == 1 && b.imm != 0)
+            b = VR(s, st, 2, PX_R_B64);
+        else if (b.kind == 1)
+            b.kind = 2;
+        for (k = 0; cc[k][0]; k++)
+            if (!strcmp(o.w[1], cc[k][0])) {
+                sprintf(fmt, "ISETP.%s.%s.AND @0, PT, $1, $2, PT", cc[k][1], t[0] == 'u' ? "U64" : "S64");
+                E(s, fmt, 3, V(s, st, 0), VR(s, st, 1, PX_R_B64), b);
+                return;
+            }
+    }
+    if (na == 3 && !strcmp(op, "setp") && !strcmp(t, "f32")) {
+        char cc[16];
+        size_t k;
+        for (k = 0; o.w[1][k] && k < sizeof cc - 1; k++)
+            cc[k] = (char)(o.w[1][k] - 'a' + 'A');
+        cc[k] = 0;
+        sprintf(fmt, "FSETP.%s%s.AND @0, PT, $1, $2, PT", cc, ftz ? ".FTZ" : "");
+        E(s, fmt, 3, V(s, st, 0), VR(s, st, 1, PX_R_F32), VR(s, st, 2, PX_R_F32));
+        return;
+    }
+    if (na == 4 && !strcmp(op, "selp") && is64(t) && strcmp(t, "f64")) {
+        E(s, "SEL.64 @0, $1, $2, $3", 4, V(s, st, 0), VR(s, st, 1, PX_R_B64), VR(s, st, 2, PX_R_B64), V(s, st, 3));
+        return;
+    }
+    if (na == 3 && (!strcmp(op, "and") || !strcmp(op, "or")) && !strcmp(t, "pred")) {
+        sprintf(fmt, "PLOP3.LUT @0, PT, $1, $2, PT, %s", op[0] == 'a' ? "0x80, 0x8" : "0xf8, 0x8f");
+        E(s, fmt, 3, V(s, st, 0), V(s, st, 1), V(s, st, 2));
+        return;
+    }
+    if (na == 2 && !strcmp(op, "cvt") && o.n == 3) {
+        const char *to = o.w[1], *from = o.w[2];
+        int tn = !strcmp(to, "u16") || !strcmp(to, "s16") || !strcmp(to, "u8") || !strcmp(to, "s8") || !strcmp(to, "u32") || !strcmp(to, "s32");
+        if (!strcmp(to, "f32") && !strcmp(from, "f16")) {
+            E(s, "HADD2.F32 @0, -RZ, $1.H0_H0", 2, V(s, st, 0), V(s, st, 1));
+            return;
+        }
+        if ((!strcmp(to, "u32") || !strcmp(to, "s32")) && (!strcmp(from, "u16") || !strcmp(from, "u8") || !strcmp(from, "s16"))) {
+            sprintf(fmt, "PRMT @0, $1, %s, RZ", !strcmp(from, "u16") ? "0x7710" : !strcmp(from, "u8") ? "0x7770" : "0x9910");
+            E(s, fmt, 2, V(s, st, 0), V(s, st, 1));
+            return;
+        }
+        if (tn && (!strcmp(from, "u32") || !strcmp(from, "s32")) && strcmp(to, "u32") && strcmp(to, "s32")) {
+            E(s, "MOV @0, $1", 2, V(s, st, 0), V(s, st, 1)); /* (a narrower register holds the whole word: who reads it widens) */
+            return;
+        }
+    }
+    if (na == 2 && !strcmp(op, "cvt") && !strcmp(st->name, "cvt.rzi.ftz.u32.f32")) {
+        E(s, "F2I.FTZ.U32.TRUNC.NTZ @0, $1", 2, V(s, st, 0), VR(s, st, 1, PX_R_F32));
+        return;
+    }
+    if (na == 2 && !strcmp(st->name, "cvt.rn.f32.u32")) {
+        E(s, "I2FP.F32.U32 @0, $1", 2, V(s, st, 0), VR(s, st, 1, PX_R_B32));
+        return;
+    }
+    if (na == 2 && !strcmp(st->name, "cvt.rmi.f32.f32")) {
+        E(s, "FRND.FLOOR @0, $1", 2, V(s, st, 0), VR(s, st, 1, PX_R_F32));
+        return;
+    }
+    if (na == 2 && !strcmp(st->name, "cvt.rn.f16x2.e4m3x2")) {
+        E(s, "F2FP.F16.E4M3.UNPACK_B @0, $1", 2, V(s, st, 0), V(s, st, 1));
+        return;
+    }
+    if (na == 4 && !strcmp(st->name, "fma.rn.f16x2")) {
+        E(s, "HFMA2 @0, $1, $2, $3", 4, V(s, st, 0), VR(s, st, 1, PX_R_B32), VR(s, st, 2, PX_R_B32), VR(s, st, 3, PX_R_B32));
+        return;
+    }
+    if ((!strcmp(op, "ld") || !strcmp(op, "st")) && has(&o, "shared") && o.n == 3) {
+        int ld = op[0] == 'l';
+        const struct px_opnd *a = arg(s, st, ld ? 1 : 0);
+        struct val x = ld ? V(s, st, 0) : VR(s, st, 1, is64(t) ? PX_R_B64 : PX_R_B32);
+        char offs[40];
+        if (!a || a->kind != PX_O_MEM || a->reg < 0) {
+            fail(s, "a shared address that is not a register: not selected yet", st);
+            return;
+        }
+        offs[0] = 0;
+        if (a->off)
+            sprintf(offs, a->off < 0 ? "-0x%lx" : "+0x%lx", a->off < 0 ? -a->off : a->off);
+        if (ld)
+            sprintf(fmt, "LDS%s @0, [$1%s]", sfx_ld(t), offs);
+        else
+            sprintf(fmt, "STS%s [$1%s], $0", sfx_ld(t), offs);
+        E(s, fmt, 2, x, R(a->reg));
+        return;
+    }
     fail(s, "not selected yet", st);
 }
 
@@ -533,7 +698,10 @@ struct px_mfunc *px_isel(const struct px_module *m, const struct px_func *f, con
         }
         if (st->kind != PX_S_INSN)
             continue;
+        s.surveyed = 0;
         sel(&s, st);
+        if (s.surveyed)
+            continue;
         if (st->guard) {
             int k;
             if (s.o->ni - first != 1) {

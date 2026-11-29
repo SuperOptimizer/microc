@@ -440,6 +440,11 @@ static void opnd(struct ps *s)
         o->sym = str(s, a, n);
         return;
     }
+    if (reg_find(s, a, n) >= 0) { /* (a register declared without '%') */
+        o->reg = reg_find(s, a, n);
+        o->kind = PX_O_REG;
+        return;
+    }
     if (o->neg)
         fail(s, "'!' before something that is not a register");
     o->kind = PX_O_SYM;

@@ -2261,7 +2261,7 @@ static void sel(struct is *s, const struct px_stmt *st)
         if (!strcmp(ro, "add"))
             sf = !strcmp(t, "u32") ? "" : !strcmp(t, "s32") ? ".S32" : !strcmp(t, "u64") || !strcmp(t, "s64") ? ".64" : !strcmp(t, "f32") ? ".F32.FTZ.RN" : !strcmp(t, "f64") ? ".F64.RN" : 0;
         else if (!strcmp(ro, "max") || !strcmp(ro, "min"))
-            sf = !strcmp(t, "u32") ? "" : !strcmp(t, "s32") ? ".S32" : 0;
+            sf = !strcmp(t, "u32") ? "" : !strcmp(t, "s32") ? ".S32" : !strcmp(t, "u64") ? ".64" : !strcmp(t, "s64") ? ".S64" : 0;
         else if (!strcmp(ro, "and") || !strcmp(ro, "or") || !strcmp(ro, "xor"))
             sf = !strcmp(t, "b32") ? "" : 0;
         if (!sf || !a || a->kind != PX_O_MEM || a->reg < 0) {
@@ -2335,6 +2335,8 @@ static void sel(struct is *s, const struct px_stmt *st)
                 form = !strcmp(t, "u32") ? "REDUX.MIN" : !strcmp(t, "s32") ? "REDUX.MIN.S32" : 0;
             else if (!strcmp(ro, "add"))
                 form = !strcmp(t, "u32") ? "REDUX.SUM" : !strcmp(t, "s32") ? "REDUX.SUM.S32" : 0;
+            if (!strcmp(t, "b32"))
+                form = !strcmp(ro, "xor") ? "REDUX.XOR" : !strcmp(ro, "and") ? "REDUX" : !strcmp(ro, "or") ? "REDUX.OR" : 0;
             if (!form) {
                 fail(s, "a warp reduction of a kind not selected yet", st);
                 return;
@@ -2496,6 +2498,33 @@ static void sel(struct is *s, const struct px_stmt *st)
     }
     if (na == 2 && !strcmp(st->name, "brev.b32")) {
         E(s, "BREV @0, $1", 2, V(s, st, 0), VR(s, st, 1, PX_R_B32));
+        return;
+    }
+    if (na == 2 && (!strcmp(st->name, "bfind.shiftamt.u64") || !strcmp(st->name, "bfind.u64")) && !st->guard) {
+        /* (the upper half's answer if it has a bit, else the lower half's, 32 further) */
+        int sh = st->name[6] == 's';
+        struct val a = VR(s, st, 1, PX_R_B64), th = R(newv(s, PX_R_B32)), tl = R(newv(s, PX_R_B32)), r = R(newv(s, PX_R_B32));
+        struct val p1 = R(newv(s, PX_R_PRED)), p0 = R(newv(s, PX_R_PRED));
+        struct px_minsn *mi;
+        E(s, sh ? "FLO.U32.SH @0, $1h" : "FLO.U32 @0, $1h", 2, th, a);
+        E(s, "ISETP.NE.U32.AND @0, PT, $1, -0x1, PT", 2, p1, th);
+        E(s, sh ? "FLO.U32.SH @0, $1" : "FLO.U32 @0, $1", 2, tl, a);
+        if (sh) {
+            E(s, "ISETP.NE.U32.AND @0, PT, $1, -0x1, PT", 2, p0, tl);
+            E(s, "IADD @0, $0, 0x20", 1, tl);
+            E(s, "SEL @0, $1, 0xffffffff, $2", 3, r, tl, p0);
+            mi = E(s, "MOV @0, $1", 2, r, th);
+        } else {
+            E(s, "MOV @0, $1", 2, r, tl);
+            E(s, "IADD @0, $0, 0x20", 1, th);
+            mi = E(s, "MOV @0, $1", 2, r, th);
+        }
+        mi->guard = p1.v;
+        E(s, "MOV @0, $1", 2, V(s, st, 0), r);
+        return;
+    }
+    if (na == 2 && !strcmp(st->name, "bfind.u32")) {
+        E(s, "FLO.U32 @0, $1", 2, V(s, st, 0), VR(s, st, 1, PX_R_B32));
         return;
     }
     if (na == 2 && !strcmp(st->name, "bfind.shiftamt.u32")) {
@@ -2797,7 +2826,7 @@ static void sel(struct is *s, const struct px_stmt *st)
         }
         if (!a || a->kind != PX_O_MEM || a->reg < 0 || !vec || vec->kind != PX_O_VEC || vec->n != (w64 ? 2 : n4 ? 4 : 2) ||
             (mat && strcmp(st->name, "ldmatrix.sync.aligned.m8n8.x4.shared.b16") && strcmp(st->name, "ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16")) ||
-            (!mat && !w64 && strcmp(t, "b32") && strcmp(t, "f32") && strcmp(t, "u32"))) {
+            (!mat && !w64 && strcmp(t, "b32") && strcmp(t, "f32") && strcmp(t, "u32") && strcmp(t, "s32"))) {
             fail(s, "a vector load or store of a kind not selected yet", st);
             return;
         }

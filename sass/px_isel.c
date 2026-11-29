@@ -4019,15 +4019,19 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
    first read not written between (PX_NOFOLD: none):
      SHF.L.U32 a, x, k, RZ; IADD r, a, b   ->  LEA r, x, b, k         (r = (x << k) + b)
      IADD a, x, c1;         IADD r, a, c2  ->  IADD r, x, c1 + c2
-   The first is then read by nobody and goes with what nobody reads. */
+   The first is then read by nobody and goes with what nobody reads.
+   And a mask of a mask is one mask of what the first masked, whoever else reads the first (PRMT x, 0x7710 is
+   the mask 0xffff): a = x & m1; r = a & m2 -> r = x & (m1 & m2) - the same masks of the same register are
+   then one, by what follows. */
 static void cl_fold(struct px_mfunc *o)
 {
-    int ni = o->ni, nv = o->nv, i, j, k, blkid = 1, nf = 0;
-    int *nuse, *ndef, *defat, *stamp;
+    int ni = o->ni, nv = o->nv, i, j, k, blkid = 1, nf = 0, nmk = 0;
+    int *nuse, *ndef, *defat, *stamp, *mat, *mm;
     if (getenv("PX_NOFOLD"))
         return;
-    nuse = (int *)calloc((size_t)(nv + 1) * 4, sizeof(int));
+    nuse = (int *)calloc((size_t)(nv + 1) * 6, sizeof(int));
     ndef = nuse + nv + 1, defat = ndef + nv + 1, stamp = defat + nv + 1;
+    mat = stamp + nv + 1, mm = mat + nv + 1; /* (of a register written by a mask: that instruction + 1, the mask) */
     for (i = 0; i < ni; i++) {
         const struct px_minsn *mi = &o->i[i];
         if (mi->guard >= 0)
@@ -4095,6 +4099,35 @@ static void cl_fold(struct px_mfunc *o)
                 }
             }
         }
+        /* masks */
+        if (mi->guard < 0 && mi->nop == 2 && mi->op[0].def == 1 && !mi->op[1].def && !mi->op[0].half && !mi->op[1].half &&
+            o->vkind[mi->op[0].v] <= PX_R_B32 && o->vkind[mi->op[1].v] <= PX_R_B32 && mi->op[0].v != mi->op[1].v && !getenv("PX_NOMASKS")) {
+            long m = -1;
+            int a = mi->op[1].v, r = mi->op[0].v;
+            if (!strcmp(mi->text, "PRMT \1" "0, \1" "1, 0x7710, RZ"))
+                m = 0xffff;
+            else if (!strncmp(mi->text, "LOP3.LUT \1" "0, \1" "1, ", 17) && (k = cl_imm(mi->text + 17, &m)) != 0 && !strcmp(mi->text + 17 + k, ", RZ, 0xc0, !PT"))
+                ;
+            else
+                m = -1;
+            if (m >= 0 && m <= 0x7fffffffl) {
+                if (stamp[a] == blkid && mat[a] == defat[a] + 1) {
+                    /* (a is a mask of x, written in this block: is x as it was?) */
+                    const struct px_minsn *d = &o->i[defat[a]];
+                    int x = d->op[1].v;
+                    if (x != r && !(stamp[x] == blkid && defat[x] > defat[a])) {
+                        m &= (long)mm[a];
+                        mi->op[1] = d->op[1];
+                        sprintf(mi->text, "LOP3.LUT \1" "0, \1" "1, 0x%lx, RZ, 0xc0, !PT", m);
+                        nuse[a]--;
+                        nuse[x]++;
+                        nmk++;
+                    }
+                }
+                mat[r] = j + 1;
+                mm[r] = (int)m;
+            }
+        }
         for (k = 0; k < mi->nop; k++)
             if (mi->op[k].def) {
                 defat[mi->op[k].v] = j;
@@ -4104,7 +4137,7 @@ static void cl_fold(struct px_mfunc *o)
             blkid++;
     }
     if (getenv("PX_FOLDLOG"))
-        fprintf(stderr, "fold: %d\n", nf);
+        fprintf(stderr, "fold: %d, masks of masks %d\n", nf, nmk);
     free(nuse);
 }
 
@@ -4198,7 +4231,7 @@ static void cl_layout(struct px_mfunc *o)
 #define CL_NAV 1024
 static void cleanup(struct px_mfunc *o)
 {
-    int navmax = getenv("PX_CSEWIN") ? atoi(getenv("PX_CSEWIN")) : 48;
+    int navmax = getenv("PX_CSEWIN") ? atoi(getenv("PX_CSEWIN")) : 200;
     struct cl c;
     int ni = o->ni, nb = 0, i, j, k, b, round, w, ch;
     int *blk, *first, *last, *lab2blk, *cp, *act, nact = 0, *refs;
@@ -4206,6 +4239,10 @@ static void cleanup(struct px_mfunc *o)
     unsigned char *gone;
     if (getenv("PX_NOOPT") || ni < 2)
         return;
+    if (navmax > CL_NAV)
+        navmax = CL_NAV;
+    if (navmax < 2)
+        navmax = 2;
     cl_unroll(o);
     cl_licm(o);
     cl_layout(o);

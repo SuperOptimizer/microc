@@ -334,8 +334,12 @@ output with the unmodified kernel's.
   once (25% slower than ptxas's schedule, slower than stall 15 everywhere),
   and it stayed correct with **every barrier and wait mask in the kernel
   removed**, where stall 15 everywhere without barriers fails. It behaves
-  as "do not issue the next instruction until everything in flight has
-  completed". **inferred** from behaviour; it is the conservative setting.
+  as "do not issue the next instruction until this one has completed".
+  **inferred** from behaviour; it is the conservative setting when every
+  instruction has it. (An earlier reading, "until everything in flight
+  has completed", is wrong: section 4c. A result of an earlier
+  instruction that was given a stall count can still be on its way when
+  the instruction after a draining one issues.)
 - **Write barriers are real.** Removing the write barrier from `LDC`,
   `LDG`, `LDL`, `MUFU`, `I2F` gives a fault or wrong results and `S2R`
   hangs, also with stall 15 on the same instruction: these latencies are
@@ -542,6 +546,51 @@ that is the next step if `promote` proves worth its while.
 Confirmed by these: `WARPSYNC.COLLECTIVE mask, label` falls through, the
 region up to `ENDCOLLECTIVE` always runs; `BSSY`'s target is reached from
 the `BSYNC`; uniform registers go beyond UR63 (UR79 occurs).
+
+## 4c. A scheduler by rule (`sass/sched.c`)
+
+`ss_schedule` sets every scheduling field of a function from nothing. It
+is the first step beyond draining everywhere, and deliberately does only
+what is covered by a measurement or by what ptxas itself does:
+
+- An instruction is *counted* if its class writes a register, never has
+  a write or read barrier in the 485 ptxas cubins (20 instances at
+  least), is not control flow and is not a tensor operation; 147 classes,
+  less the few whose largest gap in the table is above 15
+  (`MOV`, `IADD`, `IMAD`, `LOP3`, `SHF`, `ISETP`, `FADD`, `FMUL`, `FFMA`,
+  `SEL`, `LEA`, `I2FP`, ... and their uniform forms). Everything else
+  drains (stall 0, yield) as before: loads, stores, `S2R`, `MUFU`,
+  conversions with barriers, branches, `BAR`, calls.
+- A counted instruction gets stall 1, raised so that every later
+  instruction issues no sooner after it than the table allows. The table
+  (`schedtab.c`, written by `sasstool lat` from ptxas's cubins) has, per
+  pair of classes, the smallest sum of stall counts ptxas ever left
+  between them when nothing in between waited on a barrier or drained:
+  from a producer to a reader of its register (by kind of register, the
+  guard separately), to a second writer of it, and from a reader to a
+  later writer of what it read. 9,772 pairs. The numbers agree with
+  section 4: 4 between integer adds, 5 from `ISETP` to `SEL`, 13 to a
+  guard.
+- A pair the table does not have, a label, and any draining instruction
+  end the run of counted instructions: the last of them gets enough stall
+  for every result of the run to have its full latency (the largest gap
+  the table has for its class, 15 at most; classes with more drain).
+- No barriers, no waits, no reuse flags are ever set.
+
+**Confirmed on the device**: pass `resched` (ptxas's scheduling thrown
+away and made again this way) passes the 52 GPU tests in all 92 modules.
+Two things were found on the way, each by tests failing:
+
+- With the last counted instruction of a run simply left to the drain
+  that follows, 11 tests fail. So a drain is not a wait for everything
+  in flight (the correction in section 4).
+- Write after read is real on the uniform path: `UISETP UP0, UR4` with
+  stall 1 followed by `UMOV.64 UR4, 0x8` gives wrong results (test
+  `selref`); ptxas has 3 between them. Uniform moves land within 1 or 2
+  cycles, sooner than an instruction issued before them reads.
+
+Not done: barriers for loads so that they overlap, reuse flags, anything
+across a branch.
 
 ## 4b. Our own code in ptxas's container: pass `px`
 

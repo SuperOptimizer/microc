@@ -2,18 +2,30 @@
 #ifndef SASS_SCHED_H
 #define SASS_SCHED_H
 #include "pass.h"
+#include <stdio.h>
 
-/* kinds of use: the register kinds of roles.h (0 R, 1 UR, 2 P, 3 UP), then */
-#define SS_T_G 4 /* the instruction's guard */
-#define SS_T_W 5 /* a second write of the register */
-#define SS_T_A 6 /* a write of a register the producer (here: an earlier instruction) reads */
-#define SS_NT 7
+/* how the second instruction of a pair meets a register of the first (the low bits of a pair's type; the
+   rest says which operand and which register of it: sched.c, pair_type) */
+#define SS_T_R 0 /* it reads what the first wrote */
+#define SS_T_W 1 /* it writes what the first wrote */
+#define SS_T_A 2 /* it writes what the first read */
 
-/* counts over ptxas's output */
+/* counts over ptxas's output; an instruction is its class and mnemonic with modifiers */
+struct ss_key {
+    char *name;
+    long n, nbar, ndef, nctl; /* instances; with a barrier of their own; that write; that are control flow */
+};
+struct ss_cpair {
+    int p, c; /* keys */
+    int type;
+    unsigned char min; /* the smallest sum of stall counts between them */
+    unsigned cnt;
+};
 struct ss_stat {
-    unsigned char *min; /* [producer class][consumer class][kind]: the smallest sum of stall counts between them */
-    unsigned *cnt;      /* how often the pair was seen (0: never) */
-    long *n, *nbar, *ndef; /* by class: instructions, those with a barrier of their own, those that write */
+    struct ss_key *key;
+    int nkey, keycap, *kh, khcap;
+    struct ss_cpair *pair;
+    long npair, paircap, *ph, phcap;
 };
 void ss_stat_init(struct ss_stat *s);
 void ss_stat_free(struct ss_stat *s);
@@ -21,14 +33,21 @@ void ss_stat_free(struct ss_stat *s);
  * writer of its register in the same straight line, and every reader and each later writer of its
  * register, when nothing between them waits on a barrier or drains. */
 void ss_collect(const struct sp_func *f, struct ss_stat *s);
+/* schedtab.c from the counts (which are sorted by this: no ss_collect after it) */
+void ss_stat_write(struct ss_stat *s, FILE *o, int nfiles, long ninsn);
 
-struct ss_pair {
-    unsigned short p, c; /* indices into ss_tab_names */
-    unsigned char type, gap;
+struct ss_tkey {
+    const char *name;
+    unsigned char pure; /* it may get a stall count: writes a register, never seen with a barrier */
+    unsigned char full; /* the gap after which its result is there for any reader */
 };
-extern const char *const ss_tab_names[];
-extern const unsigned char ss_tab_pure[]; /* never seen with a barrier, writes a register */
-extern const int ss_tab_nnames;
+struct ss_pair {
+    int p, c; /* indices into ss_tab_keys */
+    unsigned short type;
+    unsigned char gap;
+};
+extern const struct ss_tkey ss_tab_keys[];
+extern const int ss_tab_nkeys;
 extern const struct ss_pair ss_tab_pairs[]; /* sorted by p, c, type */
 extern const long ss_tab_npairs;
 

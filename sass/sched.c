@@ -1,15 +1,21 @@
 /* sched.c - the scheduling fields of a function, set by rule (docs/sass-sm120.md, section 4c).
  *
  * What is known to be right on the device: an instruction with stall 0 and the yield form ("drain") lets
- * nothing issue behind it until everything in flight has completed, so a function of only such instructions
- * needs no analysis; ptxas -O0 writes exactly that.  It costs time: straight-line arithmetic runs one
- * instruction per round trip of the pipeline.
+ * nothing issue behind it until it has completed, so a function of only such instructions needs no
+ * analysis; ptxas -O0 writes exactly that.  It costs time: one instruction per round trip of the pipeline.
  *
  * ss_schedule keeps the drain on every instruction that is not plain arithmetic (loads, stores, control,
  * anything that takes a barrier anywhere in ptxas's output) and gives the others stall counts, so that a
- * value's reader issues no sooner after its producer than ptxas has ever let that pair of instruction
- * classes follow each other without a barrier wait in between (schedtab.c, collected by ss_collect from
- * ptxas's cubins).  A pair ptxas never showed drains.  Barriers and reuse flags are never set.
+ * value's reader issues no sooner after its producer than ptxas has ever let that pair of instructions
+ * follow each other without a barrier wait in between (schedtab.c, collected by ss_collect from ptxas's
+ * cubins).  The same for a second writer of a register, and for a writer of a register an earlier
+ * instruction reads.  A pair ptxas never showed ends the run of counted instructions: its last one gets
+ * the stall that lets every result of the run have its full latency.  Barriers and reuse flags are never
+ * set.
+ *
+ * An instruction is known here by its class and its mnemonic with all modifiers ("ISETP_20c
+ * ISETP.GE.U64.AND"): the latency depends on the modifiers (a 64-bit compare takes longer than a 32-bit
+ * one of the same class).
  *
  * The gap between a producer and a reader is the sum of the stall counts from the producer up to the
  * instruction before the reader (section 4, measured). */
@@ -20,7 +26,7 @@
 #include <string.h>
 
 #define NSLOT 1024 /* kind * 256 + number */
-#define NPEND 3    /* producers of one register that may still be in flight */
+#define NPEND 3    /* producers (readers) of one register that are followed */
 
 static int is_control(const struct sass_insn *in, const struct sass_ru *ru)
 {
@@ -41,59 +47,148 @@ static int is_control(const struct sass_insn *in, const struct sass_ru *ru)
 
 static int slot_of(const struct sass_reg *r, int k) { return r->kind * 256 + ((r->n + k) & 255); }
 
-/* the kind of use: SS_T_G the guard, else by the register's kind */
-static int use_type(const struct sass_insn *in, const struct sass_reg *r, int first)
+/* What a pair is about, as one number: the operand of the second instruction that meets the register
+   (the first bit of its field; 12 is the guard), which register of that operand (k: the upper half of a
+   64-bit one is 1), which register of the first instruction's result or operand (pk), and the relation
+   (SS_T_R a read of what the first wrote, SS_T_W a second write, SS_T_A a write of what the first read).
+   The latency differs by all of these: the upper half of a wide product is later than the lower, a
+   multiplier's addend is read later than its factors. */
+static int pair_type(int rel, const struct sass_reg *r, int k, int pk)
 {
-    if (first && in->pg != 7 && (r->kind == SASS_RK_P || r->kind == SASS_RK_UP) && r->n == in->pg &&
-        !(sass_classes[in->cls].flags & SASS_CF_OWNGUARD))
-        return SS_T_G;
-    return r->kind;
+    return rel | (k & 3) << 2 | (pk & 3) << 4 | (int)r->pos << 6;
+}
+
+/* "CLASS MNEMONIC.MOD.MOD" */
+static void key_text(const struct sass_insn *in, char *b)
+{
+    char t[300];
+    const char *p = t;
+    size_t n = strlen(sass_classes[in->cls].name), k = 0;
+    sass_print(in, 0, t);
+    if (*p == '@') {
+        while (*p && *p != ' ') p++;
+        while (*p == ' ') p++;
+    }
+    memcpy(b, sass_classes[in->cls].name, n);
+    b[n++] = ' ';
+    while (p[k] && p[k] != ' ' && k < 100) {
+        b[n + k] = p[k];
+        k++;
+    }
+    b[n + k] = 0;
+}
+
+static unsigned long hash_str(const char *s)
+{
+    unsigned long h = 1469598103u;
+    while (*s) h = (h ^ (unsigned char)*s++) * 16777619u;
+    return h;
 }
 
 /* ---- what ptxas does ---- */
 
 void ss_stat_init(struct ss_stat *s)
 {
-    size_t n = (size_t)sass_nclasses;
     memset(s, 0, sizeof *s);
-    s->min = (unsigned char *)calloc(n * n * SS_NT, 1);
-    s->cnt = (unsigned *)calloc(n * n * SS_NT, sizeof *s->cnt);
-    s->n = (long *)calloc(n, sizeof(long));
-    s->nbar = (long *)calloc(n, sizeof(long));
-    s->ndef = (long *)calloc(n, sizeof(long));
+    s->khcap = 1 << 16;
+    s->kh = (int *)malloc((size_t)s->khcap * sizeof(int));
+    memset(s->kh, 0xff, (size_t)s->khcap * sizeof(int));
+    s->phcap = 1 << 20;
+    s->ph = (long *)malloc((size_t)s->phcap * sizeof(long));
+    memset(s->ph, 0xff, (size_t)s->phcap * sizeof(long));
 }
 
 void ss_stat_free(struct ss_stat *s)
 {
-    free(s->min);
-    free(s->cnt);
-    free(s->n);
-    free(s->nbar);
-    free(s->ndef);
+    int i;
+    for (i = 0; i < s->nkey; i++) free(s->key[i].name);
+    free(s->key);
+    free(s->kh);
+    free(s->pair);
+    free(s->ph);
+}
+
+static int key_id(struct ss_stat *s, const char *name)
+{
+    unsigned long h = hash_str(name) & (unsigned long)(s->khcap - 1);
+    while (s->kh[h] >= 0) {
+        if (!strcmp(s->key[s->kh[h]].name, name)) return s->kh[h];
+        h = (h + 1) & (unsigned long)(s->khcap - 1);
+    }
+    if (s->nkey * 2 >= s->khcap) return -1; /* (far more slots than there are names) */
+    if (s->nkey == s->keycap) {
+        s->keycap = s->keycap * 2 + 256;
+        s->key = (struct ss_key *)realloc(s->key, (size_t)s->keycap * sizeof *s->key);
+    }
+    memset(&s->key[s->nkey], 0, sizeof *s->key);
+    s->key[s->nkey].name = (char *)malloc(strlen(name) + 1);
+    strcpy(s->key[s->nkey].name, name);
+    s->kh[h] = s->nkey;
+    return s->nkey++;
+}
+
+static unsigned long pair_hash(int p, int c, int type)
+{
+    return (unsigned long)p * 1000003u + (unsigned long)c * 7919u + (unsigned long)type;
 }
 
 static void rec(struct ss_stat *s, int p, int c, int type, long gap)
 {
-    size_t k = ((size_t)p * (size_t)sass_nclasses + (size_t)c) * SS_NT + (size_t)type;
+    unsigned long h;
+    long i;
+    if (gap < 0 || p < 0 || c < 0) return;
     if (gap > 250) gap = 250;
-    if (gap < 0) return;
-    if (!s->cnt[k] || gap < s->min[k]) s->min[k] = (unsigned char)gap;
-    s->cnt[k]++;
+    if (s->npair * 2 >= s->phcap) {
+        long *nh, j, ncap = s->phcap * 2;
+        nh = (long *)malloc((size_t)ncap * sizeof(long));
+        memset(nh, 0xff, (size_t)ncap * sizeof(long));
+        for (j = 0; j < s->npair; j++) {
+            h = pair_hash(s->pair[j].p, s->pair[j].c, s->pair[j].type) & (unsigned long)(ncap - 1);
+            while (nh[h] >= 0) h = (h + 1) & (unsigned long)(ncap - 1);
+            nh[h] = j;
+        }
+        free(s->ph);
+        s->ph = nh;
+        s->phcap = ncap;
+    }
+    h = pair_hash(p, c, type) & (unsigned long)(s->phcap - 1);
+    while ((i = s->ph[h]) >= 0) {
+        struct ss_cpair *q = &s->pair[i];
+        if (q->p == p && q->c == c && q->type == type) {
+            if (gap < q->min) q->min = (unsigned char)gap;
+            q->cnt++;
+            return;
+        }
+        h = (h + 1) & (unsigned long)(s->phcap - 1);
+    }
+    if (s->npair == s->paircap) {
+        s->paircap = s->paircap * 2 + 4096;
+        s->pair = (struct ss_cpair *)realloc(s->pair, (size_t)s->paircap * sizeof *s->pair);
+    }
+    s->pair[s->npair].p = p;
+    s->pair[s->npair].c = c;
+    s->pair[s->npair].type = type;
+    s->pair[s->npair].min = (unsigned char)gap;
+    s->pair[s->npair].cnt = 1;
+    s->ph[h] = s->npair++;
 }
 
 void ss_collect(const struct sp_func *f, struct ss_stat *s)
 {
     int *prod = (int *)malloc(NSLOT * sizeof(int));
+    unsigned char *pk = (unsigned char *)calloc(NSLOT, 1), *rk = (unsigned char *)calloc(NSLOT * NPEND, 1);
     int *rdr = (int *)malloc(NSLOT * NPEND * sizeof(int)); /* the last readers of each register */
     long *tp = (long *)malloc(NSLOT * sizeof(long)), t = 0;
     long *tin = (long *)malloc(((size_t)f->n + 1) * sizeof(long)); /* when each instruction issued */
+    int *kid = (int *)malloc(((size_t)f->n + 1) * sizeof(int));
     char *label = (char *)calloc((size_t)f->n + 1, 1);
+    char kb[400];
     int i, j, k, u, reset = 1;
     for (i = 0; i < f->n; i++) {
         if (f->v[i].tgt >= 0 && f->v[i].tgt < f->n) label[f->v[i].tgt] = 1;
         if (f->v[i].in.cls >= 0 && (!strncmp(sass_classes[f->v[i].in.cls].name, "BRX", 3) || !strncmp(sass_classes[f->v[i].in.cls].name, "JMX", 3))) {
             /* targets in a table: not followed here */
-            free(prod); free(tp); free(label); free(rdr); free(tin);
+            free(prod); free(tp); free(label); free(rdr); free(tin); free(kid); free(pk); free(rk);
             return;
         }
     }
@@ -107,15 +202,23 @@ void ss_collect(const struct sp_func *f, struct ss_stat *s)
             reset = 0;
         }
         tin[j] = t;
+        kid[j] = -1;
         if (in->cls < 0) {
             reset = 1;
             continue;
         }
         sass_roles(in, &ru);
         ctl = is_control(in, &ru);
-        s->n[in->cls]++;
-        if (in->wbar != 7 || in->rbar != 7) s->nbar[in->cls]++;
-        if (ru.nd) s->ndef[in->cls]++;
+        key_text(in, kb);
+        kid[j] = key_id(s, kb);
+        if (kid[j] < 0) {
+            reset = 1;
+            continue;
+        }
+        s->key[kid[j]].n++;
+        if (in->wbar != 7 || in->rbar != 7) s->key[kid[j]].nbar++;
+        if (ru.nd) s->key[kid[j]].ndef++;
+        if (ctl) s->key[kid[j]].nctl++;
         if (in->wait) {
             /* it waits for a barrier: the time that passes is not in the stall counts */
             for (i = 0; i < NSLOT; i++) prod[i] = -1;
@@ -124,14 +227,15 @@ void ss_collect(const struct sp_func *f, struct ss_stat *s)
             for (u = 0; u < ru.nu; u++)
                 for (k = 0; k < ru.use[u].w; k++) {
                     int sl = slot_of(&ru.use[u], k);
-                    if (prod[sl] >= 0) rec(s, f->v[prod[sl]].in.cls, in->cls, use_type(in, &ru.use[u], u == 0), t - tp[sl]);
+                    if (prod[sl] >= 0) rec(s, kid[prod[sl]], kid[j], pair_type(SS_T_R, &ru.use[u], k, pk[sl]), t - tp[sl]);
                 }
             for (u = 0; u < ru.nd; u++)
                 for (k = 0; k < ru.def[u].w; k++) {
                     int sl = slot_of(&ru.def[u], k);
-                    if (prod[sl] >= 0) rec(s, f->v[prod[sl]].in.cls, in->cls, SS_T_W, t - tp[sl]);
+                    if (prod[sl] >= 0) rec(s, kid[prod[sl]], kid[j], pair_type(SS_T_W, &ru.def[u], k, pk[sl]), t - tp[sl]);
                     for (i = 0; i < NPEND; i++)
-                        if (rdr[sl * NPEND + i] >= 0) rec(s, f->v[rdr[sl * NPEND + i]].in.cls, in->cls, SS_T_A, t - tin[rdr[sl * NPEND + i]]);
+                        if (rdr[sl * NPEND + i] >= 0)
+                            rec(s, kid[rdr[sl * NPEND + i]], kid[j], pair_type(SS_T_A, &ru.def[u], k, rk[sl * NPEND + i]), t - tin[rdr[sl * NPEND + i]]);
                 }
         }
         if (ctl || (ru.flags & SASS_RU_UNSURE) || in->stall == 0) {
@@ -144,6 +248,7 @@ void ss_collect(const struct sp_func *f, struct ss_stat *s)
                         prod[sl] = -1;
                     } else {
                         prod[sl] = j;
+                        pk[sl] = (unsigned char)k;
                         tp[sl] = t;
                     }
                 }
@@ -151,8 +256,12 @@ void ss_collect(const struct sp_func *f, struct ss_stat *s)
                 for (k = 0; k < ru.use[u].w; k++) {
                     int sl = slot_of(&ru.use[u], k);
                     if (rdr[sl * NPEND] == j) continue;
-                    for (i = NPEND - 1; i > 0; i--) rdr[sl * NPEND + i] = rdr[sl * NPEND + i - 1];
+                    for (i = NPEND - 1; i > 0; i--) {
+                        rdr[sl * NPEND + i] = rdr[sl * NPEND + i - 1];
+                        rk[sl * NPEND + i] = rk[sl * NPEND + i - 1];
+                    }
                     rdr[sl * NPEND] = j;
+                    rk[sl * NPEND] = (unsigned char)k;
                 }
         }
         t += in->stall;
@@ -162,58 +271,101 @@ void ss_collect(const struct sp_func *f, struct ss_stat *s)
     free(label);
     free(rdr);
     free(tin);
+    free(kid);
+    free(pk);
+    free(rk);
+}
+
+static int cmp_pair(const void *a, const void *b)
+{
+    const struct ss_cpair *x = (const struct ss_cpair *)a, *y = (const struct ss_cpair *)b;
+    if (x->p != y->p) return x->p < y->p ? -1 : 1;
+    if (x->c != y->c) return x->c < y->c ? -1 : 1;
+    return x->type < y->type ? -1 : x->type > y->type;
+}
+
+void ss_stat_write(struct ss_stat *s, FILE *o, int nfiles, long ninsn)
+{
+    int a;
+    long q, npairs = 0;
+    int *full = (int *)calloc((size_t)s->nkey + 1, sizeof(int));
+    double *tot = (double *)calloc((size_t)s->nkey + 1, sizeof(double));
+    qsort(s->pair, (size_t)s->npair, sizeof *s->pair, cmp_pair);
+    free(s->ph); /* (the order is gone: no more counting) */
+    s->ph = 0;
+    /* the full latency of an instruction: the largest of its gaps to readers, over the pairs seen often
+       enough (30 times, and one in 200 of its readers) for the smallest gap seen to be the gap needed and
+       not the distance of an idiom */
+    for (q = 0; q < s->npair; q++)
+        if ((s->pair[q].type & 3) == SS_T_R) tot[s->pair[q].p] += s->pair[q].cnt;
+    for (q = 0; q < s->npair; q++) {
+        const struct ss_cpair *p = &s->pair[q];
+        if ((p->type & 3) == SS_T_R && p->cnt >= 30 && p->cnt >= tot[p->p] / 200 && p->min > full[p->p]) full[p->p] = p->min;
+    }
+    fprintf(o, "/* schedtab.c - what ptxas does between a producer and a reader, by instruction.\n"
+               " * Written by `sasstool lat` from %d cubins of ptxas (%ld instructions); see sched.h. */\n"
+               "#include \"sched.h\"\n\nconst struct ss_tkey ss_tab_keys[] = {\n", nfiles, ninsn);
+    for (a = 0; a < s->nkey; a++) {
+        const struct ss_key *k = &s->key[a];
+        /* counted: it writes a register, never has a barrier, is no control flow or tensor operation */
+        int pure = k->n >= 20 && k->nbar == 0 && k->ndef == k->n && k->nctl == 0 && !strstr(k->name, "MMA") && full[a] > 0 && full[a] <= 15;
+        fprintf(o, "    {\"%s\", %d, %d},\n", k->name, pure, full[a] > 255 ? 255 : full[a]);
+    }
+    fprintf(o, "};\nconst int ss_tab_nkeys = %d;\nconst struct ss_pair ss_tab_pairs[] = {\n", s->nkey);
+    for (q = 0; q < s->npair; q++) {
+        const struct ss_cpair *p = &s->pair[q];
+        fprintf(o, "{%d,%d,%d,%d},%s", p->p, p->c, p->type, p->min, ++npairs % 8 ? "" : "\n");
+    }
+    fprintf(o, "\n};\nconst long ss_tab_npairs = %ld;\n", npairs);
+    free(full);
+    free(tot);
 }
 
 /* ---- the table ---- */
 
-static int *cls_of;   /* schedtab's class numbers in sass_classes, -1: gone */
-static char *pure;    /* by class */
-static unsigned char *full; /* by class: the largest of its gaps to any reader, after which its result is taken to be there */
-static int ready;
+static int *th; /* names of ss_tab_keys, hashed */
+static int thcap;
 
 static void tab_init(void)
 {
-    int i, j;
-    if (ready) return;
-    cls_of = (int *)malloc((size_t)(ss_tab_nnames + 1) * sizeof(int));
-    pure = (char *)calloc((size_t)sass_nclasses + 1, 1);
-    for (i = 0; i < ss_tab_nnames; i++) {
-        cls_of[i] = -1;
-        for (j = 0; j < sass_nclasses; j++)
-            if (!strcmp(sass_classes[j].name, ss_tab_names[i])) {
-                cls_of[i] = j;
-                pure[j] = ss_tab_pure[i];
-                break;
-            }
+    int i;
+    if (th) return;
+    thcap = 1 << 14;
+    while (thcap < ss_tab_nkeys * 2) thcap *= 2;
+    th = (int *)malloc((size_t)thcap * sizeof(int));
+    memset(th, 0xff, (size_t)thcap * sizeof(int));
+    for (i = 0; i < ss_tab_nkeys; i++) {
+        unsigned long h = hash_str(ss_tab_keys[i].name) & (unsigned long)(thcap - 1);
+        while (th[h] >= 0) h = (h + 1) & (unsigned long)(thcap - 1);
+        th[h] = i;
     }
-    full = (unsigned char *)calloc((size_t)sass_nclasses + 1, 1);
-    {
-        long q;
-        for (q = 0; q < ss_tab_npairs; q++) {
-            int c = cls_of[ss_tab_pairs[q].p];
-            if (c >= 0 && ss_tab_pairs[q].gap > full[c]) full[c] = ss_tab_pairs[q].gap;
-        }
-        /* a class never seen as a producer, or with a gap no single stall count gives: it drains */
-        for (j = 0; j < sass_nclasses; j++)
-            if (full[j] == 0 || full[j] > 15) pure[j] = 0;
-    }
-    ready = 1;
 }
 
-/* the smallest gap ptxas left between producer class p and a use of kind type in class c; -1: never seen */
+static int tab_key(const struct sass_insn *in)
+{
+    char kb[400];
+    unsigned long h;
+    key_text(in, kb);
+    h = hash_str(kb) & (unsigned long)(thcap - 1);
+    while (th[h] >= 0) {
+        if (!strcmp(ss_tab_keys[th[h]].name, kb)) return th[h];
+        h = (h + 1) & (unsigned long)(thcap - 1);
+    }
+    return -1;
+}
+
+/* the smallest gap ptxas left between producer p and a use of kind type in c; -1: never seen */
 static int gap_of(int p, int c, int type)
 {
     long lo = 0, hi = ss_tab_npairs - 1;
+    if (p < 0 || c < 0) return -1;
     while (lo <= hi) {
         long mid = (lo + hi) / 2;
         const struct ss_pair *q = &ss_tab_pairs[mid];
-        int qp = cls_of[q->p], qc = cls_of[q->c];
-        /* (the table is sorted by its own numbers, which follow sass_classes' order when both are current) */
-        if (qp < 0 || qc < 0) return -1;
-        if (qp != p) {
-            if (qp < p) lo = mid + 1; else hi = mid - 1;
-        } else if (qc != c) {
-            if (qc < c) lo = mid + 1; else hi = mid - 1;
+        if (q->p != p) {
+            if (q->p < p) lo = mid + 1; else hi = mid - 1;
+        } else if (q->c != c) {
+            if (q->c < c) lo = mid + 1; else hi = mid - 1;
         } else if (q->type != type) {
             if (q->type < type) lo = mid + 1; else hi = mid - 1;
         } else {
@@ -226,31 +378,26 @@ static int gap_of(int p, int c, int type)
 /* ---- the scheduler ---- */
 
 struct pend {
-    int ins[NPEND]; /* producers */
+    int key[NPEND]; /* producers */
     long t[NPEND];
+    unsigned char pk[NPEND];
     int n;
-    int rins[NPEND]; /* readers */
+    int rkey[NPEND]; /* readers */
     long rt[NPEND];
+    unsigned char rk[NPEND];
     int rn, rmany;
 };
-
-static void set_drain(struct sass_insn *in)
-{
-    in->stall = 0;
-    in->noyield = 0;
-}
 
 int ss_schedule(struct sp_func *f, long *nstalled)
 {
     struct pend *pd;
-    char *label;
-    int *pos;
     long t = 0, ns = 0, tmax = 0, rlo = 0, rhi = 0x7fffffff;
-    int i, j, k, u, live = 0 /* something may be in flight */, brx = 0;
+    int i, j, k, u, live = 0 /* a run of counted instructions is open */;
 
     tab_init();
     {
-        /* SASS_SCHED_RANGE=lo:hi: only instructions lo .. hi-1 of each function may get stall counts (to find one) */
+        /* SASS_SCHED_RANGE=lo:hi: only instructions lo .. hi-1 of each function may get stall counts (to
+           find the one that breaks something) */
         const char *e = getenv("SASS_SCHED_RANGE");
         if (e) sscanf(e, "%ld:%ld", &rlo, &rhi);
     }
@@ -262,45 +409,32 @@ int ss_schedule(struct sp_func *f, long *nstalled)
         in->rbar = 7;
         in->wait = 0;
         in->ex = 0;
-        set_drain(in);
-        if (!strncmp(sass_classes[in->cls].name, "BRX", 3) || !strncmp(sass_classes[in->cls].name, "JMX", 3)) brx = 1;
+        in->stall = 0;
+        in->noyield = 0;
     }
-    if (brx) return 0; /* targets in a table: everything drains */
-
+    /* Nothing is done at a label.  Every branch drains and the run of counted instructions in front of it
+       is closed, so control that arrives by a branch finds nothing in flight; the stall counts are made
+       for the path that falls into the label, where something may be. */
     pd = (struct pend *)calloc(NSLOT, sizeof *pd);
-    label = (char *)calloc((size_t)f->n + 1, 1);
-    pos = (int *)malloc((size_t)(f->nextid + 1) * sizeof(int));
-    for (i = 0; i < f->nextid; i++) pos[i] = -1;
-    for (i = 0; i < f->n; i++) pos[f->v[i].id] = i;
-    for (i = 0; i < f->n; i++)
-        if (f->v[i].tgt >= 0 && f->v[i].tgt < f->nextid && pos[f->v[i].tgt] >= 0) label[pos[f->v[i].tgt]] = 1;
-
     for (j = 0; j < f->n; j++) {
         struct sass_insn *in = &f->v[j].in;
         struct sass_ru ru;
-        int isp, force = 0, toomany = 0;
+        int isp = 0, force = 0, key = -1;
         long need = 0;
-        if (in->cls < 0) {
-            /* carried as it is: what stood before it must be over */
-            if (live) {
-                if (tmax > t) f->v[j - 1].in.stall += (unsigned)(tmax - t);
-                if (f->v[j - 1].in.stall > 15) f->v[j - 1].in.stall = 15;
-                memset(pd, 0, NSLOT * sizeof *pd);
-            }
-            live = 0;
-            continue;
+        if (in->cls >= 0) {
+            sass_roles(in, &ru);
+            key = tab_key(in);
+            isp = key >= 0 && ss_tab_keys[key].pure && !is_control(in, &ru) && j >= rlo && j < rhi;
+        } else {
+            memset(&ru, 0, sizeof ru);
+            force = 1;
         }
-        sass_roles(in, &ru);
-        isp = pure[in->cls] && !is_control(in, &ru);
-        if (j < rlo || j >= rhi) isp = 0;
-        if (label[j]) force = 1;
         if (live && !force) {
             for (u = 0; u < ru.nu && !force; u++)
                 for (k = 0; k < ru.use[u].w && !force; k++) {
                     const struct pend *q = &pd[slot_of(&ru.use[u], k)];
-                    int ty = use_type(in, &ru.use[u], u == 0);
                     for (i = 0; i < q->n; i++) {
-                        int g = gap_of(f->v[q->ins[i]].in.cls, in->cls, ty);
+                        int g = gap_of(q->key[i], key, pair_type(SS_T_R, &ru.use[u], k, q->pk[i]));
                         if (g < 0) force = 1;
                         else if (q->t[i] + g - t > need) need = q->t[i] + g - t;
                     }
@@ -309,20 +443,20 @@ int ss_schedule(struct sp_func *f, long *nstalled)
                 for (k = 0; k < ru.def[u].w && !force; k++) {
                     const struct pend *q = &pd[slot_of(&ru.def[u], k)];
                     for (i = 0; i < q->n; i++) {
-                        int g = gap_of(f->v[q->ins[i]].in.cls, in->cls, SS_T_W);
+                        int g = gap_of(q->key[i], key, pair_type(SS_T_W, &ru.def[u], k, q->pk[i]));
                         if (g < 0) force = 1;
                         else if (q->t[i] + g - t > need) need = q->t[i] + g - t;
                     }
                     /* those that read the register must have done so */
                     if (q->rmany) force = 1;
                     for (i = 0; i < q->rn; i++) {
-                        int g = gap_of(f->v[q->rins[i]].in.cls, in->cls, SS_T_A);
+                        int g = gap_of(q->rkey[i], key, pair_type(SS_T_A, &ru.def[u], k, q->rk[i]));
                         if (g < 0) force = 1;
                         else if (q->rt[i] + g - t > need) need = q->rt[i] + g - t;
                     }
                 }
             if (!force && need > 0) {
-                /* live: the instruction before is one with a stall count */
+                /* (a run is open: the instruction before is a counted one) */
                 struct sass_insn *b = &f->v[j - 1].in;
                 if (b->stall + need > 15) {
                     force = 1;
@@ -333,12 +467,12 @@ int ss_schedule(struct sp_func *f, long *nstalled)
             }
         }
         if (live && (force || !isp)) {
-            /* the run of counted instructions ends here: every result of it is waited for in full (what
-               a drain waits for beyond the instruction that has it is not relied on) */
+            /* the run ends here: every result of it is waited for in full (what a drain waits for beyond
+               the instruction that has it is not relied on) */
             struct sass_insn *b = &f->v[j - 1].in;
             if (tmax > t) {
-                b->stall += (unsigned)(tmax - t); /* at most the largest full latency: 15 */
-                if (b->stall > 15) b->stall = 15;
+                long s = (long)b->stall + (tmax - t);
+                b->stall = s > 15 ? 15 : (unsigned)s; /* (a full latency is 15 at most) */
             }
             memset(pd, 0, NSLOT * sizeof *pd);
             live = 0;
@@ -346,46 +480,36 @@ int ss_schedule(struct sp_func *f, long *nstalled)
         if (!isp) continue;
         in->stall = 1;
         ns++;
-        if (t + full[in->cls] > tmax || !live) tmax = t + full[in->cls];
+        if (!live || t + ss_tab_keys[key].full > tmax) tmax = t + ss_tab_keys[key].full;
         for (u = 0; u < ru.nd; u++)
             for (k = 0; k < ru.def[u].w; k++) {
                 struct pend *q = &pd[slot_of(&ru.def[u], k)];
                 if (!(ru.flags & (SASS_RU_COND | SASS_RU_MAYDEF))) q->n = 0;
                 if (q->n == NPEND) {
-                    /* too many to follow: wait for all of them here */
+                    /* too many to follow: 15 here lets all before it complete */
                     in->stall = 15;
                     q->n = 0;
-                    toomany = 1;
                 }
-                if (q->n < NPEND) {
-                    q->ins[q->n] = j;
-                    q->t[q->n] = t;
-                    q->n++;
-                }
+                q->key[q->n] = key;
+                q->t[q->n] = t;
+                q->pk[q->n] = (unsigned char)k;
+                q->n++;
             }
         for (u = 0; u < ru.nu; u++)
             for (k = 0; k < ru.use[u].w; k++) {
                 struct pend *q = &pd[slot_of(&ru.use[u], k)];
-                if (q->rn && q->rins[q->rn - 1] == j) continue;
+                if (q->rn && q->rt[q->rn - 1] == t && q->rkey[q->rn - 1] == key) continue;
                 if (q->rn == NPEND) {
                     q->rmany = 1;
                 } else {
-                    q->rins[q->rn] = j;
+                    q->rkey[q->rn] = key;
                     q->rt[q->rn] = t;
+                    q->rk[q->rn] = (unsigned char)k;
                     q->rn++;
                 }
             }
         live = 1;
         t += in->stall;
-        if (toomany) {
-            /* 15 covers every full latency before it; its own result is followed as usual */
-            for (i = 0; i < NSLOT; i++) {
-                if (pd[i].n && pd[i].ins[pd[i].n - 1] != j) pd[i].n = 0;
-                if (!(pd[i].rn && pd[i].rins[pd[i].rn - 1] == j)) pd[i].rn = 0;
-                pd[i].rmany = 0;
-            }
-            tmax = t - in->stall + full[in->cls];
-        }
     }
     /* the form of the yield bit ptxas uses: set for stall counts 1 to 11 */
     for (j = 0; j < f->n; j++) {
@@ -394,7 +518,5 @@ int ss_schedule(struct sp_func *f, long *nstalled)
     }
     if (nstalled) *nstalled += ns;
     free(pd);
-    free(label);
-    free(pos);
     return 0;
 }

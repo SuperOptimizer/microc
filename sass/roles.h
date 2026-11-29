@@ -12,6 +12,7 @@
 
 struct sass_reg {
     unsigned char kind, n, w; /* w consecutive registers from n */
+    unsigned char pos;        /* the first bit of the operand's field (12: the guard; 0: every predicate) */
 };
 
 #define SASS_MAXDEF 6

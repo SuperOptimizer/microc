@@ -21,6 +21,8 @@
 #include "roles.h"
 #include <string.h>
 
+static unsigned char cur_pos; /* the first bit of the field being looked at */
+
 static void add(struct sass_reg *v, int *n, int max, int kind, unsigned num, int w)
 {
     unsigned lim = kind == SASS_RK_R || kind == SASS_RK_UR ? 255 : 7;
@@ -29,6 +31,7 @@ static void add(struct sass_reg *v, int *n, int max, int kind, unsigned num, int
     v[*n].kind = (unsigned char)kind;
     v[*n].n = (unsigned char)num;
     v[*n].w = (unsigned char)w;
+    v[*n].pos = cur_pos;
     (*n)++;
 }
 
@@ -119,6 +122,7 @@ void sass_roles(const struct sass_insn *in, struct sass_ru *o)
     memcpy(mn, t, l);
     mn[l] = 0;
 
+    cur_pos = 12;
     if (in->pg != 7) {
         add(o->use, &o->nu, SASS_MAXUSE, (c->flags & SASS_CF_UGUARD) ? SASS_RK_UP : SASS_RK_P, in->pg, 1);
         o->flags |= SASS_RU_COND;
@@ -206,6 +210,7 @@ void sass_roles(const struct sass_insn *in, struct sass_ru *o)
         const struct sass_field *f = &c->f[i];
         unsigned pos = f->r[0][0];
         unsigned v = (unsigned)in->f[i];
+        cur_pos = (unsigned char)pos;
         switch (f->kind) {
         case SASS_K_REG:
             if (pos == 16) {

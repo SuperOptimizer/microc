@@ -21,7 +21,7 @@ scheduling fields are understood, and section 4 keeps the two apart.
 |---|---|
 | `cubin.h`, `cubin.c` | ELF64 cubin reader, layout engine, writer; symbol, rela and `.nv.info` record access |
 | `sass.h`, `sass.c` | table-driven decode, encode, print of one 128-bit instruction |
-| `sm120.def` | the instruction classes, as data (339 classes) |
+| `sm120.def` | the instruction classes, as data (348 classes) |
 | `sasstab.c` | C tables generated from `sm120.def` by `gen/mktab.py` |
 | `sm120.hints` | the hand-written input of the class deriver (value-dependent aliases) |
 | `eiattr.h` | `.nv.info` attribute codes seen, with nvdisasm's names |
@@ -669,6 +669,25 @@ forms of 0x47f, whose six classes became two (`OMMA_47f_0`, `_1`): 339
 classes, nothing opaque in 598 cubins. Class names are part of the
 scheduler's keys, so `schedtab.c` is written again with every derivation
 (2,135 keys, 76,429 pairs, 714 counted).
+
+A fourth added the cluster and mbarrier instructions (eight kernels of
+ufsm with `.reqnctapercluster`) and the barrier by register in its
+other mode: `BAR_51d` became `BAR_51d_0` (`BAR.SYNC.DEFER_BLOCKING R,
+count`) and `BAR_51d_1` (`BAR.ARV R, count`), and new are `FENCE_3c6`
+(`FENCE.VIEW.ASYNC.S`, PTX `fence.mbarrier_init.release.cluster`),
+`SYNCS_15b2` (`SYNCS.EXCH.64`, mbarrier.init), `SYNCS_19a7`
+(`SYNCS.ARRIVE.TRANS64`, with `.RED.A1T0` for the arrive that releases
+to the cluster), `SYNCS_15a7` (`SYNCS.PHASECHK.TRANS64.TRYWAIT`),
+`STAS_1dbd` (`st.async`), `ST_385` (a store through a 32-bit address
+into the cluster's shared memory), `UCGABARARV_19c7` and
+`UCGABARWAIT_1dc7` (`barrier.cluster.arrive` / `wait`): 348 classes,
+nothing opaque in 520 cubins. `BAR.RED` by register has not been seen.
+Three `.nv.info` attributes came with them, which `pass.c` now knows:
+0x3d (12 bytes, the cluster's dimensions, no code offsets), 0x38 (a
+count, 2 in every kernel seen), 0x39 (records of 16 bytes for the
+`SYNCS` instructions, the code offset first), and, from a 16-bit
+compare-and-swap, 0x2e (pairs of a code offset - the load and the
+`ATOMG.CAS` that stand for it - and a register).
 
 **What this is and is not.** It passes everything here. It rests on the
 table being fine enough (three rounds of making the key finer were

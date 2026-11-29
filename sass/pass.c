@@ -292,6 +292,12 @@ static int fix_info(struct cu_sec *s, const struct map *m, char *why)
                 w32(q + k + 4, (cu_u32)map_off(m, (long)r32(q + k + 4)));
             }
             break;
+        case 0x2e: /* 16-bit atomics done with 32-bit ones: (offset of the load or the ATOMG, a register) pairs */
+            for (k = 0; k + 8 <= val; k += 8) w32(q + k, (cu_u32)map_off(m, (long)r32(q + k)));
+            break;
+        case 0x39: /* the SYNCS instructions (mbarrier): records of 16 bytes, the offset first */
+            for (k = 0; k + 16 <= val; k += 16) w32(q + k, (cu_u32)map_off(m, (long)r32(q + k)));
+            break;
         case 0x34: /* INDIRECT_BRANCH_TARGETS: branch, 0, count, targets */
             for (k = 0; k + 12 <= val;) {
                 unsigned cnt = r32(q + k + 8), j;
@@ -301,7 +307,7 @@ static int fix_info(struct cu_sec *s, const struct map *m, char *why)
             }
             break;
         case 0x05: case 0x0a: case 0x0f: case 0x11: case 0x12: case 0x17: case 0x19: case 0x1b: case 0x1e: case 0x29:
-        case 0x2f: case 0x36: case 0x37: case 0x4a: case 0x4c: case 0x50: case 0x5f: case 0x66: case 0x6b:
+        case 0x2f: case 0x36: case 0x37: case 0x38: case 0x3d: case 0x4a: case 0x4c: case 0x50: case 0x5f: case 0x66: case 0x6b:
             break; /* no code offsets */
         default:
             sprintf(why, "%.100s: attribute 0x%02x is not known to be free of code offsets", s->name, attr);

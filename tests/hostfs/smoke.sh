@@ -199,6 +199,22 @@ EOF
     fi
 fi
 
+# bash (mkbash.sh), when the image has it: -c, and a script with what ufsm's test runner leans on (arrays, associative arrays,
+# [[ ]], process substitution, mapfile, namerefs, pipefail, here-strings)
+if [ -x /usr/bin/bash ]; then
+    is bash-c "$(bash -c 'echo $((6 * 7))')" 42
+    cat > b.sh <<'XEOF'
+set -euo pipefail
+a=(x y z); declare -A m=([k]=v); [[ ${#a[@]} == 3 && ${m[k]} == v ]] && echo -n A
+mapfile -t L < <(printf '1\n2\n3\n'); echo -n ${#L[@]}
+s=hello; echo -n "${s^^}${s//l/L}"
+f() { local -n r=$1; r=N; }; f out; echo -n $out
+read -r h <<< "here"; echo -n $h
+echo "$(false | true; echo $?)"
+XEOF
+    is bash-script "$(bash b.sh 2>&1)" "A3HELLOheLLoNhere1"
+fi
+
 # the compiler builds itself here, to the bytes of the one that is installed
 if [ -f src.tar ]; then
     tar -xf src.tar

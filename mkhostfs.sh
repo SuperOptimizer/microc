@@ -112,6 +112,10 @@ esac
 exit 0
 XEOF
 chmod 755 $R/usr/bin/pkg-config
+# bash: GNU bash, built by mcc from its source (mkbash.sh); not ours (GPL v3). /bin/sh stays mbox's sh.
+if [ -f $D/linux-x64/bash/bash ]; then
+    cp $D/linux-x64/bash/bash $R/usr/bin/bash
+fi
 # ssh: Dropbear, built by mcc from its source (mkssh.sh); not ours. Keys only; no key is in the image.
 if [ -f $D/linux-x64/ssh/dropbearmulti ]; then
     cp $D/linux-x64/ssh/dropbearmulti $R/usr/dropbearmulti

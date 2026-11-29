@@ -1,7 +1,9 @@
 /* pxtool.c - px.h from the command line.
  *   pxtool rt FILE...   parse each PTX file and write every body back: with white space and comments taken
  *                       out, the bodies must stand in the file as they were (the test that nothing is lost)
- *   pxtool ops FILE...  the opcodes of the files with their counts */
+ *   pxtool ops FILE...  the opcodes of the files with their counts
+ *   pxtool shapes FILE...  the statements by opcode and kinds of operands ("add.s32 r32,r32,i"), each with
+ *                       its count and one example */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -65,24 +67,53 @@ static const char *find(const char *h, size_t hn, const char *nd, size_t nn)
 
 struct cnt {
     const char *name;
+    const char *ex;
     long n;
 };
 static struct cnt *cnts;
 static int ncnt, capcnt;
 
-static void count(const char *name)
+static unsigned hs(const char *a)
+{
+    unsigned h = 2166136261u;
+    while (*a)
+        h = (h ^ (unsigned char)*a++) * 16777619u;
+    return h;
+}
+
+static int *cht;
+static int chn;
+
+static void count(const char *name, const char *ex)
 {
     int i;
-    for (i = 0; i < ncnt; i++)
-        if (!strcmp(cnts[i].name, name)) {
-            cnts[i].n++;
+    unsigned h;
+    if (4 * (ncnt + 1) > 3 * chn) {
+        free(cht);
+        chn = chn ? 4 * chn : 4096;
+        cht = (int *)calloc((size_t)chn, sizeof(int));
+        for (i = 0; i < ncnt; i++) {
+            h = hs(cnts[i].name) & (unsigned)(chn - 1);
+            while (cht[h])
+                h = (h + 1) & (unsigned)(chn - 1);
+            cht[h] = i + 1;
+        }
+    }
+    h = hs(name) & (unsigned)(chn - 1);
+    while (cht[h]) {
+        if (!strcmp(cnts[cht[h] - 1].name, name)) {
+            cnts[cht[h] - 1].n++;
             return;
         }
+        h = (h + 1) & (unsigned)(chn - 1);
+    }
+    cht[h] = ncnt + 1;
     if (ncnt == capcnt) {
         capcnt = capcnt ? 2 * capcnt : 256;
         cnts = (struct cnt *)realloc(cnts, (size_t)capcnt * sizeof *cnts);
     }
     cnts[ncnt].name = strcpy((char *)malloc(strlen(name) + 1), name);
+    cnts[ncnt].ex = ex ? strcpy((char *)malloc(strlen(ex) + 1), ex) : 0;
     cnts[ncnt++].n = 1;
 }
 
@@ -92,15 +123,71 @@ static int cmpcnt(const void *a, const void *b)
     return d > 0 ? 1 : d < 0 ? -1 : 0;
 }
 
+static const char *const rk[] = {"r8", "r16", "r32", "r64", "f32", "f64", "p", "r128", "r?"};
+
+/* "add.s32 r32,r32,i" */
+static void shape(const struct px_func *f, const struct px_stmt *s, char *b)
+{
+    int i, n = sprintf(b, "%s%s ", s->guard ? "@ " : "", s->name), depth = 0, left[8];
+    for (i = s->op0; i < s->op0 + s->nop; i++) {
+        const struct px_opnd *o = &f->op[i];
+        switch (o->kind) {
+        case PX_O_REG:
+            n += sprintf(b + n, "%s%s%s", o->neg ? "!" : "", rk[f->reg[o->reg].kind], o->reg2 >= 0 ? "|p" : "");
+            break;
+        case PX_O_IMM:
+            n += sprintf(b + n, "i");
+            break;
+        case PX_O_FIMM:
+            n += sprintf(b + n, o->w == 4 ? "fi" : "di");
+            break;
+        case PX_O_SYM:
+            n += sprintf(b + n, "sym");
+            break;
+        case PX_O_SREG:
+            n += sprintf(b + n, "%s", o->sym);
+            break;
+        case PX_O_MEM:
+            n += sprintf(b + n, "[%s%s]", o->reg >= 0 ? rk[f->reg[o->reg].kind] : (o->sym[0] >= '0' && o->sym[0] <= '9') ? "i" : "sym", o->hasoff ? "+i" : "");
+            break;
+        default:
+            b[n++] = o->kind == PX_O_VEC ? '{' : '(';
+            if (o->n && depth < 8) {
+                left[depth++] = o->n + 1;
+            } else
+                b[n++] = o->kind == PX_O_VEC ? '}' : ')';
+            b[n] = 0;
+            if (o->n)
+                goto next;
+            break;
+        }
+        while (depth && --left[depth - 1] == 0) {
+            b[n++] = '}';
+            depth--;
+        }
+        if (depth && left[depth - 1] > 0 && i + 1 < s->op0 + s->nop)
+            b[n++] = ',';
+        else if (!depth && i + 1 < s->op0 + s->nop)
+            b[n++] = ',';
+        b[n] = 0;
+        continue;
+    next:
+        if (depth)
+            left[depth - 1]--;
+    }
+    b[n] = 0;
+}
+
 int main(int argc, char **argv)
 {
-    int a, bad = 0, ops;
+    int a, bad = 0, ops, shapes;
     long nfn = 0, nst = 0;
-    if (argc < 3 || (strcmp(argv[1], "rt") && strcmp(argv[1], "ops"))) {
-        fprintf(stderr, "usage: pxtool rt FILE... | ops FILE...\n");
+    if (argc < 3 || (strcmp(argv[1], "rt") && strcmp(argv[1], "ops") && strcmp(argv[1], "shapes"))) {
+        fprintf(stderr, "usage: pxtool rt FILE... | ops FILE... | shapes FILE...\n");
         return 2;
     }
-    ops = !strcmp(argv[1], "ops");
+    shapes = !strcmp(argv[1], "shapes");
+    ops = !strcmp(argv[1], "ops") || shapes;
     for (a = 2; a < argc; a++) {
         size_t n, sn, cap = 1 << 16, len;
         char *text = slurp(argv[a], &n), *buf, line[PX_MAXLINE];
@@ -132,8 +219,12 @@ int main(int argc, char **argv)
                 int k = px_print(f, &f->st[j], line);
                 if (f->st[j].kind == PX_S_INSN) {
                     nst++;
-                    if (ops)
-                        count(f->st[j].name);
+                    if (shapes) {
+                        char sh[PX_MAXLINE];
+                        shape(f, &f->st[j], sh);
+                        count(sh, line);
+                    } else if (ops)
+                        count(f->st[j].name, 0);
                 }
                 if (len + (size_t)k + 1 > cap) {
                     cap *= 2;
@@ -172,7 +263,7 @@ int main(int argc, char **argv)
         int i;
         qsort(cnts, (size_t)ncnt, sizeof *cnts, cmpcnt);
         for (i = 0; i < ncnt; i++)
-            printf("%8ld %s\n", cnts[i].n, cnts[i].name);
+            printf("%8ld %s%s%s\n", cnts[i].n, cnts[i].name, cnts[i].ex ? "\t" : "", cnts[i].ex ? cnts[i].ex : "");
     }
     printf("%ld functions, %ld statements, %d bad\n", nfn, nst, bad);
     return bad != 0;

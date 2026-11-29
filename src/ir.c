@@ -1001,7 +1001,7 @@ static u32 fold(Func *f, int op, int ty, u32 a, u32 b)
                     {
                         u32 sq15_ = ir_const(f, xt, hi - lo);
                         u32 sq16_ = ir_ins(f, OP_SUB, xt, xa, ir_const(f, xt, lo));
-                        return ir_ins(f, below ? OP_UGT : OP_ULE, IT_I32,sq16_, sq15_);
+                        return ir_ins(f, below ? OP_UGT : OP_ULE, IT_I32, sq16_, sq15_);
                     }
             }
         }

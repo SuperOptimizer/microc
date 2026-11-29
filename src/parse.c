@@ -1931,7 +1931,7 @@ static void binop128(int op, Expr *l, Expr *r, u32 loc)
             u32 sq34_ = ir_ins(F, OP_EQ, IT_I32, xh, yh);
             u32 sq35_ = ir_ins(F, OP_AND, IT_I32, sq34_, sq33_);
             u32 sq36_ = ir_ins(F, strict, IT_I32, xh, yh);
-            t = ir_ins(F, OP_OR, IT_I32, sq36_,sq35_);
+            t = ir_ins(F, OP_OR, IT_I32, sq36_, sq35_);
         }
         if (op == T_LE || op == T_GE)
             t = ir_ins(F, OP_EQ, IT_I32, t, ir_const(F, IT_I32, 0));
@@ -4583,7 +4583,7 @@ static void cpu_supports(Expr *e, u32 loc)
         u32 sq53_ = ir_const(F, IT_I32, feats[k].reg);
         u32 sq54_ = ir_const(F, IT_I32, 0);
         u32 sq55_ = ir_const(F, IT_I32, feats[k].leaf);
-        v = xi_call("mcc_cpuid", IT_I32, sq55_, sq54_,sq53_, 3);
+        v = xi_call("mcc_cpuid", IT_I32, sq55_, sq54_, sq53_, 3);
     }
     {
         u32 sq56_ = ir_const(F, IT_I32, 1);
@@ -4969,7 +4969,7 @@ static int builtin(Expr *e)
                     u32 sq59_ = ir_ins(F, OP_SHR, it, x, C(2));
                     u32 sq60_ = ir_ins(F, OP_AND, it, sq59_, sq58_);
                     u32 sq61_ = ir_ins(F, OP_AND, it, x, C(m2));
-                    x = ir_ins(F, OP_ADD, it, sq61_,sq60_);
+                    x = ir_ins(F, OP_ADD, it, sq61_, sq60_);
                 }
                 x = ir_ins(F, OP_AND, it, ir_ins(F, OP_ADD, it, x, ir_ins(F, OP_SHR, it, x, C(4))), C(m4));
                 x = ir_ins(F, OP_SHR, it, ir_ins(F, OP_MUL, it, x, C(0x0101010101010101UL)), C(wide ? 56 : 24));
@@ -5085,14 +5085,14 @@ static int builtin(Expr *e)
             {
                 u32 sq64_ = ir_ins(F, OP_ZEXT32, IT_I64, ir_ins(F, OP_ULT, IT_I32, lo, al), 0);
                 u32 sq65_ = ir_ins(F, OP_ADD, IT_I64, ah, bh);
-                hi = ir_ins(F, OP_ADD, IT_I64, sq65_,sq64_);
+                hi = ir_ins(F, OP_ADD, IT_I64, sq65_, sq64_);
             }
         } else if (op == 's') {
             lo = ir_ins(F, OP_SUB, IT_I64, al, bl);
             {
                 u32 sq66_ = ir_ins(F, OP_ZEXT32, IT_I64, ir_ins(F, OP_ULT, IT_I32, al, bl), 0);
                 u32 sq67_ = ir_ins(F, OP_SUB, IT_I64, ah, bh);
-                hi = ir_ins(F, OP_SUB, IT_I64, sq67_,sq66_);
+                hi = ir_ins(F, OP_SUB, IT_I64, sq67_, sq66_);
             }
         } else {
             lo = ir_ins(F, OP_MUL, IT_I64, al, bl);
@@ -5121,7 +5121,7 @@ static int builtin(Expr *e)
             {
                 u32 sq68_ = ir_ins(F, OP_NE, IT_I32, hi, ir_ins(F, OP_SAR, IT_I64, s, ir_const(F, IT_I64, 63)));
                 u32 sq69_ = ir_ins(F, OP_NE, IT_I32, lo, s);
-                ov = ir_ins(F, OP_OR, IT_I32, sq69_,sq68_);
+                ov = ir_ins(F, OP_OR, IT_I32, sq69_, sq68_);
             }
         }
         set_expr(e, ty_int, ov, 0);
@@ -6380,12 +6380,12 @@ static void primary(Expr *e)
                 {
                     u32 sq74_ = ir_const(F, IT_I32, (u64)(-(i64)(8 - gr) * 8));
                     u32 sq75_ = ir_ins(F, OP_ADD, IT_I64, ap.v, ir_const(F, IT_I64, 24));
-                    ir_store(F, M_32, sq75_,sq74_);
+                    ir_store(F, M_32, sq75_, sq74_);
                 }
                 {
                     u32 sq76_ = ir_const(F, IT_I32, opt_no_fp ? 0 : (u64)(-(i64)(8 - fr) * 16));
                     u32 sq77_ = ir_ins(F, OP_ADD, IT_I64, ap.v, ir_const(F, IT_I64, 28));
-                    ir_store(F, M_32, sq77_,sq76_);
+                    ir_store(F, M_32, sq77_, sq76_);
                 }
             }
             if (accept(T_COMMA))
@@ -10054,7 +10054,7 @@ static void switch_dispatch(u32 v, int it, int uns, Case *c, u32 lo, u32 hi, u32
                 {
                     u32 sq78_ = ir_const(F, it, (u64)(c[k].hi - c[k].val));
                     u32 sq79_ = ir_ins(F, OP_SUB, it, v, ir_const(F, it, (u64)c[k].val));
-                    ir_br(F, ir_ins(F, OP_ULE, IT_I32, sq79_,sq78_), c[k].blk, nb);
+                    ir_br(F, ir_ins(F, OP_ULE, IT_I32, sq79_, sq78_), c[k].blk, nb);
                 }
             F->cur = nb;
         }

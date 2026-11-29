@@ -139,6 +139,10 @@ static int reg_limit(const struct px_func *f)
     /* (PX_MAXREG: a lower limit, to try what is put in the frame) */
     if (getenv("PX_MAXREG") && atol(getenv("PX_MAXREG")) < lim)
         lim = atol(getenv("PX_MAXREG"));
+    /* (PX_REGLIM: this limit whatever the directives say - to measure what the frame costs; a launch may
+       be refused) */
+    if (getenv("PX_REGLIM"))
+        lim = atol(getenv("PX_REGLIM"));
     return lim < 16 ? 16 : (int)lim;
 }
 

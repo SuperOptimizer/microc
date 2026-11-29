@@ -4015,8 +4015,103 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
     free(kind);
 }
 
+/* Two instructions as one, where the first's result is read by the second alone, in its block, with what the
+   first read not written between (PX_NOFOLD: none):
+     SHF.L.U32 a, x, k, RZ; IADD r, a, b   ->  LEA r, x, b, k         (r = (x << k) + b)
+     IADD a, x, c1;         IADD r, a, c2  ->  IADD r, x, c1 + c2
+   The first is then read by nobody and goes with what nobody reads. */
+static void cl_fold(struct px_mfunc *o)
+{
+    int ni = o->ni, nv = o->nv, i, j, k, blkid = 1, nf = 0;
+    int *nuse, *ndef, *defat, *stamp;
+    if (getenv("PX_NOFOLD"))
+        return;
+    nuse = (int *)calloc((size_t)(nv + 1) * 4, sizeof(int));
+    ndef = nuse + nv + 1, defat = ndef + nv + 1, stamp = defat + nv + 1;
+    for (i = 0; i < ni; i++) {
+        const struct px_minsn *mi = &o->i[i];
+        if (mi->guard >= 0)
+            nuse[mi->guard]++;
+        for (k = 0; k < mi->nop; k++) {
+            if (mi->op[k].def)
+                ndef[mi->op[k].v]++;
+            if (!mi->op[k].def || mi->op[k].def == 3)
+                nuse[mi->op[k].v]++;
+        }
+    }
+    for (i = 0; i < o->npack; i++) {
+        nuse[o->pack[i].g] += 2;
+        for (k = 0; k < o->pack[i].n; k++)
+            nuse[o->pack[i].v[k]] += 2;
+    }
+    for (j = 0; j < ni; j++) {
+        struct px_minsn *mi = &o->i[j];
+        if (mi->label >= 0)
+            blkid++;
+        if (mi->guard < 0 && mi->nop == 3 && !strcmp(mi->text, "IADD \1" "0, \1" "1, \1" "2") && mi->op[0].def == 1 && !mi->op[1].def && !mi->op[2].def &&
+            !mi->op[0].half && o->vkind[mi->op[0].v] == PX_R_B32) {
+            int p;
+            for (p = 1; p <= 2; p++) {
+                int a = mi->op[p].v, x;
+                long sh;
+                const struct px_minsn *d;
+                if (mi->op[p].half || mi->op[3 - p].v == a || nuse[a] != 1 || ndef[a] != 1 || stamp[a] != blkid || o->vkind[a] != PX_R_B32)
+                    continue;
+                d = &o->i[defat[a]];
+                if (d->guard >= 0 || d->nop != 2 || d->op[0].def != 1 || d->op[1].def || d->op[0].half || d->op[1].half ||
+                    strncmp(d->text, "SHF.L.U32 \1" "0, \1" "1, ", 18) || !(k = cl_imm(d->text + 18, &sh)) || strcmp(d->text + 18 + k, ", RZ") || sh < 1 || sh > 31)
+                    continue;
+                x = d->op[1].v;
+                if (x == a || (stamp[x] == blkid && defat[x] > defat[a]))
+                    continue;
+                {
+                    struct px_mop other = mi->op[3 - p];
+                    mi->op[1] = d->op[1];
+                    mi->op[2] = other;
+                    sprintf(mi->text, "LEA \1" "0, \1" "1, \1" "2, 0x%lx", sh);
+                    nuse[a] = 0;
+                    nuse[x]++;
+                    nf++;
+                }
+                break;
+            }
+        } else if (mi->guard < 0 && mi->nop == 2 && !strncmp(mi->text, "IADD \1" "0, \1" "1, 0x", 15) && mi->op[0].def == 1 && !mi->op[1].def && !mi->op[0].half &&
+                   !mi->op[1].half && o->vkind[mi->op[0].v] == PX_R_B32) {
+            int a = mi->op[1].v, x;
+            long c1, c2;
+            const struct px_minsn *d;
+            if ((k = cl_imm(mi->text + 13, &c2)) != 0 && !mi->text[13 + k] && nuse[a] == 1 && ndef[a] == 1 && stamp[a] == blkid && o->vkind[a] == PX_R_B32) {
+                d = &o->i[defat[a]];
+                if (d->guard < 0 && d->nop == 2 && d->op[0].def == 1 && !d->op[1].def && !d->op[0].half && !d->op[1].half &&
+                    !strncmp(d->text, "IADD \1" "0, \1" "1, 0x", 15) && (k = cl_imm(d->text + 13, &c1)) != 0 && !d->text[13 + k]) {
+                    x = d->op[1].v;
+                    if (x != a && !(stamp[x] == blkid && defat[x] > defat[a])) {
+                        mi->op[1] = d->op[1];
+                        sprintf(mi->text, "IADD \1" "0, \1" "1, 0x%lx", (unsigned long)(c1 + c2) & 0xfffffffful);
+                        nuse[a] = 0;
+                        nuse[x]++;
+                        nf++;
+                    }
+                }
+            }
+        }
+        for (k = 0; k < mi->nop; k++)
+            if (mi->op[k].def) {
+                defat[mi->op[k].v] = j;
+                stamp[mi->op[k].v] = blkid;
+            }
+        if (mi->target >= 0 || !strcmp(mi->text, "EXIT"))
+            blkid++;
+    }
+    if (getenv("PX_FOLDLOG"))
+        fprintf(stderr, "fold: %d\n", nf);
+    free(nuse);
+}
+
+#define CL_NAV 1024
 static void cleanup(struct px_mfunc *o)
 {
+    int navmax = getenv("PX_CSEWIN") ? atoi(getenv("PX_CSEWIN")) : 48;
     struct cl c;
     int ni = o->ni, nb = 0, i, j, k, b, round, w, ch;
     int *blk, *first, *last, *lab2blk, *cp, *act, nact = 0, *refs;
@@ -4064,6 +4159,7 @@ static void cleanup(struct px_mfunc *o)
                 o->i[i].label = -1;
         o->ni = ni = n2;
     }
+    cl_fold(o);
     gone = (unsigned char *)calloc((size_t)ni + 1, 1);
     c.o = o;
     c.ub = (int *)malloc((size_t)(o->nv + 1) * sizeof(int));
@@ -4086,7 +4182,7 @@ static void cleanup(struct px_mfunc *o)
     nb++;
     /* copies and repeats, block by block */
     {
-        int av[48], nav = 0; /* (the instructions of the block that may be repeated, the latest ones) */
+        int av[CL_NAV], nav = 0; /* (the instructions of the block that may be repeated, the latest ones) */
         for (i = 0; i < ni; i++) {
             struct px_minsn *mi = &o->i[i];
             int pl = plain(mi);
@@ -4188,8 +4284,8 @@ static void cleanup(struct px_mfunc *o)
                     if (mi->op[k].def || cl_unit(&c, &mi->op[k]) == d)
                         ok = 0;
                 if (ok) {
-                    if (nav == 48) {
-                        memmove(av, av + 1, 47 * sizeof(int));
+                    if (nav == navmax) {
+                        memmove(av, av + 1, (size_t)(navmax - 1) * sizeof(int));
                         nav--;
                     }
                     av[nav++] = i;

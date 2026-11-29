@@ -230,6 +230,16 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
         for (k = 0; k < o->i[i].nop; k++)
             cost[o->i[i].op[k].v] += wt;
     }
+    /* (a pack is alive while any of its registers is, as the one register that stands for it) */
+    for (i = 0; i < o->npack; i++) {
+        const struct px_pack *pp = &o->pack[i];
+        for (k = 0; k < pp->n; k++)
+            if (hi[pp->v[k]] >= 0) {
+                EXT(pp->g, lo[pp->v[k]]);
+                EXT(pp->g, hi[pp->v[k]]);
+                hi[pp->v[k]] = -1;
+            }
+    }
     ivs = (struct iv *)malloc((size_t)(nv + 1) * sizeof *ivs);
     for (i = 0; i < nv; i++) {
         o->phys[i] = -1;
@@ -423,6 +433,9 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
     free(act);
     free(cost);
     free(labpos);
+    for (i = 0; i < o->npack; i++)
+        for (k = 0; k < o->pack[i].n; k++)
+            o->phys[o->pack[i].v[k]] = o->phys[o->pack[i].g] >= 0 ? o->phys[o->pack[i].g] + k : -1;
     *vict = vl;
     *nvict = nvl;
     return nvl == 0;
@@ -741,6 +754,11 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
     long top = o->frame;
     o->phys = 0;
     sync_points(o);
+    /* (the register of a pack stays out of the frame, and so do the pack's own) */
+    nns = o->nv;
+    nospill = (unsigned char *)calloc((size_t)nns + 1, 1);
+    for (round = 0; round < o->npack; round++)
+        nospill[o->pack[round].g] = 1;
     for (round = 0; round < 40000; round++) {
         struct px_minsn *ni;
         int i, k, n = 0, x, nv0 = o->nv;

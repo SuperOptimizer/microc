@@ -4,7 +4,7 @@
 
 #include "px.h"
 
-#define PX_MAXOPS 10
+#define PX_MAXOPS 24 /* (10 at most are named in the text; the others are the further members of a pack) */
 #define PX_MTEXT 200
 
 struct px_mop {
@@ -25,8 +25,18 @@ struct px_minsn {
     int stmt;           /* the PTX statement this came from */
 };
 
+/* Registers that an operation takes as one vector (a matrix product's fragments): n virtual registers of 32
+   bits that px_ra gives machine registers that follow each other, those of g (a 64-bit or four-fold
+   register no instruction names). An instruction that names v[0] as the vector has the others as operands
+   after those of its text. */
+struct px_pack {
+    int g, n, v[4];
+};
+
 struct px_mfunc {
     const struct px_func *f;
+    struct px_pack *pack;
+    int npack;
     struct px_minsn *i;
     int ni;
     unsigned char *vkind; /* of each virtual register: PX_R_... (the first f->nreg are PTX's own) */
@@ -44,6 +54,8 @@ struct px_mfunc {
    set to the cubin's own table when the code goes into one (px_cc.c); -1: the variable has no place there.
    0: the variables in the order they are declared. */
 extern long (*px_isel_gslot)(const char *name);
+/* Set: no packs (px_compile tries so when the registers do not suffice with them). */
+extern int px_isel_nopack;
 /* Where a .const variable stands in constant bank 3 when the code goes into a cubin that has placed it (ptxas
    does not keep the order of the declarations); -1 or unset: in the order they are declared. */
 extern long (*px_isel_cplace)(const char *name);

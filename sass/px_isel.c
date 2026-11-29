@@ -57,6 +57,7 @@ struct is {
     } bind[96]; /* .param variables and the function's own parameters: their places in the frame */
     int nbind;
     const struct px_func *stack[12];
+    int *pkof; /* of each register of f: the pack it is in + 1, or 0 (packs) */
     int *fuse; /* of each statement of f: -1 a product that goes into the sums that use it, n + 1 a sum that
                   takes the product of statement n, 0 neither (fusion) */
 };
@@ -66,12 +67,14 @@ static void body(struct is *s);
 /* a value handed to the emitter */
 struct val {
     int kind; /* 0 a virtual register, 1 an integer, 2 the zero register */
+    int pack; /* the register stands for its whole pack (the number of the pack + 1) */
     int v;
     px_u64 imm;
 };
 
 void (*px_isel_survey)(const struct px_func *f, const struct px_stmt *st, const char *why);
 long (*px_isel_gslot)(const char *name);
+int px_isel_nopack;
 long (*px_isel_cplace)(const char *name);
 
 static void fail(struct is *s, const char *why, const struct px_stmt *st)
@@ -122,6 +125,7 @@ static struct val R(int v)
 {
     struct val x;
     x.kind = 0;
+    x.pack = 0;
     x.v = v;
     x.imm = 0;
     return x;
@@ -131,6 +135,7 @@ static struct val I(px_u64 imm)
 {
     struct val x;
     x.kind = 1;
+    x.pack = 0;
     x.v = -1;
     x.imm = imm;
     return x;
@@ -144,7 +149,7 @@ static struct px_minsn *E(struct is *s, const char *fmt, int nv, ...)
     struct px_minsn *mi = newi(s);
     struct val v[PX_MAXOPS];
     va_list ap;
-    int k, n = 0;
+    int k, n = 0, pk[PX_MAXOPS], pkdef[PX_MAXOPS], npk = 0;
     const char *p;
     va_start(ap, nv);
     for (k = 0; k < nv && k < PX_MAXOPS; k++)
@@ -181,6 +186,10 @@ static struct px_minsn *E(struct is *s, const char *fmt, int nv, ...)
                 mi->op[mi->nop].v = v[idx].v;
                 mi->op[mi->nop].def = (unsigned char)def;
                 mi->op[mi->nop].half = (unsigned char)half;
+                if (v[idx].pack && npk < PX_MAXOPS) {
+                    pk[npk] = v[idx].pack - 1;
+                    pkdef[npk++] = def != 0;
+                }
                 mi->text[n++] = '\1';
                 mi->text[n++] = (char)('0' + mi->nop);
                 mi->nop++;
@@ -189,6 +198,17 @@ static struct px_minsn *E(struct is *s, const char *fmt, int nv, ...)
             mi->text[n++] = *p;
     }
     mi->text[n] = 0;
+    /* (the other registers of a pack that was named as a vector) */
+    for (k = 0; k < npk; k++) {
+        const struct px_pack *pp = &s->o->pack[pk[k]];
+        int j;
+        for (j = 1; j < pp->n && mi->nop < PX_MAXOPS; j++) {
+            mi->op[mi->nop].v = pp->v[j];
+            mi->op[mi->nop].def = (unsigned char)pkdef[k];
+            mi->op[mi->nop].half = 0;
+            mi->nop++;
+        }
+    }
     return mi;
 }
 
@@ -354,6 +374,7 @@ static struct val VR(struct is *s, const struct px_stmt *st, int k, int kind)
         }
         if (x.imm == 0) {
             t.kind = 2;
+            t.pack = 0;
             t.v = -1;
             t.imm = 0;
             return t;
@@ -584,6 +605,97 @@ static const char *sfx_ld(const char *t)
     return "";
 }
 
+/* The pack that a vector of registers is, member for member, or -1. */
+static int packof(struct is *s, const struct px_opnd *vec)
+{
+    const struct px_pack *pp;
+    int i, p;
+    if (!s->pkof || !vec || vec->kind != PX_O_VEC || vec->n < 2 || vec[1].kind != PX_O_REG || vec[1].reg2 >= 0 || !(p = s->pkof[vec[1].reg]))
+        return -1;
+    pp = &s->o->pack[p - 1];
+    if (pp->n != vec->n)
+        return -1;
+    for (i = 0; i < pp->n; i++)
+        if (vec[i + 1].kind != PX_O_REG || vec[i + 1].reg2 >= 0 || vec[i + 1].neg || pp->v[i] != s->rb + vec[i + 1].reg)
+            return -1;
+    return p - 1;
+}
+
+/* Packs. The vectors of four or two registers that the matrix products and the loads of their fragments
+   name (32-bit registers, each in one vector only: the vector named most often has them) get machine
+   registers that follow each other, and the operation names them where they are: nothing is copied into a
+   vector and out of it again (ptxas does the same by its allocation; a product was 14 copies here). */
+static void packs(struct is *s)
+{
+    const struct px_func *f = s->f;
+    struct tup {
+        int r[4], n, cnt;
+    } *t = 0;
+    int nt = 0, cap = 0, i, j, k, best;
+    s->pkof = 0;
+    if (px_isel_nopack || getenv("PX_NOPACK") || !f->nreg)
+        return;
+    for (i = 0; i < f->nst; i++) {
+        const struct px_stmt *st = &f->st[i];
+        if (st->kind != PX_S_INSN || (strncmp(st->name, "mma", 3) && strncmp(st->name, "ldmatrix", 8)))
+            continue;
+        for (j = st->op0; j < st->op0 + st->nop; j++) {
+            const struct px_opnd *q = &f->op[j];
+            int ok = q->kind == PX_O_VEC && (q->n == 4 || q->n == 2) && j + q->n < st->op0 + st->nop;
+            for (k = 1; ok && k <= q->n; k++) {
+                int x;
+                ok = q[k].kind == PX_O_REG && q[k].reg2 < 0 && !q[k].neg && (f->reg[q[k].reg].kind == PX_R_B32 || f->reg[q[k].reg].kind == PX_R_F32);
+                for (x = 1; ok && x < k; x++)
+                    ok = q[x].reg != q[k].reg;
+            }
+            if (!ok)
+                continue;
+            for (k = 0; k < nt; k++)
+                if (t[k].n == q->n && t[k].r[0] == q[1].reg && t[k].r[1] == q[2].reg && (q->n == 2 || (t[k].r[2] == q[3].reg && t[k].r[3] == q[4].reg)))
+                    break;
+            if (k == nt) {
+                if (nt == cap) {
+                    cap = cap ? 2 * cap : 64;
+                    t = (struct tup *)realloc(t, (size_t)cap * sizeof *t);
+                }
+                t[nt].n = q->n;
+                t[nt].cnt = 0;
+                for (k = 0; k < q->n; k++)
+                    t[nt].r[k] = q[k + 1].reg;
+                k = nt++;
+            }
+            t[k].cnt++;
+        }
+    }
+    if (!nt) {
+        free(t);
+        return;
+    }
+    s->pkof = (int *)calloc((size_t)f->nreg + 1, sizeof(int));
+    for (;;) {
+        best = -1;
+        for (k = 0; k < nt; k++)
+            if (t[k].cnt > 0 && (best < 0 || t[k].cnt > t[best].cnt))
+                best = k;
+        if (best < 0)
+            break;
+        t[best].cnt = 0;
+        for (k = 0; k < t[best].n && !s->pkof[t[best].r[k]]; k++)
+            ;
+        if (k < t[best].n)
+            continue;
+        s->o->pack = (struct px_pack *)realloc(s->o->pack, ((size_t)s->o->npack + 1) * sizeof *s->o->pack);
+        s->o->pack[s->o->npack].n = t[best].n;
+        s->o->pack[s->o->npack].g = newv(s, t[best].n == 4 ? PX_R_B128 : PX_R_B64);
+        for (k = 0; k < t[best].n; k++) {
+            s->o->pack[s->o->npack].v[k] = s->rb + t[best].r[k];
+            s->pkof[t[best].r[k]] = s->o->npack + 1;
+        }
+        s->o->npack++;
+    }
+    free(t);
+}
+
 /* The members of vector operand k (n of them: 2 or 4) in registers that follow each other; kind 3 on failure. */
 static struct val gather(struct is *s, const struct px_stmt *st, int k, int n)
 {
@@ -592,11 +704,18 @@ static struct val gather(struct is *s, const struct px_stmt *st, int k, int n)
     struct val q, bad;
     int i;
     bad.kind = 3;
+    bad.pack = 0;
     bad.v = 0;
     bad.imm = 0;
     if (!vec || vec->kind != PX_O_VEC || vec->n != n) {
         fail(s, "a vector of another length than the operation takes", st);
         return bad;
+    }
+    i = packof(s, vec);
+    if (i >= 0) { /* (they follow each other already) */
+        q = R(s->o->pack[i].v[0]);
+        q.pack = i + 1;
+        return q;
     }
     q = R(newv(s, n == 4 ? PX_R_B128 : PX_R_B64));
     for (i = 0; i < n; i++) {
@@ -619,7 +738,33 @@ static void scatter(struct is *s, const struct px_stmt *st, int k, struct val q)
 {
     static const char *const out4[] = {"MOV @0, $1", "MOV @0, $1x", "MOV @0, $1y", "MOV @0, $1z"};
     const struct px_opnd *vec = arg(s, st, k);
-    int i;
+    int i, pi = packof(s, vec);
+    if (pi >= 0 && q.kind == 0 && !q.pack) {
+        /* The vector is a pack: the instruction that wrote q (one of the last few, and nothing else names
+           q) writes the pack itself. */
+        const struct px_pack *pp = &s->o->pack[pi];
+        int at = -1, refs = 0, j, x;
+        for (j = s->o->ni - 1; j >= 0 && j >= s->o->ni - 4; j--)
+            for (x = 0; x < s->o->i[j].nop; x++)
+                if (s->o->i[j].op[x].v == q.v) {
+                    refs++;
+                    if (s->o->i[j].op[x].def && !s->o->i[j].op[x].half)
+                        at = j;
+                }
+        if (at >= 0 && refs == 1 && s->o->i[at].nop + pp->n - 1 <= PX_MAXOPS && s->o->i[at].guard < 0) {
+            struct px_minsn *mi = &s->o->i[at];
+            for (x = 0; x < mi->nop; x++)
+                if (mi->op[x].v == q.v)
+                    mi->op[x].v = pp->v[0];
+            for (j = 1; j < pp->n; j++) {
+                mi->op[mi->nop].v = pp->v[j];
+                mi->op[mi->nop].def = 1;
+                mi->op[mi->nop].half = 0;
+                mi->nop++;
+            }
+            return;
+        }
+    }
     for (i = 0; i < vec->n; i++)
         E(s, vec->n == 4 ? out4[i] : i ? "MOV @0, $1h" : "MOV @0, $1", 2, R(s->rb + vec[i + 1].reg), q);
 }
@@ -2561,7 +2706,12 @@ static void sel(struct is *s, const struct px_stmt *st)
             sprintf(offs, a->off < 0 ? "-0x%lx" : "+0x%lx", a->off < 0 ? -a->off : a->off);
         if (!shared)
             s->o->uses_desc = 1;
-        if (!ld && w64) {
+        k = w64 ? -1 : packof(s, vec);
+        if (k >= 0) {
+            /* (the vector is a pack: loaded into it, stored from it, as it stands) */
+            q = R(s->o->pack[k].v[0]);
+            q.pack = k + 1;
+        } else if (!ld && w64) {
             /* (two 64-bit values in the four registers) */
             E(s, "MOV ^0, $1", 2, q, R(s->rb + vec[1].reg));
             E(s, "MOV @0x, $1h", 2, q, R(s->rb + vec[1].reg));
@@ -2577,6 +2727,8 @@ static void sel(struct is *s, const struct px_stmt *st)
         else
             sprintf(fmt, ld ? "LD%s.E%s @0, desc[UR4][$1.64%s]" : "ST%s.E%s desc[UR4][$1.64%s], $0", has(&o, "global") ? "G" : "", n4 ? ".128" : ".64", offs);
         E(s, fmt, 2, q, R(s->rb + a->reg));
+        if (q.pack)
+            return;
         if (ld && w64) {
             E(s, "MOV ^0, $1", 2, R(s->rb + vec[1].reg), q);
             E(s, "MOV @0h, $1x", 2, R(s->rb + vec[1].reg), q);
@@ -2594,8 +2746,9 @@ static void sel(struct is *s, const struct px_stmt *st)
 static void body(struct is *s)
 {
     const struct px_func *f = s->f;
-    int i, *fuse0 = s->fuse;
+    int i, *fuse0 = s->fuse, *pkof0 = s->pkof;
     s->fuse = fusion(f);
+    packs(s);
     for (i = 0; i < f->nst && !s->bad; i++) {
         const struct px_stmt *st = &f->st[i];
         int first = s->o->ni, rb = s->rb;
@@ -2665,6 +2818,8 @@ static void body(struct is *s)
     }
     free(s->fuse);
     s->fuse = fuse0;
+    free(s->pkof);
+    s->pkof = pkof0;
 }
 
 struct px_mfunc *px_isel(const struct px_module *m, const struct px_func *f, const char **err)
@@ -2702,6 +2857,7 @@ void px_mfree(struct px_mfunc *o)
     free(o->i);
     free(o->vkind);
     free(o->phys);
+    free(o->pack);
     free(o);
 }
 

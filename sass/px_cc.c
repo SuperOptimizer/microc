@@ -39,8 +39,20 @@ int px_compile(const struct px_module *m, const struct px_func *f, struct px_cod
     if (!(o = px_isel(m, f, err)))
         return 0;
     if (!px_ra(o, err)) {
+        /* (with packs the registers may not suffice: without them, then) */
+        int again = o->npack > 0;
         px_mfree(o);
-        return 0;
+        if (!again)
+            return 0;
+        px_isel_nopack = 1;
+        o = px_isel(m, f, err);
+        px_isel_nopack = 0;
+        if (!o)
+            return 0;
+        if (!px_ra(o, err)) {
+            px_mfree(o);
+            return 0;
+        }
     }
     pre = 1 + (o->frame != 0) + (o->uses_desc != 0);
     out->frame = o->frame;

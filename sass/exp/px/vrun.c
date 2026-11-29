@@ -18,7 +18,8 @@ int main(int argc, char **argv)
         unsigned long h = 1469598103934665603ul; CUresult r;
         void *p[2]; p[0] = &d; p[1] = &n;
         line[strcspn(line, "\t\n")] = 0;
-        CK(cuModuleGetFunction(&f, mod, line)); CK(cuMemcpyHtoD(d, init, sizeof init));
+        if (cuModuleGetFunction(&f, mod, line)) continue; /* (a kernel the file does not have) */
+        CK(cuMemcpyHtoD(d, init, sizeof init));
         r = cuLaunchKernel(f, 4, 1, 1, 64, 1, 1, 0, 0, p, 0);
         if (!r) r = cuCtxSynchronize();
         if (r) { const char *s; cuGetErrorString(r, &s); printf("%s FAULT %s\n", line, s); return 1; }

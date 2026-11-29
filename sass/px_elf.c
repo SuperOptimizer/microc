@@ -1,0 +1,546 @@
+/* px_elf.c - the cubin itself: PTX text in, a file the driver loads out, with nothing of ptxas's in it.
+ *
+ * What is written is what a ptxas cubin has less what the driver does not ask for (the Mercury copies, the
+ * debug frame): an ELF64 file of machine 190 with
+ *
+ *   .shstrtab .strtab .symtab
+ *   .note.nv.tkinfo .note.nv.cuinfo        who made it, for which machine
+ *   .nv.info                               of each kernel: registers, frame, least stack
+ *   .nv.compat
+ *   .nv.info.<kernel>                      its parameters, where its EXITs are, what the warp does together
+ *   .nv.callgraph
+ *   .text.<kernel>                         the instructions (px_compile), to a multiple of 128 bytes
+ *   .nv.shared.<kernel>                    its shared variables (no bytes in the file)
+ *   .nv.shared.reserved.0
+ *   .nv.constant0.<kernel>                 bank 0: 0x380 bytes of the driver's, then the parameters
+ *
+ * and the segments as ptxas lays them out (docs/sass-sm120.md, section 3). Not written yet, and refused:
+ * modules with .global or .const variables (banks 3 and 4 and their relocations). */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "px_cc.h"
+#include "px_asm.h"
+#include "px_elf.h"
+
+typedef unsigned long u64; /* LP64 */
+
+struct buf {
+    unsigned char *p;
+    size_t n, cap;
+};
+
+static void put(struct buf *b, const void *d, size_t n)
+{
+    if (b->n + n > b->cap) {
+        b->cap = (b->n + n) * 2 + 256;
+        b->p = (unsigned char *)realloc(b->p, b->cap);
+    }
+    if (d)
+        memcpy(b->p + b->n, d, n);
+    else
+        memset(b->p + b->n, 0, n);
+    b->n += n;
+}
+
+static void putn(struct buf *b, u64 v, int bytes)
+{
+    unsigned char t[8];
+    int i;
+    for (i = 0; i < bytes; i++)
+        t[i] = (unsigned char)(v >> (8 * i));
+    put(b, t, (size_t)bytes);
+}
+
+struct sec {
+    char *name;
+    unsigned type, link, info, nameoff;
+    u64 flags, align, entsize, size, off;
+    struct buf d;
+    int nobits;
+};
+
+struct elf {
+    struct sec *s;
+    int ns, caps;
+    struct buf str; /* .strtab */
+    struct buf sym; /* .symtab */
+    int nsym;
+};
+
+static int new_sec(struct elf *e, const char *pre, const char *name, unsigned type, u64 flags, u64 align)
+{
+    struct sec *s;
+    if (e->ns == e->caps) {
+        e->caps = e->caps ? 2 * e->caps : 32;
+        e->s = (struct sec *)realloc(e->s, (size_t)e->caps * sizeof *e->s);
+    }
+    s = &e->s[e->ns];
+    memset(s, 0, sizeof *s);
+    s->name = (char *)malloc(strlen(pre) + strlen(name) + 1);
+    strcpy(s->name, pre);
+    strcat(s->name, name);
+    s->type = type;
+    s->flags = flags;
+    s->align = align;
+    return e->ns++;
+}
+
+static int new_sym(struct elf *e, const char *name, unsigned info, unsigned other, unsigned shndx, u64 value, u64 size)
+{
+    putn(&e->sym, name ? e->str.n : 0, 4);
+    if (name)
+        put(&e->str, name, strlen(name) + 1);
+    putn(&e->sym, info, 1);
+    putn(&e->sym, other, 1);
+    putn(&e->sym, shndx, 2);
+    putn(&e->sym, value, 8);
+    putn(&e->sym, size, 8);
+    return e->nsym++;
+}
+
+/* an attribute record: fmt 2 a byte, 3 a 16-bit value, 4 n bytes that follow */
+static void attr_val(struct buf *b, int fmt, int code, unsigned v)
+{
+    putn(b, (u64)fmt, 1);
+    putn(b, (u64)code, 1);
+    putn(b, v, 2);
+}
+
+static void attr_words(struct buf *b, int code, const unsigned *w, int n)
+{
+    int i;
+    attr_val(b, 4, code, (unsigned)n * 4);
+    for (i = 0; i < n; i++)
+        putn(b, w[i], 4);
+}
+
+static long type_size(const char *t)
+{
+    return strstr(t, "64") ? 8 : strstr(t, "32") ? 4 : strstr(t, "16") ? 2 : 1;
+}
+
+struct kern {
+    const struct px_module *m;
+    const struct px_func *f;
+    struct px_code code;
+    int text, info, c0, shared; /* sections */
+    int stext, sfn, sc0;        /* symbols */
+    long psize, shsize;
+};
+
+static int starts(const char *line, const char *w)
+{
+    if (line[0] == '@') {
+        const char *sp = strchr(line, ' ');
+        if (sp)
+            line = sp + 1;
+    }
+    return !strncmp(line, w, strlen(w));
+}
+
+int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *olen, FILE *log, char *why)
+{
+    static const unsigned char compat[] = {0x02, 0x09, 0x01, 0x00, 0x02, 0x02, 0x01, 0x00, 0x03, 0x0d, 0x01, 0x01, 0x03, 0x07, 0x01, 0x01,
+                                           0x02, 0x03, 0x00, 0x00, 0x04, 0x0b, 0x08, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+    static const char tool[] = "mcc px", descr[] = "microc sass/px_elf.c", build[] = "", opts[] = "-arch sm_120a ";
+    struct px_module *mod[64];
+    struct kern *k = 0;
+    struct elf e;
+    struct buf o, shstr;
+    const char *err = 0;
+    int nmod = 0, nk = 0, i, j, t, r = -1, tk, cu, ninfo, compat_s, cg, resv, ssmem_alias;
+    u64 off, shoff, phoff;
+    int segfirst[3], seglast[3], nseg = 0;
+    memset(&e, 0, sizeof e);
+    memset(&o, 0, sizeof o);
+    memset(&shstr, 0, sizeof shstr);
+    *out = 0;
+    *olen = 0;
+    for (t = 0; t < ntext && t < 64; t++) {
+        if (!(mod[nmod] = px_parse(text[t], strlen(text[t]), &err))) {
+            sprintf(why, "%.200s", err);
+            goto done;
+        }
+        nmod++;
+    }
+    for (t = 0; t < nmod; t++) {
+        for (i = 0; i < mod[t]->nvar; i++)
+            if (!strstr(mod[t]->var[i].space, ".shared")) {
+                sprintf(why, "variable %.100s: only shared variables are written yet", mod[t]->var[i].name);
+                goto done;
+            }
+        for (i = 0; i < mod[t]->nfn; i++)
+            if (mod[t]->fn[i].defined && mod[t]->fn[i].entry)
+                nk++;
+    }
+    if (!nk) {
+        sprintf(why, "no kernel");
+        goto done;
+    }
+    k = (struct kern *)calloc((size_t)nk, sizeof *k);
+    nk = 0;
+    for (t = 0; t < nmod; t++)
+        for (i = 0; i < mod[t]->nfn; i++)
+            if (mod[t]->fn[i].defined && mod[t]->fn[i].entry) {
+                const struct px_func *f = &mod[t]->fn[i];
+                long po = 0, so = 0;
+                int anysh = 0;
+                k[nk].m = mod[t];
+                k[nk].f = f;
+                if (!px_compile(mod[t], f, &k[nk].code, &err)) {
+                    /* (PX_ELF_PARTIAL, for tests: the file without the kernels that are not compiled yet) */
+                    if (getenv("PX_ELF_PARTIAL")) {
+                        if (log)
+                            fprintf(log, "px: %s: left out (%.200s)\n", f->name, err);
+                        memset(&k[nk], 0, sizeof k[nk]);
+                        continue;
+                    }
+                    sprintf(why, "%.240s", err);
+                    goto done;
+                }
+                for (j = 0; j < f->npar; j++) {
+                    long sz = type_size(f->par[j].type), al = f->par[j].align ? (long)f->par[j].align : sz;
+                    po = (po + al - 1) / al * al + sz * (f->par[j].count ? (long)f->par[j].count : 1);
+                }
+                k[nk].psize = po;
+                /* (the shared variables of the module, as px_isel places them; ones sized at launch add nothing) */
+                for (j = 0; j < mod[t]->nvar; j++) {
+                    const struct px_var *v = &mod[t]->var[j];
+                    long sz = type_size(v->type) * (v->count ? (long)v->count : 1), al = v->align ? (long)v->align : type_size(v->type);
+                    anysh = 1;
+                    if (strstr(v->space, ".extern"))
+                        continue;
+                    so = (so + al - 1) / al * al + sz;
+                }
+                /* (with the 0x400 bytes below them that are the system's) */
+                k[nk].shsize = anysh ? 0x400 + so : 0;
+                if (log)
+                    fprintf(log, "px: %s: %d instructions, %d registers\n", f->name, k[nk].code.n, k[nk].code.nregs);
+                nk++;
+            }
+    /* sections, in ptxas's order */
+    new_sec(&e, "", "", 0, 0, 0);
+    new_sec(&e, "", ".shstrtab", 3, 0, 1);
+    new_sec(&e, "", ".strtab", 3, 0, 1);
+    new_sec(&e, "", ".symtab", 2, 0, 8);
+    tk = new_sec(&e, "", ".note.nv.tkinfo", 7, 0x02000000, 4);
+    cu = new_sec(&e, "", ".note.nv.cuinfo", 7, 0x01000040, 4);
+    ninfo = new_sec(&e, "", ".nv.info", 0x70000000, 0, 4);
+    compat_s = new_sec(&e, "", ".nv.compat", 0x70000086, 0, 4);
+    for (i = 0; i < nk; i++)
+        k[i].info = new_sec(&e, ".nv.info.", k[i].f->name, 0x70000000, 0x40, 4);
+    cg = new_sec(&e, "", ".nv.callgraph", 0x70000001, 0, 4);
+    for (i = 0; i < nk; i++)
+        k[i].text = new_sec(&e, ".text.", k[i].f->name, 1, 6, 128);
+    for (i = 0; i < nk; i++)
+        k[i].shared = k[i].shsize ? new_sec(&e, ".nv.shared.", k[i].f->name, 8, 0x43, 16) : 0;
+    resv = new_sec(&e, "", ".nv.shared.reserved.0", 8, 3, 1);
+    for (i = 0; i < nk; i++)
+        k[i].c0 = new_sec(&e, ".nv.constant0.", k[i].f->name, 1, 0x42, 4);
+    e.s[3].link = 2;
+    e.s[3].entsize = 24;
+    e.s[cu].link = (unsigned)tk;
+    e.s[cu].info = (unsigned)compat_s;
+    e.s[ninfo].link = 3;
+    e.s[cg].link = 3;
+    e.s[cg].entsize = 8;
+    e.s[resv].nobits = 1;
+    e.s[resv].size = 0x40;
+    for (i = 0; i < nk; i++) {
+        e.s[k[i].info].link = 3;
+        e.s[k[i].info].info = (unsigned)k[i].text;
+        e.s[k[i].text].link = 3;
+        e.s[k[i].text].info = (unsigned)k[i].info;
+        e.s[k[i].c0].info = (unsigned)k[i].text;
+        if (k[i].shared) {
+            e.s[k[i].shared].nobits = 1;
+            e.s[k[i].shared].size = (u64)k[i].shsize;
+            e.s[k[i].shared].info = (unsigned)k[i].text;
+        }
+    }
+    /* symbols */
+    putn(&e.str, 0, 1);
+    new_sym(&e, 0, 0, 0, 0, 0, 0);
+    new_sym(&e, ".note.nv.tkinfo", 3, 0, (unsigned)tk, 0, 0);
+    new_sym(&e, ".note.nv.cuinfo", 3, 0, (unsigned)cu, 0, 0);
+    for (i = 0; i < nk; i++)
+        k[i].stext = new_sym(&e, e.s[k[i].text].name, 3, 0, (unsigned)k[i].text, 0, 0);
+    for (i = 0; i < nk; i++)
+        if (k[i].shared)
+            new_sym(&e, e.s[k[i].shared].name, 3, 0, (unsigned)k[i].shared, 0, 0);
+    new_sym(&e, ".nv.reservedSmem.offset0", 0x21, 0, 0, 0x40, 4);
+    ssmem_alias = new_sym(&e, "__nv_reservedSMEM_offset_0_alias", 0x20, 0xa0, (unsigned)resv, 0x40, 0);
+    (void)ssmem_alias;
+    for (i = 0; i < nk; i++)
+        if (k[i].shared) {
+            new_sym(&e, ".nv.reservedSmem.cap", 0x21, 0, 0, 0x400, 4);
+            break;
+        }
+    new_sym(&e, ".nv.callgraph", 3, 0, (unsigned)cg, 0, 0);
+    for (i = 0; i < nk; i++)
+        k[i].sfn = new_sym(&e, k[i].f->name, 0x12, 0x10, (unsigned)k[i].text, 0, 0); /* (the size below) */
+    for (i = 0; i < nk; i++)
+        k[i].sc0 = new_sym(&e, e.s[k[i].c0].name, 3, 0, (unsigned)k[i].c0, 0, 0);
+    e.s[3].info = (unsigned)e.nsym;
+    /* the notes */
+    {
+        struct buf *b = &e.s[tk].d;
+        size_t d0;
+        putn(b, 12, 4);
+        putn(b, 0, 4); /* (the size of what follows the name: below) */
+        putn(b, 2000, 4);
+        put(b, "NVIDIA Corp\0", 12);
+        d0 = b->n;
+        putn(b, 2, 4);
+        putn(b, 0, 4);
+        putn(b, 1, 4);
+        putn(b, sizeof tool, 4);
+        putn(b, sizeof tool + sizeof descr, 4);
+        putn(b, sizeof tool + sizeof descr + sizeof build, 4);
+        putn(b, 0, 1);
+        put(b, tool, sizeof tool);
+        put(b, descr, sizeof descr);
+        put(b, build, sizeof build);
+        put(b, opts, sizeof opts);
+        while (b->n & 3)
+            putn(b, 0, 1);
+        b->p[4] = (unsigned char)(b->n - d0);
+        b->p[5] = (unsigned char)((b->n - d0) >> 8);
+        b = &e.s[cu].d;
+        putn(b, 12, 4);
+        putn(b, 8, 4);
+        putn(b, 1000, 4);
+        put(b, "NVIDIA Corp\0", 12);
+        putn(b, 2, 2);
+        putn(b, 120, 2);
+        putn(b, 0x85, 4);
+    }
+    put(&e.s[compat_s].d, compat, sizeof compat);
+    for (i = 1; i <= 4; i++) {
+        putn(&e.s[cg].d, 0, 4);
+        putn(&e.s[cg].d, (u64)(unsigned)-i, 4);
+    }
+    for (i = 0; i < nk; i++) {
+        const struct px_func *f = k[i].f;
+        struct buf *b = &e.s[k[i].info].d, *tx = &e.s[k[i].text].d;
+        unsigned w[3], *ex, *s2, *co, *on, *ww;
+        int nex = 0, ns2 = 0, nco = 0, nww = 0, bar = 0;
+        long po = 0;
+        char line[320];
+        struct sass_insn nop;
+        ex = (unsigned *)malloc(((size_t)k[i].code.n + 1) * 5 * sizeof *ex);
+        s2 = ex + k[i].code.n + 1, co = s2 + k[i].code.n + 1, on = co + k[i].code.n + 1, ww = on + k[i].code.n + 1;
+        for (j = 0; j < k[i].code.n; j++) {
+            sass_u64 lo, hi;
+            sass_encode(&k[i].code.in[j], &lo, &hi);
+            putn(tx, lo, 8);
+            putn(tx, hi, 8);
+            sass_print(&k[i].code.in[j], (sass_u64)j * 16, line);
+            if (starts(line, "EXIT"))
+                ex[nex++] = (unsigned)j * 16;
+            if (starts(line, "S2R ") && strstr(line, "SR_CgaCtaId"))
+                s2[ns2++] = (unsigned)j * 16;
+            if (starts(line, "SHFL") || starts(line, "REDUX") || starts(line, "MATCH") || (starts(line, "VOTE") && !starts(line, "VOTEU"))) {
+                co[nco] = (unsigned)j * 16;
+                on[nco++] = 0xffffffffu;
+            }
+            if (starts(line, "REDUX") || starts(line, "VOTEU"))
+                ww[nww++] = (unsigned)j * 16;
+            if (starts(line, "BAR"))
+                bar = 1;
+        }
+        if (!px_asm("NOP", 0, &nop, &err)) {
+            sprintf(why, "%.200s", err);
+            free(ex);
+            goto done;
+        }
+        while (tx->n % 128) {
+            sass_u64 lo, hi;
+            sass_encode(&nop, &lo, &hi);
+            putn(tx, lo, 8);
+            putn(tx, hi, 8);
+        }
+        /* (the function's size, in the symbol written above) */
+        {
+            unsigned char *sp = e.sym.p + (size_t)k[i].sfn * 24 + 16;
+            for (j = 0; j < 8; j++)
+                sp[j] = (unsigned char)((u64)tx->n >> (8 * j));
+        }
+        w[0] = 3;
+        attr_words(b, 0x66, w, 1);
+        w[0] = 0x85;
+        attr_words(b, 0x37, w, 1);
+        /* the parameters, the last first: index and place, size */
+        {
+            long *offs = (long *)malloc(((size_t)f->npar + 1) * 2 * sizeof *offs), *szs = offs + f->npar + 1;
+            for (j = 0; j < f->npar; j++) {
+                long sz = type_size(f->par[j].type), al = f->par[j].align ? (long)f->par[j].align : sz;
+                po = (po + al - 1) / al * al;
+                offs[j] = po;
+                szs[j] = sz * (f->par[j].count ? (long)f->par[j].count : 1);
+                po += szs[j];
+            }
+            for (j = f->npar - 1; j >= 0; j--) {
+                w[0] = 0;
+                w[1] = (unsigned)j | (unsigned)offs[j] << 16;
+                w[2] = 0x1f000u | (unsigned)szs[j] << 18;
+                attr_words(b, 0x17, w, 3);
+            }
+            free(offs);
+        }
+        attr_val(b, 3, 0x50, 0);
+        attr_val(b, 3, 0x1b, 0xff);
+        if (bar)
+            attr_val(b, 2, 0x4c, 1);
+        attr_val(b, 3, 0x5f, 0x101);
+        if (nww)
+            attr_words(b, 0x31, ww, nww);
+        if (nco) {
+            attr_words(b, 0x29, on, nco);
+            attr_words(b, 0x28, co, nco);
+        }
+        attr_val(b, 2, 0x4a, 0);
+        if (ns2)
+            attr_words(b, 0x1d, s2, ns2);
+        attr_words(b, 0x1c, ex, nex);
+        if (f->maxntid[0]) {
+            w[0] = f->maxntid[0];
+            w[1] = f->maxntid[1] ? f->maxntid[1] : 1;
+            w[2] = f->maxntid[2] ? f->maxntid[2] : 1;
+            attr_words(b, 0x05, w, 3);
+        }
+        w[0] = 0;
+        attr_words(b, 0x1e, w, 1);
+        attr_val(b, 3, 0x19, (unsigned)k[i].psize);
+        w[0] = (unsigned)k[i].sc0;
+        w[1] = 0x380u | (unsigned)k[i].psize << 16;
+        attr_words(b, 0x0a, w, 2);
+        w[0] = 0;
+        attr_words(b, 0x36, w, 1);
+        attr_val(b, 3, 0x6b, 1);
+        free(ex);
+        /* the module's record of it */
+        b = &e.s[ninfo].d;
+        w[0] = (unsigned)k[i].sfn;
+        w[1] = (unsigned)(k[i].code.nregs + 2 > 12 ? k[i].code.nregs + 2 : 12);
+        attr_words(b, 0x2f, w, 2);
+        w[1] = (unsigned)k[i].code.frame;
+        attr_words(b, 0x11, w, 2);
+        attr_words(b, 0x12, w, 2);
+        put(&e.s[k[i].c0].d, 0, (size_t)(0x380 + k[i].psize));
+    }
+    /* names, then the places of everything */
+    for (i = 0; i < e.ns; i++) {
+        e.s[i].nameoff = (unsigned)shstr.n;
+        put(&shstr, e.s[i].name, strlen(e.s[i].name) + 1);
+    }
+    put(&e.s[1].d, shstr.p, shstr.n);
+    put(&e.s[2].d, e.str.p, e.str.n);
+    put(&e.s[3].d, e.sym.p, e.sym.n);
+    off = 64;
+    for (i = 1; i < e.ns; i++) {
+        struct sec *s = &e.s[i];
+        if (!s->nobits)
+            s->size = s->d.n;
+        if (s->align > 1 && !s->nobits)
+            off = (off + s->align - 1) / s->align * s->align;
+        s->off = off;
+        if (!s->nobits)
+            off += s->size;
+    }
+    shoff = (off + 7) / 8 * 8;
+    phoff = shoff + (u64)e.ns * 64;
+    /* the file */
+    put(&o, "\177ELF\2\1\1\101\10\0\0\0\0\0\0\0", 16);
+    putn(&o, 2, 2);
+    putn(&o, 190, 2);
+    putn(&o, 1, 4);
+    putn(&o, 0, 8);
+    putn(&o, phoff, 8);
+    putn(&o, shoff, 8);
+    putn(&o, 0x06007802, 4);
+    putn(&o, 64, 2);
+    putn(&o, 56, 2);
+    putn(&o, 0, 2); /* (the number of segments: below) */
+    putn(&o, 64, 2);
+    putn(&o, (u64)e.ns, 2);
+    putn(&o, 1, 2);
+    for (i = 1; i < e.ns; i++) {
+        struct sec *s = &e.s[i];
+        if (s->nobits)
+            continue;
+        if (o.n < s->off)
+            put(&o, 0, (size_t)(s->off - o.n));
+        put(&o, s->d.p, s->d.n);
+    }
+    if (o.n < shoff)
+        put(&o, 0, (size_t)(shoff - o.n));
+    for (i = 0; i < e.ns; i++) {
+        struct sec *s = &e.s[i];
+        putn(&o, s->nameoff, 4);
+        putn(&o, s->type, 4);
+        putn(&o, s->flags, 8);
+        putn(&o, 0, 8);
+        putn(&o, i ? s->off : 0, 8);
+        putn(&o, s->size, 8);
+        putn(&o, s->link, 4);
+        putn(&o, s->info, 4);
+        putn(&o, s->align, 8);
+        putn(&o, s->entsize, 8);
+    }
+    /* segments: the table twice, then code, memory without bytes, constants */
+    segfirst[0] = k[0].text, seglast[0] = k[nk - 1].text;
+    segfirst[1] = seglast[0] + 1, seglast[1] = resv;
+    segfirst[2] = k[0].c0, seglast[2] = k[nk - 1].c0;
+    nseg = 5;
+    for (i = 0; i < 2; i++) {
+        putn(&o, i ? 1 : 6, 4);
+        putn(&o, 4, 4);
+        putn(&o, phoff, 8);
+        putn(&o, 0, 8);
+        putn(&o, 0, 8);
+        putn(&o, (u64)nseg * 56, 8);
+        putn(&o, (u64)nseg * 56, 8);
+        putn(&o, 8, 8);
+    }
+    for (i = 0; i < 3; i++) {
+        u64 a = e.s[segfirst[i]].off, fsz = 0, msz = 0;
+        for (j = segfirst[i]; j <= seglast[i]; j++) {
+            if (e.s[j].nobits)
+                msz += e.s[j].size;
+            else
+                fsz = e.s[j].off + e.s[j].size - a;
+        }
+        putn(&o, 1, 4);
+        putn(&o, i == 0 ? 5 : i == 1 ? 6 : 4, 4);
+        putn(&o, a, 8);
+        putn(&o, 0, 8);
+        putn(&o, 0, 8);
+        putn(&o, fsz, 8);
+        putn(&o, i == 1 ? msz : fsz, 8);
+        putn(&o, 8, 8);
+    }
+    o.p[0x38] = (unsigned char)nseg;
+    *out = o.p;
+    *olen = o.n;
+    o.p = 0;
+    r = nk;
+done:
+    for (i = 0; i < nk && k; i++)
+        if (k[i].code.in)
+            px_code_free(&k[i].code);
+    free(k);
+    for (i = 0; i < e.ns; i++) {
+        free(e.s[i].name);
+        free(e.s[i].d.p);
+    }
+    free(e.s);
+    free(e.str.p);
+    free(e.sym.p);
+    free(shstr.p);
+    free(o.p);
+    while (nmod)
+        px_free(mod[--nmod]);
+    return r;
+}

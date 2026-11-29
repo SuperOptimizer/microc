@@ -18,6 +18,7 @@
 #include "px_isel.h"
 #include "px_asm.h"
 #include "px_cc.h"
+#include "px_elf.h"
 
 static char *slurp(const char *path, size_t *n)
 {
@@ -398,6 +399,32 @@ int main(int argc, char **argv)
             return 2;
         }
         printf("%d kernels are ours\n", r);
+        return 0;
+    }
+    if (argc >= 4 && !strcmp(argv[1], "elf")) {
+        /* pxtool elf OUT.cubin FILE.ptx...: a cubin of our own from the texts (px_elf.c) */
+        const char *tx[64];
+        size_t on, n;
+        unsigned char *o;
+        char why[256];
+        FILE *fo;
+        int nt = 0, r;
+        for (a = 3; a < argc && nt < 64; a++)
+            if (!(tx[nt++] = slurp(argv[a], &n))) {
+                fprintf(stderr, "pxtool: cannot read %s\n", argv[a]);
+                return 2;
+            }
+        read_libs();
+        r = px_cubin(tx, nt, &o, &on, stdout, why);
+        if (r < 0) {
+            fprintf(stderr, "pxtool: %s\n", why);
+            return 1;
+        }
+        if (!(fo = fopen(argv[2], "wb")) || fwrite(o, 1, on, fo) != on || fclose(fo)) {
+            fprintf(stderr, "pxtool: cannot write %s\n", argv[2]);
+            return 2;
+        }
+        printf("%d kernels\n", r);
         return 0;
     }
     if (argc >= 2 && !strcmp(argv[1], "asmrt"))

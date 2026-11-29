@@ -27,6 +27,7 @@
 #include "px_asm.h"
 #include "px_isel.h"
 #include "px_elf.h"
+#include "sched.h"
 
 typedef unsigned long u64; /* LP64 */
 
@@ -469,6 +470,16 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
         struct sass_insn nop;
         ex = (unsigned *)malloc(((size_t)k[i].code.n + 1) * 5 * sizeof *ex);
         s2 = ex + k[i].code.n + 1, co = s2 + k[i].code.n + 1, on = co + k[i].code.n + 1, ww = on + k[i].code.n + 1;
+        if (getenv("PX_SCHED")) {
+            /* (stall counts for arithmetic, sched.c, where everything drains otherwise; not where a line set
+               the scoreboard itself: the mbarrier instructions) */
+            long ns = 0;
+            int own = 0;
+            for (j = 0; j < k[i].code.n; j++)
+                own |= k[i].code.in[j].wbar != 7 || k[i].code.in[j].rbar != 7 || k[i].code.in[j].wait;
+            if (!own)
+                ss_schedule_insns(k[i].code.in, k[i].code.tgt, k[i].code.n, &ns);
+        }
         for (j = 0; j < k[i].code.n; j++) {
             sass_u64 lo, hi;
             sass_encode(&k[i].code.in[j], &lo, &hi);

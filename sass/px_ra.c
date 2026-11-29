@@ -765,6 +765,24 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
                 o->i[n2++] = *mi;
             }
             o->ni = n2;
+            if (getenv("PX_NOPS")) {
+                /* (a NOP after every instruction: the time it adds counts the instructions that run) */
+                struct px_minsn *w = (struct px_minsn *)malloc(((size_t)n2 * 2 + 1) * sizeof *w);
+                int n3 = 0;
+                for (j = 0; j < n2; j++) {
+                    w[n3++] = o->i[j];
+                    if (o->i[j].text[0]) {
+                        memset(&w[n3], 0, sizeof *w);
+                        strcpy(w[n3].text, "NOP");
+                        w[n3].guard = w[n3].label = w[n3].target = -1;
+                        w[n3].stmt = o->i[j].stmt;
+                        n3++;
+                    }
+                }
+                free(o->i);
+                o->i = w;
+                o->ni = n3;
+            }
             o->frame = (top + 15) / 16 * 16;
             free(nospill);
             free(slot);

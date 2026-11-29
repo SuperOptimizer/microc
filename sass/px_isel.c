@@ -1,0 +1,591 @@
+/* px_isel.c - instruction selection: a parsed PTX function (px.h) into sm_120 instructions, as assembler text
+ * with virtual registers.
+ *
+ * The reference is what ptxas -O0 makes of each kind of statement (gen/isel_probe.py). An instruction is
+ * written as nvdisasm writes it, with operands numbered into the instruction's own list: "$0", "$1" ... stand
+ * for the register of operand 0, 1, ...; "$0h" for the upper half of a 64-bit one. Each operand says which
+ * virtual register it is, whether the instruction writes it, and how many 32-bit registers it takes (a 64-bit
+ * value is two that follow each other, the lower one even: IADD.64 names only the lower).
+ *
+ * Virtual registers: PTX register i of a function is virtual register i (kind and width from its .reg), and
+ * temporaries follow. Predicates are virtual registers of kind PX_R_PRED and print as P<n>.
+ *
+ * What is not selected yet makes px_isel fail with the statement in *err: nothing is passed over. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdarg.h>
+#include "px.h"
+#include "px_isel.h"
+
+struct is {
+    const struct px_module *m;
+    const struct px_func *f;
+    struct px_mfunc *o;
+    int capi, capv, capl;
+    char err[400];
+    int bad;
+    int *lab; /* PTX label (statement index) -> our label number; by name through labname */
+    int ntid_v[3]; /* (unused yet) */
+};
+
+/* a value handed to the emitter */
+struct val {
+    int kind; /* 0 a virtual register, 1 an integer, 2 the zero register */
+    int v;
+    px_u64 imm;
+};
+
+static void fail(struct is *s, const char *why, const struct px_stmt *st)
+{
+    char line[PX_MAXLINE];
+    if (s->bad)
+        return;
+    s->bad = 1;
+    if (st) {
+        px_print(s->f, st, line);
+        sprintf(s->err, "%.100s: %.250s", why, line);
+    } else
+        sprintf(s->err, "%.300s", why);
+}
+
+static int newv(struct is *s, int kind)
+{
+    struct px_mfunc *o = s->o;
+    if (o->nv == s->capv) {
+        s->capv = s->capv ? 2 * s->capv : 256;
+        o->vkind = (unsigned char *)realloc(o->vkind, (size_t)s->capv);
+    }
+    o->vkind[o->nv] = (unsigned char)kind;
+    return o->nv++;
+}
+
+static struct px_minsn *newi(struct is *s)
+{
+    struct px_mfunc *o = s->o;
+    if (o->ni == s->capi) {
+        s->capi = s->capi ? 2 * s->capi : 256;
+        o->i = (struct px_minsn *)realloc(o->i, (size_t)s->capi * sizeof *o->i);
+    }
+    memset(&o->i[o->ni], 0, sizeof *o->i);
+    o->i[o->ni].label = -1;
+    o->i[o->ni].target = -1;
+    o->i[o->ni].guard = -1;
+    return &o->i[o->ni++];
+}
+
+static struct val R(int v)
+{
+    struct val x;
+    x.kind = 0;
+    x.v = v;
+    x.imm = 0;
+    return x;
+}
+
+static struct val I(px_u64 imm)
+{
+    struct val x;
+    x.kind = 1;
+    x.v = -1;
+    x.imm = imm;
+    return x;
+}
+
+/* One instruction. fmt is its text; "$n" is value n of the list that follows (a register: its name; an
+   integer: 0x...), "@n" the same and the instruction writes it, "$nh" / "@nh" the upper half of a 64-bit
+   register, "$nq" a register used as a 64-bit address ("R4.64"). nv values follow. */
+static struct px_minsn *E(struct is *s, const char *fmt, int nv, ...)
+{
+    struct px_minsn *mi = newi(s);
+    struct val v[PX_MAXOPS];
+    va_list ap;
+    int k, n = 0;
+    const char *p;
+    va_start(ap, nv);
+    for (k = 0; k < nv && k < PX_MAXOPS; k++)
+        v[k] = va_arg(ap, struct val);
+    va_end(ap);
+    for (p = fmt; *p && n < PX_MTEXT - 40; p++) {
+        if ((*p == '$' || *p == '@') && p[1] >= '0' && p[1] <= '9') {
+            int def = *p == '@', idx = p[1] - '0', half = 0;
+            p++;
+            if (p[1] == 'h') {
+                half = 1;
+                p++;
+            }
+            if (idx >= nv) {
+                fail(s, "px_isel: a format names a value it was not given", 0);
+                break;
+            }
+            if (v[idx].kind == 1) {
+                unsigned long x = (unsigned long)(v[idx].imm & 0xffffffffUL);
+                n += sprintf(mi->text + n, "0x%lx", x);
+            } else if (v[idx].kind == 2) {
+                n += sprintf(mi->text + n, "RZ");
+            } else {
+                /* "\1" <operand number> stands for the register until they are assigned */
+                if (mi->nop == PX_MAXOPS) {
+                    fail(s, "px_isel: too many operands", 0);
+                    break;
+                }
+                mi->op[mi->nop].v = v[idx].v;
+                mi->op[mi->nop].def = (unsigned char)def;
+                mi->op[mi->nop].half = (unsigned char)half;
+                mi->text[n++] = '\1';
+                mi->text[n++] = (char)('0' + mi->nop);
+                mi->nop++;
+            }
+        } else
+            mi->text[n++] = *p;
+    }
+    mi->text[n] = 0;
+    return mi;
+}
+
+/* ---- operands of a PTX statement ---- */
+
+static const struct px_opnd *arg(struct is *s, const struct px_stmt *st, int k)
+{
+    /* (top-level operand k: vectors and lists count as one) */
+    int i = st->op0, j;
+    for (j = 0; j < k && i < st->op0 + st->nop; j++) {
+        const struct px_opnd *o = &s->f->op[i];
+        if (o->kind == PX_O_VEC || o->kind == PX_O_LIST) {
+            int left = o->n;
+            i++;
+            while (left-- > 0 && i < st->op0 + st->nop) {
+                const struct px_opnd *q = &s->f->op[i];
+                if (q->kind == PX_O_VEC || q->kind == PX_O_LIST)
+                    left += q->n;
+                i++;
+            }
+        } else
+            i++;
+    }
+    return i < st->op0 + st->nop ? &s->f->op[i] : 0;
+}
+
+static int nargs(struct is *s, const struct px_stmt *st)
+{
+    int k = 0;
+    while (arg(s, st, k))
+        k++;
+    return k;
+}
+
+/* operand k as a value: a register, or a constant (a float constant: its bits) */
+static struct val V(struct is *s, const struct px_stmt *st, int k)
+{
+    const struct px_opnd *o = arg(s, st, k);
+    if (!o) {
+        fail(s, "an operand is missing", st);
+        return I(0);
+    }
+    if (o->kind == PX_O_REG && o->reg2 < 0 && !o->neg)
+        return R(o->reg);
+    if (o->kind == PX_O_IMM || o->kind == PX_O_FIMM)
+        return I(o->v);
+    fail(s, "an operand of a kind not selected yet", st);
+    return I(0);
+}
+
+/* the same in a register: a constant is moved into a temporary of the given kind */
+static struct val VR(struct is *s, const struct px_stmt *st, int k, int kind)
+{
+    struct val x = V(s, st, k);
+    if (x.kind == 1) {
+        struct val t;
+        if (kind == PX_R_B64 || kind == PX_R_F64) {
+            t = R(newv(s, PX_R_B64));
+            E(s, "MOV @0, $1", 2, t, I(x.imm & 0xffffffffUL));
+            E(s, "MOV @0h, $1", 2, t, I(x.imm >> 32));
+            return t;
+        }
+        if (x.imm == 0) {
+            t.kind = 2;
+            t.v = -1;
+            t.imm = 0;
+            return t;
+        }
+        t = R(newv(s, PX_R_B32));
+        E(s, "MOV @0, $1", 2, t, x);
+        return t;
+    }
+    return x;
+}
+
+static int isimm(struct is *s, const struct px_stmt *st, int k)
+{
+    const struct px_opnd *o = arg(s, st, k);
+    return o && (o->kind == PX_O_IMM || o->kind == PX_O_FIMM);
+}
+
+/* ---- the statements ---- */
+
+/* the opcode's words: "add.ftz.f32" -> w[0] = "add", w[1] = "ftz", w[2] = "f32" */
+struct opw {
+    char buf[200];
+    const char *w[16];
+    int n;
+};
+
+static void words(const char *name, struct opw *o)
+{
+    char *p;
+    size_t L = strlen(name);
+    o->n = 0;
+    if (L >= sizeof o->buf)
+        L = sizeof o->buf - 1;
+    memcpy(o->buf, name, L);
+    o->buf[L] = 0;
+    for (p = o->buf; *p && o->n < 16;) {
+        o->w[o->n++] = p;
+        while (*p && *p != '.')
+            p++;
+        if (*p)
+            *p++ = 0;
+    }
+}
+
+static int has(const struct opw *o, const char *w)
+{
+    int i;
+    for (i = 1; i < o->n; i++)
+        if (!strcmp(o->w[i], w))
+            return 1;
+    return 0;
+}
+
+static const char *last(const struct opw *o)
+{
+    return o->w[o->n - 1];
+}
+
+static int is64(const char *t)
+{
+    return !strcmp(t, "s64") || !strcmp(t, "u64") || !strcmp(t, "b64") || !strcmp(t, "f64");
+}
+
+static int label_of(struct is *s, const char *name)
+{
+    int i;
+    for (i = 0; i < s->f->nst; i++)
+        if (s->f->st[i].kind == PX_S_LABEL && !strcmp(s->f->st[i].name, name))
+            return i;
+    return -1;
+}
+
+/* the place of a parameter in the kernel's block of constants: parameters stand from 0x380 on, each at a
+   multiple of its own size (confirmed on the kernels of gen/isel_probe.py's kind only) */
+static long param_off(struct is *s, const char *name, long *size)
+{
+    long off = 0;
+    int i;
+    for (i = 0; i < s->f->npar; i++) {
+        const struct px_param *p = &s->f->par[i];
+        const char *t = p->type;
+        long sz = strstr(t, "64") ? 8 : strstr(t, "32") ? 4 : strstr(t, "16") ? 2 : 1, al = p->align ? (long)p->align : sz;
+        if (p->count)
+            sz *= (long)p->count;
+        off = (off + al - 1) / al * al;
+        if (!strcmp(p->name, name)) {
+            *size = sz;
+            return off;
+        }
+        off += sz;
+    }
+    return -1;
+}
+
+static const char *sfx_ld(const char *t)
+{
+    /* the width suffix of a load or a store of PTX type t */
+    if (!strcmp(t, "u8") || !strcmp(t, "b8"))
+        return ".U8";
+    if (!strcmp(t, "s8"))
+        return ".S8";
+    if (!strcmp(t, "u16") || !strcmp(t, "b16"))
+        return ".U16";
+    if (!strcmp(t, "s16"))
+        return ".S16";
+    if (is64(t))
+        return ".64";
+    return "";
+}
+
+static void sel(struct is *s, const struct px_stmt *st)
+{
+    struct opw o;
+    const char *op, *t;
+    char fmt[160];
+    int ftz, na = nargs(s, st);
+    words(st->name, &o);
+    op = o.w[0];
+    t = last(&o);
+    ftz = has(&o, "ftz");
+
+    if (!strcmp(op, "ret")) {
+        if (!s->f->entry) {
+            fail(s, "ret in a function that is not a kernel: not selected yet", st);
+            return;
+        }
+        E(s, "EXIT", 0);
+        return;
+    }
+    if (!strcmp(op, "bra")) {
+        const struct px_opnd *a = arg(s, st, 0);
+        struct px_minsn *mi;
+        int l = a && a->kind == PX_O_SYM ? label_of(s, a->sym) : -1;
+        if (l < 0) {
+            fail(s, "a branch to something that is not a label of the function", st);
+            return;
+        }
+        mi = E(s, "BRA", 0);
+        mi->target = l;
+        return;
+    }
+    if (!strcmp(op, "ld") && has(&o, "param")) {
+        const struct px_opnd *a = arg(s, st, 1);
+        long size = 0, off = a && a->kind == PX_O_MEM && a->sym ? param_off(s, a->sym, &size) : -1;
+        if (off < 0) {
+            fail(s, "a parameter that is not the function's", st);
+            return;
+        }
+        sprintf(fmt, "LDC%s @0, c[0x0][0x%lx]", sfx_ld(t), 0x380 + off + a->off);
+        E(s, fmt, 1, V(s, st, 0));
+        return;
+    }
+    if ((!strcmp(op, "ld") || !strcmp(op, "st")) && has(&o, "global")) {
+        int ld = op[0] == 'l';
+        const struct px_opnd *a = arg(s, st, ld ? 1 : 0);
+        struct val x = V(s, st, ld ? 0 : 1);
+        char offs[40];
+        if (!a || a->kind != PX_O_MEM || a->reg < 0) {
+            fail(s, "an address that is not a register", st);
+            return;
+        }
+        if (x.kind == 1)
+            x = VR(s, st, 1, is64(t) ? PX_R_B64 : PX_R_B32);
+        offs[0] = 0;
+        if (a->off)
+            sprintf(offs, a->off < 0 ? "-0x%lx" : "+0x%lx", a->off < 0 ? -a->off : a->off);
+        s->o->uses_desc = 1;
+        if (ld)
+            sprintf(fmt, "LDG.E%s @0, desc[UR4][$1.64%s]", sfx_ld(t), offs);
+        else
+            sprintf(fmt, "STG.E%s desc[UR4][$1.64%s], $0", sfx_ld(t), offs);
+        E(s, fmt, 2, x, R(a->reg));
+        return;
+    }
+    if (!strcmp(op, "mov")) {
+        const struct px_opnd *a = arg(s, st, 1);
+        if (a && a->kind == PX_O_SREG) {
+            static const char *const sr[][2] = {{"%tid.x", "SR_TID.X"}, {"%tid.y", "SR_TID.Y"}, {"%tid.z", "SR_TID.Z"},
+                                                {"%ctaid.x", "SR_CTAID.X"}, {"%ctaid.y", "SR_CTAID.Y"}, {"%ctaid.z", "SR_CTAID.Z"},
+                                                {"%laneid", "SR_LANEID"}, {0, 0}};
+            static const char *const cb[][2] = {{"%ntid.x", "0x360"}, {"%ntid.y", "0x364"}, {"%ntid.z", "0x368"},
+                                                {"%nctaid.x", "0x370"}, {"%nctaid.y", "0x374"}, {"%nctaid.z", "0x378"}, {0, 0}};
+            int k;
+            for (k = 0; sr[k][0]; k++)
+                if (!strcmp(a->sym, sr[k][0])) {
+                    sprintf(fmt, "S2R @0, %s", sr[k][1]);
+                    E(s, fmt, 1, V(s, st, 0));
+                    return;
+                }
+            for (k = 0; cb[k][0]; k++)
+                if (!strcmp(a->sym, cb[k][0])) {
+                    sprintf(fmt, "LDC @0, c[0x0][%s]", cb[k][1]);
+                    E(s, fmt, 1, V(s, st, 0));
+                    return;
+                }
+            fail(s, "a special register not selected yet", st);
+            return;
+        }
+        if (is64(t)) {
+            struct val x = V(s, st, 1);
+            if (x.kind == 1) {
+                E(s, "MOV @0, $1", 2, V(s, st, 0), I(x.imm & 0xffffffffUL));
+                E(s, "MOV @0h, $1", 2, V(s, st, 0), I(x.imm >> 32));
+            } else
+                E(s, "MOV.64 @0, $1", 2, V(s, st, 0), x);
+            return;
+        }
+        E(s, "MOV @0, $1", 2, V(s, st, 0), V(s, st, 1));
+        return;
+    }
+    if (na == 3 && (!strcmp(op, "and") || !strcmp(op, "or") || !strcmp(op, "xor")) && !strcmp(t, "b32")) {
+        sprintf(fmt, "LOP3.LUT @0, $1, $2, RZ, %s, !PT", op[0] == 'a' ? "0xc0" : op[0] == 'o' ? "0xfc" : "0x3c");
+        E(s, fmt, 3, V(s, st, 0), VR(s, st, 1, PX_R_B32), V(s, st, 2));
+        return;
+    }
+    if (na == 3 && (!strcmp(op, "add") || !strcmp(op, "sub")) && (!strcmp(t, "s32") || !strcmp(t, "u32") || is64(t)) && strcmp(t, "f64")) {
+        int w64 = is64(t), sub = op[0] == 's';
+        struct val b = V(s, st, 2);
+        if (b.kind == 1) {
+            if (w64 && (b.imm >> 31) != 0 && (b.imm >> 31) != ((px_u64)-1 >> 31))
+                b = VR(s, st, 2, PX_R_B64); /* (does not fit a signed 32-bit constant) */
+            else if (sub)
+                b.imm = (px_u64)0 - b.imm;
+            sprintf(fmt, "IADD%s @0, $1, %s$2", w64 ? ".64" : "", b.kind == 1 || !sub ? "" : "-");
+        } else
+            sprintf(fmt, "IADD%s @0, $1, %s$2", w64 ? ".64" : "", sub ? "-" : "");
+        E(s, fmt, 3, V(s, st, 0), VR(s, st, 1, w64 ? PX_R_B64 : PX_R_B32), b);
+        return;
+    }
+    if (na == 3 && !strcmp(op, "mul") && has(&o, "lo") && (!strcmp(t, "s32") || !strcmp(t, "u32"))) {
+        E(s, "IMAD @0, $1, $2, RZ", 3, V(s, st, 0), VR(s, st, 1, PX_R_B32), V(s, st, 2));
+        return;
+    }
+    if (na == 3 && !strcmp(op, "mul") && has(&o, "wide") && (!strcmp(t, "s32") || !strcmp(t, "u32"))) {
+        sprintf(fmt, "IMAD.WIDE%s @0, $1, $2, RZ", t[0] == 'u' ? ".U32" : "");
+        E(s, fmt, 3, V(s, st, 0), VR(s, st, 1, PX_R_B32), V(s, st, 2));
+        return;
+    }
+    if (na == 3 && !strcmp(op, "shl") && !strcmp(t, "b32")) {
+        E(s, "SHF.L.U32 @0, $1, $2, RZ", 3, V(s, st, 0), VR(s, st, 1, PX_R_B32), V(s, st, 2));
+        return;
+    }
+    if (na == 3 && !strcmp(op, "shr") && (!strcmp(t, "u32") || !strcmp(t, "s32"))) {
+        sprintf(fmt, "SHF.R.%s.HI @0, RZ, $2, $1", t[0] == 'u' ? "U32" : "S32");
+        E(s, fmt, 3, V(s, st, 0), VR(s, st, 1, PX_R_B32), V(s, st, 2));
+        return;
+    }
+    if (na == 3 && (!strcmp(op, "add") || !strcmp(op, "sub") || !strcmp(op, "mul")) && !strcmp(t, "f32")) {
+        sprintf(fmt, "%s%s @0, $1, %s$2", op[0] == 'm' ? "FMUL" : "FADD", ftz ? ".FTZ" : "", op[0] == 's' ? "-" : "");
+        E(s, fmt, 3, V(s, st, 0), VR(s, st, 1, PX_R_F32), VR(s, st, 2, PX_R_F32));
+        return;
+    }
+    if (na == 4 && !strcmp(op, "fma") && !strcmp(t, "f32")) {
+        sprintf(fmt, "FFMA%s @0, $1, $2, $3", ftz ? ".FTZ" : "");
+        E(s, fmt, 4, V(s, st, 0), VR(s, st, 1, PX_R_F32), VR(s, st, 2, PX_R_F32), VR(s, st, 3, PX_R_F32));
+        return;
+    }
+    if (na == 3 && (!strcmp(op, "min") || !strcmp(op, "max")) && !strcmp(t, "f32")) {
+        sprintf(fmt, "FMNMX%s @0, $1, $2, %s", ftz ? ".FTZ" : "", op[1] == 'i' ? "PT" : "!PT");
+        E(s, fmt, 3, V(s, st, 0), VR(s, st, 1, PX_R_F32), VR(s, st, 2, PX_R_F32));
+        return;
+    }
+    if (na == 3 && (!strcmp(op, "min") || !strcmp(op, "max")) && (!strcmp(t, "s32") || !strcmp(t, "u32"))) {
+        sprintf(fmt, "VIMNMX.%s @0, $1, $2, %s", t[0] == 'u' ? "U32" : "S32", op[1] == 'i' ? "PT" : "!PT");
+        E(s, fmt, 3, V(s, st, 0), VR(s, st, 1, PX_R_B32), V(s, st, 2));
+        return;
+    }
+    if (na == 3 && !strcmp(op, "setp") && o.n == 3 && (!strcmp(t, "s32") || !strcmp(t, "u32") || !strcmp(t, "b32"))) {
+        static const char *const cc[][3] = {{"eq", "EQ", "EQ"}, {"ne", "NE", "NE"}, {"lt", "LT", "LT.U32"}, {"le", "LE", "LE.U32"},
+                                            {"gt", "GT", "GT.U32"}, {"ge", "GE", "GE.U32"}, {"lo", "LT.U32", "LT.U32"},
+                                            {"ls", "LE.U32", "LE.U32"}, {"hi", "GT.U32", "GT.U32"}, {"hs", "GE.U32", "GE.U32"}, {0, 0, 0}};
+        int k;
+        for (k = 0; cc[k][0]; k++)
+            if (!strcmp(o.w[1], cc[k][0])) {
+                sprintf(fmt, "ISETP.%s.AND @0, PT, $1, $2, PT", cc[k][t[0] == 'u' ? 2 : 1]);
+                E(s, fmt, 3, V(s, st, 0), VR(s, st, 1, PX_R_B32), V(s, st, 2));
+                return;
+            }
+    }
+    if (na == 4 && !strcmp(op, "selp") && (!strcmp(t, "b32") || !strcmp(t, "u32") || !strcmp(t, "s32") || !strcmp(t, "f32"))) {
+        sprintf(fmt, "%s @0, $1, $2, $3", !strcmp(t, "f32") ? "FSEL" : "SEL");
+        E(s, fmt, 4, V(s, st, 0), VR(s, st, 1, PX_R_B32), V(s, st, 2), V(s, st, 3));
+        return;
+    }
+    if (na == 2 && !strcmp(op, "cvt") && o.n == 3) {
+        const char *to = o.w[1], *from = o.w[2];
+        if (!strcmp(to, "s64") && !strcmp(from, "s32")) {
+            E(s, "MOV @0, $1", 2, V(s, st, 0), V(s, st, 1));
+            E(s, "SHF.R.S32.HI @0h, RZ, 0x1f, $1", 2, V(s, st, 0), V(s, st, 1));
+            return;
+        }
+        if ((!strcmp(to, "u64") || !strcmp(to, "s64")) && !strcmp(from, "u32")) {
+            E(s, "MOV @0, $1", 2, V(s, st, 0), V(s, st, 1));
+            E(s, "MOV @0h, RZ", 1, V(s, st, 0));
+            return;
+        }
+        if ((!strcmp(to, "u32") || !strcmp(to, "s32")) && is64(from)) {
+            E(s, "MOV @0, $1", 2, V(s, st, 0), V(s, st, 1)); /* (the lower half of the 64-bit register) */
+            return;
+        }
+    }
+    (void)isimm;
+    fail(s, "not selected yet", st);
+}
+
+struct px_mfunc *px_isel(const struct px_module *m, const struct px_func *f, const char **err)
+{
+    static char errbuf[400];
+    struct is s;
+    int i;
+    memset(&s, 0, sizeof s);
+    s.m = m;
+    s.f = f;
+    s.o = (struct px_mfunc *)calloc(1, sizeof *s.o);
+    s.o->f = f;
+    for (i = 0; i < f->nreg; i++)
+        (void)newv(&s, f->reg[i].kind);
+    for (i = 0; i < f->nst && !s.bad; i++) {
+        const struct px_stmt *st = &f->st[i];
+        int first = s.o->ni;
+        if (st->kind == PX_S_LABEL) {
+            /* the label goes to the next instruction */
+            struct px_minsn *mi = newi(&s);
+            mi->label = i;
+            mi->text[0] = 0; /* (a place only) */
+            continue;
+        }
+        if (st->kind != PX_S_INSN)
+            continue;
+        sel(&s, st);
+        if (st->guard) {
+            int k;
+            if (s.o->ni - first != 1) {
+                fail(&s, "a guard on a statement of several instructions: not selected yet", st);
+                break;
+            }
+            for (k = first; k < s.o->ni; k++) {
+                s.o->i[k].guard = st->greg;
+                s.o->i[k].gneg = (unsigned char)(st->guard < 0);
+            }
+        }
+        for (; first < s.o->ni; first++)
+            s.o->i[first].stmt = i;
+    }
+    if (s.bad) {
+        strcpy(errbuf, s.err);
+        *err = errbuf;
+        px_mfree(s.o);
+        return 0;
+    }
+    return s.o;
+}
+
+void px_mfree(struct px_mfunc *o)
+{
+    if (!o)
+        return;
+    free(o->i);
+    free(o->vkind);
+    free(o);
+}
+
+/* An instruction's text with register names from reg(v, half) (0: the virtual ones, "V12" / "VP3"). */
+int px_mprint(const struct px_mfunc *o, const struct px_minsn *mi, char *b)
+{
+    int n = 0;
+    const char *p;
+    if (mi->guard >= 0)
+        n += sprintf(b + n, "@%sVP%d ", mi->gneg ? "!" : "", mi->guard);
+    for (p = mi->text; *p; p++) {
+        if (*p == '\1') {
+            const struct px_mop *q = &mi->op[p[1] - '0'];
+            p++;
+            if (o->vkind[q->v] == PX_R_PRED)
+                n += sprintf(b + n, "VP%d", q->v);
+            else
+                n += sprintf(b + n, "V%d%s", q->v, q->half ? "h" : "");
+        } else
+            b[n++] = *p;
+    }
+    if (mi->target >= 0)
+        n += sprintf(b + n, " L%d", mi->target);
+    b[n] = 0;
+    return n;
+}

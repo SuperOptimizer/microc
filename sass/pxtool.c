@@ -3,11 +3,14 @@
  *                       out, the bodies must stand in the file as they were (the test that nothing is lost)
  *   pxtool ops FILE...  the opcodes of the files with their counts
  *   pxtool shapes FILE...  the statements by opcode and kinds of operands ("add.s32 r32,r32,i"), each with
- *                       its count and one example */
+ *                       its count and one example
+ *   pxtool isel FILE... the instructions selected for each function (virtual registers), or what stops it;
+ *                       at the end how many functions and statements were selected */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "px.h"
+#include "px_isel.h"
 
 static char *slurp(const char *path, size_t *n)
 {
@@ -178,10 +181,58 @@ static void shape(const struct px_func *f, const struct px_stmt *s, char *b)
     b[n] = 0;
 }
 
+static int isel_main(int argc, char **argv)
+{
+    int a, i, j, quiet = getenv("PX_QUIET") != 0;
+    long nfn = 0, ok = 0;
+    for (a = 2; a < argc; a++) {
+        size_t n;
+        char *text = slurp(argv[a], &n), line[PX_MTEXT + 80];
+        const char *err;
+        struct px_module *m;
+        if (!text || !(m = px_parse(text, n, &err))) {
+            fprintf(stderr, "%s: %s\n", argv[a], text ? err : "cannot read");
+            continue;
+        }
+        for (i = 0; i < m->nfn; i++) {
+            struct px_mfunc *o;
+            if (!m->fn[i].defined)
+                continue;
+            nfn++;
+            o = px_isel(m, &m->fn[i], &err);
+            if (!o) {
+                count(strncmp(err, "not selected yet: ", 18) ? err : "not selected yet", err);
+                if (!quiet)
+                    printf("%s: %s\n", m->fn[i].name, err);
+                continue;
+            }
+            ok++;
+            if (!quiet) {
+                printf("%s:\n", m->fn[i].name);
+                for (j = 0; j < o->ni; j++) {
+                    if (o->i[j].label >= 0)
+                        printf("L%d:\n", o->i[j].label);
+                    if (!o->i[j].text[0])
+                        continue;
+                    px_mprint(o, &o->i[j], line);
+                    printf("\t%s\n", line);
+                }
+            }
+            px_mfree(o);
+        }
+        px_free(m);
+        free(text);
+    }
+    printf("%ld functions, %ld selected\n", nfn, ok);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     int a, bad = 0, ops, shapes;
     long nfn = 0, nst = 0;
+    if (argc >= 3 && !strcmp(argv[1], "isel"))
+        return isel_main(argc, argv);
     if (argc < 3 || (strcmp(argv[1], "rt") && strcmp(argv[1], "ops") && strcmp(argv[1], "shapes"))) {
         fprintf(stderr, "usage: pxtool rt FILE... | ops FILE... | shapes FILE...\n");
         return 2;

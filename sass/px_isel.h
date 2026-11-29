@@ -1,0 +1,43 @@
+/* px_isel.h - a PTX function as sm_120 instructions with virtual registers (px_isel.c). */
+#ifndef PX_ISEL_H
+#define PX_ISEL_H
+
+#include "px.h"
+
+#define PX_MAXOPS 10
+#define PX_MTEXT 200
+
+struct px_mop {
+    int v;              /* the virtual register */
+    unsigned char def;  /* written by the instruction */
+    unsigned char half; /* the upper half of a 64-bit register */
+};
+
+struct px_minsn {
+    char text[PX_MTEXT]; /* "\1" and a digit where operand <digit>'s register is named; empty: only a label's place */
+    struct px_mop op[PX_MAXOPS];
+    int nop;
+    int guard;          /* a virtual predicate register, or -1 */
+    unsigned char gneg;
+    int label;          /* the PTX statement (a label) this place is, or -1 */
+    int target;         /* a branch's label (a PTX statement), or -1 */
+    int stmt;           /* the PTX statement this came from */
+};
+
+struct px_mfunc {
+    const struct px_func *f;
+    struct px_minsn *i;
+    int ni;
+    unsigned char *vkind; /* of each virtual register: PX_R_... (the first f->nreg are PTX's own) */
+    int nv;
+    unsigned char uses_desc; /* global memory is read or written: UR4/UR5 must hold c[0x0][0x358] */
+};
+
+/* 0 and *err (a static buffer naming the statement) when something is not selected yet. */
+struct px_mfunc *px_isel(const struct px_module *m, const struct px_func *f, const char **err);
+void px_mfree(struct px_mfunc *o);
+/* An instruction as text with virtual register names (V12, V12h, VP3) and "L<statement>" for a branch target;
+   b must hold PX_MTEXT + 80 bytes. */
+int px_mprint(const struct px_mfunc *o, const struct px_minsn *mi, char *b);
+
+#endif

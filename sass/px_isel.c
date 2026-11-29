@@ -1141,14 +1141,33 @@ struct px_mfunc *px_isel(const struct px_module *m, const struct px_func *f, con
         if (s.surveyed)
             continue;
         if (st->guard) {
-            int k;
-            if (s.o->ni - first != 1) {
-                fail(&s, "a guard on a statement of several instructions: not selected yet", st);
-                break;
+            /* Of the statement's instructions, those run under the guard that write a register of the PTX,
+               write nothing (a store), or touch memory; what only computes into our own temporaries runs
+               always (its results are read by the guarded ones alone). */
+            int k, bad = 0;
+            for (k = first; k < s.o->ni && !bad; k++) {
+                struct px_minsn *mi = &s.o->i[k];
+                int q, own = 0, ndef = 0;
+                if (s.o->ni - first > 1 && (mi->guard >= 0 || mi->target >= 0 || mi->label >= 0))
+                    bad = 1;
+                for (q = 0; q < mi->nop; q++)
+                    if (mi->op[q].def) {
+                        ndef++;
+                        own |= mi->op[q].v < f->nreg;
+                        if (mi->op[q].v == st->greg && k != s.o->ni - 1)
+                            bad = 1;
+                    }
+                if (own || !ndef || !strncmp(mi->text, "LD", 2) || !strncmp(mi->text, "ST", 2) || !strncmp(mi->text, "RED", 3) ||
+                    !strncmp(mi->text, "ATOM", 4)) {
+                    mi->guard = st->greg;
+                    mi->gneg = (unsigned char)(st->guard < 0);
+                }
             }
-            for (k = first; k < s.o->ni; k++) {
-                s.o->i[k].guard = st->greg;
-                s.o->i[k].gneg = (unsigned char)(st->guard < 0);
+            if (bad) {
+                fail(&s, "a guard on a statement with branches or guards of its own: not selected yet", st);
+                if (s.surveyed)
+                    continue;
+                break;
             }
         }
         for (; first < s.o->ni; first++)

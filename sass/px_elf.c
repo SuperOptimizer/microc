@@ -477,6 +477,16 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
             int own = 0;
             for (j = 0; j < k[i].code.n; j++)
                 own |= k[i].code.in[j].wbar != 7 || k[i].code.in[j].rbar != 7 || k[i].code.in[j].wait;
+            /* (a barrier named by a register - BAR.SYNC / BAR.ARV with our own marks - is the scheduler's to
+               do: it drains there and makes the next writer of the register wait. Only the mbarrier
+               instructions keep the kernel as it is. PX_NOSCHEDBAR: the barriers by register too) */
+            if (own && !getenv("PX_NOSCHEDBAR")) {
+                own = 0;
+                for (j = 0; j < k[i].code.n && !own; j++) {
+                    sass_print(&k[i].code.in[j], (sass_u64)j * 16, line);
+                    own = starts(line, "SYNCS.") || starts(line, "FENCE") || strstr(line, " SYNCS.") != 0 || strstr(line, " FENCE") != 0;
+                }
+            }
             if (!own)
                 ss_schedule_insns(k[i].code.in, k[i].code.tgt, k[i].code.n, &ns);
         }

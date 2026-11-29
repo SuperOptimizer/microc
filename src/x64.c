@@ -2121,15 +2121,27 @@ static void sel_vec(u32 v)
         static const u8 peq[3] = { 0x74, 0x75, 0x76 }, pgt[3] = { 0x64, 0x65, 0x66 };
         int op = i->op, sw = 0, neg = 0;
         if (op == OP_EQ || op == OP_NE) {
-            if (op == OP_NE) {
-                u32 t = vtmp();
-                vbin(t, VP66 | peq[sh], ra, rb, 1);
-                vnot(d, t);
+            /* 64-bit lanes (opt_vec's search loops: while (a[i] != x) on longs or pointers): pcmpeqq with SSE4.1, else the
+               dwords compared and each one anded with its other half. (peq[3] was read past its end before: the byte after
+               the table, which is whatever the compiler that built mcc put there, paddb or pcmpgtb.) */
+            u32 e = op == OP_NE ? vtmp() : d;
+            if (n == 8 && opt_x64_sse41) {
+                vbin(e, VP66 | O_38 | 0x29, ra, rb, 1); /* pcmpeqq */
+            } else if (n == 8) {
+                u32 t = vtmp(), u = vtmp();
+                vbin(t, VP66 | 0x76, ra, rb, 1);  /* pcmpeqd */
+                m = emit(X_VUN, 0, u, t, NOREG);
+                m->imm = VP66 | 0x70 | VIMM(0xb1); /* pshufd: the dwords of each qword swapped */
+                vbin(e, VP66 | 0xdb, t, u, 1);   /* pand */
             } else {
-                vbin(d, VP66 | peq[sh], ra, rb, 1);
+                vbin(e, VP66 | peq[sh], ra, rb, 1);
             }
+            if (op == OP_NE)
+                vnot(d, e);
             return;
         }
+        if (n == 8)
+            die("internal: x86-64 vector instruction selection: 64-bit lanes compared by order in %s", f->name);
         if (op >= OP_ULT) {
             u32 bias = vtmp(), x = vtmp(), y = vtmp();
             vsplat_const(bias, k, (u64)1 << (8 * n - 1));

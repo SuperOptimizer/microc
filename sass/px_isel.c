@@ -2085,6 +2085,10 @@ static void sel(struct is *s, const struct px_stmt *st)
             const char *ro = o.n > 2 ? o.w[2] : "", *form = 0;
             if (!strcmp(ro, "max"))
                 form = !strcmp(t, "u32") ? "REDUX.MAX" : !strcmp(t, "s32") ? "REDUX.MAX.S32" : 0;
+            else if (!strcmp(ro, "min"))
+                form = !strcmp(t, "u32") ? "REDUX.MIN" : !strcmp(t, "s32") ? "REDUX.MIN.S32" : 0;
+            else if (!strcmp(ro, "add"))
+                form = !strcmp(t, "u32") ? "REDUX.SUM" : !strcmp(t, "s32") ? "REDUX.SUM.S32" : 0;
             if (!form) {
                 fail(s, "a warp reduction of a kind not selected yet", st);
                 return;
@@ -2143,6 +2147,41 @@ static void sel(struct is *s, const struct px_stmt *st)
                 sprintf(offs, a->off < 0 ? "-0x%lx" : "+0x%lx", a->off < 0 ? -a->off : a->off);
             sprintf(fmt, "ATOMS.EXCH @0, [$1%s], $2", offs);
             E(s, fmt, 3, V(s, st, 0), R(s->rb + a->reg), VR(s, st, 2, PX_R_B32));
+            return;
+        }
+    }
+    if (na == 0 && (!strcmp(st->name, "membar.cta") || !strcmp(st->name, "membar.gl"))) {
+        if (st->name[7] == 'c')
+            E(s, "MEMBAR.SC.CTA", 0);
+        else {
+            E(s, "MEMBAR.SC.GPU", 0);
+            E(s, "ERRBAR", 0);
+            E(s, "CGAERRBAR", 0);
+            E(s, "CCTL.IVALL", 0);
+        }
+        return;
+    }
+    if (na == 4 && (!strcmp(st->name, "atom.global.cas.b32") || !strcmp(st->name, "atom.global.cas.u32"))) {
+        const struct px_opnd *a = arg(s, st, 1);
+        if (a && a->kind == PX_O_MEM && a->reg >= 0) {
+            char offs[40];
+            struct val cmp = V(s, st, 2), nw = V(s, st, 3), tt;
+            offs[0] = 0;
+            if (a->off)
+                sprintf(offs, a->off < 0 ? "-0x%lx" : "+0x%lx", a->off < 0 ? -a->off : a->off);
+            /* (both in registers, zero too) */
+            if (cmp.kind != 0) {
+                tt = R(newv(s, PX_R_B32));
+                E(s, "MOV @0, $1", 2, tt, cmp);
+                cmp = tt;
+            }
+            if (nw.kind != 0) {
+                tt = R(newv(s, PX_R_B32));
+                E(s, "MOV @0, $1", 2, tt, nw);
+                nw = tt;
+            }
+            sprintf(fmt, "ATOMG.E.CAS.STRONG.GPU PT, @0, [$1%s], $2, $3", offs);
+            E(s, fmt, 4, V(s, st, 0), R(s->rb + a->reg), cmp, nw);
             return;
         }
     }

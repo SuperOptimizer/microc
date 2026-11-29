@@ -12,6 +12,7 @@
  */
 #include "cubin.h"
 #include "pass.h"
+#include "roles.h"
 #include "sass.h"
 
 #include <stdio.h>
@@ -375,6 +376,168 @@ static int do_check(const char *path, int verbose)
     return 0;
 }
 
+/* live FILE... : the check of roles.c.  In a kernel nothing may be read
+ * that no path has written, and a register that is written is wanted by
+ * something.  Counts per class of both kinds of exception. */
+static int do_live(int argc, char **argv, int verbose)
+{
+    unsigned long *ubd = (unsigned long *)calloc((size_t)sass_nclasses, sizeof *ubd);
+    unsigned long *dead = (unsigned long *)calloc((size_t)sass_nclasses, sizeof *dead);
+    unsigned long *tot = (unsigned long *)calloc((size_t)sass_nclasses, sizeof *tot);
+    unsigned long nins = 0, nubd = 0, ndead = 0, nuns = 0, nfun = 0, nskip = 0, nkern = 0, shown = 0;
+    int i, j, k;
+    for (i = 0; i < argc; i++) {
+        size_t len;
+        cu_u8 *buf = slurp(argv[i], &len);
+        struct cubin c;
+        char err[256];
+        struct cu_sym *sy = 0;
+        int nsy = 0, st;
+        if (!buf || cubin_read(buf, len, &c, err)) continue;
+        st = cubin_find(&c, ".symtab");
+        if (st > 0) {
+            nsy = (int)(c.sec[st].size / 24);
+            sy = (struct cu_sym *)malloc((size_t)(nsy + 1) * sizeof *sy);
+            cubin_syms(&c, st, sy, nsy);
+        }
+        for (j = 1; j < c.nsec; j++) {
+            struct sp_func f;
+            struct sf_flow w;
+            int kern = 0;
+            if (!is_text(&c.sec[j]) || !c.sec[j].size) continue;
+            nfun++;
+            if (sp_lift(&c, j, &f, err)) {
+                nskip++;
+                sp_free(&f);
+                continue;
+            }
+            for (k = 0; k < nsy; k++)
+                if (sy[k].shndx == j && (sy[k].info & 15) == 2 && (sy[k].other & 0x10) && sy[k].value == 0) kern = 1;
+            sf_build(&w, &f);
+            nkern += (unsigned long)kern;
+            nuns += (unsigned long)w.unsure;
+            for (k = 0; k < f.n; k++) {
+                const struct sass_ru *ru = &w.ru[k];
+                int q, bad = 0, isdead;
+                if (f.v[k].in.cls < 0 || (ru->flags & SASS_RU_UNSURE)) continue;
+                nins++;
+                tot[f.v[k].in.cls]++;
+                if (kern)
+                    for (q = 0; q < ru->nu; q++)
+                        if (!sf_hasall(&w.def_in[k], &ru->use[q])) bad = 1;
+                isdead = ru->nd > 0;
+                for (q = 0; q < ru->nd; q++)
+                    if (sf_has(&w.live_out[k], &ru->def[q])) isdead = 0;
+                if (bad) {
+                    ubd[f.v[k].in.cls]++;
+                    nubd++;
+                }
+                if (isdead) {
+                    dead[f.v[k].in.cls]++;
+                    ndead++;
+                }
+                if ((bad || (isdead && verbose > 1)) && shown < (unsigned long)verbose * 6) {
+                    char text[256];
+                    sass_print(&f.v[k].in, (sass_u64)k * 16, text);
+                    printf("%s %s+0x%x: %s\n", bad ? "UBD " : "DEAD", c.sec[j].name, k * 16, text);
+                    shown++;
+                    if (bad && getenv("SASS_WHY")) {
+                        /* the first place after the register's last write above where it is not known
+                         * written, and the instructions that lead there without it */
+                        int m, pr, x;
+                        for (q = 0; q < ru->nu; q++)
+                            if (!sf_hasall(&w.def_in[k], &ru->use[q])) break;
+                        for (m = k; m > 0 && !sf_hasall(&w.def_in[m - 1], &ru->use[q]); m--) {
+                        }
+                        for (; m <= k; m++) {
+                            if (sf_hasall(&w.def_in[m], &ru->use[q])) continue;
+                            for (pr = 0; pr < f.n; pr++) {
+                                int is = w.succ[2 * pr] == m || w.succ[2 * pr + 1] == m;
+                                for (x = 0; x < w.nbs; x++) is |= w.bsync_to[2 * x] == pr && w.bsync_to[2 * x + 1] == m;
+                                if (!is || pr == m - 1) continue;
+                                sass_print(&f.v[pr].in, (sass_u64)pr * 16, text);
+                                printf("     at 0x%x from 0x%x (%s)%s\n", m * 16, pr * 16, text,
+                                       sf_hasall(&w.def_in[pr], &ru->use[q]) ? "" : " which lacks it");
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            sf_free(&w);
+            sp_free(&f);
+        }
+        free(sy);
+        cubin_free(&c);
+        free(buf);
+    }
+    printf("code sections %lu (not lifted %lu), kernels %lu\n", nfun, nskip, nkern);
+    printf("instructions with roles %lu, without %lu\n", nins, nuns);
+    printf("reads of a register no path has written (kernels) %lu\n", nubd);
+    printf("writes nothing wants %lu\n", ndead);
+    for (i = 0; i < sass_nclasses; i++)
+        if (ubd[i] || (dead[i] && dead[i] * 20 > tot[i]))
+            printf("  %-24s total %8lu  unwritten reads %6lu  unwanted writes %6lu\n", sass_classes[i].name, tot[i], ubd[i], dead[i]);
+    free(ubd);
+    free(dead);
+    free(tot);
+    return 0;
+}
+
+static void put_regs(const struct sass_reg *r, int n)
+{
+    static const char *const kn[] = {"R", "UR", "P", "UP"};
+    int i;
+    for (i = 0; i < n; i++) {
+        printf(" %s%d", kn[r[i].kind], r[i].n);
+        if (r[i].w > 1) printf("..%d", r[i].n + r[i].w - 1);
+    }
+}
+
+/* roles FILE : every instruction with what it writes and reads, and the registers wanted after it */
+static int do_roles(const char *path)
+{
+    size_t len;
+    cu_u8 *buf = slurp(path, &len);
+    struct cubin c;
+    char err[256], text[256];
+    int j, k, q;
+    if (!buf || cubin_read(buf, len, &c, err)) return 1;
+    for (j = 1; j < c.nsec; j++) {
+        struct sp_func f;
+        struct sf_flow w;
+        if (!is_text(&c.sec[j]) || !c.sec[j].size) continue;
+        printf("%s:\n", c.sec[j].name);
+        if (sp_lift(&c, j, &f, err)) {
+            printf("  not lifted: %s\n", err);
+            sp_free(&f);
+            continue;
+        }
+        sf_build(&w, &f);
+        for (k = 0; k < f.n; k++) {
+            const struct sass_ru *ru = &w.ru[k];
+            int nl = 0;
+            sass_print(&f.v[k].in, (sass_u64)k * 16, text);
+            printf("  /*%04x*/ %-50s ;%s", k * 16, text, (ru->flags & SASS_RU_UNSURE) ? " ?" : "");
+            if (ru->nd) {
+                printf(" w");
+                put_regs(ru->def, ru->nd);
+            }
+            if (ru->nu) {
+                printf(" r");
+                put_regs(ru->use, ru->nu);
+            }
+            for (q = 0; q < 256; q++) nl += (int)((w.live_out[k].r[q >> 6] >> (q & 63)) & 1);
+            printf("  [%d R live; next %d %d]\n", nl, w.succ[2 * k], w.succ[2 * k + 1]);
+        }
+        sf_free(&w);
+        sp_free(&f);
+    }
+    cubin_free(&c);
+    free(buf);
+    return 0;
+}
+
 /* pass NAME IN... : run a pass (pass.h) over each cubin; with -o OUT after
  * NAME, write the one result there; otherwise only say what happened */
 static int do_pass(int argc, char **argv)
@@ -418,6 +581,8 @@ static int do_pass(int argc, char **argv)
 int main(int argc, char **argv)
 {
     if (argc >= 4 && strcmp(argv[1], "pass") == 0) return do_pass(argc - 2, argv + 2);
+    if (argc == 3 && strcmp(argv[1], "roles") == 0) return do_roles(argv[2]);
+    if (argc >= 3 && strcmp(argv[1], "live") == 0) return do_live(argc - 2, argv + 2, getenv("SASS_V") ? atoi(getenv("SASS_V")) : 0);
     if (argc >= 3 && strcmp(argv[1], "rt") == 0) return do_rt(argc - 2, argv + 2);
     if (argc == 3 && strcmp(argv[1], "dis") == 0) return do_dis(argv[2]);
     if (argc == 3 && strcmp(argv[1], "info") == 0) return do_info(argv[2]);

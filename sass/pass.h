@@ -24,6 +24,7 @@ struct sp_func {
     long oldsize; /* bytes */
     int nextid;
     int nraw;     /* instructions with no class, carried as they were */
+    long nput;    /* instructions a pass put in */
 };
 
 /* Lift code section sec.  0, or 1 with the reason in why (256 bytes). */
@@ -46,7 +47,10 @@ int sp_is_nop(const struct sass_insn *in);
  *   noreuse   reuse flags cleared
  *   nop1      a NOP of stall 1 before every instruction (nop0: a draining
  *             one); the instruction before loses its reuse flags
- *   nopk1     the same, reuse flags left alone */
+ *   nopk1     the same, reuse flags left alone
+ *   clob      before every instruction, a MOV of junk into a register that
+ *             nothing wants there (the check of roles.c / flow.c); clobd:
+ *             the instruction before it drains as well */
 int sp_run(const char *pass, const unsigned char *img, size_t len, unsigned char **out, size_t *olen, char *why);
 
 #endif

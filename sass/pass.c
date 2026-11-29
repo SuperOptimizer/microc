@@ -24,6 +24,7 @@
  * that leaves the section, an attribute this file does not know. */
 #include "pass.h"
 #include "cubin.h"
+#include "roles.h"
 #include "sass.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -468,6 +469,109 @@ static int pass_func(const char *pass, struct sp_func *f, char *why)
         }
         return 0;
     }
+    if (!strncmp(pass, "clob", 4)) {
+        /* The check of roles.c and flow.c on the device: before every
+         * instruction, a MOV of a junk constant into a register that data
+         * flow says nothing wants there (one the function uses elsewhere).
+         * clob: the MOV waits on every barrier and has stall 1;
+         * clobd: it and the instruction before it drain (usched 0). */
+        struct sf_flow w;
+        struct sass_insn mov;
+        struct sf_set used;
+        struct sp_ins *nv;
+        int k = 0, q, x, rd = -1, imm = -1, drain = pass[4] == 'd';
+        unsigned rot = 0;
+        long nput = 0, lo_ = -1, hi_ = -1;
+        if (getenv("SASS_CLOB_RANGE")) sscanf(getenv("SASS_CLOB_RANGE"), "%ld:%ld", &lo_, &hi_);
+        sass_decode(0x0000000100067802ul, 0x000fe20000000f00ul, &mov);
+        if (mov.cls < 0) {
+            strcpy(why, "no class for MOV R, imm");
+            return 1;
+        }
+        for (q = 0; q < sass_classes[mov.cls].nf; q++) {
+            if (sass_classes[mov.cls].f[q].kind == SASS_K_REG && mov.f[q] == 6) rd = q;
+            if (sass_classes[mov.cls].f[q].kind != SASS_K_REG && mov.f[q] == 1 && sass_classes[mov.cls].f[q].width == 32) imm = q;
+        }
+        if (rd < 0 || imm < 0) {
+            strcpy(why, "MOV R, imm: fields not found");
+            return 1;
+        }
+        mov.wait = 0x3f;
+        mov.ex = 0;
+        sf_build(&w, f);
+        memset(&used, 0, sizeof used);
+        for (i = 0; i < f->n; i++) {
+            for (q = 0; q < w.ru[i].nd; q++) sf_add(&used, &w.ru[i].def[q]);
+            for (q = 0; q < w.ru[i].nu; q++) sf_add(&used, &w.ru[i].use[q]);
+        }
+        nv = (struct sp_ins *)calloc((size_t)(f->n + end + 1), sizeof *nv);
+        for (i = 0; i < f->n; i++) {
+            if (i < end) {
+                /* wanted on entry to i: (wanted after i, less what i writes) and what i reads */
+                struct sf_set in_ = w.live_out[i];
+                const struct sass_ru *ru = &w.ru[i];
+                int pick = -1;
+                if (ru->flags & (SASS_RU_UNSURE | SASS_RU_CALL | SASS_RU_RET)) memset(&in_, 0xff, sizeof in_);
+                else {
+                    if (!(ru->flags & SASS_RU_COND))
+                        for (q = 0; q < ru->nd; q++) {
+                            struct sass_reg one;
+                            for (x = 0; x < ru->def[q].w; x++) {
+                                one = ru->def[q];
+                                one.n = (unsigned char)(one.n + x);
+                                one.w = 1;
+                                if (one.kind == SASS_RK_R) in_.r[one.n >> 6] &= ~((sass_u64)1 << (one.n & 63));
+                            }
+                        }
+                    for (q = 0; q < ru->nu; q++) sf_add(&in_, &ru->use[q]);
+                }
+                for (q = 0; q < 255 && pick < 0; q++) {
+                    x = (int)((q + rot) % 255);
+                    if (x == 1) continue; /* the stack pointer */
+                    if (((used.r[x >> 6] >> (x & 63)) & 1) && !((in_.r[x >> 6] >> (x & 63)) & 1)) pick = x;
+                }
+                rot += 7;
+                if (pick >= 0) {
+                    struct sp_ins *p = &nv[k++];
+                    int t;
+                    p->in = mov;
+                    p->in.f[rd] = (sass_u64)pick;
+                    p->in.f[imm] = 0xdead0000u + (unsigned)(i & 0xffff);
+                    if (drain) {
+                        p->in.stall = 0;
+                        p->in.noyield = 0;
+                    }
+                    if (lo_ >= 0 && (i < lo_ || i >= hi_)) {
+                        k--; /* SASS_CLOB_RANGE=lo:hi: only before those instructions (to find a failure) */
+                        goto skip;
+                    }
+                    p->old = -1;
+                    p->tgt = p->relf = -1;
+                    p->id = f->nextid++;
+                    t = p->id;
+                    p->id = f->v[i].id;
+                    f->v[i].id = t;
+                    nput++;
+                    if (k >= 2 && nv[k - 2].in.cls >= 0) {
+                        if (nv[k - 2].in.noyield) nv[k - 2].in.ex = 0;
+                        if (drain) {
+                            nv[k - 2].in.stall = 0;
+                            nv[k - 2].in.noyield = 0;
+                        }
+                    }
+                }
+            }
+        skip:
+            nv[k++] = f->v[i];
+        }
+        sf_free(&w);
+        free(f->v);
+        f->v = nv;
+        f->n = k;
+        f->cap = k + 1;
+        f->nput += nput;
+        return 0;
+    }
     sprintf(why, "no pass called %.60s", pass);
     return 1;
 }
@@ -476,6 +580,7 @@ int sp_run(const char *pass, const unsigned char *img, size_t len, unsigned char
 {
     struct cubin c;
     int i, r = 0, did = 0;
+    long nput = 0;
     *out = 0;
     *olen = 0;
     if (cubin_read(img, len, &c, why)) return 1;
@@ -485,6 +590,7 @@ int sp_run(const char *pass, const unsigned char *img, size_t len, unsigned char
         if (s->type != CU_SHT_PROGBITS || !(s->flags & CU_SHF_EXEC) || (s->flags & CU_SHF_MERC) || !s->size) continue;
         r = sp_lift(&c, i, &f, why);
         if (!r) r = pass_func(pass, &f, why);
+        nput += f.nput;
         if (!r) r = sp_emit(&f, why);
         sp_free(&f);
         did++;
@@ -504,5 +610,6 @@ int sp_run(const char *pass, const unsigned char *img, size_t len, unsigned char
     }
     cubin_free(&c);
     (void)did;
+    if (!r && getenv("SASS_LOG") && nput) fprintf(stderr, "sass pass %s: %ld instructions put in\n", pass, nput);
     return r;
 }

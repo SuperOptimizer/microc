@@ -1,0 +1,233 @@
+/* roles.c - which registers an instruction reads and writes.
+ *
+ * The class tables say how an instruction is spelled, not what it does.
+ * This file adds the part of the meaning that data flow needs: for one
+ * decoded instruction, the registers (R, UR, P, UP) it uses and defines,
+ * with how many consecutive registers each operand covers.
+ *
+ * Roles come from where a field sits in the word, which is uniform across
+ * the instruction set (confirmed by sasstool live over the corpus, see
+ * docs/sass-sm120.md):
+ *     bits 16..23            destination register
+ *     bits 24.., 32.., 64..  source registers a, b, c
+ *     bits 81..83, 84..86    destination predicates
+ *     other predicate enums  source predicates
+ * with the exceptions listed in nodest[] (stores: the field at 16 is data).
+ * Widths come from the mnemonic's modifiers (.64, .WIDE, D..., sizes of
+ * loads and stores, conversions).
+ *
+ * An instruction this file is not sure about sets SASS_RU_UNSURE: nothing
+ * that moves registers may touch a function that has one. */
+#include "roles.h"
+#include <string.h>
+
+static void add(struct sass_reg *v, int *n, int max, int kind, unsigned num, int w)
+{
+    unsigned lim = kind == SASS_RK_R || kind == SASS_RK_UR ? 255 : 7;
+    if (num >= lim) return; /* RZ, URZ, PT */
+    if (*n >= max) return;
+    v[*n].kind = (unsigned char)kind;
+    v[*n].n = (unsigned char)num;
+    v[*n].w = (unsigned char)w;
+    (*n)++;
+}
+
+static int has(const char *mn, const char *tok)
+{
+    /* tok as a whole dot-separated part of mn */
+    size_t l = strlen(tok);
+    const char *p = mn;
+    while ((p = strstr(p, tok)) != 0) {
+        if ((p == mn || p[-1] == '.') && (p[l] == 0 || p[l] == '.')) return 1;
+        p += l;
+    }
+    return 0;
+}
+
+static int base_is(const char *mn, const char *b)
+{
+    size_t l = strlen(b);
+    return strncmp(mn, b, l) == 0 && (mn[l] == 0 || mn[l] == '.');
+}
+
+/* mnemonics whose field at bits 16..23, if any, is not a destination */
+static const char *const nodest[] = {"ST", "STG", "STL", "STS", "STSM", "REDG", "REDS", "LDGSTS", "BMOV_TO_B", 0};
+
+/* does the template print ".64" straight after field idx? (an address) */
+static int addr64(const struct sass_class *c, int idx)
+{
+    char key[16];
+    const char *p;
+    int n = 0, t = idx;
+    key[n++] = '{';
+    if (t >= 10) key[n++] = (char)('0' + t / 10);
+    key[n++] = (char)('0' + t % 10);
+    key[n++] = '}';
+    key[n] = 0;
+    for (p = c->fmt; (p = strstr(p, key)) != 0; p += n)
+        if (strncmp(p + n, ".64", 3) == 0) return 1;
+    return 0;
+}
+
+/* the register field the template prints last (the addend of a multiply-add,
+ * wherever the encoding puts it) */
+static int last_reg(const struct sass_class *c)
+{
+    const char *p;
+    int best = -1;
+    for (p = c->fmt; *p; p++) {
+        int n = 0;
+        const char *q = p + 1;
+        if (*p != '{' || *q < '0' || *q > '9') continue;
+        while (*q >= '0' && *q <= '9') n = n * 10 + (*q++ - '0');
+        if (*q != '}' || n >= c->nf) continue;
+        if (c->f[n].kind == SASS_K_REG || c->f[n].kind == SASS_K_UREG) best = n;
+    }
+    return best;
+}
+
+static int size_tok(const char *mn)
+{
+    if (has(mn, "256")) return 4; /* per register operand: there are two */
+    if (has(mn, "128")) return 4;
+    if (has(mn, "64")) return 2;
+    return 1;
+}
+
+void sass_roles(const struct sass_insn *in, struct sass_ru *o)
+{
+    const struct sass_class *c;
+    char text[256], mn[96];
+    const char *t;
+    int i, dw = 1, sw = 1, cw = 1, bw = 1, aw = 1, isnodest = 0, data16 = 0, wide_last = -1;
+    size_t l;
+
+    memset(o, 0, sizeof *o);
+    if (in->cls < 0) {
+        o->flags = SASS_RU_UNSURE;
+        return;
+    }
+    c = &sass_classes[in->cls];
+    sass_print(in, 0, text);
+    t = text;
+    if (*t == '@') {
+        t = strchr(t, ' ');
+        t = t ? t + 1 : text;
+    }
+    l = strcspn(t, " ");
+    if (l >= sizeof mn) l = sizeof mn - 1;
+    memcpy(mn, t, l);
+    mn[l] = 0;
+
+    if (in->pg != 7) {
+        add(o->use, &o->nu, SASS_MAXUSE, (c->flags & SASS_CF_UGUARD) ? SASS_RK_UP : SASS_RK_P, in->pg, 1);
+        o->flags |= SASS_RU_COND;
+    }
+
+    for (i = 0; nodest[i]; i++)
+        if (base_is(mn, nodest[i])) isnodest = 1;
+
+    /* widths: dw destination, aw / bw / cw the sources at 24 / 32 / 64, sw default source */
+    if (base_is(mn, "DADD") || base_is(mn, "DMUL") || base_is(mn, "DFMA")) dw = aw = bw = cw = 2;
+    else if (base_is(mn, "DSETP")) aw = bw = cw = 2;
+    else if (base_is(mn, "IMAD") || base_is(mn, "UIMAD")) {
+        if (has(mn, "WIDE")) {
+            dw = 2;
+            wide_last = last_reg(c);
+        } else if (has(mn, "HI")) {
+            /* the high word of a * b + c with c a 64-bit pair (found on the
+             * device: sasstool pass clobd broke tests/cuda/prange.cu) */
+            wide_last = last_reg(c);
+        }
+    } else if (base_is(mn, "IADD") || base_is(mn, "UIADD3") || base_is(mn, "MOV") || base_is(mn, "UMOV") ||
+               base_is(mn, "SEL") || base_is(mn, "USEL")) {
+        if (has(mn, "64")) dw = aw = bw = cw = 2;
+    } else if (base_is(mn, "ISETP") || base_is(mn, "UISETP") || base_is(mn, "IMNMX") || base_is(mn, "MATCH")) {
+        if (has(mn, "S64") || has(mn, "U64")) {
+            aw = bw = cw = 2;
+            if (base_is(mn, "IMNMX")) dw = 2;
+        }
+    } else if (base_is(mn, "LD") || base_is(mn, "LDG") || base_is(mn, "LDL") || base_is(mn, "LDS") ||
+               base_is(mn, "LDC") || base_is(mn, "LDCU") || base_is(mn, "LDSM")) {
+        dw = size_tok(mn);
+        if (has(mn, "256")) data16 = 2; /* two destinations, at 64 and at 16 */
+    } else if (base_is(mn, "ST") || base_is(mn, "STG") || base_is(mn, "STL") || base_is(mn, "STS")) {
+        bw = size_tok(mn);
+        if (has(mn, "256")) data16 = 1; /* two data registers, at 32 and at 16 */
+    } else if (base_is(mn, "REDG") || base_is(mn, "ATOM") || base_is(mn, "ATOMG") || base_is(mn, "ATOMS")) {
+        if (has(mn, "64") || has(mn, "F64") || has(mn, "S64") || has(mn, "U64")) dw = bw = cw = 2;
+    } else if (base_is(mn, "F2I")) {
+        if (has(mn, "S64") || has(mn, "U64")) dw = 2;
+        if (has(mn, "F64")) sw = 2;
+    } else if (base_is(mn, "I2F")) {
+        if (has(mn, "F64")) dw = 2;
+        if (has(mn, "S64") || has(mn, "U64")) sw = 2;
+    } else if (base_is(mn, "FRND")) {
+        if (has(mn, "F64")) dw = sw = 2;
+    } else if (base_is(mn, "F2F")) {
+        /* F2F.<to>.<from> */
+        const char *p = strstr(mn, "F64");
+        if (p) {
+            if (strstr(p + 3, ".F") || strstr(p + 3, ".BF")) dw = 2; /* F64 first: the result */
+            else sw = 2;
+        }
+    } else if (base_is(mn, "HMMA") || base_is(mn, "QMMA") || base_is(mn, "IMMA") || base_is(mn, "OMMA") ||
+               base_is(mn, "DMMA") || base_is(mn, "CALL") || base_is(mn, "RET") || base_is(mn, "R2P") ||
+               base_is(mn, "P2R") || base_is(mn, "BRX") || base_is(mn, "BRXU") || base_is(mn, "JMX") ||
+               base_is(mn, "CS2R") || base_is(mn, "CS2UR") || base_is(mn, "UP2UR") || base_is(mn, "UR2UP")) {
+        o->flags |= SASS_RU_UNSURE;
+    }
+    if (sw == 2) aw = bw = cw = 2;
+
+    if (base_is(mn, "CALL")) o->flags |= SASS_RU_CALL;
+    if (base_is(mn, "RET")) o->flags |= SASS_RU_RET;
+    if (base_is(mn, "EXIT")) o->flags |= SASS_RU_EXIT;
+
+    for (i = 0; i < c->nf; i++) {
+        const struct sass_field *f = &c->f[i];
+        unsigned pos = f->r[0][0];
+        unsigned v = (unsigned)in->f[i];
+        switch (f->kind) {
+        case SASS_K_REG:
+            if (pos == 16) {
+                if (data16 == 1) add(o->use, &o->nu, SASS_MAXUSE, SASS_RK_R, v, 4);
+                else if (isnodest) add(o->use, &o->nu, SASS_MAXUSE, SASS_RK_R, v, bw);
+                else add(o->def, &o->nd, SASS_MAXDEF, SASS_RK_R, v, dw);
+            } else if (pos == 64 && data16 == 2) {
+                add(o->def, &o->nd, SASS_MAXDEF, SASS_RK_R, v, 4);
+            } else {
+                int w = addr64(c, i) || i == wide_last ? 2 : pos == 24 ? aw : pos == 32 ? bw : pos == 64 ? cw : 1;
+                add(o->use, &o->nu, SASS_MAXUSE, SASS_RK_R, v, w);
+            }
+            break;
+        case SASS_K_UREG:
+            if (f->width == 6 && v == 63) break;
+            if (pos == 16) add(o->def, &o->nd, SASS_MAXDEF, SASS_RK_UR, v, dw);
+            else add(o->use, &o->nu, SASS_MAXUSE, SASS_RK_UR, v, f->width == 6 ? 1 : i == wide_last ? 2 : pos == 24 ? aw : pos == 32 ? bw : pos == 64 ? cw : 1);
+            break;
+        case SASS_K_PRED:
+        case SASS_K_UPRED:
+            add(pos == 81 || pos == 84 ? o->def : o->use, pos == 81 || pos == 84 ? &o->nd : &o->nu,
+                pos == 81 || pos == 84 ? SASS_MAXDEF : SASS_MAXUSE, f->kind == SASS_K_PRED ? SASS_RK_P : SASS_RK_UP, v, 1);
+            break;
+        case SASS_K_ENUM: {
+            /* an enumeration that spells predicates */
+            const struct sass_enum *e = &sass_enums[f->arg];
+            const char *s = v < (unsigned)e->n ? e->val[v] : 0, *p;
+            if (!s) break;
+            for (p = s; *p; p++) {
+                if (p[0] == 'P' && p[1] >= '0' && p[1] <= '6' && (p == s || p[-1] != 'S') &&
+                    !(p[2] >= '0' && p[2] <= '9') && !(p[2] >= 'A' && p[2] <= 'Z')) {
+                    int up = p > s && p[-1] == 'U';
+                    int isdef = (pos == 81 || pos == 84) && f->width == 3;
+                    add(isdef ? o->def : o->use, isdef ? &o->nd : &o->nu, isdef ? SASS_MAXDEF : SASS_MAXUSE,
+                        up ? SASS_RK_UP : SASS_RK_P, (unsigned)(p[1] - '0'), 1);
+                }
+            }
+            break;
+        }
+        default:
+            break;
+        }
+    }
+}

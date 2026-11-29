@@ -4108,6 +4108,93 @@ static void cl_fold(struct px_mfunc *o)
     free(nuse);
 }
 
+/* Fewer branches taken (PX_NOLAYOUT: the order as it was): a branch to a place where only a branch without a
+   guard stands goes where that one goes; and after a branch without a guard comes what it goes to - the
+   instructions from its label to the next that never runs on, when nothing runs into them from above and
+   they are not placed yet - and the branch is none. */
+static int cl_uncond(const struct px_minsn *mi)
+{
+    return mi->guard < 0 && !mi->fall && ((mi->target >= 0 && !strcmp(mi->text, "BRA")) || !strcmp(mi->text, "EXIT"));
+}
+
+static void cl_layout(struct px_mfunc *o)
+{
+    int ni = o->ni, i, k, n2 = 0, nmov = 0, nthr = 0;
+    int *labpos;
+    unsigned char *placed;
+    struct px_minsn *nw;
+    if (getenv("PX_NOLAYOUT") || ni < 3)
+        return;
+    labpos = (int *)malloc((size_t)(o->nlab + 1) * sizeof(int));
+    for (i = 0; i < o->nlab; i++)
+        labpos[i] = -1;
+    for (i = 0; i < ni; i++)
+        if (o->i[i].label >= 0 && o->i[i].label < o->nlab)
+            labpos[o->i[i].label] = i;
+    for (i = 0; i < ni; i++) {
+        struct px_minsn *mi = &o->i[i];
+        if (strcmp(mi->text, "BRA") || mi->target < 0 || mi->fall)
+            continue;
+        for (k = 0; k < 8; k++) {
+            int q = mi->target < o->nlab ? labpos[mi->target] : -1;
+            if (q < 0)
+                break;
+            while (q < ni && !o->i[q].text[0])
+                q++;
+            if (q >= ni || q == i || strcmp(o->i[q].text, "BRA") || !cl_uncond(&o->i[q]) || o->i[q].target == mi->target)
+                break;
+            mi->target = o->i[q].target;
+            nthr++;
+        }
+    }
+    placed = (unsigned char *)calloc((size_t)ni + 1, 1);
+    nw = (struct px_minsn *)malloc((size_t)(ni + 1) * sizeof *nw);
+    for (i = 0; i < ni; i++) {
+        int cur = i;
+        if (placed[i])
+            continue;
+        nw[n2++] = o->i[i];
+        placed[i] = 1;
+        for (;;) {
+            const struct px_minsn *mi = &o->i[cur];
+            int p, e, x, okc = 1;
+            if (strcmp(mi->text, "BRA") || !cl_uncond(mi) || mi->target >= o->nlab)
+                break;
+            p = labpos[mi->target];
+            if (p <= 0 || placed[p] || !cl_uncond(&o->i[p - 1]))
+                break;
+            for (e = p; e < ni && !cl_uncond(&o->i[e]); e++)
+                ;
+            if (e >= ni || (cur >= p && cur <= e))
+                break;
+            for (x = p; x <= e && okc; x++)
+                if (placed[x])
+                    okc = 0;
+            if (!okc)
+                break;
+            /* (the branch is none; a label on it stays) */
+            nw[n2 - 1].text[0] = 0;
+            nw[n2 - 1].target = -1;
+            nw[n2 - 1].nop = 0;
+            if (nw[n2 - 1].label < 0)
+                n2--;
+            for (x = p; x <= e; x++) {
+                nw[n2++] = o->i[x];
+                placed[x] = 1;
+            }
+            nmov++;
+            cur = e;
+        }
+    }
+    if (getenv("PX_LAYOUTLOG"))
+        fprintf(stderr, "layout: %d branches go on to where the next went, %d are none\n", nthr, nmov);
+    free(o->i);
+    o->i = nw;
+    o->ni = n2;
+    free(labpos);
+    free(placed);
+}
+
 #define CL_NAV 1024
 static void cleanup(struct px_mfunc *o)
 {
@@ -4121,6 +4208,7 @@ static void cleanup(struct px_mfunc *o)
         return;
     cl_unroll(o);
     cl_licm(o);
+    cl_layout(o);
     ni = o->ni;
     /* A branch on a condition over a branch ("if p goto A; goto B; A:") is one branch on the opposite
        condition, and a label no branch names is none: the blocks are longer for what follows. */
@@ -4555,6 +4643,7 @@ static void cleanup(struct px_mfunc *o)
     free(cp);
     free(blk);
     free(c.ub);
+    cl_layout(o); /* (again: for what the steps between have left) */
 }
 
 struct px_mfunc *px_isel(const struct px_module *m, const struct px_func *f, const char **err)

@@ -1103,8 +1103,9 @@ static int sy_dest(const struct sy *y, int u, int j, int x)
 static void sync_points(struct px_mfunc *o)
 {
     struct sy y;
-    int ni = o->ni, nb = 0, i, b, r, X, changed, *stack, *cnt, *order;
+    int ni = o->ni, nb = 0, i, b, r, X, changed, *stack, *cnt, *order, nsame = 0;
     unsigned long *dom, *pd, *tmp;
+    unsigned char *syu = getenv("PX_SYNCALL") ? 0 : uniform(o);
     size_t w, k;
     if (getenv("PX_NOSYNC") || ni < 2)
         return;
@@ -1248,12 +1249,40 @@ static void sync_points(struct px_mfunc *o)
                 fprintf(stderr, "sync: block %d (statement %d, %s): between it and block %d something is reached from elsewhere\n", b, l->stmt, l->text, j);
             continue;
         }
+        /* (a branch on what is the same in every thread parts nobody: no region of its own. The predicate is
+           such if its last write in the block, or its one write, only computes from registers that hold one
+           value in every thread at all times. PX_SYNCALL: a region all the same) */
+        if (two && !cyc && l->guard >= 0 && syu) {
+            int g = l->guard, same = 0, q, x;
+            for (q = y.be[b] - 1; q >= y.bs[b]; q--) {
+                const struct px_minsn *d = &o->i[q];
+                int wr = 0;
+                for (x = 0; x < d->nop; x++)
+                    if (d->op[x].def && d->op[x].v == g)
+                        wr = 1;
+                if (!wr)
+                    continue;
+                same = ur_pure(d) && d->op[0].v == g;
+                for (x = 1; x < d->nop && same; x++)
+                    if (d->op[x].def || !syu[d->op[x].v])
+                        same = 0;
+                break;
+            }
+            if (q < y.bs[b])
+                same = syu[g];
+            if (same) {
+                nsame++;
+                continue;
+            }
+        }
         y.regof[b] = y.nr;
         y.rb[y.nr] = b;
         y.rj[y.nr] = j;
         y.rcyc[y.nr] = cyc;
         y.nr++;
     }
+    if (getenv("PX_SYNCLOG"))
+        fprintf(stderr, "sync: %d regions, %d branches on what is the same in every thread\n", y.nr, nsame);
     if (!y.nr)
         goto done;
     for (r = 0; r < y.nr; r++) {
@@ -1333,6 +1362,7 @@ done:
     free(stack);
     free(dom);
     free(y.rows);
+    free(syu);
 }
 
 static void ra_check(const struct px_mfunc *o);

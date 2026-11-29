@@ -21,7 +21,7 @@ scheduling fields are understood, and section 4 keeps the two apart.
 |---|---|
 | `cubin.h`, `cubin.c` | ELF64 cubin reader, layout engine, writer; symbol, rela and `.nv.info` record access |
 | `sass.h`, `sass.c` | table-driven decode, encode, print of one 128-bit instruction |
-| `sm120.def` | the instruction classes, as data (337 classes) |
+| `sm120.def` | the instruction classes, as data (339 classes) |
 | `sasstab.c` | C tables generated from `sm120.def` by `gen/mktab.py` |
 | `sm120.hints` | the hand-written input of the class deriver (value-dependent aliases) |
 | `eiattr.h` | `.nv.info` attribute codes seen, with nvdisasm's names |
@@ -659,6 +659,16 @@ build had 126 instructions in 26 modules without a class (opcode 0x291
 `OMMA`, 0x8a4 `UIMAD`, 0xc87 `USEL.64`, 0xe24 `IMAD`). The tables were
 derived again with nine of those cubins in the corpus: 337 classes,
 nothing opaque in the 586 cubins at hand.
+
+A third derivation added what the px front end's test texts made ptxas
+write: `BAR_51d` (0x51d, `BAR.SYNC.DEFER_BLOCKING` with the barrier in a
+register, with and without a thread count), `UBREV_12be` (after
+`membar.sys`), `IMNMX_1c17` (64-bit min / max), `DSETP_1e2a`,
+`UFSETP_1253`, two forms of `UIMAD_12a4`, and the `OMMA.SF.SP.168128`
+forms of 0x47f, whose six classes became two (`OMMA_47f_0`, `_1`): 339
+classes, nothing opaque in 598 cubins. Class names are part of the
+scheduler's keys, so `schedtab.c` is written again with every derivation
+(2,135 keys, 76,429 pairs, 714 counted).
 
 **What this is and is not.** It passes everything here. It rests on the
 table being fine enough (three rounds of making the key finer were

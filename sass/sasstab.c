@@ -1390,59 +1390,37 @@ static const struct sass_field f_123[] = {
     {"f4", SASS_K_REG, 0, 8, 1, {{52, 8}}},
     {"f5", SASS_K_UREG, 0, 8, 2, {{60, 3}, {73, 5}}},
     {"f6", SASS_K_REG, 0, 8, 1, {{16, 8}}},
+    {"f7", SASS_K_FLAG, 0, 1, 1, {{51, 1}}},
+    {"f8", SASS_K_FLAG, 0, 1, 1, {{63, 1}}},
+    {"f9", SASS_K_FLAG, 0, 1, 1, {{72, 1}}},
+    {"f10", SASS_K_FLAG, 0, 1, 1, {{82, 1}}},
+    {"f11", SASS_K_FLAG, 0, 1, 1, {{83, 1}}},
+    {"f12", SASS_K_ENUM, 99, 4, 1, {{87, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
 static const struct sass_field f_124[] = {
-    {"f0", SASS_K_REG, 0, 8, 1, {{24, 8}}},
-    {"f1", SASS_K_REG, 0, 8, 1, {{32, 8}}},
-    {"f2", SASS_K_REG, 0, 8, 1, {{64, 8}}},
-    {"f3", SASS_K_REG, 0, 8, 1, {{40, 8}}},
-    {"f4", SASS_K_REG, 0, 8, 1, {{52, 8}}},
-    {"f5", SASS_K_UREG, 0, 8, 2, {{60, 3}, {73, 5}}},
-    {"f6", SASS_K_REG, 0, 8, 1, {{16, 8}}},
+    {"f0", SASS_K_REG, 0, 8, 1, {{16, 8}}},
+    {"f1", SASS_K_REG, 0, 8, 1, {{24, 8}}},
+    {"f2", SASS_K_REG, 0, 8, 1, {{32, 8}}},
+    {"f3", SASS_K_REG, 0, 8, 1, {{64, 8}}},
+    {"f4", SASS_K_REG, 0, 8, 1, {{40, 8}}},
+    {"f5", SASS_K_REG, 0, 8, 1, {{52, 8}}},
+    {"f6", SASS_K_UREG, 0, 8, 2, {{60, 3}, {73, 5}}},
+    {"f7", SASS_K_HEX, 0, 2, 1, {{48, 2}}},
+    {"f8", SASS_K_FLAG, 0, 1, 1, {{51, 1}}},
+    {"f9", SASS_K_FLAG, 0, 1, 1, {{63, 1}}},
+    {"f10", SASS_K_FLAG, 0, 1, 1, {{72, 1}}},
+    {"f11", SASS_K_FLAG, 0, 1, 1, {{82, 1}}},
+    {"f12", SASS_K_FLAG, 0, 1, 1, {{83, 1}}},
+    {"f13", SASS_K_ENUM, 99, 4, 1, {{87, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
 static const struct sass_field f_125[] = {
-    {"f0", SASS_K_REG, 0, 8, 1, {{24, 8}}},
-    {"f1", SASS_K_REG, 0, 8, 1, {{32, 8}}},
-    {"f2", SASS_K_REG, 0, 8, 1, {{64, 8}}},
-    {"f3", SASS_K_REG, 0, 8, 1, {{40, 8}}},
-    {"f4", SASS_K_REG, 0, 8, 1, {{52, 8}}},
-    {"f5", SASS_K_UREG, 0, 8, 2, {{60, 3}, {73, 5}}},
-    {"f6", SASS_K_REG, 0, 8, 1, {{16, 8}}},
+    {"f0", SASS_K_REG, 0, 8, 1, {{32, 8}}},
+    {"f1", SASS_K_HEX, 0, 12, 1, {{42, 12}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
 static const struct sass_field f_126[] = {
-    {"f0", SASS_K_REG, 0, 8, 1, {{24, 8}}},
-    {"f1", SASS_K_REG, 0, 8, 1, {{32, 8}}},
-    {"f2", SASS_K_REG, 0, 8, 1, {{64, 8}}},
-    {"f3", SASS_K_REG, 0, 8, 1, {{40, 8}}},
-    {"f4", SASS_K_REG, 0, 8, 1, {{52, 8}}},
-    {"f5", SASS_K_UREG, 0, 8, 2, {{60, 3}, {73, 5}}},
-    {"f6", SASS_K_REG, 0, 8, 1, {{16, 8}}},
-    {0, 0, 0, 0, 0, {{0, 0}}}
-};
-static const struct sass_field f_127[] = {
-    {"f0", SASS_K_REG, 0, 8, 1, {{24, 8}}},
-    {"f1", SASS_K_REG, 0, 8, 1, {{32, 8}}},
-    {"f2", SASS_K_REG, 0, 8, 1, {{64, 8}}},
-    {"f3", SASS_K_REG, 0, 8, 1, {{40, 8}}},
-    {"f4", SASS_K_REG, 0, 8, 1, {{52, 8}}},
-    {"f5", SASS_K_UREG, 0, 8, 2, {{60, 3}, {73, 5}}},
-    {"f6", SASS_K_REG, 0, 8, 1, {{16, 8}}},
-    {0, 0, 0, 0, 0, {{0, 0}}}
-};
-static const struct sass_field f_128[] = {
-    {"f0", SASS_K_REG, 0, 8, 1, {{24, 8}}},
-    {"f1", SASS_K_REG, 0, 8, 1, {{32, 8}}},
-    {"f2", SASS_K_REG, 0, 8, 1, {{64, 8}}},
-    {"f3", SASS_K_REG, 0, 8, 1, {{40, 8}}},
-    {"f4", SASS_K_REG, 0, 8, 1, {{52, 8}}},
-    {"f5", SASS_K_UREG, 0, 8, 2, {{60, 3}, {73, 5}}},
-    {"f6", SASS_K_REG, 0, 8, 1, {{16, 8}}},
-    {0, 0, 0, 0, 0, {{0, 0}}}
-};
-static const struct sass_field f_129[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{32, 8}}},
     {"f1", SASS_K_HEX, 0, 13, 1, {{40, 13}}},
     {"f2", SASS_K_PRED, 0, 3, 1, {{81, 3}}},
@@ -1451,67 +1429,67 @@ static const struct sass_field f_129[] = {
     {"f5", SASS_K_ENUM, 54, 2, 1, {{58, 2}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_130[] = {
-    {"f0", SASS_K_REG, 0, 8, 1, {{32, 8}}},
-    {"f1", SASS_K_REG, 0, 8, 1, {{64, 8}}},
-    {"f2", SASS_K_PRED, 0, 3, 1, {{81, 3}}},
-    {"f3", SASS_K_REG, 0, 8, 1, {{24, 8}}},
-    {"f4", SASS_K_MEMOFF, 0, 24, 1, {{40, 24}}},
+static const struct sass_field f_127[] = {
+    {"f0", SASS_K_MEMOFF, 0, 24, 1, {{40, 24}}},
+    {"f1", SASS_K_REG, 0, 8, 1, {{32, 8}}},
+    {"f2", SASS_K_REG, 0, 8, 1, {{64, 8}}},
+    {"f3", SASS_K_PRED, 0, 3, 1, {{81, 3}}},
+    {"f4", SASS_K_REG, 0, 8, 1, {{24, 8}}},
     {"f5", SASS_K_ENUM, 78, 3, 1, {{73, 3}}},
     {"f6", SASS_K_ENUM, 101, 2, 1, {{78, 2}}},
     {"f8", SASS_K_FLAG, 0, 1, 1, {{88, 1}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_131[] = {
+static const struct sass_field f_128[] = {
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_132[] = {
+static const struct sass_field f_129[] = {
     {"f1", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f2", SASS_K_REG, 0, 8, 1, {{24, 8}}},
     {"f3", SASS_K_REG, 0, 8, 1, {{32, 8}}},
     {"f4", SASS_K_ENUM, 64, 4, 1, {{87, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_133[] = {
+static const struct sass_field f_130[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f1", SASS_K_HEX, 0, 32, 1, {{32, 32}}},
     {"f2", SASS_K_ENUM, 0, 4, 1, {{72, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_134[] = {
+static const struct sass_field f_131[] = {
     {"f0", SASS_K_HEX, 0, 32, 1, {{32, 32}}},
     {"f1", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f2", SASS_K_REG, 0, 8, 1, {{24, 8}}},
     {"f3", SASS_K_ENUM, 19, 2, 1, {{76, 2}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_135[] = {
+static const struct sass_field f_132[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{24, 8}}},
     {"f1", SASS_K_HEX, 0, 32, 1, {{32, 32}}},
     {"f2", SASS_K_ENUM, 19, 2, 1, {{76, 2}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_136[] = {
+static const struct sass_field f_133[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f1", SASS_K_ENUM, 83, 8, 1, {{72, 8}}},
     {"f2", SASS_K_FLAG, 0, 1, 1, {{80, 1}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_137[] = {
+static const struct sass_field f_134[] = {
     {"f1", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f2", SASS_K_PRED, 0, 3, 1, {{81, 3}}},
     {"f3", SASS_K_ENUM, 15, 2, 1, {{72, 2}}},
     {"f4", SASS_K_ENUM, 64, 4, 1, {{87, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_138[] = {
+static const struct sass_field f_135[] = {
     {"f1", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f2", SASS_K_REG, 0, 8, 1, {{24, 8}}},
     {"f3", SASS_K_HEX, 0, 32, 1, {{32, 32}}},
     {"f4", SASS_K_ENUM, 64, 4, 1, {{87, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_139[] = {
+static const struct sass_field f_136[] = {
     {"f1", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f2", SASS_K_REG, 0, 8, 1, {{24, 8}}},
     {"f3", SASS_K_F32, 0, 32, 1, {{32, 32}}},
@@ -1521,7 +1499,7 @@ static const struct sass_field f_139[] = {
     {"f7", SASS_K_ENUM, 64, 4, 1, {{87, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_140[] = {
+static const struct sass_field f_137[] = {
     {"f1", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f2", SASS_K_REG, 0, 8, 1, {{24, 8}}},
     {"f3", SASS_K_F32, 0, 32, 1, {{32, 32}}},
@@ -1534,7 +1512,7 @@ static const struct sass_field f_140[] = {
     {"f10", SASS_K_ENUM, 64, 4, 1, {{87, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_141[] = {
+static const struct sass_field f_138[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{24, 8}}},
     {"f2", SASS_K_PRED, 0, 3, 1, {{81, 3}}},
     {"f3", SASS_K_PRED, 0, 3, 1, {{84, 3}}},
@@ -1547,7 +1525,7 @@ static const struct sass_field f_141[] = {
     {"f10", SASS_K_ENUM, 64, 4, 1, {{87, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_142[] = {
+static const struct sass_field f_139[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{24, 8}}},
     {"f1", SASS_K_SHEX, 0, 32, 1, {{32, 32}}},
     {"f3", SASS_K_PRED, 0, 3, 1, {{81, 3}}},
@@ -1559,7 +1537,7 @@ static const struct sass_field f_142[] = {
     {"f9", SASS_K_ENUM, 64, 4, 1, {{87, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_143[] = {
+static const struct sass_field f_140[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{24, 8}}},
     {"f1", SASS_K_SHEX, 0, 32, 1, {{32, 32}}},
     {"f2", SASS_K_REG, 0, 8, 1, {{64, 8}}},
@@ -1570,7 +1548,7 @@ static const struct sass_field f_143[] = {
     {"f7", SASS_K_FLAG, 0, 1, 1, {{75, 1}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_144[] = {
+static const struct sass_field f_141[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{24, 8}}},
     {"f1", SASS_K_SHEX, 0, 32, 1, {{32, 32}}},
     {"f2", SASS_K_REG, 0, 8, 1, {{64, 8}}},
@@ -1583,14 +1561,14 @@ static const struct sass_field f_144[] = {
     {"f11", SASS_K_ENUM, 64, 4, 1, {{77, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_145[] = {
+static const struct sass_field f_142[] = {
     {"f0", SASS_K_HEX, 0, 5, 1, {{75, 5}}},
     {"f1", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f2", SASS_K_REG, 0, 8, 1, {{24, 8}}},
     {"f3", SASS_K_HEX, 0, 32, 1, {{32, 32}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_146[] = {
+static const struct sass_field f_143[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{64, 8}}},
     {"f1", SASS_K_HEX, 0, 5, 1, {{75, 5}}},
     {"f2", SASS_K_REG, 0, 8, 1, {{16, 8}}},
@@ -1598,14 +1576,14 @@ static const struct sass_field f_146[] = {
     {"f4", SASS_K_HEX, 0, 32, 1, {{32, 32}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_147[] = {
+static const struct sass_field f_144[] = {
     {"f0", SASS_K_HEX, 0, 32, 1, {{32, 32}}},
     {"f1", SASS_K_HEX, 0, 5, 1, {{75, 5}}},
     {"f2", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f3", SASS_K_REG, 0, 8, 1, {{24, 8}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_148[] = {
+static const struct sass_field f_145[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{64, 8}}},
     {"f1", SASS_K_HEX, 0, 8, 1, {{72, 8}}},
     {"f3", SASS_K_REG, 0, 8, 1, {{16, 8}}},
@@ -1616,7 +1594,7 @@ static const struct sass_field f_148[] = {
     {"f8", SASS_K_ENUM, 64, 4, 1, {{87, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_149[] = {
+static const struct sass_field f_146[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{64, 8}}},
     {"f1", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f2", SASS_K_REG, 0, 8, 1, {{24, 8}}},
@@ -1624,7 +1602,7 @@ static const struct sass_field f_149[] = {
     {"f4", SASS_K_ENUM, 46, 3, 1, {{72, 3}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_150[] = {
+static const struct sass_field f_147[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{24, 8}}},
     {"f1", SASS_K_SHEX, 0, 32, 1, {{32, 32}}},
     {"f4", SASS_K_PRED, 0, 3, 1, {{81, 3}}},
@@ -1635,7 +1613,7 @@ static const struct sass_field f_150[] = {
     {"f9", SASS_K_ENUM, 64, 4, 1, {{77, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_151[] = {
+static const struct sass_field f_148[] = {
     {"f0", SASS_K_HEX, 0, 32, 1, {{32, 32}}},
     {"f1", SASS_K_REG, 0, 8, 1, {{64, 8}}},
     {"f2", SASS_K_REG, 0, 8, 1, {{16, 8}}},
@@ -1646,7 +1624,7 @@ static const struct sass_field f_151[] = {
     {"f7", SASS_K_FLAG, 0, 1, 1, {{80, 1}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_152[] = {
+static const struct sass_field f_149[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f1", SASS_K_REG, 0, 8, 1, {{24, 8}}},
     {"f2", SASS_K_HEX, 0, 32, 1, {{32, 32}}},
@@ -1654,7 +1632,7 @@ static const struct sass_field f_152[] = {
     {"f4", SASS_K_FLAG, 0, 1, 1, {{75, 1}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_153[] = {
+static const struct sass_field f_150[] = {
     {"f2", SASS_K_HEX, 0, 8, 2, {{64, 3}, {72, 5}}},
     {"f3", SASS_K_HEX, 0, 8, 1, {{16, 8}}},
     {"f4", SASS_K_PRED, 0, 3, 1, {{81, 3}}},
@@ -1664,7 +1642,7 @@ static const struct sass_field f_153[] = {
     {"f9", SASS_K_ENUM, 64, 4, 1, {{87, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_154[] = {
+static const struct sass_field f_151[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f1", SASS_K_REG, 0, 8, 1, {{24, 8}}},
     {"f2", SASS_K_F32, 0, 32, 1, {{32, 32}}},
@@ -1676,7 +1654,7 @@ static const struct sass_field f_154[] = {
     {"f8", SASS_K_ENUM, 28, 3, 1, {{84, 3}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_155[] = {
+static const struct sass_field f_152[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{64, 8}}},
     {"f1", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f2", SASS_K_REG, 0, 8, 1, {{24, 8}}},
@@ -1690,7 +1668,7 @@ static const struct sass_field f_155[] = {
     {"f10", SASS_K_ENUM, 74, 2, 1, {{78, 2}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_156[] = {
+static const struct sass_field f_153[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{64, 8}}},
     {"f1", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f2", SASS_K_REG, 0, 8, 1, {{24, 8}}},
@@ -1699,7 +1677,7 @@ static const struct sass_field f_156[] = {
     {"f5", SASS_K_FLAG, 0, 1, 1, {{75, 1}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_157[] = {
+static const struct sass_field f_154[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{64, 8}}},
     {"f2", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f3", SASS_K_REG, 0, 8, 1, {{24, 8}}},
@@ -1709,7 +1687,7 @@ static const struct sass_field f_157[] = {
     {"f7", SASS_K_ENUM, 64, 4, 1, {{87, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_158[] = {
+static const struct sass_field f_155[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{24, 8}}},
     {"f1", SASS_K_SHEX, 0, 32, 1, {{32, 32}}},
     {"f2", SASS_K_REG, 0, 8, 1, {{64, 8}}},
@@ -1719,7 +1697,7 @@ static const struct sass_field f_158[] = {
     {"f6", SASS_K_FLAG, 0, 1, 1, {{75, 1}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_159[] = {
+static const struct sass_field f_156[] = {
     {"f0", SASS_K_SHEX, 0, 32, 1, {{32, 32}}},
     {"f1", SASS_K_REG, 0, 8, 1, {{64, 8}}},
     {"f3", SASS_K_REG, 0, 8, 1, {{16, 8}}},
@@ -1730,7 +1708,7 @@ static const struct sass_field f_159[] = {
     {"f8", SASS_K_ENUM, 64, 4, 1, {{87, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_160[] = {
+static const struct sass_field f_157[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{64, 8}}},
     {"f1", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f2", SASS_K_REG, 0, 8, 1, {{24, 8}}},
@@ -1738,7 +1716,7 @@ static const struct sass_field f_160[] = {
     {"f4", SASS_K_FLAG, 0, 1, 1, {{73, 1}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_161[] = {
+static const struct sass_field f_158[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f1", SASS_K_REG, 0, 8, 1, {{24, 8}}},
     {"f2", SASS_K_F64HI, 0, 32, 1, {{32, 32}}},
@@ -1747,7 +1725,7 @@ static const struct sass_field f_161[] = {
     {"f5", SASS_K_ENUM, 74, 2, 1, {{78, 2}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_162[] = {
+static const struct sass_field f_159[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{64, 8}}},
     {"f1", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f2", SASS_K_REG, 0, 8, 1, {{24, 8}}},
@@ -1759,13 +1737,13 @@ static const struct sass_field f_162[] = {
     {"f8", SASS_K_ENUM, 74, 2, 1, {{78, 2}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_163[] = {
+static const struct sass_field f_160[] = {
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_164[] = {
+static const struct sass_field f_161[] = {
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_165[] = {
+static const struct sass_field f_162[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{64, 8}}},
     {"f1", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f2", SASS_K_REG, 0, 8, 1, {{24, 8}}},
@@ -1773,7 +1751,7 @@ static const struct sass_field f_165[] = {
     {"f4", SASS_K_F16, 0, 16, 1, {{32, 16}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_166[] = {
+static const struct sass_field f_163[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f1", SASS_K_REG, 0, 8, 1, {{24, 8}}},
     {"f2", SASS_K_F16, 0, 16, 1, {{48, 16}}},
@@ -1786,7 +1764,7 @@ static const struct sass_field f_166[] = {
     {"f9", SASS_K_ENUM, 20, 2, 2, {{78, 1}, {85, 1}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_167[] = {
+static const struct sass_field f_164[] = {
     {"f0", SASS_K_SHEX, 0, 32, 1, {{32, 32}}},
     {"f1", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f2", SASS_K_PRED, 0, 3, 1, {{81, 3}}},
@@ -1795,7 +1773,7 @@ static const struct sass_field f_167[] = {
     {"f5", SASS_K_FLAG, 0, 1, 1, {{73, 1}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_168[] = {
+static const struct sass_field f_165[] = {
     {"f0", SASS_K_SHEX, 0, 32, 1, {{32, 32}}},
     {"f2", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f3", SASS_K_REG, 0, 8, 1, {{24, 8}}},
@@ -1805,7 +1783,7 @@ static const struct sass_field f_168[] = {
     {"f7", SASS_K_ENUM, 64, 4, 1, {{87, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_169[] = {
+static const struct sass_field f_166[] = {
     {"f0", SASS_K_MEMOFF, 0, 24, 1, {{40, 24}}},
     {"f1", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f2", SASS_K_REG, 0, 8, 1, {{24, 8}}},
@@ -1813,7 +1791,7 @@ static const struct sass_field f_169[] = {
     {"f4", SASS_K_ENUM, 59, 3, 1, {{78, 3}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_170[] = {
+static const struct sass_field f_167[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f1", SASS_K_REG, 0, 8, 1, {{24, 8}}},
     {"f2", SASS_K_F32, 0, 32, 1, {{32, 32}}},
@@ -1822,7 +1800,7 @@ static const struct sass_field f_170[] = {
     {"f5", SASS_K_FLAG, 0, 1, 1, {{77, 1}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_171[] = {
+static const struct sass_field f_168[] = {
     {"f1", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f2", SASS_K_REG, 0, 8, 1, {{24, 8}}},
     {"f3", SASS_K_F16, 0, 16, 1, {{48, 16}}},
@@ -1838,7 +1816,7 @@ static const struct sass_field f_171[] = {
     {"f13", SASS_K_ENUM, 64, 4, 1, {{87, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_172[] = {
+static const struct sass_field f_169[] = {
     {"f0", SASS_K_MEMOFF, 0, 24, 1, {{40, 24}}},
     {"f1", SASS_K_REG, 0, 8, 1, {{24, 8}}},
     {"f2", SASS_K_REG, 0, 8, 1, {{32, 8}}},
@@ -1847,7 +1825,7 @@ static const struct sass_field f_172[] = {
     {"f5", SASS_K_ENUM, 60, 2, 1, {{78, 2}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_173[] = {
+static const struct sass_field f_170[] = {
     {"f1", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f2", SASS_K_REG, 0, 8, 1, {{24, 8}}},
     {"f3", SASS_K_SHEX, 0, 32, 1, {{32, 32}}},
@@ -1856,19 +1834,19 @@ static const struct sass_field f_173[] = {
     {"f6", SASS_K_ENUM, 64, 4, 1, {{87, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_174[] = {
+static const struct sass_field f_171[] = {
     {"f0", SASS_K_UREG, 0, 8, 1, {{16, 8}}},
     {"f1", SASS_K_HEX, 0, 32, 1, {{32, 32}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_175[] = {
+static const struct sass_field f_172[] = {
     {"f0", SASS_K_UREG, 0, 8, 1, {{16, 8}}},
     {"f1", SASS_K_UPRED, 0, 3, 1, {{81, 3}}},
     {"f3", SASS_K_ENUM, 15, 2, 1, {{72, 2}}},
     {"f4", SASS_K_ENUM, 64, 4, 1, {{87, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_176[] = {
+static const struct sass_field f_173[] = {
     {"f2", SASS_K_HEX, 0, 8, 2, {{64, 3}, {72, 5}}},
     {"f3", SASS_K_HEX, 0, 8, 1, {{16, 8}}},
     {"f4", SASS_K_UPRED, 0, 3, 1, {{81, 3}}},
@@ -1878,13 +1856,13 @@ static const struct sass_field f_176[] = {
     {"f9", SASS_K_ENUM, 96, 4, 1, {{87, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_177[] = {
+static const struct sass_field f_174[] = {
     {"f0", SASS_K_UREG, 0, 8, 1, {{16, 8}}},
     {"f1", SASS_K_ENUM, 83, 8, 1, {{72, 8}}},
     {"f2", SASS_K_FLAG, 0, 1, 1, {{80, 1}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_178[] = {
+static const struct sass_field f_175[] = {
     {"f0", SASS_K_PRED, 0, 3, 1, {{81, 3}}},
     {"f1", SASS_K_REG, 0, 8, 1, {{24, 8}}},
     {"f2", SASS_K_F32, 0, 32, 1, {{32, 32}}},
@@ -1892,131 +1870,131 @@ static const struct sass_field f_178[] = {
     {"f4", SASS_K_FLAG, 0, 1, 1, {{73, 1}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_179[] = {
+static const struct sass_field f_176[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f1", SASS_K_BF16, 0, 16, 1, {{48, 16}}},
     {"f2", SASS_K_ENUM, 27, 3, 2, {{74, 1}, {76, 2}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
+static const struct sass_field f_177[] = {
+    {"f0", SASS_K_REG, 0, 8, 1, {{16, 8}}},
+    {"f1", SASS_K_F64HI, 0, 32, 1, {{32, 32}}},
+    {0, 0, 0, 0, 0, {{0, 0}}}
+};
+static const struct sass_field f_178[] = {
+    {"f0", SASS_K_REG, 0, 8, 1, {{16, 8}}},
+    {"f1", SASS_K_F64HI, 0, 32, 1, {{32, 32}}},
+    {0, 0, 0, 0, 0, {{0, 0}}}
+};
+static const struct sass_field f_179[] = {
+    {0, 0, 0, 0, 0, {{0, 0}}}
+};
 static const struct sass_field f_180[] = {
-    {"f0", SASS_K_REG, 0, 8, 1, {{16, 8}}},
-    {"f1", SASS_K_F64HI, 0, 32, 1, {{32, 32}}},
-    {0, 0, 0, 0, 0, {{0, 0}}}
-};
-static const struct sass_field f_181[] = {
-    {"f0", SASS_K_REG, 0, 8, 1, {{16, 8}}},
-    {"f1", SASS_K_F64HI, 0, 32, 1, {{32, 32}}},
-    {0, 0, 0, 0, 0, {{0, 0}}}
-};
-static const struct sass_field f_182[] = {
-    {0, 0, 0, 0, 0, {{0, 0}}}
-};
-static const struct sass_field f_183[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f1", SASS_K_ENUM, 83, 8, 1, {{72, 8}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_184[] = {
+static const struct sass_field f_181[] = {
     {"f0", SASS_K_HEX, 0, 6, 1, {{38, 6}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_185[] = {
+static const struct sass_field f_182[] = {
     {"f0", SASS_K_ENUM, 68, 4, 1, {{87, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_186[] = {
+static const struct sass_field f_183[] = {
     {"f0", SASS_K_BREG, 0, 6, 1, {{16, 6}}},
     {"f1", SASS_K_FLAG, 0, 1, 1, {{73, 1}}},
     {"f2", SASS_K_ENUM, 66, 4, 1, {{87, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_187[] = {
+static const struct sass_field f_184[] = {
     {"f0", SASS_K_BREG, 0, 6, 1, {{16, 6}}},
     {"f1", SASS_K_ENUM, 66, 4, 1, {{87, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_188[] = {
+static const struct sass_field f_185[] = {
     {"f0", SASS_K_BREG, 0, 6, 1, {{16, 6}}},
     {"f1", SASS_K_FLAG, 0, 1, 1, {{72, 1}}},
     {"f2", SASS_K_ENUM, 66, 4, 1, {{87, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_189[] = {
+static const struct sass_field f_186[] = {
     {"f0", SASS_K_SCALED, 2, 55, 2, {{16, 8}, {34, 47}}},
     {"f1", SASS_K_FLAG, 0, 1, 1, {{86, 1}}},
     {"f2", SASS_K_ENUM, 66, 4, 1, {{87, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_190[] = {
+static const struct sass_field f_187[] = {
     {"f0", SASS_K_REL, 2, 56, 2, {{16, 8}, {34, 48}}},
     {"f1", SASS_K_FLAG, 0, 1, 1, {{86, 1}}},
     {"f2", SASS_K_ENUM, 66, 4, 1, {{87, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_191[] = {
+static const struct sass_field f_188[] = {
     {"f0", SASS_K_BREG, 0, 6, 1, {{16, 6}}},
     {"f1", SASS_K_REL, 2, 30, 1, {{34, 30}}},
     {"f2", SASS_K_FLAG, 0, 1, 1, {{73, 1}}},
     {"f3", SASS_K_ENUM, 66, 4, 1, {{87, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_192[] = {
+static const struct sass_field f_189[] = {
     {"f0", SASS_K_BREG, 0, 6, 1, {{16, 6}}},
     {"f1", SASS_K_REL, 2, 30, 1, {{34, 30}}},
     {"f2", SASS_K_ENUM, 66, 4, 1, {{87, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_193[] = {
+static const struct sass_field f_190[] = {
     {"f0", SASS_K_ENUM, 68, 4, 1, {{87, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_194[] = {
+static const struct sass_field f_191[] = {
     {"f1", SASS_K_REL, 2, 56, 2, {{16, 8}, {34, 48}}},
     {"f2", SASS_K_ENUM, 86, 2, 1, {{32, 2}}},
     {"f3", SASS_K_ENUM, 56, 2, 1, {{85, 2}}},
     {"f4", SASS_K_ENUM, 66, 4, 1, {{87, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_195[] = {
+static const struct sass_field f_192[] = {
     {"f0", SASS_K_ENUM, 16, 5, 1, {{86, 5}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_196[] = {
+static const struct sass_field f_193[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{24, 8}}},
     {"f1", SASS_K_SHEX, 2, 56, 2, {{16, 8}, {34, 48}}},
     {"f2", SASS_K_ENUM, 56, 2, 1, {{85, 2}}},
     {"f3", SASS_K_ENUM, 66, 4, 1, {{87, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_197[] = {
+static const struct sass_field f_194[] = {
     {"f0", SASS_K_ENUM, 57, 2, 1, {{84, 2}}},
     {"f1", SASS_K_FLAG, 0, 1, 1, {{86, 1}}},
     {"f2", SASS_K_ENUM, 68, 4, 1, {{87, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_198[] = {
+static const struct sass_field f_195[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{24, 8}}},
     {"f1", SASS_K_REL, 2, 56, 2, {{16, 8}, {34, 48}}},
     {"f2", SASS_K_FLAG, 0, 1, 1, {{86, 1}}},
     {"f3", SASS_K_ENUM, 66, 4, 1, {{87, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_199[] = {
+static const struct sass_field f_196[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{24, 8}}},
     {"f1", SASS_K_SHEX, 2, 56, 2, {{16, 8}, {34, 48}}},
     {"f2", SASS_K_FLAG, 0, 1, 1, {{86, 1}}},
     {"f3", SASS_K_ENUM, 66, 4, 1, {{87, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_200[] = {
+static const struct sass_field f_197[] = {
     {"f0", SASS_K_HEX, 0, 3, 1, {{34, 3}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_201[] = {
+static const struct sass_field f_198[] = {
     {"f0", SASS_K_HEX, 0, 32, 1, {{32, 32}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_202[] = {
+static const struct sass_field f_199[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f1", SASS_K_REG, 0, 8, 1, {{24, 8}}},
     {"f2", SASS_K_MEMOFF, 0, 32, 1, {{32, 32}}},
@@ -2028,7 +2006,7 @@ static const struct sass_field f_202[] = {
     {"f8", SASS_K_ENUM, 34, 3, 1, {{84, 3}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_203[] = {
+static const struct sass_field f_200[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f1", SASS_K_REG, 0, 8, 1, {{24, 8}}},
     {"f2", SASS_K_MEMOFF, 0, 24, 1, {{40, 24}}},
@@ -2036,7 +2014,7 @@ static const struct sass_field f_203[] = {
     {"f4", SASS_K_ENUM, 34, 3, 1, {{84, 3}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_204[] = {
+static const struct sass_field f_201[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f1", SASS_K_REG, 0, 8, 1, {{24, 8}}},
     {"f2", SASS_K_MEMOFF, 0, 24, 1, {{40, 24}}},
@@ -2044,7 +2022,7 @@ static const struct sass_field f_204[] = {
     {"f4", SASS_K_ENUM, 101, 2, 1, {{78, 2}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_205[] = {
+static const struct sass_field f_202[] = {
     {"f0", SASS_K_HEX, 0, 5, 1, {{53, 5}}},
     {"f1", SASS_K_REG, 0, 8, 1, {{64, 8}}},
     {"f2", SASS_K_PRED, 0, 3, 1, {{81, 3}}},
@@ -2053,33 +2031,33 @@ static const struct sass_field f_205[] = {
     {"f5", SASS_K_ENUM, 54, 2, 1, {{58, 2}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_206[] = {
+static const struct sass_field f_203[] = {
     {"f0", SASS_K_ENUM, 100, 2, 1, {{78, 2}}},
     {"f1", SASS_K_ENUM, 71, 3, 1, {{87, 3}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_207[] = {
+static const struct sass_field f_204[] = {
     {"f0", SASS_K_ENUM, 82, 6, 2, {{73, 1}, {76, 5}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_208[] = {
+static const struct sass_field f_205[] = {
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_209[] = {
+static const struct sass_field f_206[] = {
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_210[] = {
+static const struct sass_field f_207[] = {
     {"f0", SASS_K_UREG, 0, 8, 1, {{16, 8}}},
     {"f1", SASS_K_ENUM, 83, 8, 1, {{72, 8}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_211[] = {
+static const struct sass_field f_208[] = {
     {"f0", SASS_K_HEX, 0, 4, 1, {{54, 4}}},
     {"f1", SASS_K_HEX, 0, 12, 1, {{42, 12}}},
     {"f2", SASS_K_FLAG, 0, 1, 1, {{80, 1}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_212[] = {
+static const struct sass_field f_209[] = {
     {"f0", SASS_K_HEX, 0, 4, 1, {{54, 4}}},
     {"f2", SASS_K_ENUM, 2, 12, 1, {{42, 12}}},
     {"f3", SASS_K_ENUM, 72, 2, 1, {{74, 2}}},
@@ -2087,12 +2065,12 @@ static const struct sass_field f_212[] = {
     {"f5", SASS_K_ENUM, 64, 4, 1, {{87, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_213[] = {
+static const struct sass_field f_210[] = {
     {"f0", SASS_K_HEX, 0, 4, 1, {{54, 4}}},
     {"f1", SASS_K_HEX, 0, 12, 1, {{42, 12}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_214[] = {
+static const struct sass_field f_211[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{24, 8}}},
     {"f1", SASS_K_MEMOFF, 0, 16, 1, {{38, 16}}},
     {"f2", SASS_K_REG, 0, 8, 1, {{16, 8}}},
@@ -2101,7 +2079,7 @@ static const struct sass_field f_214[] = {
     {"f5", SASS_K_ENUM, 55, 2, 1, {{78, 2}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_215[] = {
+static const struct sass_field f_212[] = {
     {"f0", SASS_K_HEX, 0, 5, 1, {{53, 5}}},
     {"f1", SASS_K_HEX, 0, 13, 1, {{40, 13}}},
     {"f2", SASS_K_PRED, 0, 3, 1, {{81, 3}}},
@@ -2110,7 +2088,7 @@ static const struct sass_field f_215[] = {
     {"f5", SASS_K_ENUM, 54, 2, 1, {{58, 2}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_216[] = {
+static const struct sass_field f_213[] = {
     {"f1", SASS_K_UREG, 0, 8, 1, {{16, 8}}},
     {"f2", SASS_K_UREG, 0, 8, 1, {{24, 8}}},
     {"f3", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
@@ -2119,7 +2097,22 @@ static const struct sass_field f_216[] = {
     {"f6", SASS_K_ENUM, 96, 4, 1, {{87, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_217[] = {
+static const struct sass_field f_214[] = {
+    {"f0", SASS_K_UREG, 0, 8, 1, {{24, 8}}},
+    {"f1", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
+    {"f3", SASS_K_UPRED, 0, 3, 1, {{81, 3}}},
+    {"f4", SASS_K_UPRED, 0, 3, 1, {{84, 3}}},
+    {"f5", SASS_K_FLAG, 0, 1, 1, {{62, 1}}},
+    {"f6", SASS_K_FLAG, 0, 1, 1, {{63, 1}}},
+    {"f7", SASS_K_FLAG, 0, 1, 1, {{72, 1}}},
+    {"f8", SASS_K_FLAG, 0, 1, 1, {{73, 1}}},
+    {"f9", SASS_K_ENUM, 17, 2, 1, {{74, 2}}},
+    {"f10", SASS_K_ENUM, 40, 4, 1, {{76, 4}}},
+    {"f11", SASS_K_FLAG, 0, 1, 1, {{80, 1}}},
+    {"f12", SASS_K_ENUM, 96, 4, 1, {{87, 4}}},
+    {0, 0, 0, 0, 0, {{0, 0}}}
+};
+static const struct sass_field f_215[] = {
     {"f0", SASS_K_UREG, 0, 8, 1, {{16, 8}}},
     {"f1", SASS_K_UREG, 0, 8, 1, {{24, 8}}},
     {"f2", SASS_K_UREG, 0, 8, 1, {{64, 8}}},
@@ -2132,7 +2125,7 @@ static const struct sass_field f_217[] = {
     {"f9", SASS_K_FLAG, 0, 1, 1, {{80, 1}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_218[] = {
+static const struct sass_field f_216[] = {
     {"f0", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
     {"f1", SASS_K_UREG, 0, 8, 1, {{64, 8}}},
     {"f2", SASS_K_UREG, 0, 8, 1, {{16, 8}}},
@@ -2148,7 +2141,7 @@ static const struct sass_field f_218[] = {
     {"f12", SASS_K_ENUM, 74, 2, 1, {{78, 2}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_219[] = {
+static const struct sass_field f_217[] = {
     {"f0", SASS_K_UREG, 0, 8, 1, {{16, 8}}},
     {"f1", SASS_K_UREG, 0, 8, 1, {{24, 8}}},
     {"f2", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
@@ -2162,7 +2155,7 @@ static const struct sass_field f_219[] = {
     {"f10", SASS_K_ENUM, 28, 3, 1, {{84, 3}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_220[] = {
+static const struct sass_field f_218[] = {
     {"f0", SASS_K_UREG, 0, 8, 1, {{16, 8}}},
     {"f1", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
     {"f2", SASS_K_ENUM, 53, 2, 1, {{60, 2}}},
@@ -2171,7 +2164,7 @@ static const struct sass_field f_220[] = {
     {"f5", SASS_K_ENUM, 74, 2, 1, {{78, 2}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_221[] = {
+static const struct sass_field f_219[] = {
     {"f0", SASS_K_UREG, 0, 8, 1, {{16, 8}}},
     {"f1", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
     {"f2", SASS_K_FLAG, 0, 1, 1, {{74, 1}}},
@@ -2179,7 +2172,7 @@ static const struct sass_field f_221[] = {
     {"f4", SASS_K_ENUM, 74, 2, 1, {{78, 2}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_222[] = {
+static const struct sass_field f_220[] = {
     {"f0", SASS_K_UREG, 0, 8, 1, {{16, 8}}},
     {"f1", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
     {"f2", SASS_K_FLAG, 0, 1, 1, {{62, 1}}},
@@ -2190,7 +2183,7 @@ static const struct sass_field f_222[] = {
     {"f7", SASS_K_FLAG, 0, 1, 1, {{80, 1}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_223[] = {
+static const struct sass_field f_221[] = {
     {"f0", SASS_K_UREG, 0, 8, 1, {{16, 8}}},
     {"f1", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
     {"f2", SASS_K_ENUM, 88, 3, 2, {{74, 1}, {84, 2}}},
@@ -2198,14 +2191,14 @@ static const struct sass_field f_223[] = {
     {"f4", SASS_K_ENUM, 77, 2, 1, {{78, 2}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_224[] = {
+static const struct sass_field f_222[] = {
     {"f1", SASS_K_UREG, 0, 8, 1, {{16, 8}}},
     {"f2", SASS_K_UREG, 0, 8, 1, {{24, 8}}},
     {"f3", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
     {"f4", SASS_K_ENUM, 96, 4, 1, {{87, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_225[] = {
+static const struct sass_field f_223[] = {
     {"f0", SASS_K_UREG, 0, 8, 1, {{24, 8}}},
     {"f1", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
     {"f3", SASS_K_UPRED, 0, 3, 1, {{81, 3}}},
@@ -2217,7 +2210,7 @@ static const struct sass_field f_225[] = {
     {"f9", SASS_K_ENUM, 96, 4, 1, {{87, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_226[] = {
+static const struct sass_field f_224[] = {
     {"f0", SASS_K_UREG, 0, 8, 1, {{24, 8}}},
     {"f1", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
     {"f2", SASS_K_UREG, 0, 8, 1, {{64, 8}}},
@@ -2229,7 +2222,7 @@ static const struct sass_field f_226[] = {
     {"f8", SASS_K_FLAG, 0, 1, 1, {{75, 1}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_227[] = {
+static const struct sass_field f_225[] = {
     {"f0", SASS_K_UREG, 0, 8, 1, {{24, 8}}},
     {"f1", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
     {"f2", SASS_K_UREG, 0, 8, 1, {{64, 8}}},
@@ -2243,7 +2236,7 @@ static const struct sass_field f_227[] = {
     {"f12", SASS_K_ENUM, 96, 4, 1, {{77, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_228[] = {
+static const struct sass_field f_226[] = {
     {"f0", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
     {"f1", SASS_K_HEX, 0, 5, 1, {{75, 5}}},
     {"f2", SASS_K_UREG, 0, 8, 1, {{16, 8}}},
@@ -2253,7 +2246,7 @@ static const struct sass_field f_228[] = {
     {"f6", SASS_K_FLAG, 0, 1, 1, {{72, 1}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_229[] = {
+static const struct sass_field f_227[] = {
     {"f0", SASS_K_UREG, 0, 8, 1, {{64, 8}}},
     {"f1", SASS_K_HEX, 0, 5, 1, {{75, 5}}},
     {"f2", SASS_K_UREG, 0, 8, 1, {{16, 8}}},
@@ -2264,7 +2257,7 @@ static const struct sass_field f_229[] = {
     {"f7", SASS_K_ENUM, 97, 3, 1, {{81, 3}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_230[] = {
+static const struct sass_field f_228[] = {
     {"f0", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
     {"f1", SASS_K_HEX, 0, 5, 1, {{75, 5}}},
     {"f2", SASS_K_UREG, 0, 8, 1, {{16, 8}}},
@@ -2274,7 +2267,7 @@ static const struct sass_field f_230[] = {
     {"f6", SASS_K_ENUM, 97, 3, 1, {{81, 3}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_231[] = {
+static const struct sass_field f_229[] = {
     {"f0", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
     {"f1", SASS_K_UREG, 0, 8, 1, {{64, 8}}},
     {"f2", SASS_K_HEX, 0, 5, 1, {{75, 5}}},
@@ -2283,7 +2276,7 @@ static const struct sass_field f_231[] = {
     {"f6", SASS_K_ENUM, 96, 4, 1, {{87, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_232[] = {
+static const struct sass_field f_230[] = {
     {"f0", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
     {"f1", SASS_K_UREG, 0, 8, 1, {{64, 8}}},
     {"f2", SASS_K_HEX, 0, 8, 1, {{72, 8}}},
@@ -2294,7 +2287,7 @@ static const struct sass_field f_232[] = {
     {"f8", SASS_K_ENUM, 96, 4, 1, {{87, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_233[] = {
+static const struct sass_field f_231[] = {
     {"f0", SASS_K_UREG, 0, 8, 1, {{24, 8}}},
     {"f1", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
     {"f2", SASS_K_UREG, 0, 8, 1, {{64, 8}}},
@@ -2303,7 +2296,7 @@ static const struct sass_field f_233[] = {
     {"f5", SASS_K_UPRED, 0, 3, 1, {{84, 3}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_234[] = {
+static const struct sass_field f_232[] = {
     {"f0", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
     {"f1", SASS_K_UREG, 0, 8, 1, {{64, 8}}},
     {"f2", SASS_K_UREG, 0, 8, 1, {{16, 8}}},
@@ -2314,18 +2307,35 @@ static const struct sass_field f_234[] = {
     {"f7", SASS_K_FLAG, 0, 1, 1, {{80, 1}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_235[] = {
+static const struct sass_field f_233[] = {
     {"f0", SASS_K_UREG, 0, 8, 1, {{16, 8}}},
     {"f1", SASS_K_UREG, 0, 8, 1, {{24, 8}}},
     {"f2", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
     {"f3", SASS_K_FLAG, 0, 1, 1, {{75, 1}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_236[] = {
+static const struct sass_field f_234[] = {
     {"f0", SASS_K_UREG, 0, 8, 1, {{64, 8}}},
     {"f1", SASS_K_UREG, 0, 8, 1, {{16, 8}}},
     {"f2", SASS_K_UREG, 0, 8, 1, {{24, 8}}},
     {"f3", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
+    {"f4", SASS_K_FLAG, 0, 1, 1, {{73, 1}}},
+    {"f5", SASS_K_FLAG, 0, 1, 1, {{74, 1}}},
+    {0, 0, 0, 0, 0, {{0, 0}}}
+};
+static const struct sass_field f_235[] = {
+    {"f0", SASS_K_UREG, 0, 8, 1, {{64, 8}}},
+    {"f1", SASS_K_UREG, 0, 8, 1, {{16, 8}}},
+    {"f2", SASS_K_UREG, 0, 8, 1, {{24, 8}}},
+    {"f3", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
+    {"f4", SASS_K_FLAG, 0, 1, 1, {{73, 1}}},
+    {0, 0, 0, 0, 0, {{0, 0}}}
+};
+static const struct sass_field f_236[] = {
+    {"f0", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
+    {"f1", SASS_K_UREG, 0, 8, 1, {{64, 8}}},
+    {"f2", SASS_K_UREG, 0, 8, 1, {{16, 8}}},
+    {"f3", SASS_K_UREG, 0, 8, 1, {{24, 8}}},
     {"f4", SASS_K_FLAG, 0, 1, 1, {{73, 1}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
@@ -2338,20 +2348,17 @@ static const struct sass_field f_237[] = {
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
 static const struct sass_field f_238[] = {
-    {"f0", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
-    {"f1", SASS_K_UREG, 0, 8, 1, {{64, 8}}},
-    {"f2", SASS_K_UREG, 0, 8, 1, {{16, 8}}},
-    {"f3", SASS_K_UREG, 0, 8, 1, {{24, 8}}},
-    {"f4", SASS_K_FLAG, 0, 1, 1, {{73, 1}}},
-    {0, 0, 0, 0, 0, {{0, 0}}}
-};
-static const struct sass_field f_239[] = {
     {"f0", SASS_K_UREG, 0, 8, 1, {{16, 8}}},
     {"f1", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
     {"f2", SASS_K_FLAG, 0, 1, 1, {{63, 1}}},
     {"f3", SASS_K_FLAG, 0, 1, 1, {{73, 1}}},
     {"f4", SASS_K_FLAG, 0, 1, 1, {{74, 1}}},
     {"f5", SASS_K_ENUM, 97, 3, 1, {{81, 3}}},
+    {0, 0, 0, 0, 0, {{0, 0}}}
+};
+static const struct sass_field f_239[] = {
+    {"f0", SASS_K_UREG, 0, 8, 1, {{16, 8}}},
+    {"f1", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
 static const struct sass_field f_240[] = {
@@ -2790,12 +2797,12 @@ static const struct sass_field f_285[] = {
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
 static const struct sass_field f_286[] = {
-    {"f0", SASS_K_UREG, 0, 8, 1, {{64, 8}}},
-    {"f1", SASS_K_REG, 0, 8, 1, {{24, 8}}},
-    {"f2", SASS_K_MEMOFF, 0, 23, 1, {{40, 23}}},
-    {"f3", SASS_K_REG, 0, 8, 1, {{32, 8}}},
-    {"f4", SASS_K_PRED, 0, 3, 1, {{81, 3}}},
-    {"f5", SASS_K_REG, 0, 8, 1, {{16, 8}}},
+    {"f0", SASS_K_REG, 0, 8, 1, {{16, 8}}},
+    {"f1", SASS_K_UREG, 0, 8, 1, {{64, 8}}},
+    {"f2", SASS_K_REG, 0, 8, 1, {{24, 8}}},
+    {"f3", SASS_K_MEMOFF, 0, 23, 1, {{40, 23}}},
+    {"f4", SASS_K_REG, 0, 8, 1, {{32, 8}}},
+    {"f5", SASS_K_PRED, 0, 3, 1, {{81, 3}}},
     {"f7", SASS_K_ENUM, 79, 3, 1, {{73, 3}}},
     {"f9", SASS_K_ENUM, 22, 4, 1, {{77, 4}}},
     {"f10", SASS_K_ENUM, 34, 3, 1, {{84, 3}}},
@@ -2983,6 +2990,17 @@ static const struct sass_field f_303[] = {
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
 static const struct sass_field f_304[] = {
+    {"f0", SASS_K_REG, 0, 8, 1, {{24, 8}}},
+    {"f1", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
+    {"f4", SASS_K_PRED, 0, 3, 1, {{81, 3}}},
+    {"f5", SASS_K_PRED, 0, 3, 1, {{84, 3}}},
+    {"f6", SASS_K_REG, 0, 8, 1, {{16, 8}}},
+    {"f7", SASS_K_ENUM, 87, 2, 1, {{73, 2}}},
+    {"f8", SASS_K_ENUM, 64, 4, 1, {{87, 4}}},
+    {"f9", SASS_K_ENUM, 64, 4, 1, {{77, 4}}},
+    {0, 0, 0, 0, 0, {{0, 0}}}
+};
+static const struct sass_field f_305[] = {
     {"f0", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
     {"f1", SASS_K_REG, 0, 8, 1, {{64, 8}}},
     {"f2", SASS_K_REG, 0, 8, 1, {{16, 8}}},
@@ -2993,7 +3011,7 @@ static const struct sass_field f_304[] = {
     {"f7", SASS_K_FLAG, 0, 1, 1, {{80, 1}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_305[] = {
+static const struct sass_field f_306[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f1", SASS_K_REG, 0, 8, 1, {{24, 8}}},
     {"f2", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
@@ -3007,7 +3025,7 @@ static const struct sass_field f_305[] = {
     {"f10", SASS_K_ENUM, 28, 3, 1, {{84, 3}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_306[] = {
+static const struct sass_field f_307[] = {
     {"f0", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
     {"f1", SASS_K_REG, 0, 8, 1, {{64, 8}}},
     {"f2", SASS_K_REG, 0, 8, 1, {{16, 8}}},
@@ -3023,7 +3041,7 @@ static const struct sass_field f_306[] = {
     {"f12", SASS_K_ENUM, 74, 2, 1, {{78, 2}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_307[] = {
+static const struct sass_field f_308[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{64, 8}}},
     {"f1", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f2", SASS_K_REG, 0, 8, 1, {{24, 8}}},
@@ -3031,7 +3049,7 @@ static const struct sass_field f_307[] = {
     {"f4", SASS_K_FLAG, 0, 1, 1, {{73, 1}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_308[] = {
+static const struct sass_field f_309[] = {
     {"f0", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
     {"f1", SASS_K_REG, 0, 8, 1, {{64, 8}}},
     {"f2", SASS_K_REG, 0, 8, 1, {{16, 8}}},
@@ -3039,7 +3057,7 @@ static const struct sass_field f_308[] = {
     {"f4", SASS_K_FLAG, 0, 1, 1, {{73, 1}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_309[] = {
+static const struct sass_field f_310[] = {
     {"f0", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
     {"f1", SASS_K_REG, 0, 8, 1, {{64, 8}}},
     {"f2", SASS_K_REG, 0, 8, 1, {{16, 8}}},
@@ -3049,7 +3067,7 @@ static const struct sass_field f_309[] = {
     {"f6", SASS_K_FLAG, 0, 1, 1, {{75, 1}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_310[] = {
+static const struct sass_field f_311[] = {
     {"f0", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
     {"f1", SASS_K_REG, 0, 8, 1, {{64, 8}}},
     {"f2", SASS_K_REG, 0, 8, 1, {{16, 8}}},
@@ -3057,7 +3075,7 @@ static const struct sass_field f_310[] = {
     {"f4", SASS_K_FLAG, 0, 1, 1, {{73, 1}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_311[] = {
+static const struct sass_field f_312[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f1", SASS_K_REG, 0, 8, 1, {{24, 8}}},
     {"f2", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
@@ -3068,7 +3086,7 @@ static const struct sass_field f_311[] = {
     {"f7", SASS_K_ENUM, 74, 2, 1, {{78, 2}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_312[] = {
+static const struct sass_field f_313[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{64, 8}}},
     {"f1", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f2", SASS_K_REG, 0, 8, 1, {{24, 8}}},
@@ -3082,7 +3100,7 @@ static const struct sass_field f_312[] = {
     {"f10", SASS_K_ENUM, 74, 2, 1, {{78, 2}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_313[] = {
+static const struct sass_field f_314[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f1", SASS_K_REG, 0, 8, 1, {{24, 8}}},
     {"f2", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
@@ -3092,7 +3110,7 @@ static const struct sass_field f_313[] = {
     {"f6", SASS_K_ENUM, 65, 3, 1, {{81, 3}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_314[] = {
+static const struct sass_field f_315[] = {
     {"f1", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f2", SASS_K_REG, 0, 8, 1, {{24, 8}}},
     {"f3", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
@@ -3103,7 +3121,7 @@ static const struct sass_field f_314[] = {
     {"f8", SASS_K_ENUM, 64, 4, 1, {{87, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_315[] = {
+static const struct sass_field f_316[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f1", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
     {"f2", SASS_K_ENUM, 88, 3, 2, {{74, 1}, {84, 2}}},
@@ -3111,7 +3129,7 @@ static const struct sass_field f_315[] = {
     {"f4", SASS_K_ENUM, 77, 2, 1, {{78, 2}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_316[] = {
+static const struct sass_field f_317[] = {
     {"f1", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f2", SASS_K_REG, 0, 8, 1, {{24, 8}}},
     {"f3", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
@@ -3120,20 +3138,20 @@ static const struct sass_field f_316[] = {
     {"f6", SASS_K_ENUM, 64, 4, 1, {{87, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_317[] = {
+static const struct sass_field f_318[] = {
     {"f0", SASS_K_UREG, 0, 8, 1, {{16, 8}}},
     {"f1", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
     {"f2", SASS_K_FLAG, 0, 1, 1, {{80, 1}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_318[] = {
+static const struct sass_field f_319[] = {
     {"f1", SASS_K_UREG, 0, 8, 1, {{16, 8}}},
     {"f2", SASS_K_UREG, 0, 8, 1, {{24, 8}}},
     {"f3", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
     {"f4", SASS_K_ENUM, 96, 4, 1, {{87, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_319[] = {
+static const struct sass_field f_320[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f1", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
     {"f2", SASS_K_FLAG, 0, 1, 1, {{63, 1}}},
@@ -3142,7 +3160,7 @@ static const struct sass_field f_319[] = {
     {"f5", SASS_K_ENUM, 65, 3, 1, {{81, 3}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_320[] = {
+static const struct sass_field f_321[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f1", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
     {"f2", SASS_K_FLAG, 0, 1, 1, {{62, 1}}},
@@ -3153,7 +3171,7 @@ static const struct sass_field f_320[] = {
     {"f7", SASS_K_FLAG, 0, 1, 1, {{80, 1}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_321[] = {
+static const struct sass_field f_322[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f1", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
     {"f2", SASS_K_FLAG, 0, 1, 1, {{62, 1}}},
@@ -3161,19 +3179,10 @@ static const struct sass_field f_321[] = {
     {"f4", SASS_K_ENUM, 26, 6, 1, {{72, 6}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_322[] = {
-    {"f0", SASS_K_REG, 0, 8, 1, {{16, 8}}},
-    {"f1", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
-    {"f2", SASS_K_FLAG, 0, 1, 1, {{63, 1}}},
-    {0, 0, 0, 0, 0, {{0, 0}}}
-};
 static const struct sass_field f_323[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f1", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
-    {"f2", SASS_K_FLAG, 0, 1, 1, {{62, 1}}},
-    {"f3", SASS_K_FLAG, 0, 1, 1, {{63, 1}}},
-    {"f4", SASS_K_ENUM, 74, 2, 1, {{78, 2}}},
-    {"f5", SASS_K_FLAG, 0, 1, 1, {{80, 1}}},
+    {"f2", SASS_K_FLAG, 0, 1, 1, {{63, 1}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
 static const struct sass_field f_324[] = {
@@ -3188,19 +3197,28 @@ static const struct sass_field f_324[] = {
 static const struct sass_field f_325[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f1", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
+    {"f2", SASS_K_FLAG, 0, 1, 1, {{62, 1}}},
+    {"f3", SASS_K_FLAG, 0, 1, 1, {{63, 1}}},
+    {"f4", SASS_K_ENUM, 74, 2, 1, {{78, 2}}},
+    {"f5", SASS_K_FLAG, 0, 1, 1, {{80, 1}}},
+    {0, 0, 0, 0, 0, {{0, 0}}}
+};
+static const struct sass_field f_326[] = {
+    {"f0", SASS_K_REG, 0, 8, 1, {{16, 8}}},
+    {"f1", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
     {"f2", SASS_K_FLAG, 0, 1, 1, {{74, 1}}},
     {"f3", SASS_K_FLAG, 0, 1, 1, {{75, 1}}},
     {"f4", SASS_K_ENUM, 74, 2, 1, {{78, 2}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_326[] = {
+static const struct sass_field f_327[] = {
     {"f1", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f2", SASS_K_REG, 0, 8, 1, {{24, 8}}},
     {"f3", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
     {"f4", SASS_K_ENUM, 64, 4, 1, {{87, 4}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_327[] = {
+static const struct sass_field f_328[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f1", SASS_K_REG, 0, 8, 1, {{24, 8}}},
     {"f2", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
@@ -3213,7 +3231,7 @@ static const struct sass_field f_327[] = {
     {"f9", SASS_K_FLAG, 0, 1, 1, {{80, 1}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_328[] = {
+static const struct sass_field f_329[] = {
     {"f0", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
     {"f1", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f2", SASS_K_REG, 0, 8, 1, {{24, 8}}},
@@ -3229,7 +3247,7 @@ static const struct sass_field f_328[] = {
     {"f12", SASS_K_ENUM, 74, 2, 1, {{78, 2}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_329[] = {
+static const struct sass_field f_330[] = {
     {"f0", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
     {"f1", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f2", SASS_K_REG, 0, 8, 1, {{24, 8}}},
@@ -3238,19 +3256,11 @@ static const struct sass_field f_329[] = {
     {"f5", SASS_K_FLAG, 0, 1, 1, {{74, 1}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_330[] = {
+static const struct sass_field f_331[] = {
     {"f0", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
     {"f1", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f2", SASS_K_REG, 0, 8, 1, {{24, 8}}},
     {"f3", SASS_K_REG, 0, 8, 1, {{64, 8}}},
-    {"f4", SASS_K_FLAG, 0, 1, 1, {{73, 1}}},
-    {0, 0, 0, 0, 0, {{0, 0}}}
-};
-static const struct sass_field f_331[] = {
-    {"f0", SASS_K_REG, 0, 8, 1, {{64, 8}}},
-    {"f1", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
-    {"f2", SASS_K_REG, 0, 8, 1, {{16, 8}}},
-    {"f3", SASS_K_REG, 0, 8, 1, {{24, 8}}},
     {"f4", SASS_K_FLAG, 0, 1, 1, {{73, 1}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
@@ -3263,6 +3273,14 @@ static const struct sass_field f_332[] = {
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
 static const struct sass_field f_333[] = {
+    {"f0", SASS_K_REG, 0, 8, 1, {{64, 8}}},
+    {"f1", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
+    {"f2", SASS_K_REG, 0, 8, 1, {{16, 8}}},
+    {"f3", SASS_K_REG, 0, 8, 1, {{24, 8}}},
+    {"f4", SASS_K_FLAG, 0, 1, 1, {{73, 1}}},
+    {0, 0, 0, 0, 0, {{0, 0}}}
+};
+static const struct sass_field f_334[] = {
     {"f0", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f1", SASS_K_REG, 0, 8, 1, {{24, 8}}},
     {"f2", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
@@ -3273,7 +3291,21 @@ static const struct sass_field f_333[] = {
     {"f7", SASS_K_ENUM, 74, 2, 1, {{78, 2}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_334[] = {
+static const struct sass_field f_335[] = {
+    {"f0", SASS_K_REG, 0, 8, 1, {{24, 8}}},
+    {"f1", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
+    {"f3", SASS_K_PRED, 0, 3, 1, {{81, 3}}},
+    {"f4", SASS_K_PRED, 0, 3, 1, {{84, 3}}},
+    {"f5", SASS_K_FLAG, 0, 1, 1, {{62, 1}}},
+    {"f6", SASS_K_FLAG, 0, 1, 1, {{63, 1}}},
+    {"f7", SASS_K_FLAG, 0, 1, 1, {{72, 1}}},
+    {"f8", SASS_K_FLAG, 0, 1, 1, {{73, 1}}},
+    {"f9", SASS_K_ENUM, 17, 2, 1, {{74, 2}}},
+    {"f10", SASS_K_ENUM, 61, 4, 1, {{76, 4}}},
+    {"f11", SASS_K_ENUM, 64, 4, 1, {{87, 4}}},
+    {0, 0, 0, 0, 0, {{0, 0}}}
+};
+static const struct sass_field f_336[] = {
     {"f0", SASS_K_UREG, 0, 8, 1, {{32, 8}}},
     {"f1", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f2", SASS_K_REG, 0, 8, 1, {{24, 8}}},
@@ -3287,7 +3319,7 @@ static const struct sass_field f_334[] = {
     {"f10", SASS_K_ENUM, 74, 2, 1, {{78, 2}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_335[] = {
+static const struct sass_field f_337[] = {
     {"f0", SASS_K_MEMOFF, 0, 24, 1, {{40, 24}}},
     {"f1", SASS_K_REG, 0, 8, 1, {{16, 8}}},
     {"f2", SASS_K_UREG, 0, 8, 1, {{64, 8}}},
@@ -3295,7 +3327,7 @@ static const struct sass_field f_335[] = {
     {"f4", SASS_K_ENUM, 18, 4, 2, {{73, 3}, {87, 1}}},
     {0, 0, 0, 0, 0, {{0, 0}}}
 };
-static const struct sass_field f_336[] = {
+static const struct sass_field f_338[] = {
     {"f0", SASS_K_MEMOFF, 0, 12, 1, {{32, 12}}},
     {"f1", SASS_K_UREG, 0, 8, 1, {{64, 8}}},
     {"f2", SASS_K_REG, 0, 8, 1, {{24, 8}}},
@@ -3315,9 +3347,9 @@ static const struct sass_field f_336[] = {
 const struct sass_class sass_classes[] = {
     {"F2FP_23e_10", 0xff000fffUL, 0xeec76ffUL, 0xff00023eUL, 0x20402ffUL, 0xffffff0fffUL, 0xfefffffUL, f_49, 5, "F2FP{3?.RELU}.F16.E2M1.UNPACK_B {0}, {1}{r1?.reuse}{2}{4}", 0},
     {"F2FP_23e_1", 0xff000fffUL, 0xee874ffUL, 0xff00023eUL, 0x20004ffUL, 0xffffff0fffUL, 0xfeffeffUL, f_50, 6, "F2FP{3?.RELU}.F16{2}.UNPACK_B {0}, {1}{r1?.reuse}{5?.H1}{4}", 0},
-    {"F2FP_83e", 0xfffUL, 0xeefc6ffUL, 0x83eUL, 0xffUL, 0xffffffffffff0fffUL, 0xeeffeffUL, f_170, 6, "F2FP{5?.SATFINITE}{3?.RELU}{4?.BF16}{4=0?.F16}.F32.PACK_AB {0}, {1}{r0?.reuse}, {2}", 0},
-    {"LEA_811_0", 0xfffUL, 0xf8f07ffUL, 0x811UL, 0x78e00ffUL, 0xffffffffffff0fffUL, 0xf8fffffUL, f_145, 4, "LEA {1}, {2}{r0?.reuse}, {3}, {0}", 0},
-    {"LEA_811_11", 0xfffUL, 0xf8f07ffUL, 0x811UL, 0x78f02ffUL, 0xffffffffffff0fffUL, 0xf8fffffUL, f_147, 4, "LEA.HI.SX32 {2}, {3}{r0?.reuse}, {0}, {1}", 0},
+    {"F2FP_83e", 0xfffUL, 0xeefc6ffUL, 0x83eUL, 0xffUL, 0xffffffffffff0fffUL, 0xeeffeffUL, f_167, 6, "F2FP{5?.SATFINITE}{3?.RELU}{4?.BF16}{4=0?.F16}.F32.PACK_AB {0}, {1}{r0?.reuse}, {2}", 0},
+    {"LEA_811_0", 0xfffUL, 0xf8f07ffUL, 0x811UL, 0x78e00ffUL, 0xffffffffffff0fffUL, 0xf8fffffUL, f_142, 4, "LEA {1}, {2}{r0?.reuse}, {3}, {0}", 0},
+    {"LEA_811_11", 0xfffUL, 0xf8f07ffUL, 0x811UL, 0x78f02ffUL, 0xffffffffffff0fffUL, 0xf8fffffUL, f_144, 4, "LEA.HI.SX32 {2}, {3}{r0?.reuse}, {0}, {1}", 0},
     {"ULEA_1891_0", 0xfffUL, 0xf8f07ffUL, 0x891UL, 0xf8e00ffUL, 0xffffffffffff0fffUL, 0xf8fffffUL, f_261, 4, "ULEA {1}, {2}, {3}, {0}", 1},
     {"ULEA_1891_11", 0xfffUL, 0xf8f07ffUL, 0x891UL, 0xf8f02ffUL, 0xffffffffffff0fffUL, 0xf8fffffUL, f_263, 4, "ULEA.HI.SX32 {2}, {3}, {0}, {1}", 1},
     {"F2FP_23e_000", 0xfffUL, 0xeec46ffUL, 0x23eUL, 0xffUL, 0xffffff0fffUL, 0xeeffeffUL, f_46, 7, "F2FP{5?.SATFINITE}{3?.RELU}{4?.BF16}{4=0?.F16}.F32.PACK_AB{6} {1}, {2}{r0?.reuse}, {0}{r1?.reuse}", 0},
@@ -3327,14 +3359,14 @@ const struct sass_class sass_classes[] = {
     {"HFMA2_431_000", 0xfffUL, 0x87fff00UL, 0x431UL, 0x40000UL, 0xffffffffffff0fffUL, 0x87fffffUL, f_114, 5, "HFMA2 {0}, {1}{r0?.reuse}, {2}{r1?.reuse}.H0_H0, {3}, {4}", 0},
     {"HFMA2_431_01", 0xfffUL, 0x87fff00UL, 0x431UL, 0x60800UL, 0xffffffffffff0fffUL, 0x87fffffUL, f_116, 5, "HFMA2 {0}, {1}{r0?.reuse}.H0_H0, {2}{r1?.reuse}.H1_H1, {3}, {4}", 0},
     {"HFMA2_431_1", 0xfffUL, 0x87fff00UL, 0x431UL, 0x40c00UL, 0xffffffffffff0fffUL, 0x87fffffUL, f_117, 5, "HFMA2 {0}, {1}{r0?.reuse}.H1_H1, {2}{r1?.reuse}.H0_H0, {3}, {4}", 0},
-    {"ULEA_1291_000", 0xfffUL, 0xf8106ffUL, 0x291UL, 0xf8000ffUL, 0x800000ffffff0fffUL, 0xf8fffffUL, f_228, 7, "ULEA {2}, {3!=7?{3}, }{6?-}{4}, {5?-}{0}, {1}", 1},
-    {"ULEA_1291_10", 0xfffUL, 0xf8106ffUL, 0x291UL, 0xf8102ffUL, 0x800000ffffff0fffUL, 0xf8fffffUL, f_230, 7, "ULEA.HI.SX32 {2}, {6}{5?-}{3}, {4?-}{0}, {1}", 1},
+    {"ULEA_1291_000", 0xfffUL, 0xf8106ffUL, 0x291UL, 0xf8000ffUL, 0x800000ffffff0fffUL, 0xf8fffffUL, f_226, 7, "ULEA {2}, {3!=7?{3}, }{6?-}{4}, {5?-}{0}, {1}", 1},
+    {"ULEA_1291_10", 0xfffUL, 0xf8106ffUL, 0x291UL, 0xf8102ffUL, 0x800000ffffff0fffUL, 0xf8fffffUL, f_228, 7, "ULEA.HI.SX32 {2}, {6}{5?-}{3}, {4?-}{0}, {1}", 1},
     {"LEA_1c11_000", 0xfffUL, 0xf8106ffUL, 0xc11UL, 0xf8000ffUL, 0x800000ffffff0fffUL, 0xf8fffffUL, f_298, 7, "LEA {2}, {3!=7?{3}, }{6?-}{4}{r0?.reuse}, {5?-}{0}, {1}", 0},
     {"LEA_1c11_10", 0xfffUL, 0xf8106ffUL, 0xc11UL, 0xf8102ffUL, 0x800000ffffff0fffUL, 0xf8fffffUL, f_300, 7, "LEA.HI.SX32 {2}, {6}{5?-}{3}{r0?.reuse}, {4?-}{0}, {1}", 0},
     {"HFMA2_231", 0xf000000000000fffUL, 0x85aaf00UL, 0x231UL, 0x0UL, 0xf00000ffffff0fffUL, 0x87fffffUL, f_33, 7, "HFMA2{6}{5} {1}, {2}{r0?.reuse}, {3}{r1?.reuse}, {0}{r2?.reuse}{4?.H0_H0}", 0},
     {"QMMA_47a_01", 0x8008000000000fffUL, 0xfbdc100UL, 0x47aUL, 0x188000UL, 0xfff8ffffffff0fffUL, 0xfbdffffUL, f_121, 7, "QMMA.SF.16832.F32.E2M3.E3M2.E8 {6}, {0}, {1}{r1?.reuse}, {2}, {3}, {4}, {5}", 0},
     {"QMMA_47a_1", 0x8008000000000fffUL, 0xfbdc100UL, 0x47aUL, 0x244000UL, 0xfff8ffffffff0fffUL, 0xfbdffffUL, f_122, 7, "QMMA.SF.16832.F32.E3M2.E2M3.E8 {6}, {0}, {1}{r1?.reuse}, {2}, {3}, {4}, {5}", 0},
-    {"HFMA2_831", 0xfffUL, 0x83fff00UL, 0x831UL, 0x100000UL, 0xffffffffffff0fffUL, 0x83fffffUL, f_165, 5, "HFMA2 {1}, {2}{r0?.reuse}, {3}, {4}, -{0}{r2?.reuse}", 0},
+    {"HFMA2_831", 0xfffUL, 0x83fff00UL, 0x831UL, 0x100000UL, 0xffffffffffff0fffUL, 0x83fffffUL, f_162, 5, "HFMA2 {1}, {2}{r0?.reuse}, {3}, {4}, -{0}{r2?.reuse}", 0},
     {"IMMA_237", 0xfffUL, 0xff8a700UL, 0x237UL, 0x400400UL, 0xffffff0fffUL, 0xffcffffUL, f_38, 5, "IMMA{4} {2}, {3}.ROW, {0}{r1?.reuse}.COL, {1}", 0},
     {"QMMA_27a_1", 0x8000000000000fffUL, 0xf8d5d00UL, 0x27aUL, 0x44c00UL, 0x800000ffffff0fffUL, 0xfbdfdffUL, f_58, 5, "QMMA.16832{4} {2}, {3}, {0}{r1?.reuse}, {1}", 0},
     {"HMMA_23c_00", 0x8000000000000fffUL, 0xf8c5b00UL, 0x23cUL, 0x0UL, 0x800000ffffff0fffUL, 0xf8c5bffUL, f_40, 4, "HMMA.1688.F16 {2}, {3}, {0}{r1?.reuse}, {1}", 0},
@@ -3343,56 +3375,51 @@ const struct sass_class sass_classes[] = {
     {"HMMA_23c_10", 0x8000000000000fffUL, 0xf8c5b00UL, 0x23cUL, 0x800UL, 0x800000ffffff0fffUL, 0xf8c5bffUL, f_43, 4, "HMMA.16816.F16 {2}, {3}, {0}{r1?.reuse}, {1}", 0},
     {"HMMA_23c_110", 0x8000000000000fffUL, 0xf8c5b00UL, 0x23cUL, 0x1800UL, 0x800000ffffff0fffUL, 0xf8c5bffUL, f_44, 4, "HMMA.16816.F32 {2}, {3}, {0}{r1?.reuse}, {1}", 0},
     {"HMMA_23c_111", 0x8000000000000fffUL, 0xf8c5b00UL, 0x23cUL, 0x41800UL, 0x800000ffffff0fffUL, 0xf8c5bffUL, f_45, 4, "HMMA.16816.F32.BF16 {2}, {3}, {0}{r1?.reuse}, {1}", 0},
-    {"OMMA_47f_000", 0x8008000000000fffUL, 0xf8dc100UL, 0x47fUL, 0x0UL, 0xfff8ffffffff0fffUL, 0xf8dffffUL, f_123, 7, "OMMA.SF.16864.F32.E2M1.E2M1.E8.4X {6}, {0}, {1}{r1?.reuse}, {2}, {3}, {4}, {5}", 0},
-    {"OMMA_47f_001", 0x8008000000000fffUL, 0xf8dc100UL, 0x47fUL, 0x80000UL, 0xfff8ffffffff0fffUL, 0xf8dffffUL, f_124, 7, "OMMA.SF.16864.F32.E2M1.E2M1.E8 {6}, {0}, {1}{r1?.reuse}, {2}, {3}, {4}, {5}", 0},
-    {"OMMA_47f_100", 0x8008000000000fffUL, 0xf8dc100UL, 0x800000000047fUL, 0x0UL, 0xfff8ffffffff0fffUL, 0xf8dffffUL, f_125, 7, "OMMA.SF.16864.F32.E2M1.E2M1.E8.4X {6}, {0}, {1}{r1?.reuse}, {2}, {3}, {4}.reuse, {5}", 0},
-    {"OMMA_47f_101", 0x8008000000000fffUL, 0xf8dc100UL, 0x800000000047fUL, 0x80000UL, 0xfff8ffffffff0fffUL, 0xf8dffffUL, f_126, 7, "OMMA.SF.16864.F32.E2M1.E2M1.E8 {6}, {0}, {1}{r1?.reuse}, {2}, {3}, {4}.reuse, {5}", 0},
-    {"OMMA_47f_01", 0x8008000000000fffUL, 0xf8dc100UL, 0x47fUL, 0x40000UL, 0xfff8ffffffff0fffUL, 0xf8dffffUL, f_127, 7, "OMMA.SF.16864.F32.E2M1.E2M1.UE4M3.4X {6}, {0}, {1}{r1?.reuse}, {2}, {3}, {4}, {5}", 0},
-    {"OMMA_47f_11", 0x8008000000000fffUL, 0xf8dc100UL, 0x800000000047fUL, 0x40000UL, 0xfff8ffffffff0fffUL, 0xf8dffffUL, f_128, 7, "OMMA.SF.16864.F32.E2M1.E2M1.UE4M3.4X {6}, {0}, {1}{r1?.reuse}, {2}, {3}, {4}.reuse, {5}", 0},
-    {"UIADD3_1297", 0x8000000000000fffUL, 0xf81ed00UL, 0x297UL, 0xf81e000UL, 0x800000ffffff0fffUL, 0xfffedffUL, f_233, 6, "UIADD3.64 {3}, {4}, {5}, {0}, {1}, {2}", 1},
+    {"UIADD3_1297", 0x8000000000000fffUL, 0xf81ed00UL, 0x297UL, 0xf81e000UL, 0x800000ffffff0fffUL, 0xfffedffUL, f_231, 6, "UIADD3.64 {3}, {4}, {5}, {0}, {1}, {2}", 1},
     {"F2FP_23e_0010", 0xfffUL, 0xeac7600UL, 0x23eUL, 0x4207000UL, 0xffffff0fffUL, 0xeeffeffUL, f_47, 7, "F2FP.SATFINITE{4?.RELU}{6?.E3M2}{6=0?.E2M1}.F32.PACK_AB_MERGE_C {2}, {3}{r0?.reuse}, {0}{r1?.reuse}, {1}{r2?.reuse}{5}", 0},
     {"HFMA2_431_100", 0xfffUL, 0x85eaf00UL, 0x431UL, 0x100UL, 0xffffffffffff0fffUL, 0x87fffffUL, f_115, 7, "HFMA2{6}{5} {0}, -{1}{r0?.reuse}, {2}{r1?.reuse}, {3}, {4}", 0},
-    {"LEA_811_01", 0xfffUL, 0xf8f0700UL, 0x811UL, 0x78f0000UL, 0xffffffffffff0fffUL, 0xf8fffffUL, f_146, 5, "LEA.HI {2}, {3}{r0?.reuse}, {4}, {0}{r2?.reuse}, {1}", 0},
+    {"LEA_811_01", 0xfffUL, 0xf8f0700UL, 0x811UL, 0x78f0000UL, 0xffffffffffff0fffUL, 0xf8fffffUL, f_143, 5, "LEA.HI {2}, {3}{r0?.reuse}, {4}, {0}{r2?.reuse}, {1}", 0},
     {"UIADD3_1890_10", 0xfffUL, 0xf81ed00UL, 0x890UL, 0xf81e100UL, 0xffffffffffff0fffUL, 0xfffedffUL, f_259, 6, "UIADD3 {3}, {4}, {5}, -{0}, {1}, {2}", 1},
     {"UIADD3_1890_1", 0xfffUL, 0xf81ed00UL, 0x890UL, 0xf81e800UL, 0xffffffffffff0fffUL, 0xfffedffUL, f_260, 6, "UIADD3 {3}, {4}, {5}, {0}, {1}, -{2}", 1},
     {"ULEA_1891_01", 0xfffUL, 0xf8f0700UL, 0x891UL, 0xf8f0000UL, 0xffffffffffff0fffUL, 0xf8fffffUL, f_262, 5, "ULEA.HI {2}, {3}, {4}, {0}, {1}", 1},
     {"UIADD3_1897", 0xfffUL, 0xf81ed00UL, 0x897UL, 0xf81e000UL, 0xffffffffffff0fffUL, 0xfffedffUL, f_266, 6, "UIADD3.64 {3}, {4}, {5}, {0}, {1}, {2}", 1},
-    {"DEPBAR_91a", 0xf03f00000fffUL, 0x8000000UL, 0x80000000091aUL, 0x0UL, 0xffff00000fffUL, 0x8000000UL, f_184, 1, "DEPBAR.LE SB0, {0}", 0},
-    {"CCTL_98f", 0xff000fffUL, 0xc010000UL, 0xff00098fUL, 0x0UL, 0xff000fffUL, 0xf81c000UL, f_206, 2, "CCTL{0}{1}", 0},
+    {"DEPBAR_91a", 0xf03f00000fffUL, 0x8000000UL, 0x80000000091aUL, 0x0UL, 0xffff00000fffUL, 0x8000000UL, f_181, 1, "DEPBAR.LE SB0, {0}", 0},
+    {"CCTL_98f", 0xff000fffUL, 0xc010000UL, 0xff00098fUL, 0x0UL, 0xff000fffUL, 0xf81c000UL, f_203, 2, "CCTL{0}{1}", 0},
     {"UIADD3_1890_00", 0xfffUL, 0xf81e900UL, 0x890UL, 0xf81e000UL, 0xffffffffffff0fffUL, 0xfffedffUL, f_258, 7, "UIADD3{6?.X} {3}, {4}, {5}, {0}, {1}, {2}{6?, !UPT, !UPT}", 1},
     {"IADD3_210_0", 0xfffUL, 0xf81e400UL, 0x210UL, 0x781e000UL, 0x800000ffffff0fffUL, 0xfffedffUL, f_6, 9, "IADD3 {3}, {4}, {5}, {7?-}{0}{r0?.reuse}, {6?-}{1}{r1?.reuse}, {8?-}{2}{r2?.reuse}", 0},
     {"IMAD_224_1", 0xfffUL, 0xf8e0c00UL, 0x224UL, 0x78e0800UL, 0xffffff0fffUL, 0xf8e0effUL, f_23, 5, "IMAD{4=0?.U32} {1}, {2}{r0?.reuse}, {3}{r1?.reuse}, -{0}{r2?.reuse}", 0},
     {"F2FP_23e_0011", 0xfffUL, 0xecc4600UL, 0x23eUL, 0x4804000UL, 0xffffff0fffUL, 0xeefffffUL, f_48, 7, "F2FP{5}.F32.PACK_AB_MERGE_C{6} {2}, {3}{r0?.reuse}, {0}{r1?.reuse}, {1}{r2?.reuse}{4?.H1}", 0},
     {"F2F_310_111", 0x7000000000000fffUL, 0x8703800UL, 0x310UL, 0x101800UL, 0xf00000ff00ff0fffUL, 0x871f800UL, f_74, 5, "F2F{4?.FTZ}.F64.F16{3} {0}, {2?-}{1}", 0},
-    {"IADD3_810_0", 0xfffUL, 0xf81e400UL, 0x810UL, 0x781e000UL, 0xffffffffffff0fffUL, 0xfffedffUL, f_143, 8, "IADD3 {3}, {4}, {5}, {6?-}{0}{r0?.reuse}, {1}, {7?-}{2}{r2?.reuse}", 0},
-    {"IMAD_827", 0xfffUL, 0xf8e0c00UL, 0x827UL, 0x78e0000UL, 0xffffffffffff0fffUL, 0xf8e0effUL, f_160, 5, "IMAD.HI{4=0?.U32} {1}, {2}{r0?.reuse}, {3}, {0}{r2?.reuse}", 0},
-    {"UIADD3_1290_0", 0xfffUL, 0xf81e400UL, 0x290UL, 0xf81e000UL, 0x800000ffffff0fffUL, 0xfffedffUL, f_226, 9, "UIADD3 {3}, {4}, {5}, {7?-}{0}, {6?-}{1}, {8?-}{2}", 1},
-    {"UIMAD_12a4", 0xfffUL, 0xf8e0c00UL, 0x2a4UL, 0xf8e0000UL, 0xffffff0fffUL, 0xf8e0effUL, f_236, 5, "UIMAD{4=0?.U32} {1}, {2}, {3}, {0}", 1},
-    {"UIMAD_12a5", 0xfffUL, 0xf8e0c00UL, 0x2a5UL, 0xf8e0000UL, 0xffffff0fffUL, 0xf8e0effUL, f_237, 5, "UIMAD.WIDE{4=0?.U32} {2}, {3}, {0}, {1}", 1},
-    {"UIMAD_12a6", 0xfffUL, 0xf8e0c00UL, 0x2a6UL, 0xf8e0000UL, 0xffffff0fffUL, 0xf8e0effUL, f_238, 5, "UIMAD.HI{4=0?.U32} {2}, {3}, {0}, {1}", 1},
+    {"IADD3_810_0", 0xfffUL, 0xf81e400UL, 0x810UL, 0x781e000UL, 0xffffffffffff0fffUL, 0xfffedffUL, f_140, 8, "IADD3 {3}, {4}, {5}, {6?-}{0}{r0?.reuse}, {1}, {7?-}{2}{r2?.reuse}", 0},
+    {"IMAD_827", 0xfffUL, 0xf8e0c00UL, 0x827UL, 0x78e0000UL, 0xffffffffffff0fffUL, 0xf8e0effUL, f_157, 5, "IMAD.HI{4=0?.U32} {1}, {2}{r0?.reuse}, {3}, {0}{r2?.reuse}", 0},
+    {"UIADD3_1290_0", 0xfffUL, 0xf81e400UL, 0x290UL, 0xf81e000UL, 0x800000ffffff0fffUL, 0xfffedffUL, f_224, 9, "UIADD3 {3}, {4}, {5}, {7?-}{0}, {6?-}{1}, {8?-}{2}", 1},
+    {"UIMAD_12a4_1", 0xfffUL, 0xf8e0c00UL, 0x2a4UL, 0xf8e0800UL, 0xffffff0fffUL, 0xf8e0effUL, f_235, 5, "UIMAD{4=0?.U32} {1}, {2}, {3}, -{0}", 1},
+    {"UIMAD_12a5", 0xfffUL, 0xf8e0c00UL, 0x2a5UL, 0xf8e0000UL, 0xffffff0fffUL, 0xf8e0effUL, f_236, 5, "UIMAD.WIDE{4=0?.U32} {2}, {3}, {0}, {1}", 1},
+    {"UIMAD_12a6", 0xfffUL, 0xf8e0c00UL, 0x2a6UL, 0xf8e0000UL, 0xffffff0fffUL, 0xf8e0effUL, f_237, 5, "UIMAD.HI{4=0?.U32} {2}, {3}, {0}, {1}", 1},
     {"UIMAD_18a4_1", 0xfffUL, 0xf8e0c00UL, 0x8a4UL, 0xf8e0800UL, 0xffffffffffff0fffUL, 0xf8e0effUL, f_270, 5, "UIMAD{4=0?.U32} {1}, {2}, {3}, -{0}", 1},
     {"UIMAD_18a6", 0xfffUL, 0xf8e0c00UL, 0x8a6UL, 0xf8e0000UL, 0xffffffffffff0fffUL, 0xf8e0effUL, f_273, 5, "UIMAD.HI{4=0?.U32} {1}, {2}, {3}, {0}", 1},
     {"IADD3_1c10_0", 0xfffUL, 0xf81e400UL, 0xc10UL, 0xf81e000UL, 0x800000ffffff0fffUL, 0xfffedffUL, f_296, 9, "IADD3 {3}, {4}, {5}, {7?-}{0}{r0?.reuse}, {6?-}{1}, {8?-}{2}{r2?.reuse}", 0},
-    {"IMAD_1c24", 0xfffUL, 0xf8e0c00UL, 0xc24UL, 0xf8e0000UL, 0xffffff0fffUL, 0xf8e0effUL, f_307, 5, "IMAD{4=0?.U32} {1}, {2}{r0?.reuse}, {3}, {0}{r2?.reuse}", 0},
-    {"IMAD_1c25", 0xfffUL, 0xf8e0c00UL, 0xc25UL, 0xf8e0000UL, 0xffffff0fffUL, 0xf8e0effUL, f_308, 5, "IMAD.WIDE{4=0?.U32} {2}, {3}{r0?.reuse}, {0}, {1}{r2?.reuse}", 0},
-    {"IMAD_1c27", 0xfffUL, 0xf8e0c00UL, 0xc27UL, 0xf8e0000UL, 0xffffff0fffUL, 0xf8e0effUL, f_310, 5, "IMAD.HI{4=0?.U32} {2}, {3}{r0?.reuse}, {0}, {1}{r2?.reuse}", 0},
-    {"IMAD_1e24_1", 0x8000000000000fffUL, 0xf8e0400UL, 0x8000000000000e24UL, 0xf8e0000UL, 0x800000ffffff0fffUL, 0xf8e06ffUL, f_330, 5, "IMAD{4=0?.U32} {1}, {2}{r0?.reuse}, {3}{r1?.reuse}, -{0}", 0},
-    {"IMAD_1e25", 0x8000000000000fffUL, 0xf8e0400UL, 0xe25UL, 0xf8e0000UL, 0x800000ffffff0fffUL, 0xf8e06ffUL, f_331, 5, "IMAD.WIDE{4=0?.U32} {2}, {3}{r0?.reuse}, {0}{r1?.reuse}, {1}", 0},
-    {"IMAD_1e27", 0x8000000000000fffUL, 0xf8e0400UL, 0xe27UL, 0xf8e0000UL, 0x800000ffffff0fffUL, 0xf8e06ffUL, f_332, 5, "IMAD.HI{4=0?.U32} {2}, {3}{r0?.reuse}, {0}{r1?.reuse}, {1}", 0},
+    {"IMAD_1c24", 0xfffUL, 0xf8e0c00UL, 0xc24UL, 0xf8e0000UL, 0xffffff0fffUL, 0xf8e0effUL, f_308, 5, "IMAD{4=0?.U32} {1}, {2}{r0?.reuse}, {3}, {0}{r2?.reuse}", 0},
+    {"IMAD_1c25", 0xfffUL, 0xf8e0c00UL, 0xc25UL, 0xf8e0000UL, 0xffffff0fffUL, 0xf8e0effUL, f_309, 5, "IMAD.WIDE{4=0?.U32} {2}, {3}{r0?.reuse}, {0}, {1}{r2?.reuse}", 0},
+    {"IMAD_1c27", 0xfffUL, 0xf8e0c00UL, 0xc27UL, 0xf8e0000UL, 0xffffff0fffUL, 0xf8e0effUL, f_311, 5, "IMAD.HI{4=0?.U32} {2}, {3}{r0?.reuse}, {0}, {1}{r2?.reuse}", 0},
+    {"IMAD_1e24_1", 0x8000000000000fffUL, 0xf8e0400UL, 0x8000000000000e24UL, 0xf8e0000UL, 0x800000ffffff0fffUL, 0xf8e06ffUL, f_331, 5, "IMAD{4=0?.U32} {1}, {2}{r0?.reuse}, {3}{r1?.reuse}, -{0}", 0},
+    {"IMAD_1e25", 0x8000000000000fffUL, 0xf8e0400UL, 0xe25UL, 0xf8e0000UL, 0x800000ffffff0fffUL, 0xf8e06ffUL, f_332, 5, "IMAD.WIDE{4=0?.U32} {2}, {3}{r0?.reuse}, {0}{r1?.reuse}, {1}", 0},
+    {"IMAD_1e27", 0x8000000000000fffUL, 0xf8e0400UL, 0xe27UL, 0xf8e0000UL, 0x800000ffffff0fffUL, 0xf8e06ffUL, f_333, 5, "IMAD.HI{4=0?.U32} {2}, {3}{r0?.reuse}, {0}{r1?.reuse}, {1}", 0},
     {"LEA_211_1", 0x8000000000000fffUL, 0x80f0700UL, 0x211UL, 0xf0400UL, 0x800000ffffff0fffUL, 0xf8fffffUL, f_11, 6, "LEA.HI.X {3}, {4}{r0?.reuse}, {0}{r1?.reuse}, {1}{r2?.reuse}, {2}, {5}", 0},
     {"IMAD_224_0", 0xfffUL, 0xf8e0800UL, 0x224UL, 0x78e0000UL, 0xffffff0fffUL, 0xf8e0effUL, f_22, 6, "IMAD{4=0?.U32}{5?.X} {1}, {2}{r0?.reuse}, {3}{r1?.reuse}, {0}{5?, !PT}{r2?.reuse}", 0},
     {"HADD2_430_000", 0xfffUL, 0x8216f00UL, 0x430UL, 0x0UL, 0xffffffffffff0fffUL, 0x8216f00UL, f_109, 4, "HADD2 {0}, {1}{r0?.reuse}, {2}, {3}", 0},
     {"HADD2_430_010", 0xfffUL, 0x8216f00UL, 0x430UL, 0x800UL, 0xffffffffffff0fffUL, 0x8216f00UL, f_110, 4, "HADD2 {0}, {1}{r0?.reuse}.H0_H0, {2}, {3}", 0},
     {"HADD2_430_10", 0xfffUL, 0x8216f00UL, 0x430UL, 0xc00UL, 0xffffffffffff0fffUL, 0x8216f00UL, f_112, 4, "HADD2 {0}, {1}{r0?.reuse}.H1_H1, {2}, {3}", 0},
-    {"IMAD_824_0", 0xfffUL, 0xf8e0400UL, 0x824UL, 0x78e0000UL, 0xffffffffffff0fffUL, 0xf8e0effUL, f_156, 6, "IMAD{2=255?.MOV}{2!=255?{3=0?.MOV}{3=1?{0=255?.MOV}{0!=255?.IADD}}{0=255?{3^?{3!=1?{3!=65536?{3!=2147483648?.SHL}}}}}}{4=0?.U32} {1}, {2}{r0?.reuse}, {3}, {5?-}{0}{r2?.reuse}", 0},
-    {"NANOSLEEP_95d", 0xfffUL, 0xff80000UL, 0x95dUL, 0x3800000UL, 0xffffffff00000fffUL, 0xff80000UL, f_201, 1, "NANOSLEEP {0}", 0},
-    {"ULEA_1291_1", 0x8000000000000fffUL, 0x80f0700UL, 0x291UL, 0x80f0400UL, 0x800000ffffff0fffUL, 0xf8fffffUL, f_231, 6, "ULEA.HI.X {3}, {4}, {0}, {1}, {2}, {5}", 1},
+    {"IMAD_824_0", 0xfffUL, 0xf8e0400UL, 0x824UL, 0x78e0000UL, 0xffffffffffff0fffUL, 0xf8e0effUL, f_153, 6, "IMAD{2=255?.MOV}{2!=255?{3=0?.MOV}{3=1?{0=255?.MOV}{0!=255?.IADD}}{0=255?{3^?{3!=1?{3!=65536?{3!=2147483648?.SHL}}}}}}{4=0?.U32} {1}, {2}{r0?.reuse}, {3}, {5?-}{0}{r2?.reuse}", 0},
+    {"NANOSLEEP_95d", 0xfffUL, 0xff80000UL, 0x95dUL, 0x3800000UL, 0xffffffff00000fffUL, 0xff80000UL, f_198, 1, "NANOSLEEP {0}", 0},
+    {"ULEA_1291_1", 0x8000000000000fffUL, 0x80f0700UL, 0x291UL, 0x80f0400UL, 0x800000ffffff0fffUL, 0xf8fffffUL, f_229, 6, "ULEA.HI.X {3}, {4}, {0}, {1}, {2}, {5}", 1},
+    {"UIMAD_12a4_0", 0xfffUL, 0xf8e0800UL, 0x2a4UL, 0xf8e0000UL, 0xffffff0fffUL, 0xf8e0effUL, f_234, 6, "UIMAD{4=0?.U32}{5?.X} {1}, {2}, {3}, {0}{5?, !UPT}", 1},
     {"UIMAD_18a4_0", 0xfffUL, 0xf8e0800UL, 0x8a4UL, 0xf8e0000UL, 0xffffffffffff0fffUL, 0xf8e0effUL, f_269, 6, "UIMAD{4=0?.U32}{5?.X} {1}, {2}, {3}, {0}{5?, !UPT}", 1},
     {"LEA_1c11_1", 0x8000000000000fffUL, 0x80f0700UL, 0xc11UL, 0x80f0400UL, 0x800000ffffff0fffUL, 0xf8fffffUL, f_301, 6, "LEA.HI.X {3}, {4}{r0?.reuse}, {0}, {1}{r2?.reuse}, {2}, {5}", 0},
-    {"IMAD_1e24_0", 0x8000000000000fffUL, 0xf8e0000UL, 0xe24UL, 0xf8e0000UL, 0x800000ffffff0fffUL, 0xf8e06ffUL, f_329, 6, "IMAD{4=0?.U32}{5?.X} {1}, {2}{r0?.reuse}, {3}{r1?.reuse}, {0}{5?, !PT}", 0},
+    {"IMAD_1e24_0", 0x8000000000000fffUL, 0xf8e0000UL, 0xe24UL, 0xf8e0000UL, 0x800000ffffff0fffUL, 0xf8e06ffUL, f_330, 6, "IMAD{4=0?.U32}{5?.X} {1}, {2}{r0?.reuse}, {3}{r1?.reuse}, {0}{5?, !PT}", 0},
     {"LEA_211_001", 0xfffUL, 0xf810600UL, 0x211UL, 0x7810000UL, 0x800000ffffff0fffUL, 0xf8fffffUL, f_9, 8, "LEA.HI {3}, {7}{6?-}{4}{r0?.reuse}, {5?-}{0}{r1?.reuse}, {1}{r2?.reuse}, {2}", 0},
     {"IMAD_424", 0xfffUL, 0xf8e0000UL, 0x424UL, 0x78e0000UL, 0xffffffffffff0fffUL, 0xf8e06ffUL, f_105, 6, "IMAD{5=0?{2=255?.MOV}{2!=255?{3=255?.MOV}}}{4=0?.U32}{5?.X} {1}, {2}{r0?.reuse}, {3}{r1?.reuse}, {0}{5?, !PT}", 0},
-    {"ULEA_1291_001", 0xfffUL, 0xf810600UL, 0x291UL, 0xf810000UL, 0x800000ffffff0fffUL, 0xf8fffffUL, f_229, 8, "ULEA.HI {2}, {7}{6?-}{3}, {5?-}{4}, {0}, {1}", 1},
+    {"ULEA_1291_001", 0xfffUL, 0xf810600UL, 0x291UL, 0xf810000UL, 0x800000ffffff0fffUL, 0xf8fffffUL, f_227, 8, "ULEA.HI {2}, {7}{6?-}{3}, {5?-}{4}, {0}, {1}", 1},
     {"UIMAD_14a4", 0xfffUL, 0xf8e0000UL, 0x4a4UL, 0xf8e0000UL, 0xffffffffffff0fffUL, 0xf8e06ffUL, f_245, 6, "UIMAD{4=0?.U32}{5?.X} {1}, {2}, {3}, {0}{5?, !UPT}", 1},
     {"LEA_1c11_001", 0xfffUL, 0xf810600UL, 0xc11UL, 0xf810000UL, 0x800000ffffff0fffUL, 0xf8fffffUL, f_299, 8, "LEA.HI {2}, {7}{6?-}{3}{r0?.reuse}, {5?-}{4}, {0}{r2?.reuse}, {1}", 0},
     {"IMAD_227", 0xfffUL, 0xf800c00UL, 0x227UL, 0x7800000UL, 0xffffff0fffUL, 0xf8e0effUL, f_27, 6, "IMAD.HI{5=0?.U32} {3}, {4!=7?{4}, }{0}{r0?.reuse}, {1}{r1?.reuse}, {2}{r2?.reuse}", 0},
@@ -3403,69 +3430,72 @@ const struct sass_class sass_classes[] = {
     {"F2F_310_0", 0xfffUL, 0x8703800UL, 0x310UL, 0x301000UL, 0xc00000ff00ff0fffUL, 0x871f800UL, f_71, 6, "F2F{5?.FTZ}.F32.F64{4} {0}, {3?-}{2?|}{1}{2?|}", 0},
     {"F2F_310_10", 0xfffUL, 0x8703800UL, 0x310UL, 0x300800UL, 0xc00000ff00ff0fffUL, 0x871f800UL, f_72, 6, "F2F{5?.FTZ}.F16.F64{4} {0}, {3?-}{2?|}{1}{2?|}", 0},
     {"F2F_310_110", 0xfffUL, 0x8703800UL, 0x310UL, 0x201800UL, 0xc00000ff00ff0fffUL, 0x871f800UL, f_73, 6, "F2F{5?.FTZ}.F64.F32{4} {0}, {3?-}{2?|}{1}{2?|}", 0},
-    {"VIMNMX_848", 0xfffUL, 0x87e0000UL, 0x848UL, 0x7e0000UL, 0xffffffffffff0fffUL, 0xffe1700UL, f_173, 6, "VIMNMX{3}{4?.RELU} {0}, {1}{r0?.reuse}, {2}, {5}", 0},
-    {"MUFU_908_01", 0xfffUL, 0x8003f00UL, 0x908UL, 0x1800UL, 0xffffffff00ff0fffUL, 0x8003f00UL, f_180, 2, "MUFU.RCP64H {0}, {1}", 0},
-    {"MUFU_908_11", 0xfffUL, 0x8003f00UL, 0x908UL, 0x1c00UL, 0xffffffff00ff0fffUL, 0x8003f00UL, f_181, 2, "MUFU.RSQ64H {0}, {1}", 0},
-    {"UVIMNMX_124a", 0xfffUL, 0x87e0000UL, 0x24aUL, 0x87e0000UL, 0xffffff0fffUL, 0xffe1700UL, f_216, 6, "UVIMNMX{3}{4?.RELU} {0}, {1}, {2}, {5}", 1},
+    {"VIMNMX_848", 0xfffUL, 0x87e0000UL, 0x848UL, 0x7e0000UL, 0xffffffffffff0fffUL, 0xffe1700UL, f_170, 6, "VIMNMX{3}{4?.RELU} {0}, {1}{r0?.reuse}, {2}, {5}", 0},
+    {"MUFU_908_01", 0xfffUL, 0x8003f00UL, 0x908UL, 0x1800UL, 0xffffffff00ff0fffUL, 0x8003f00UL, f_177, 2, "MUFU.RCP64H {0}, {1}", 0},
+    {"MUFU_908_11", 0xfffUL, 0x8003f00UL, 0x908UL, 0x1c00UL, 0xffffffff00ff0fffUL, 0x8003f00UL, f_178, 2, "MUFU.RSQ64H {0}, {1}", 0},
+    {"UVIMNMX_124a", 0xfffUL, 0x87e0000UL, 0x24aUL, 0x87e0000UL, 0xffffff0fffUL, 0xffe1700UL, f_213, 6, "UVIMNMX{3}{4?.RELU} {0}, {1}, {2}, {5}", 1},
     {"UVIMNMX_184a", 0xfffUL, 0x87e0000UL, 0x84aUL, 0x87e0000UL, 0xffffffffffff0fffUL, 0xffe1700UL, f_249, 6, "UVIMNMX{3}{4?.RELU} {0}, {1}, {2}, {5}", 1},
-    {"VIMNMX_1c48", 0xfffUL, 0x87e0000UL, 0xc48UL, 0x87e0000UL, 0xffffff0fffUL, 0xffe1700UL, f_316, 6, "VIMNMX{3}{4?.RELU} {0}, {1}{r0?.reuse}, {2}, {5}", 0},
-    {"F2F_1d10_0", 0xfffUL, 0x8703800UL, 0xd10UL, 0x8301000UL, 0xc00000ff00ff0fffUL, 0x871f800UL, f_323, 6, "F2F{5?.FTZ}.F32.F64{4} {0}, {3?-}{2?|}{1}{2?|}", 0},
-    {"F2F_1d10_1", 0xfffUL, 0x8703800UL, 0xd10UL, 0x8201800UL, 0xc00000ff00ff0fffUL, 0x871f800UL, f_324, 6, "F2F{5?.FTZ}.F64.F32{4} {0}, {3?-}{2?|}{1}{2?|}", 0},
+    {"VIMNMX_1c48", 0xfffUL, 0x87e0000UL, 0xc48UL, 0x87e0000UL, 0xffffff0fffUL, 0xffe1700UL, f_317, 6, "VIMNMX{3}{4?.RELU} {0}, {1}{r0?.reuse}, {2}, {5}", 0},
+    {"F2F_1d10_0", 0xfffUL, 0x8703800UL, 0xd10UL, 0x8301000UL, 0xc00000ff00ff0fffUL, 0x871f800UL, f_324, 6, "F2F{5?.FTZ}.F32.F64{4} {0}, {3?-}{2?|}{1}{2?|}", 0},
+    {"F2F_1d10_1", 0xfffUL, 0x8703800UL, 0xd10UL, 0x8201800UL, 0xc00000ff00ff0fffUL, 0x871f800UL, f_325, 6, "F2F{5?.FTZ}.F64.F32{4} {0}, {3?-}{2?|}{1}{2?|}", 0},
     {"IMAD_225_0", 0xfffUL, 0xf800400UL, 0x225UL, 0x7800000UL, 0xffffff0fffUL, 0xf8e0effUL, f_24, 7, "IMAD.WIDE{5=0?.U32} {3}, {4!=7?{4}, }{0}{r0?.reuse}, {1}{r1?.reuse}, {6?-}{2}{r2?.reuse}", 0},
     {"IADD_235_0", 0xfffUL, 0xf800400UL, 0x235UL, 0x7800000UL, 0x800000ffffff0fffUL, 0xf8e0700UL, f_35, 7, "IADD{5?.64} {0}, {6}{4?-}{1}{r0?.reuse}, {3?-}{2}{r1?.reuse}", 0},
     {"QMMA_27a_100", 0xfffUL, 0x8170400UL, 0x27aUL, 0x10400UL, 0x8003ffffffff0fffUL, 0xfbffdffUL, f_56, 13, "QMMA.SP{8}{9?.F32}{9=0?.F16}{10}{11} {5}, {7?-}{0}, {6?-}{1}{r1?.reuse}, {2}, {12}{3}, {4}", 0},
     {"B2R_31c_11", 0xfffUL, 0x80ec000UL, 0x31cUL, 0xe4000UL, 0xff0fffUL, 0x80ec000UL, f_80, 1, "B2R.RESULT {0}", 0},
-    {"IMAD_825_0", 0xfffUL, 0xf800400UL, 0x825UL, 0x7800000UL, 0xffffffffffff0fffUL, 0xf8e0effUL, f_158, 7, "IMAD.WIDE{5=0?.U32} {3}, {4!=7?{4}, }{0}{r0?.reuse}, {1}, {6?-}{2}{r2?.reuse}", 0},
-    {"IADD_835_0", 0xfffUL, 0xf800400UL, 0x835UL, 0x7800000UL, 0xffffffffffff0fffUL, 0xf8e0700UL, f_167, 6, "IADD{5?.64} {1}, {2!=7?{2}, }{4?-}{3}{r0?.reuse}, {0}", 0},
+    {"IMAD_825_0", 0xfffUL, 0xf800400UL, 0x825UL, 0x7800000UL, 0xffffffffffff0fffUL, 0xf8e0effUL, f_155, 7, "IMAD.WIDE{5=0?.U32} {3}, {4!=7?{4}, }{0}{r0?.reuse}, {1}, {6?-}{2}{r2?.reuse}", 0},
+    {"IADD_835_0", 0xfffUL, 0xf800400UL, 0x835UL, 0x7800000UL, 0xffffffffffff0fffUL, 0xf8e0700UL, f_164, 6, "IADD{5?.64} {1}, {2!=7?{2}, }{4?-}{3}{r0?.reuse}, {0}", 0},
     {"UIMAD_18a5_0", 0xfffUL, 0xf800400UL, 0x8a5UL, 0xf800000UL, 0xffffffffffff0fffUL, 0xf8e0effUL, f_271, 7, "UIMAD.WIDE{5=0?.U32} {3}, {4!=7?{4}, }{0}, {1}, {6?-}{2}", 1},
-    {"IADD_1c35_0", 0xfffUL, 0xf800400UL, 0xc35UL, 0xf800000UL, 0x800000ffffff0fffUL, 0xf8e0700UL, f_313, 7, "IADD{5?.64} {0}, {6}{4?-}{1}{r0?.reuse}, {3?-}{2}", 0},
+    {"IADD_1c35_0", 0xfffUL, 0xf800400UL, 0xc35UL, 0xf800000UL, 0x800000ffffff0fffUL, 0xf8e0700UL, f_314, 7, "IADD{5?.64} {0}, {6}{4?-}{1}{r0?.reuse}, {3?-}{2}", 0},
     {"QMMA_27a_000", 0xfffUL, 0x8150400UL, 0x27aUL, 0x400UL, 0x800000ffffff0fffUL, 0xfbdfdffUL, f_55, 11, "QMMA{6}{7?.F32}{7=0?.F16}{8}{9} {2}, {5?-}{3}, {4?-}{0}{r1?.reuse}, {1}{10}", 0},
     {"MATCH_3a1_1", 0xfffUL, 0x80e8000UL, 0x3a1UL, 0xe8000UL, 0xffff0fffUL, 0x80e8200UL, f_96, 3, "MATCH.ANY{2?.U64} {0}, {1}", 0},
     {"HADD2_430_11", 0xfffUL, 0x8204c00UL, 0x430UL, 0x200c00UL, 0xffffffffffff0fffUL, 0x8216f00UL, f_113, 8, "HADD2.BF16_V2{7?.FTZ}{6?.SAT} {0}, {4?-}{5?|}{1}{5?|}{r0?.reuse}.H1_H1, {2}, {3}", 0},
     {"QMMA_47a_100", 0xfffUL, 0x8170000UL, 0x47aUL, 0x10000UL, 0xfffbffffffff0fffUL, 0xfbfffffUL, f_120, 14, "QMMA.SF.SP.16864.F32{11}{12}.E8 {7}, {10?-}{0}, {9?-}{1}{r1?.reuse}, {2}, {13}{3}, {4}{8?.reuse}, {5}, {6}", 0},
-    {"IMAD_824_1", 0xfffUL, 0x80e0400UL, 0x824UL, 0xe0400UL, 0xffffffffffff0fffUL, 0xf8e0effUL, f_157, 7, "IMAD{4=0?.U32}.X {1}, {2}{r0?.reuse}, {3}, {5?~}{0}{r2?.reuse}, {6}", 0},
-    {"BAR_b1d_1", 0xfffUL, 0x801e000UL, 0xb1dUL, 0x2000UL, 0x3fffc0000000fffUL, 0x801e000UL, f_213, 2, "BAR.ARV {0}, {1}", 0},
-    {"I2F_1d12", 0xfffUL, 0x8303000UL, 0xd12UL, 0x8301000UL, 0xff00ff0fffUL, 0x830fc00UL, f_325, 5, "I2F{3?.F64}{2?.S64}{2=0?.U64}{4} {0}, {1}", 0},
+    {"OMMA_47f_1", 0xfffUL, 0x803c000UL, 0x47fUL, 0x10000UL, 0xfffbffffffff0fffUL, 0xf8fffffUL, f_124, 14, "OMMA.SF.SP.168128.F32.E2M1.E2M1{11?.UE4M3}{11=0?.E8}{12=0?.4X} {0}, {10?-}{1}, {9?-}{2}{r1?.reuse}, {3}, {13}{4}, {5}{8?.reuse}, {6}, {7}", 0},
+    {"BAR_51d", 0xfffUL, 0x801e000UL, 0x51dUL, 0x10000UL, 0x3ffcff00000fffUL, 0x801e000UL, f_125, 2, "BAR.SYNC.DEFER_BLOCKING {0}{1!=0?, {1}}", 0},
+    {"IMAD_824_1", 0xfffUL, 0x80e0400UL, 0x824UL, 0xe0400UL, 0xffffffffffff0fffUL, 0xf8e0effUL, f_154, 7, "IMAD{4=0?.U32}.X {1}, {2}{r0?.reuse}, {3}, {5?~}{0}{r2?.reuse}, {6}", 0},
+    {"BAR_b1d_1", 0xfffUL, 0x801e000UL, 0xb1dUL, 0x2000UL, 0x3fffc0000000fffUL, 0x801e000UL, f_210, 2, "BAR.ARV {0}, {1}", 0},
+    {"I2F_1d12", 0xfffUL, 0x8303000UL, 0xd12UL, 0x8301000UL, 0xff00ff0fffUL, 0x830fc00UL, f_326, 5, "I2F{3?.F64}{2?.S64}{2=0?.U64}{4} {0}, {1}", 0},
     {"ISETP_20c", 0xfffUL, 0x8000070UL, 0x20cUL, 0x70UL, 0xffff000fffUL, 0xfff7f70UL, f_5, 9, "ISETP{7}{5}{6}{4?.EX} {2}, {3}, {0}{r0?.reuse}, {1}{4?, PT}{r1?.reuse}, {8}", 0},
     {"F2I_305", 0xfffUL, 0x8700000UL, 0x305UL, 0x200000UL, 0xc00000ff00ff0fffUL, 0x871f900UL, f_65, 8, "F2I{7?.FTZ}{4}{6}{5?.NTZ} {0}, {3?-}{2?|}{1}{2?|}", 0},
     {"HADD2_430_01", 0xfffUL, 0x8204400UL, 0x430UL, 0x200000UL, 0xffffffffffff0fffUL, 0x8216f00UL, f_111, 9, "HADD2.BF16_V2{8?.FTZ}{7?.SAT} {0}, {4?-}{5?|}{1}{5?|}{r0?.reuse}{6?.H0_H0}, {2}, {3}", 0},
     {"QMMA_47a_000", 0xfffUL, 0x8150000UL, 0x47aUL, 0x0UL, 0xfff8ffffffff0fffUL, 0xfbdffffUL, f_119, 13, "QMMA.SF.16832.F32{10}{11}.E8 {6}, {9?-}{0}, {8?-}{1}{r1?.reuse}, {2}, {12}{3}, {4}{7?.reuse}, {5}", 0},
-    {"ISETP_80c", 0xfffUL, 0x8000070UL, 0x80cUL, 0x70UL, 0xffffffffff000fffUL, 0xfff7f70UL, f_142, 9, "ISETP{7}{5}{6}{4?.EX} {2}, {3}, {0}{r0?.reuse}, {1}, {8}{4?, PT}", 0},
-    {"LDSM_83b", 0xfffUL, 0x8003800UL, 0x83bUL, 0x0UL, 0xffffff00ffff0fffUL, 0x801fb00UL, f_169, 5, "LDSM.16{4}{3} {1}, [{2!=255?{2}}{2=255?{0=0?RZ}{0!=0?{0#s}}}{2!=255?{0}}]", 0},
-    {"MUFU_908_0", 0xfffUL, 0x8000b00UL, 0x908UL, 0x0UL, 0xffff000000ff0fffUL, 0x8003f00UL, f_179, 3, "MUFU{2} {0}, {1}", 0},
-    {"BPT_95c", 0xfffUL, 0x8700000UL, 0x95cUL, 0x300000UL, 0x1c00000fffUL, 0x8700000UL, f_200, 1, "BPT.TRAP{0!=0? {0}}", 0},
-    {"BAR_b1d_00", 0xfffUL, 0x800e000UL, 0xb1dUL, 0x0UL, 0x3fffc0000000fffUL, 0x801e000UL, f_211, 3, "BAR.SYNC{2?.DEFER_BLOCKING} {0}{1!=0?, {1}}", 0},
-    {"BAR_b1d_01", 0xfffUL, 0x800e000UL, 0xb1dUL, 0x4000UL, 0x3fffc0000000fffUL, 0xf81ec00UL, f_212, 5, "BAR.RED{2}{3?.DEFER_BLOCKING} {0}, {1}{4}", 0},
-    {"UF2I_125c", 0xfffUL, 0x8700000UL, 0x25cUL, 0x8200000UL, 0xc00000ff00ff0fffUL, 0x871f900UL, f_222, 8, "UF2I{7?.FTZ}{4}{6}{5?.NTZ} {0}, {3?-}{2?|}{1}{2?|}", 1},
-    {"UISETP_128c", 0xfffUL, 0x8000070UL, 0x28cUL, 0x8000070UL, 0xffff000fffUL, 0xfff7f70UL, f_225, 9, "UISETP{7}{5}{6}{4?.EX} {2}, {3}, {0}, {1}{4?, UPT}, {8}", 1},
+    {"OMMA_47f_0", 0xfffUL, 0x801c000UL, 0x47fUL, 0x0UL, 0xfff8ffffffff0fffUL, 0xf8dffffUL, f_123, 13, "OMMA.SF.16864.F32.E2M1.E2M1{10?.UE4M3}{10=0?.E8}{11=0?.4X} {6}, {9?-}{0}, {8?-}{1}{r1?.reuse}, {2}, {12}{3}, {4}{7?.reuse}, {5}", 0},
+    {"ISETP_80c", 0xfffUL, 0x8000070UL, 0x80cUL, 0x70UL, 0xffffffffff000fffUL, 0xfff7f70UL, f_139, 9, "ISETP{7}{5}{6}{4?.EX} {2}, {3}, {0}{r0?.reuse}, {1}, {8}{4?, PT}", 0},
+    {"LDSM_83b", 0xfffUL, 0x8003800UL, 0x83bUL, 0x0UL, 0xffffff00ffff0fffUL, 0x801fb00UL, f_166, 5, "LDSM.16{4}{3} {1}, [{2!=255?{2}}{2=255?{0=0?RZ}{0!=0?{0#s}}}{2!=255?{0}}]", 0},
+    {"MUFU_908_0", 0xfffUL, 0x8000b00UL, 0x908UL, 0x0UL, 0xffff000000ff0fffUL, 0x8003f00UL, f_176, 3, "MUFU{2} {0}, {1}", 0},
+    {"BPT_95c", 0xfffUL, 0x8700000UL, 0x95cUL, 0x300000UL, 0x1c00000fffUL, 0x8700000UL, f_197, 1, "BPT.TRAP{0!=0? {0}}", 0},
+    {"BAR_b1d_00", 0xfffUL, 0x800e000UL, 0xb1dUL, 0x0UL, 0x3fffc0000000fffUL, 0x801e000UL, f_208, 3, "BAR.SYNC{2?.DEFER_BLOCKING} {0}{1!=0?, {1}}", 0},
+    {"BAR_b1d_01", 0xfffUL, 0x800e000UL, 0xb1dUL, 0x4000UL, 0x3fffc0000000fffUL, 0xf81ec00UL, f_209, 5, "BAR.RED{2}{3?.DEFER_BLOCKING} {0}, {1}{4}", 0},
+    {"UF2I_125c", 0xfffUL, 0x8700000UL, 0x25cUL, 0x8200000UL, 0xc00000ff00ff0fffUL, 0x871f900UL, f_220, 8, "UF2I{7?.FTZ}{4}{6}{5?.NTZ} {0}, {3?-}{2?|}{1}{2?|}", 1},
+    {"UISETP_128c", 0xfffUL, 0x8000070UL, 0x28cUL, 0x8000070UL, 0xffff000fffUL, 0xfff7f70UL, f_223, 9, "UISETP{7}{5}{6}{4?.EX} {2}, {3}, {0}, {1}{4?, UPT}, {8}", 1},
     {"LDSM_183b", 0xfffUL, 0x8003800UL, 0x83bUL, 0x8000000UL, 0xffffffffffff0fffUL, 0x801fb00UL, f_248, 6, "LDSM.16{5}{4} {2}, [{3!=255?{3}+}{0}{1}]", 0},
     {"UISETP_188c", 0xfffUL, 0x8000070UL, 0x88cUL, 0x8000070UL, 0xffffffffff000fffUL, 0xfff7f70UL, f_257, 9, "UISETP{7}{5}{6}{4?.EX} {2}, {3}, {0}, {1}, {8}{4?, UPT}", 1},
     {"LD_1980", 0xfffUL, 0xc001100UL, 0x980UL, 0xc001100UL, 0xffffffffffff0fffUL, 0xc71ff3fUL, f_278, 9, "LD.E{8}{5}{6}{7} {3}, desc[{0}][{1}.64{2}]{4}", 0},
     {"LDG_1981", 0xfffUL, 0xc001100UL, 0x981UL, 0xc001100UL, 0xffffffffffff0fffUL, 0xc7fff3fUL, f_279, 10, "LDG.E{9}{5}{6}{7} {8}{3}, desc[{0}][{1}.64{2}]{4}", 0},
     {"ST_1985", 0xfffUL, 0xc001100UL, 0x985UL, 0xc001100UL, 0xffffffffff000fffUL, 0xc71ffffUL, f_282, 7, "ST.E{6}{4}{5} desc[{3}][{0}.64{1}], {2}", 0},
     {"STG_1986", 0xfffUL, 0xc001100UL, 0x986UL, 0xc001100UL, 0xffffffffff000fffUL, 0xc71ffffUL, f_283, 7, "STG.E{6}{4}{5} desc[{2}][{3}.64{0}], {1}", 0},
-    {"ATOM_198a", 0x8000000000000fffUL, 0x8001100UL, 0x800000000000098aUL, 0x8001100UL, 0xffffffffffff0fffUL, 0xfffffffUL, f_286, 10, "ATOM.E{9}{8}{6}{7} {4}, {5}, desc[{0}][{1}.64{2}], {3}", 0},
+    {"ATOM_198a", 0x8000000000000fffUL, 0x8001100UL, 0x800000000000098aUL, 0x8001100UL, 0xffffffffffff0fffUL, 0xfffffffUL, f_286, 10, "ATOM.E{9}{8}{6}{7} {5}, {0}, desc[{1}][{2}.64{3}], {4}", 0},
     {"REDG_198e", 0xfffUL, 0xc020100UL, 0x98eUL, 0xc020100UL, 0xffffffffff000fffUL, 0xff3efffUL, f_288, 8, "REDG.E{7}{6}{4}{5} desc[{3}][{0}.64{1}], {2}", 0},
     {"ATOM_19a2", 0x8000000000000fffUL, 0xc000100UL, 0x80000000000009a2UL, 0xc000100UL, 0xffffffffffff0fffUL, 0xfffffffUL, f_289, 10, "ATOM.E{9}{8}{6}.RN{7} {5}, {0}, desc[{1}][{2}.64{3}], {4}", 0},
     {"ATOMG_19a3", 0x8000000000000fffUL, 0xc000100UL, 0x80000000000009a3UL, 0xc000100UL, 0xffffffffffff0fffUL, 0xfffffffUL, f_290, 10, "ATOMG.E{9}{8}{6}.RN{7} {5}, {1}, desc[{2}][{3}.64{0}], {4}", 0},
     {"REDG_19a6", 0xfffUL, 0xc020100UL, 0x9a6UL, 0xc020100UL, 0xffffffffff000fffUL, 0xff3ffffUL, f_291, 8, "REDG.E{7}{6}{4}.RN{5} desc[{0}][{1}.64{2}], {3}", 0},
     {"ATOMG_19a8", 0x8000000000000fffUL, 0x8001100UL, 0x80000000000009a8UL, 0x8001100UL, 0xffffffffffff0fffUL, 0xfffffffUL, f_292, 10, "ATOMG.E{9}{8}{6}{7} {5}, {0}, desc[{1}][{2}.64{3}], {4}", 0},
     {"ISETP_1c0c", 0xfffUL, 0x8000070UL, 0xc0cUL, 0x8000070UL, 0xffff000fffUL, 0xfff7f70UL, f_295, 9, "ISETP{7}{5}{6}{4?.EX} {2}, {3}, {0}{r0?.reuse}, {1}, {8}{4?, PT}", 0},
-    {"F2I_1d05", 0xfffUL, 0x8700000UL, 0xd05UL, 0x8200000UL, 0xc00000ff00ff0fffUL, 0x871f900UL, f_320, 8, "F2I{7?.FTZ}{4}{6}{5?.NTZ} {0}, {3?-}{2?|}{1}{2?|}", 0},
-    {"ATOMS_1f8c", 0xfffUL, 0xf000000UL, 0xf8cUL, 0xd000000UL, 0xffffff00ffff0fffUL, 0xf80ceffUL, f_335, 5, "ATOMS{4} {1}, [{3}{2}{0}]", 0},
+    {"F2I_1d05", 0xfffUL, 0x8700000UL, 0xd05UL, 0x8200000UL, 0xc00000ff00ff0fffUL, 0x871f900UL, f_321, 8, "F2I{7?.FTZ}{4}{6}{5?.NTZ} {0}, {3?-}{2?|}{1}{2?|}", 0},
+    {"ATOMS_1f8c", 0xfffUL, 0xf000000UL, 0xf8cUL, 0xd000000UL, 0xffffff00ffff0fffUL, 0xf80ceffUL, f_337, 5, "ATOMS{4} {1}, [{3}{2}{0}]", 0},
     {"I2F_306_1", 0xfffUL, 0x8300000UL, 0x306UL, 0x200000UL, 0xff00ff0fffUL, 0x830fc00UL, f_67, 5, "I2F{3}{2=0?.U32}{4} {0}, {1}", 0},
     {"B2R_31c_0", 0xfffUL, 0x800c000UL, 0x31cUL, 0x4000UL, 0xff0fffUL, 0x80ec000UL, f_78, 2, "B2R.RESULT {0}{1!=7?, {1}}", 0},
     {"B2R_31c_10", 0xfffUL, 0x800c000UL, 0x31cUL, 0x4000UL, 0xff0fffUL, 0x80ec000UL, f_79, 2, "B2R.RESULT {0}{1!=7?, {1}}", 0},
     {"WARPSYNC_348_00", 0xfffUL, 0x8600000UL, 0x348UL, 0x0UL, 0xff000fffUL, 0xfe00000UL, f_82, 2, "WARPSYNC {1}{0}", 0},
     {"WARPSYNC_348_01", 0xfffUL, 0x8600000UL, 0x348UL, 0x400000UL, 0xfffffffcffff0fffUL, 0xfe3ffffUL, f_83, 3, "WARPSYNC.COLLECTIVE {2}{0}, {1}", 0},
     {"WARPSYNC_348_1", 0xfffUL, 0x8600000UL, 0x348UL, 0x200000UL, 0xff000fffUL, 0xfe00000UL, f_84, 2, "WARPSYNC.EXCLUSIVE {1}{0}", 0},
-    {"BSYNC_941_1", 0xfffUL, 0x8000300UL, 0x941UL, 0x100UL, 0x3f0fffUL, 0xf800300UL, f_187, 2, "BSYNC.RELIABLE {1}{0}", 0},
-    {"BSSY_945_1", 0xfffUL, 0x8000300UL, 0x945UL, 0x100UL, 0xfffffffc003f0fffUL, 0xf800300UL, f_192, 3, "BSSY.RELIABLE {2}{0}, {1}", 0},
-    {"UI2F_125a_1", 0xfffUL, 0x8300000UL, 0x25aUL, 0x8200000UL, 0xff00ff0fffUL, 0x830fc00UL, f_221, 5, "UI2F{3}{2=0?.U32}{4} {0}, {1}", 1},
+    {"BSYNC_941_1", 0xfffUL, 0x8000300UL, 0x941UL, 0x100UL, 0x3f0fffUL, 0xf800300UL, f_184, 2, "BSYNC.RELIABLE {1}{0}", 0},
+    {"BSSY_945_1", 0xfffUL, 0x8000300UL, 0x945UL, 0x100UL, 0xfffffffc003f0fffUL, 0xf800300UL, f_189, 3, "BSSY.RELIABLE {2}{0}, {1}", 0},
+    {"UI2F_125a_1", 0xfffUL, 0x8300000UL, 0x25aUL, 0x8200000UL, 0xff00ff0fffUL, 0x830fc00UL, f_219, 5, "UI2F{3}{2=0?.U32}{4} {0}, {1}", 1},
     {"UI2F_185a", 0xfffUL, 0x8300000UL, 0x85aUL, 0x8200000UL, 0xffffffff00ff0fffUL, 0x830fc00UL, f_254, 5, "UI2F{3}{2=0?.U32}{4} {0}, {1}", 1},
     {"LDG_197e", 0xfffUL, 0x8001800UL, 0x97eUL, 0x8001800UL, 0xffffffffffff0fffUL, 0xff7ffffUL, f_276, 9, "LDG.E{7}{6} {3}, {4}, desc[{0}][{1}.64{2}]{5}{8}", 0},
     {"STG_197f", 0xfffUL, 0x8001800UL, 0x97fUL, 0x8001800UL, 0xffffffffffff0fffUL, 0xf77f8ffUL, f_277, 9, "STG.E{8}{7}.256{6} desc[{4}][{0}.64{1}], {2}, {3}{5}", 0},
-    {"LDGSTS_1fae", 0xfffUL, 0x8081000UL, 0xfaeUL, 0x8081000UL, 0xffffffffffff0fffUL, 0xfffffffUL, f_336, 12, "LDGSTS.E{8=0?.BYPASS}{10}{5}{6}{9?.ZFILL}{7} [{3!=255?{3}}{3=255?{4=0?RZ}{4!=0?{4#s}}}{3!=255?{4}}], desc[{1}][{2}.64{0}]{11}", 0},
+    {"LDGSTS_1fae", 0xfffUL, 0x8081000UL, 0xfaeUL, 0x8081000UL, 0xffffffffffff0fffUL, 0xfffffffUL, f_338, 12, "LDGSTS.E{8=0?.BYPASS}{10}{5}{6}{9?.ZFILL}{7} [{3!=255?{3}}{3=255?{4=0?RZ}{4!=0?{4#s}}}{3!=255?{4}}], desc[{1}][{2}.64{0}]{11}", 0},
     {"IADD3_210_1", 0xfffUL, 0x8000400UL, 0x210UL, 0x400UL, 0x800000ffffff0fffUL, 0xfffedffUL, f_7, 11, "IADD3.X {3}, {4}, {5}, {7?~}{0}{r0?.reuse}, {6?~}{1}{r1?.reuse}, {8?~}{2}{r2?.reuse}, {9}, {10}", 0},
     {"FADD_221", 0xfffUL, 0x8020000UL, 0x221UL, 0x0UL, 0xc00000ffffff0fffUL, 0x803e300UL, f_20, 10, "FADD{9?.FTZ}{8}{7?.SAT} {1}, {5?-}{6?|}{2}{6?|}{r0?.reuse}, {4?-}{3?|}{0}{3?|}{r2?.reuse}", 0},
     {"FFMA_223", 0xfffUL, 0x8020000UL, 0x223UL, 0x0UL, 0xc00000ffffff0fffUL, 0x803ffffUL, f_21, 13, "FFMA{10}{12}{11?.SAT} {1}, {6?-}{7?|}{2}{7?|}{r0?.reuse}, {5?-}{4?|}{3}{4?|}{r1?.reuse}, {9?-}{8?|}{0}{8?|}{r2?.reuse}", 0},
@@ -3475,29 +3505,29 @@ const struct sass_class sass_classes[] = {
     {"F2I_311", 0xfffUL, 0x8400000UL, 0x311UL, 0x0UL, 0xc00000ff00ff0fffUL, 0x871f900UL, f_75, 9, "F2I{7?.FTZ}{4}{8}{6}{5?.NTZ} {0}, {3?-}{2?|}{1}{2?|}", 0},
     {"I2F_312", 0xfffUL, 0x8002000UL, 0x312UL, 0x0UL, 0xff00ff0fffUL, 0x830fc00UL, f_76, 5, "I2F{3}{2}{4} {0}, {1}", 0},
     {"MATCH_3a1_0", 0xfffUL, 0x8008000UL, 0x3a1UL, 0x0UL, 0xffff0fffUL, 0x80e8200UL, f_95, 4, "MATCH.ALL{3?.U64} {1}, {2}, {0}", 0},
-    {"ATOMS_58d", 0xfffUL, 0x8800000UL, 0x58dUL, 0x800000UL, 0xffffffffff000fffUL, 0x98eceffUL, f_130, 8, "ATOMS.CAST{7?.SPIN}{5} {2}, [{3!=255?{3}{6}}{3=255?{4=0?RZ}{4!=0?{4#s}}}{3!=255?{4}}], {0}, {1}", 0},
-    {"IADD3_810_1", 0xfffUL, 0x8000400UL, 0x810UL, 0x400UL, 0xffffffffffff0fffUL, 0xfffedffUL, f_144, 10, "IADD3.X {3}, {4}, {5}, {6?~}{0}{r0?.reuse}, {1}, {7?~}{2}{r2?.reuse}, {8}, {9}", 0},
-    {"IMAD_825_1", 0xfffUL, 0x8000400UL, 0x825UL, 0x400UL, 0xffffffffffff0fffUL, 0xf8e0effUL, f_159, 8, "IMAD.WIDE{4=0?.U32}.X {2}, {6}{3}{r0?.reuse}, {0}, {5?~}{1}{r2?.reuse}, {7}", 0},
-    {"IADD_835_1", 0xfffUL, 0x8000400UL, 0x835UL, 0x400UL, 0xffffffffffff0fffUL, 0xf8e0700UL, f_168, 7, "IADD{4?.64}.X {1}, {5}{3?~}{2}{r0?.reuse}, {0}, {6}", 0},
-    {"BSYNC_941_0", 0xfffUL, 0x8000100UL, 0x941UL, 0x0UL, 0x3f0fffUL, 0xf800300UL, f_186, 3, "BSYNC{1?.RECONVERGENT} {2}{0}", 0},
-    {"BREAK_942", 0xfffUL, 0x8000200UL, 0x942UL, 0x0UL, 0x3f0fffUL, 0xf800300UL, f_188, 3, "BREAK{1?.RELIABLE} {2}{0}", 0},
-    {"BSSY_945_0", 0xfffUL, 0x8000100UL, 0x945UL, 0x0UL, 0xfffffffc003f0fffUL, 0xf800300UL, f_191, 4, "BSSY{2?.RECONVERGENT} {3}{0}, {1}", 0},
-    {"WARPSYNC_948", 0xfffUL, 0x8200000UL, 0x948UL, 0x0UL, 0xfffUL, 0xfe00000UL, f_195, 1, "WARPSYNC{0}", 0},
-    {"RET_950_0", 0xfffUL, 0x8200000UL, 0x950UL, 0x0UL, 0xfffffffcffff0fffUL, 0xfe3ffffUL, f_198, 4, "RET.REL{2?.NODEC} {3}{0} {1}", 0},
-    {"RET_950_1", 0xfffUL, 0x8200000UL, 0x950UL, 0x200000UL, 0xfffffffcffff0fffUL, 0xfe3ffffUL, f_199, 4, "RET.ABS{2?.NODEC} {3}{0} {1}", 0},
-    {"UFADD_1254", 0xfffUL, 0x8020000UL, 0x254UL, 0x8000000UL, 0xffff0fffUL, 0x803efffUL, f_217, 10, "UFADD{9?.FTZ}{8}{7?.SAT} {0}, {3?-}{4?|}{1}{4?|}, {6?-}{5?|}{2}{5?|}", 1},
-    {"UFFMA_1255", 0xfffUL, 0x8020000UL, 0x255UL, 0x8000000UL, 0xc00000ffffff0fffUL, 0x803ffffUL, f_218, 13, "UFFMA{10}{12}{11?.SAT} {2}, {6?-}{7?|}{3}{7?|}, {5?-}{4?|}{0}{4?|}, {9?-}{8?|}{1}{8?|}", 1},
-    {"UI2F_125a_0", 0xfffUL, 0x8200000UL, 0x25aUL, 0x8000000UL, 0x300000ff00ff0fffUL, 0x830fc00UL, f_220, 6, "UI2F{4}{3}{5} {0}, {1}{2}", 1},
-    {"UIADD3_1290_1", 0xfffUL, 0x8000400UL, 0x290UL, 0x8000400UL, 0x800000ffffff0fffUL, 0xfffedffUL, f_227, 11, "UIADD3.X {3}, {4}, {5}, {7?~}{0}, {6?~}{1}, {8?~}{2}, {9}, {10}", 1},
+    {"ATOMS_58d", 0xfffUL, 0x8800000UL, 0x58dUL, 0x800000UL, 0xffffffffff000fffUL, 0x98eceffUL, f_127, 8, "ATOMS.CAST{7?.SPIN}{5} {3}, [{4!=255?{4}{6}}{4=255?{0=0?RZ}{0!=0?{0#s}}}{4!=255?{0}}], {1}, {2}", 0},
+    {"IADD3_810_1", 0xfffUL, 0x8000400UL, 0x810UL, 0x400UL, 0xffffffffffff0fffUL, 0xfffedffUL, f_141, 10, "IADD3.X {3}, {4}, {5}, {6?~}{0}{r0?.reuse}, {1}, {7?~}{2}{r2?.reuse}, {8}, {9}", 0},
+    {"IMAD_825_1", 0xfffUL, 0x8000400UL, 0x825UL, 0x400UL, 0xffffffffffff0fffUL, 0xf8e0effUL, f_156, 8, "IMAD.WIDE{4=0?.U32}.X {2}, {6}{3}{r0?.reuse}, {0}, {5?~}{1}{r2?.reuse}, {7}", 0},
+    {"IADD_835_1", 0xfffUL, 0x8000400UL, 0x835UL, 0x400UL, 0xffffffffffff0fffUL, 0xf8e0700UL, f_165, 7, "IADD{4?.64}.X {1}, {5}{3?~}{2}{r0?.reuse}, {0}, {6}", 0},
+    {"BSYNC_941_0", 0xfffUL, 0x8000100UL, 0x941UL, 0x0UL, 0x3f0fffUL, 0xf800300UL, f_183, 3, "BSYNC{1?.RECONVERGENT} {2}{0}", 0},
+    {"BREAK_942", 0xfffUL, 0x8000200UL, 0x942UL, 0x0UL, 0x3f0fffUL, 0xf800300UL, f_185, 3, "BREAK{1?.RELIABLE} {2}{0}", 0},
+    {"BSSY_945_0", 0xfffUL, 0x8000100UL, 0x945UL, 0x0UL, 0xfffffffc003f0fffUL, 0xf800300UL, f_188, 4, "BSSY{2?.RECONVERGENT} {3}{0}, {1}", 0},
+    {"WARPSYNC_948", 0xfffUL, 0x8200000UL, 0x948UL, 0x0UL, 0xfffUL, 0xfe00000UL, f_192, 1, "WARPSYNC{0}", 0},
+    {"RET_950_0", 0xfffUL, 0x8200000UL, 0x950UL, 0x0UL, 0xfffffffcffff0fffUL, 0xfe3ffffUL, f_195, 4, "RET.REL{2?.NODEC} {3}{0} {1}", 0},
+    {"RET_950_1", 0xfffUL, 0x8200000UL, 0x950UL, 0x200000UL, 0xfffffffcffff0fffUL, 0xfe3ffffUL, f_196, 4, "RET.ABS{2?.NODEC} {3}{0} {1}", 0},
+    {"UFADD_1254", 0xfffUL, 0x8020000UL, 0x254UL, 0x8000000UL, 0xffff0fffUL, 0x803efffUL, f_215, 10, "UFADD{9?.FTZ}{8}{7?.SAT} {0}, {3?-}{4?|}{1}{4?|}, {6?-}{5?|}{2}{5?|}", 1},
+    {"UFFMA_1255", 0xfffUL, 0x8020000UL, 0x255UL, 0x8000000UL, 0xc00000ffffff0fffUL, 0x803ffffUL, f_216, 13, "UFFMA{10}{12}{11?.SAT} {2}, {6?-}{7?|}{3}{7?|}, {5?-}{4?|}{0}{4?|}, {9?-}{8?|}{1}{8?|}", 1},
+    {"UI2F_125a_0", 0xfffUL, 0x8200000UL, 0x25aUL, 0x8000000UL, 0x300000ff00ff0fffUL, 0x830fc00UL, f_218, 6, "UI2F{4}{3}{5} {0}, {1}{2}", 1},
+    {"UIADD3_1290_1", 0xfffUL, 0x8000400UL, 0x290UL, 0x8000400UL, 0x800000ffffff0fffUL, 0xfffedffUL, f_225, 11, "UIADD3.X {3}, {4}, {5}, {7?~}{0}, {6?~}{1}, {8?~}{2}, {9}, {10}", 1},
     {"UPRMT_1896", 0xfffUL, 0x8000100UL, 0x896UL, 0x8000000UL, 0xffffffffffff0fffUL, 0x80001ffUL, f_265, 4, "UPRMT {1}, {2}, {3}, {0}", 1},
     {"UIMAD_18a5_1", 0xfffUL, 0x8000400UL, 0x8a5UL, 0x8000400UL, 0xffffffffffff0fffUL, 0xf8e0effUL, f_272, 8, "UIMAD.WIDE{4=0?.U32}.X {2}, {6}{3}, {0}, {5?~}{1}, {7}", 1},
     {"LDL_1983", 0xfffUL, 0x8001000UL, 0x983UL, 0x8000000UL, 0xffffffffffff0fffUL, 0x8701e00UL, f_280, 6, "LDL{5}{4} {1}, [{2!=255?{2}+}{3}{0}]", 0},
     {"STL_1987", 0xfffUL, 0x8001000UL, 0x987UL, 0x8000000UL, 0xffffffffff000fffUL, 0x8701effUL, f_284, 6, "STL{5}{4} [{1!=255?{1}+}{2}{0}], {3}", 0},
     {"IADD3_1c10_1", 0xfffUL, 0x8000400UL, 0xc10UL, 0x8000400UL, 0x800000ffffff0fffUL, 0xfffedffUL, f_297, 11, "IADD3.X {3}, {4}, {5}, {7?~}{0}{r0?.reuse}, {6?~}{1}, {8?~}{2}{r2?.reuse}, {9}, {10}", 0},
-    {"FFMA_1c23", 0xfffUL, 0x8020000UL, 0xc23UL, 0x8000000UL, 0xc00000ffffff0fffUL, 0x803ffffUL, f_306, 13, "FFMA{10}{12}{11?.SAT} {2}, {6?-}{7?|}{3}{7?|}{r0?.reuse}, {5?-}{4?|}{0}{4?|}, {9?-}{8?|}{1}{8?|}{r2?.reuse}", 0},
-    {"IADD_1c35_1", 0xfffUL, 0x8000400UL, 0xc35UL, 0x8000400UL, 0x800000ffffff0fffUL, 0xf8e0700UL, f_314, 8, "IADD{5?.64}.X {0}, {6}{4?~}{1}{r0?.reuse}, {3?~}{2}, {7}", 0},
-    {"FADD_1e21", 0xfffUL, 0x8020000UL, 0xe21UL, 0x8000000UL, 0xc00000ffffff0fffUL, 0x803e300UL, f_327, 10, "FADD{9?.FTZ}{8}{7?.SAT} {0}, {5?-}{6?|}{1}{6?|}{r0?.reuse}, {4?-}{3?|}{2}{3?|}", 0},
-    {"FFMA_1e23", 0xfffUL, 0x8020000UL, 0xe23UL, 0x8000000UL, 0xc00000ffffff0fffUL, 0x803ffffUL, f_328, 13, "FFMA{10}{12}{11?.SAT} {1}, {6?-}{7?|}{2}{7?|}{r0?.reuse}, {9?-}{8?|}{3}{8?|}{r1?.reuse}, {5?-}{4?|}{0}{4?|}", 0},
+    {"FFMA_1c23", 0xfffUL, 0x8020000UL, 0xc23UL, 0x8000000UL, 0xc00000ffffff0fffUL, 0x803ffffUL, f_307, 13, "FFMA{10}{12}{11?.SAT} {2}, {6?-}{7?|}{3}{7?|}{r0?.reuse}, {5?-}{4?|}{0}{4?|}, {9?-}{8?|}{1}{8?|}{r2?.reuse}", 0},
+    {"IADD_1c35_1", 0xfffUL, 0x8000400UL, 0xc35UL, 0x8000400UL, 0x800000ffffff0fffUL, 0xf8e0700UL, f_315, 8, "IADD{5?.64}.X {0}, {6}{4?~}{1}{r0?.reuse}, {3?~}{2}, {7}", 0},
+    {"FADD_1e21", 0xfffUL, 0x8020000UL, 0xe21UL, 0x8000000UL, 0xc00000ffffff0fffUL, 0x803e300UL, f_328, 10, "FADD{9?.FTZ}{8}{7?.SAT} {0}, {5?-}{6?|}{1}{6?|}{r0?.reuse}, {4?-}{3?|}{2}{3?|}", 0},
+    {"FFMA_1e23", 0xfffUL, 0x8020000UL, 0xe23UL, 0x8000000UL, 0xc00000ffffff0fffUL, 0x803ffffUL, f_329, 13, "FFMA{10}{12}{11?.SAT} {1}, {6?-}{7?|}{2}{7?|}{r0?.reuse}, {9?-}{8?|}{3}{8?|}{r1?.reuse}, {5?-}{4?|}{0}{4?|}", 0},
     {"MOV_202", 0xfffUL, 0x8000000UL, 0x202UL, 0x0UL, 0xff00ff0fffUL, 0x8010f00UL, f_0, 4, "MOV{3?.64} {0}, {1}{r1?.reuse}{3=0?{2}}", 0},
     {"SEL_207", 0xfffUL, 0x8000000UL, 0x207UL, 0x0UL, 0xffffff0fffUL, 0xf800000UL, f_1, 4, "SEL {0}, {1}{r0?.reuse}, {2}{r1?.reuse}, {3}", 0},
     {"FSEL_208", 0xfffUL, 0x8000000UL, 0x208UL, 0x0UL, 0xc00000ffffff0fffUL, 0xf810300UL, f_2, 9, "FSEL{7?.FTZ} {1}, {5?-}{6?|}{2}{6?|}{r0?.reuse}, {4?-}{3?|}{0}{3?|}{r1?.reuse}, {8}", 0},
@@ -3553,64 +3583,66 @@ const struct sass_class sass_classes[] = {
     {"DSETP_42a", 0xfffUL, 0x8000000UL, 0x42aUL, 0x0UL, 0xffffffffff000fffUL, 0xffeff00UL, f_107, 9, "DSETP{7}{6} {1}, {2}, {4?-}{5?|}{0}{5?|}, {3}, {8}", 0},
     {"DFMA_42b", 0xfffUL, 0x8000000UL, 0x42bUL, 0x0UL, 0xffffffffffff0fffUL, 0x800cfffUL, f_108, 9, "DFMA{8} {1}, {4?-}{5?|}{2}{5?|}, {7?-}{6?|}{0}{6?|}, {3}", 0},
     {"HSETP2_434", 0xfffUL, 0x8000000UL, 0x434UL, 0x0UL, 0xffffffffff000fffUL, 0xfffffe3UL, f_118, 14, "HSETP2{5}{11}{7?.H_AND}{12?.FTZ}{6} {1}, {2}, {8?-}{9?|}{0}{9?|}{r0?.reuse}{10}, {3}, {4}, {13}", 0},
-    {"SHFL_589", 0xfffUL, 0x8000000UL, 0x589UL, 0x0UL, 0xc1fffffffff0fffUL, 0x80e0000UL, f_129, 6, "SHFL{5} {2}, {3}, {4}, {0}, {1}", 0},
-    {"CGAERRBAR_5ab", 0xfffUL, 0x8000000UL, 0x5abUL, 0x0UL, 0xfffUL, 0x8000000UL, f_131, 0, "CGAERRBAR", 0},
-    {"SEL_607", 0xfffUL, 0x8000000UL, 0x607UL, 0x0UL, 0xffffff0fffUL, 0xf800000UL, f_132, 4, "SEL.64 {0}, {1}{r0?.reuse}, {2}{r1?.reuse}, {3}", 0},
-    {"MOV_802", 0xfffUL, 0x8000000UL, 0x802UL, 0x0UL, 0xffffffff00ff0fffUL, 0x8000f00UL, f_133, 3, "MOV {0}, {1}{2}", 0},
-    {"P2R_803", 0xfffUL, 0x8000000UL, 0x803UL, 0x0UL, 0xffffffffffff0fffUL, 0x8003000UL, f_134, 4, "P2R{3} {1}, PR, {2}{r0?.reuse}, {0}", 0},
-    {"R2P_804", 0xfffUL, 0x8000000UL, 0x804UL, 0x0UL, 0xffffffffff000fffUL, 0x8003000UL, f_135, 3, "R2P PR, {0}{r0?.reuse}{2}, {1}", 0},
-    {"CS2R_805", 0xfffUL, 0x8000000UL, 0x805UL, 0x0UL, 0xff0fffUL, 0x801ff00UL, f_136, 3, "CS2R{2=0?.32} {0}, {1}", 0},
-    {"VOTE_806", 0xfffUL, 0x8000000UL, 0x806UL, 0x0UL, 0xff0fffUL, 0xf8e0300UL, f_137, 4, "VOTE{2} {0!=255?{0}, }{1}, {3}", 0},
-    {"SEL_807", 0xfffUL, 0x8000000UL, 0x807UL, 0x0UL, 0xffffffffffff0fffUL, 0xf800000UL, f_138, 4, "SEL {0}, {1}{r0?.reuse}, {2}, {3}", 0},
-    {"FSEL_808", 0xfffUL, 0x8000000UL, 0x808UL, 0x0UL, 0xffffffffffff0fffUL, 0xf810300UL, f_139, 7, "FSEL{5?.FTZ} {0}, {3?-}{4?|}{1}{4?|}{r0?.reuse}, {2}, {6}", 0},
-    {"FMNMX_809", 0xfffUL, 0x8000000UL, 0x809UL, 0x0UL, 0xffffffffffff0fffUL, 0xf870302UL, f_140, 10, "FMNMX{6?.FTZ}{7?.NAN}{8?.XORSIGN}{3?.IS_A} {0}{3?, P0}, {4?-}{5?|}{1}{5?|}{r0?.reuse}, {2}, {9}", 0},
-    {"FSETP_80b", 0xfffUL, 0x8000000UL, 0x80bUL, 0x0UL, 0xffffffffff000fffUL, 0xfffff00UL, f_141, 10, "FSETP{7}{8?.FTZ}{6} {1}, {2}, {4?-}{5?|}{0}{5?|}{r0?.reuse}, {3}, {9}", 0},
-    {"LOP3_812", 0xfffUL, 0x8000000UL, 0x812UL, 0x0UL, 0xffffffffffff0fffUL, 0xf8fffffUL, f_148, 8, "LOP3.LUT{5?.PAND} {6}{2}, {3}{r0?.reuse}, {4}, {0}{r2?.reuse}, {1}, {7}", 0},
-    {"PRMT_816", 0xfffUL, 0x8000000UL, 0x816UL, 0x0UL, 0xffffffffffff0fffUL, 0x80007ffUL, f_149, 5, "PRMT{4} {1}, {2}{r0?.reuse}, {3}, {0}{r2?.reuse}", 0},
-    {"IMNMX_817", 0xfffUL, 0x8000000UL, 0x817UL, 0x0UL, 0xffffffffffff0fffUL, 0xfffe600UL, f_150, 8, "IMNMX{5} {2}, {3}, {4}, {0}{r0?.reuse}, {1}, {6}, {7}", 0},
-    {"SHF_819", 0xfffUL, 0x8000000UL, 0x819UL, 0x0UL, 0xffffffffffff0fffUL, 0x8011effUL, f_151, 8, "SHF{6?.R}{6=0?.L}{5?.W}{4}{7?.HI} {2}, {3}{r0?.reuse}, {0}, {1}{r2?.reuse}", 0},
-    {"SGXT_81a", 0xfffUL, 0x8000000UL, 0x81aUL, 0x0UL, 0xffffffffffff0fffUL, 0x8000a00UL, f_152, 5, "SGXT{4?.W}{3=0?.U32} {0}, {1}{r0?.reuse}, {2}", 0},
-    {"PLOP3_81c", 0xfffUL, 0x8000000UL, 0x81cUL, 0x0UL, 0xff0fffUL, 0xfffffffUL, f_153, 7, "PLOP3.LUT {2}, {3}, {6}, {4}, {5}, {0}, {1}", 0},
-    {"FMUL_820", 0xfffUL, 0x8000000UL, 0x820UL, 0x0UL, 0xffffffffffff0fffUL, 0x871f300UL, f_154, 9, "FMUL{5}{8}{7}{6?.SAT} {0}, {3?-}{4?|}{1}{4?|}{r0?.reuse}, {2}", 0},
-    {"FFMA_823", 0xfffUL, 0x8000000UL, 0x823UL, 0x0UL, 0xffffffffffff0fffUL, 0x801ffffUL, f_155, 11, "FFMA{8}{10}{9?.SAT} {1}, {4?-}{5?|}{2}{5?|}{r0?.reuse}, {3}, {7?-}{6?|}{0}{6?|}{r2?.reuse}", 0},
-    {"DMUL_828", 0xfffUL, 0x8000000UL, 0x828UL, 0x0UL, 0xffffffffffff0fffUL, 0x800c300UL, f_161, 6, "DMUL{5} {0}, {3?-}{4?|}{1}{4?|}, {2}", 0},
-    {"DFMA_82b", 0xfffUL, 0x8000000UL, 0x82bUL, 0x0UL, 0xffffffffffff0fffUL, 0x800cfffUL, f_162, 9, "DFMA{8} {1}, {4?-}{5?|}{2}{5?|}, {3}, {7?-}{6?|}{0}{6?|}", 0},
-    {"PREEXIT_82d", 0xfffUL, 0x8000000UL, 0x82dUL, 0x0UL, 0xfffUL, 0x8000000UL, f_163, 0, "PREEXIT", 0},
-    {"ACQBULK_82e", 0xfffUL, 0x8000000UL, 0x82eUL, 0x0UL, 0xfffUL, 0x8000000UL, f_164, 0, "ACQBULK", 0},
-    {"HMUL2_832", 0xfffUL, 0x8000000UL, 0x832UL, 0x0UL, 0xffffffffffff0fffUL, 0x8217f00UL, f_166, 10, "HMUL2{9}{7}{8?.SAT} {0}, {4?-}{5?|}{1}{5?|}{r0?.reuse}{6}, {2}, {3}", 0},
-    {"HMNMX2_840", 0xfffUL, 0x8000000UL, 0x840UL, 0x0UL, 0xffffffffffff0fffUL, 0xfa74f02UL, f_171, 13, "HMNMX2{8}{9?.FTZ}{10?.NAN}{11?.XORSIGN}{4?.IS_A} {0}{4?, P0, P0}, {5?-}{6?|}{1}{6?|}{r0?.reuse}{7}, {2}, {3}, {12}", 0},
-    {"STSM_844", 0xfffUL, 0x8000000UL, 0x844UL, 0x0UL, 0xffffffffff000fffUL, 0x800cb00UL, f_172, 6, "STSM{4?.8}{4=0?.16}{5}{3} [{1}{0}], {2}", 0},
-    {"UMOV_882", 0xfffUL, 0x8000000UL, 0x882UL, 0x0UL, 0xffffffff00ff0fffUL, 0x8000000UL, f_174, 2, "UMOV {0}, {1}", 1},
-    {"VOTEU_886", 0xfffUL, 0x8000000UL, 0x886UL, 0x0UL, 0xff0fffUL, 0xf8e0300UL, f_175, 4, "VOTEU{2} {0!=255?{0}, }{1}, {3}", 0},
-    {"UPLOP3_89c", 0xfffUL, 0x8000000UL, 0x89cUL, 0x0UL, 0xff0fffUL, 0xffffff7UL, f_176, 7, "UPLOP3.LUT {2}, {3}, {6}, {4}, {5}, {0}, {1}", 1},
-    {"CS2UR_8cb", 0xfffUL, 0x8000000UL, 0x8cbUL, 0x0UL, 0xff0fffUL, 0x801ff00UL, f_177, 3, "CS2UR{2=0?.32} {0}, {1}", 1},
-    {"FCHK_902", 0xfffUL, 0x8000000UL, 0x902UL, 0x0UL, 0xffffffffff000fffUL, 0x80e0300UL, f_178, 5, "FCHK {0}, {3?-}{4?|}{1}{4?|}, {2}", 0},
-    {"NOP_918", 0xfffUL, 0x8000000UL, 0x918UL, 0x0UL, 0xfffUL, 0x8000000UL, f_182, 0, "NOP", 0},
-    {"S2R_919", 0xfffUL, 0x8000000UL, 0x919UL, 0x0UL, 0xff0fffUL, 0x800ff00UL, f_183, 2, "S2R {0}, {1}", 0},
-    {"ENDCOLLECTIVE_91b", 0xfffUL, 0x8000000UL, 0x91bUL, 0x0UL, 0xfffUL, 0xf800000UL, f_185, 1, "ENDCOLLECTIVE{0}", 0},
-    {"CALL_943", 0xfffUL, 0x8000000UL, 0x943UL, 0x0UL, 0xfffffffc00ff0fffUL, 0xfc1ffffUL, f_189, 3, "CALL.ABS{1?.NOINC} {2}{0}", 0},
-    {"CALL_944", 0xfffUL, 0x8000000UL, 0x944UL, 0x0UL, 0xfffffffc00ff0fffUL, 0xfc3ffffUL, f_190, 3, "CALL.REL{1?.NOINC} {2}{0}", 0},
-    {"YIELD_946", 0xfffUL, 0x8000000UL, 0x946UL, 0x0UL, 0xfffUL, 0xf800000UL, f_193, 1, "YIELD{0}", 0},
-    {"BRA_947", 0xfffUL, 0x8000000UL, 0x947UL, 0x0UL, 0xffffffff00ff0fffUL, 0xfe3ffffUL, f_194, 4, "BRA{2}{1} {3}{0}", 0},
-    {"BRX_949", 0xfffUL, 0x8000000UL, 0x949UL, 0x0UL, 0xfffffffcffff0fffUL, 0xfe3ffffUL, f_196, 4, "BRX{2} {3}{0} {1}", 0},
-    {"EXIT_94d", 0xfffUL, 0x8000000UL, 0x94dUL, 0x0UL, 0xfffUL, 0xff00000UL, f_197, 3, "EXIT{0}{1?.NO_ATEXIT}{2}", 0},
-    {"LD_980", 0xfffUL, 0x8000000UL, 0x980UL, 0x0UL, 0xffffffffffff0fffUL, 0x871ef3fUL, f_202, 9, "LD{5?.E}{8}{4}{6}{7} {0}, [{1!=255?{1}}{1=255?{2=0?RZ}{2!=0?{2#s}}}{1!=255?{2}}]{3}", 0},
-    {"LDL_983", 0xfffUL, 0x8000000UL, 0x983UL, 0x0UL, 0xffffff00ffff0fffUL, 0x8700e00UL, f_203, 5, "LDL{4}{3} {0}, [{1!=255?{1}}{1=255?{2=0?RZ}{2!=0?{2#s}}}{1!=255?{2}}]", 0},
-    {"LDS_984", 0xfffUL, 0x8000000UL, 0x984UL, 0x0UL, 0xffffff00ffff0fffUL, 0x800ce00UL, f_204, 5, "LDS{3} {0}, [{1!=255?{1}{4}}{1=255?{2=0?RZ}{2!=0?{2#s}}}{1!=255?{2}}]", 0},
-    {"SHFL_989", 0xfffUL, 0x8000000UL, 0x989UL, 0x0UL, 0xfe00000ffff0fffUL, 0x80e00ffUL, f_205, 6, "SHFL{5} {2}, {3}, {4}, {0}, {1}", 0},
-    {"MEMBAR_992", 0xfffUL, 0x8000000UL, 0x992UL, 0x0UL, 0xfffUL, 0x801f200UL, f_207, 1, "MEMBAR{0}", 0},
-    {"ERRBAR_9ab", 0xfffUL, 0x8000000UL, 0x9abUL, 0x0UL, 0xfffUL, 0x8000000UL, f_208, 0, "ERRBAR", 0},
-    {"LDGDEPBAR_9af", 0xfffUL, 0x8000000UL, 0x9afUL, 0x0UL, 0xfffUL, 0x8000000UL, f_209, 0, "LDGDEPBAR", 0},
-    {"S2UR_9c3", 0xfffUL, 0x8000000UL, 0x9c3UL, 0x0UL, 0xff0fffUL, 0x800ff00UL, f_210, 2, "S2UR {0}, {1}", 1},
-    {"LDC_b82", 0xfffUL, 0x8000000UL, 0xb82UL, 0x0UL, 0x7ffffc0ffff0fffUL, 0x800ce00UL, f_214, 6, "LDC{4}{5} {2}, c[{3}][{0!=255?{0}}{0=255?{1=0?RZ}{1!=0?{1#s}}}{0!=255?{1}}]", 0},
-    {"SHFL_f89", 0xfffUL, 0x8000000UL, 0xf89UL, 0x0UL, 0xfffff00ffff0fffUL, 0x80e0000UL, f_215, 6, "SHFL{5} {2}, {3}, {4}, {0}, {1}", 0},
-    {"UFMUL_1256", 0xfffUL, 0x8000000UL, 0x256UL, 0x8000000UL, 0xc00000ffffff0fffUL, 0x871f300UL, f_219, 11, "UFMUL{7}{10}{9}{8?.SAT} {0}, {5?-}{6?|}{1}{6?|}, {4?-}{3?|}{2}{3?|}", 1},
-    {"UI2FP_125e", 0xfffUL, 0x8000000UL, 0x25eUL, 0x8000000UL, 0xff00ff0fffUL, 0x830fc00UL, f_223, 5, "UI2FP.F32{2}{4} {0}, {1}{3}", 1},
-    {"USEL_1287", 0xfffUL, 0x8000000UL, 0x287UL, 0x8000000UL, 0xffffff0fffUL, 0xf800000UL, f_224, 4, "USEL {0}, {1}, {2}, {3}", 1},
-    {"ULOP3_1292", 0xfffUL, 0x8000000UL, 0x292UL, 0x8000000UL, 0xffffff0fffUL, 0xf8fffffUL, f_232, 8, "ULOP3.LUT{6?.PAND} {3!=7?{3}, }{4}, {5}, {0}, {1}, {2}, {7}", 1},
-    {"USHF_1299", 0xfffUL, 0x8000000UL, 0x299UL, 0x8000000UL, 0xffffff0fffUL, 0x8011effUL, f_234, 8, "USHF{6?.R}{6=0?.L}{5?.W}{4}{7?.HI} {2}, {3}, {0}, {1}", 1},
-    {"UBMSK_129b", 0xfffUL, 0x8000000UL, 0x29bUL, 0x8000000UL, 0xffffff0fffUL, 0x8000800UL, f_235, 4, "UBMSK{3?.W} {0}, {1}, {2}", 1},
-    {"UFLO_12bd", 0xfffUL, 0x8000000UL, 0x2bdUL, 0x8000000UL, 0x800000ff00ff0fffUL, 0x80e0600UL, f_239, 6, "UFLO{3=0?.U32}{4?.SH} {0}, {5}{2?~}{1}", 1},
+    {"SHFL_589", 0xfffUL, 0x8000000UL, 0x589UL, 0x0UL, 0xc1fffffffff0fffUL, 0x80e0000UL, f_126, 6, "SHFL{5} {2}, {3}, {4}, {0}, {1}", 0},
+    {"CGAERRBAR_5ab", 0xfffUL, 0x8000000UL, 0x5abUL, 0x0UL, 0xfffUL, 0x8000000UL, f_128, 0, "CGAERRBAR", 0},
+    {"SEL_607", 0xfffUL, 0x8000000UL, 0x607UL, 0x0UL, 0xffffff0fffUL, 0xf800000UL, f_129, 4, "SEL.64 {0}, {1}{r0?.reuse}, {2}{r1?.reuse}, {3}", 0},
+    {"MOV_802", 0xfffUL, 0x8000000UL, 0x802UL, 0x0UL, 0xffffffff00ff0fffUL, 0x8000f00UL, f_130, 3, "MOV {0}, {1}{2}", 0},
+    {"P2R_803", 0xfffUL, 0x8000000UL, 0x803UL, 0x0UL, 0xffffffffffff0fffUL, 0x8003000UL, f_131, 4, "P2R{3} {1}, PR, {2}{r0?.reuse}, {0}", 0},
+    {"R2P_804", 0xfffUL, 0x8000000UL, 0x804UL, 0x0UL, 0xffffffffff000fffUL, 0x8003000UL, f_132, 3, "R2P PR, {0}{r0?.reuse}{2}, {1}", 0},
+    {"CS2R_805", 0xfffUL, 0x8000000UL, 0x805UL, 0x0UL, 0xff0fffUL, 0x801ff00UL, f_133, 3, "CS2R{2=0?.32} {0}, {1}", 0},
+    {"VOTE_806", 0xfffUL, 0x8000000UL, 0x806UL, 0x0UL, 0xff0fffUL, 0xf8e0300UL, f_134, 4, "VOTE{2} {0!=255?{0}, }{1}, {3}", 0},
+    {"SEL_807", 0xfffUL, 0x8000000UL, 0x807UL, 0x0UL, 0xffffffffffff0fffUL, 0xf800000UL, f_135, 4, "SEL {0}, {1}{r0?.reuse}, {2}, {3}", 0},
+    {"FSEL_808", 0xfffUL, 0x8000000UL, 0x808UL, 0x0UL, 0xffffffffffff0fffUL, 0xf810300UL, f_136, 7, "FSEL{5?.FTZ} {0}, {3?-}{4?|}{1}{4?|}{r0?.reuse}, {2}, {6}", 0},
+    {"FMNMX_809", 0xfffUL, 0x8000000UL, 0x809UL, 0x0UL, 0xffffffffffff0fffUL, 0xf870302UL, f_137, 10, "FMNMX{6?.FTZ}{7?.NAN}{8?.XORSIGN}{3?.IS_A} {0}{3?, P0}, {4?-}{5?|}{1}{5?|}{r0?.reuse}, {2}, {9}", 0},
+    {"FSETP_80b", 0xfffUL, 0x8000000UL, 0x80bUL, 0x0UL, 0xffffffffff000fffUL, 0xfffff00UL, f_138, 10, "FSETP{7}{8?.FTZ}{6} {1}, {2}, {4?-}{5?|}{0}{5?|}{r0?.reuse}, {3}, {9}", 0},
+    {"LOP3_812", 0xfffUL, 0x8000000UL, 0x812UL, 0x0UL, 0xffffffffffff0fffUL, 0xf8fffffUL, f_145, 8, "LOP3.LUT{5?.PAND} {6}{2}, {3}{r0?.reuse}, {4}, {0}{r2?.reuse}, {1}, {7}", 0},
+    {"PRMT_816", 0xfffUL, 0x8000000UL, 0x816UL, 0x0UL, 0xffffffffffff0fffUL, 0x80007ffUL, f_146, 5, "PRMT{4} {1}, {2}{r0?.reuse}, {3}, {0}{r2?.reuse}", 0},
+    {"IMNMX_817", 0xfffUL, 0x8000000UL, 0x817UL, 0x0UL, 0xffffffffffff0fffUL, 0xfffe600UL, f_147, 8, "IMNMX{5} {2}, {3}, {4}, {0}{r0?.reuse}, {1}, {6}, {7}", 0},
+    {"SHF_819", 0xfffUL, 0x8000000UL, 0x819UL, 0x0UL, 0xffffffffffff0fffUL, 0x8011effUL, f_148, 8, "SHF{6?.R}{6=0?.L}{5?.W}{4}{7?.HI} {2}, {3}{r0?.reuse}, {0}, {1}{r2?.reuse}", 0},
+    {"SGXT_81a", 0xfffUL, 0x8000000UL, 0x81aUL, 0x0UL, 0xffffffffffff0fffUL, 0x8000a00UL, f_149, 5, "SGXT{4?.W}{3=0?.U32} {0}, {1}{r0?.reuse}, {2}", 0},
+    {"PLOP3_81c", 0xfffUL, 0x8000000UL, 0x81cUL, 0x0UL, 0xff0fffUL, 0xfffffffUL, f_150, 7, "PLOP3.LUT {2}, {3}, {6}, {4}, {5}, {0}, {1}", 0},
+    {"FMUL_820", 0xfffUL, 0x8000000UL, 0x820UL, 0x0UL, 0xffffffffffff0fffUL, 0x871f300UL, f_151, 9, "FMUL{5}{8}{7}{6?.SAT} {0}, {3?-}{4?|}{1}{4?|}{r0?.reuse}, {2}", 0},
+    {"FFMA_823", 0xfffUL, 0x8000000UL, 0x823UL, 0x0UL, 0xffffffffffff0fffUL, 0x801ffffUL, f_152, 11, "FFMA{8}{10}{9?.SAT} {1}, {4?-}{5?|}{2}{5?|}{r0?.reuse}, {3}, {7?-}{6?|}{0}{6?|}{r2?.reuse}", 0},
+    {"DMUL_828", 0xfffUL, 0x8000000UL, 0x828UL, 0x0UL, 0xffffffffffff0fffUL, 0x800c300UL, f_158, 6, "DMUL{5} {0}, {3?-}{4?|}{1}{4?|}, {2}", 0},
+    {"DFMA_82b", 0xfffUL, 0x8000000UL, 0x82bUL, 0x0UL, 0xffffffffffff0fffUL, 0x800cfffUL, f_159, 9, "DFMA{8} {1}, {4?-}{5?|}{2}{5?|}, {3}, {7?-}{6?|}{0}{6?|}", 0},
+    {"PREEXIT_82d", 0xfffUL, 0x8000000UL, 0x82dUL, 0x0UL, 0xfffUL, 0x8000000UL, f_160, 0, "PREEXIT", 0},
+    {"ACQBULK_82e", 0xfffUL, 0x8000000UL, 0x82eUL, 0x0UL, 0xfffUL, 0x8000000UL, f_161, 0, "ACQBULK", 0},
+    {"HMUL2_832", 0xfffUL, 0x8000000UL, 0x832UL, 0x0UL, 0xffffffffffff0fffUL, 0x8217f00UL, f_163, 10, "HMUL2{9}{7}{8?.SAT} {0}, {4?-}{5?|}{1}{5?|}{r0?.reuse}{6}, {2}, {3}", 0},
+    {"HMNMX2_840", 0xfffUL, 0x8000000UL, 0x840UL, 0x0UL, 0xffffffffffff0fffUL, 0xfa74f02UL, f_168, 13, "HMNMX2{8}{9?.FTZ}{10?.NAN}{11?.XORSIGN}{4?.IS_A} {0}{4?, P0, P0}, {5?-}{6?|}{1}{6?|}{r0?.reuse}{7}, {2}, {3}, {12}", 0},
+    {"STSM_844", 0xfffUL, 0x8000000UL, 0x844UL, 0x0UL, 0xffffffffff000fffUL, 0x800cb00UL, f_169, 6, "STSM{4?.8}{4=0?.16}{5}{3} [{1}{0}], {2}", 0},
+    {"UMOV_882", 0xfffUL, 0x8000000UL, 0x882UL, 0x0UL, 0xffffffff00ff0fffUL, 0x8000000UL, f_171, 2, "UMOV {0}, {1}", 1},
+    {"VOTEU_886", 0xfffUL, 0x8000000UL, 0x886UL, 0x0UL, 0xff0fffUL, 0xf8e0300UL, f_172, 4, "VOTEU{2} {0!=255?{0}, }{1}, {3}", 0},
+    {"UPLOP3_89c", 0xfffUL, 0x8000000UL, 0x89cUL, 0x0UL, 0xff0fffUL, 0xffffff7UL, f_173, 7, "UPLOP3.LUT {2}, {3}, {6}, {4}, {5}, {0}, {1}", 1},
+    {"CS2UR_8cb", 0xfffUL, 0x8000000UL, 0x8cbUL, 0x0UL, 0xff0fffUL, 0x801ff00UL, f_174, 3, "CS2UR{2=0?.32} {0}, {1}", 1},
+    {"FCHK_902", 0xfffUL, 0x8000000UL, 0x902UL, 0x0UL, 0xffffffffff000fffUL, 0x80e0300UL, f_175, 5, "FCHK {0}, {3?-}{4?|}{1}{4?|}, {2}", 0},
+    {"NOP_918", 0xfffUL, 0x8000000UL, 0x918UL, 0x0UL, 0xfffUL, 0x8000000UL, f_179, 0, "NOP", 0},
+    {"S2R_919", 0xfffUL, 0x8000000UL, 0x919UL, 0x0UL, 0xff0fffUL, 0x800ff00UL, f_180, 2, "S2R {0}, {1}", 0},
+    {"ENDCOLLECTIVE_91b", 0xfffUL, 0x8000000UL, 0x91bUL, 0x0UL, 0xfffUL, 0xf800000UL, f_182, 1, "ENDCOLLECTIVE{0}", 0},
+    {"CALL_943", 0xfffUL, 0x8000000UL, 0x943UL, 0x0UL, 0xfffffffc00ff0fffUL, 0xfc1ffffUL, f_186, 3, "CALL.ABS{1?.NOINC} {2}{0}", 0},
+    {"CALL_944", 0xfffUL, 0x8000000UL, 0x944UL, 0x0UL, 0xfffffffc00ff0fffUL, 0xfc3ffffUL, f_187, 3, "CALL.REL{1?.NOINC} {2}{0}", 0},
+    {"YIELD_946", 0xfffUL, 0x8000000UL, 0x946UL, 0x0UL, 0xfffUL, 0xf800000UL, f_190, 1, "YIELD{0}", 0},
+    {"BRA_947", 0xfffUL, 0x8000000UL, 0x947UL, 0x0UL, 0xffffffff00ff0fffUL, 0xfe3ffffUL, f_191, 4, "BRA{2}{1} {3}{0}", 0},
+    {"BRX_949", 0xfffUL, 0x8000000UL, 0x949UL, 0x0UL, 0xfffffffcffff0fffUL, 0xfe3ffffUL, f_193, 4, "BRX{2} {3}{0} {1}", 0},
+    {"EXIT_94d", 0xfffUL, 0x8000000UL, 0x94dUL, 0x0UL, 0xfffUL, 0xff00000UL, f_194, 3, "EXIT{0}{1?.NO_ATEXIT}{2}", 0},
+    {"LD_980", 0xfffUL, 0x8000000UL, 0x980UL, 0x0UL, 0xffffffffffff0fffUL, 0x871ef3fUL, f_199, 9, "LD{5?.E}{8}{4}{6}{7} {0}, [{1!=255?{1}}{1=255?{2=0?RZ}{2!=0?{2#s}}}{1!=255?{2}}]{3}", 0},
+    {"LDL_983", 0xfffUL, 0x8000000UL, 0x983UL, 0x0UL, 0xffffff00ffff0fffUL, 0x8700e00UL, f_200, 5, "LDL{4}{3} {0}, [{1!=255?{1}}{1=255?{2=0?RZ}{2!=0?{2#s}}}{1!=255?{2}}]", 0},
+    {"LDS_984", 0xfffUL, 0x8000000UL, 0x984UL, 0x0UL, 0xffffff00ffff0fffUL, 0x800ce00UL, f_201, 5, "LDS{3} {0}, [{1!=255?{1}{4}}{1=255?{2=0?RZ}{2!=0?{2#s}}}{1!=255?{2}}]", 0},
+    {"SHFL_989", 0xfffUL, 0x8000000UL, 0x989UL, 0x0UL, 0xfe00000ffff0fffUL, 0x80e00ffUL, f_202, 6, "SHFL{5} {2}, {3}, {4}, {0}, {1}", 0},
+    {"MEMBAR_992", 0xfffUL, 0x8000000UL, 0x992UL, 0x0UL, 0xfffUL, 0x801f200UL, f_204, 1, "MEMBAR{0}", 0},
+    {"ERRBAR_9ab", 0xfffUL, 0x8000000UL, 0x9abUL, 0x0UL, 0xfffUL, 0x8000000UL, f_205, 0, "ERRBAR", 0},
+    {"LDGDEPBAR_9af", 0xfffUL, 0x8000000UL, 0x9afUL, 0x0UL, 0xfffUL, 0x8000000UL, f_206, 0, "LDGDEPBAR", 0},
+    {"S2UR_9c3", 0xfffUL, 0x8000000UL, 0x9c3UL, 0x0UL, 0xff0fffUL, 0x800ff00UL, f_207, 2, "S2UR {0}, {1}", 1},
+    {"LDC_b82", 0xfffUL, 0x8000000UL, 0xb82UL, 0x0UL, 0x7ffffc0ffff0fffUL, 0x800ce00UL, f_211, 6, "LDC{4}{5} {2}, c[{3}][{0!=255?{0}}{0=255?{1=0?RZ}{1!=0?{1#s}}}{0!=255?{1}}]", 0},
+    {"SHFL_f89", 0xfffUL, 0x8000000UL, 0xf89UL, 0x0UL, 0xfffff00ffff0fffUL, 0x80e0000UL, f_212, 6, "SHFL{5} {2}, {3}, {4}, {0}, {1}", 0},
+    {"UFSETP_1253", 0xfffUL, 0x8000000UL, 0x253UL, 0x8000000UL, 0xc00000ffff000fffUL, 0xfffff00UL, f_214, 12, "UFSETP{9}{10?.FTZ}{8} {2}, {3}, {6?-}{7?|}{0}{7?|}, {5?-}{4?|}{1}{4?|}, {11}", 1},
+    {"UFMUL_1256", 0xfffUL, 0x8000000UL, 0x256UL, 0x8000000UL, 0xc00000ffffff0fffUL, 0x871f300UL, f_217, 11, "UFMUL{7}{10}{9}{8?.SAT} {0}, {5?-}{6?|}{1}{6?|}, {4?-}{3?|}{2}{3?|}", 1},
+    {"UI2FP_125e", 0xfffUL, 0x8000000UL, 0x25eUL, 0x8000000UL, 0xff00ff0fffUL, 0x830fc00UL, f_221, 5, "UI2FP.F32{2}{4} {0}, {1}{3}", 1},
+    {"USEL_1287", 0xfffUL, 0x8000000UL, 0x287UL, 0x8000000UL, 0xffffff0fffUL, 0xf800000UL, f_222, 4, "USEL {0}, {1}, {2}, {3}", 1},
+    {"ULOP3_1292", 0xfffUL, 0x8000000UL, 0x292UL, 0x8000000UL, 0xffffff0fffUL, 0xf8fffffUL, f_230, 8, "ULOP3.LUT{6?.PAND} {3!=7?{3}, }{4}, {5}, {0}, {1}, {2}, {7}", 1},
+    {"USHF_1299", 0xfffUL, 0x8000000UL, 0x299UL, 0x8000000UL, 0xffffff0fffUL, 0x8011effUL, f_232, 8, "USHF{6?.R}{6=0?.L}{5?.W}{4}{7?.HI} {2}, {3}, {0}, {1}", 1},
+    {"UBMSK_129b", 0xfffUL, 0x8000000UL, 0x29bUL, 0x8000000UL, 0xffffff0fffUL, 0x8000800UL, f_233, 4, "UBMSK{3?.W} {0}, {1}, {2}", 1},
+    {"UFLO_12bd", 0xfffUL, 0x8000000UL, 0x2bdUL, 0x8000000UL, 0x800000ff00ff0fffUL, 0x80e0600UL, f_238, 6, "UFLO{3=0?.U32}{4?.SH} {0}, {5}{2?~}{1}", 1},
+    {"UBREV_12be", 0xfffUL, 0x8000000UL, 0x2beUL, 0x8000000UL, 0xff00ff0fffUL, 0x8000000UL, f_239, 2, "UBREV {0}, {1}", 1},
     {"UPOPC_12bf", 0xfffUL, 0x8000000UL, 0x2bfUL, 0x8000000UL, 0x800000ff00ff0fffUL, 0x8000000UL, f_240, 3, "UPOPC {0}, {2?~}{1}", 1},
     {"UFFMA_1455", 0xfffUL, 0x8000000UL, 0x455UL, 0x8000000UL, 0xffffffffffff0fffUL, 0x801ffffUL, f_241, 11, "UFFMA{8}{10}{9?.SAT} {0}, {4?-}{5?|}{1}{5?|}, {7?-}{6?|}{2}{6?|}, {3}", 1},
     {"UMOV_1482", 0xfffUL, 0x8000000UL, 0x482UL, 0x8000000UL, 0xffffffffffff0fffUL, 0x8ffffffUL, f_242, 2, "UMOV.64 {0}, {1}", 1},
@@ -3636,20 +3668,22 @@ const struct sass_class sass_classes[] = {
     {"SEL_1c07", 0xfffUL, 0x8000000UL, 0xc07UL, 0x8000000UL, 0xffffff0fffUL, 0xf800000UL, f_294, 4, "SEL {0}, {1}{r0?.reuse}, {2}, {3}", 0},
     {"LOP3_1c12", 0xfffUL, 0x8000000UL, 0xc12UL, 0x8000000UL, 0xffffff0fffUL, 0xf8fffffUL, f_302, 8, "LOP3.LUT{5?.PAND} {6}{2}, {3}{r0?.reuse}, {4}, {0}{r2?.reuse}, {1}, {7}", 0},
     {"IABS_1c13", 0xfffUL, 0x8000000UL, 0xc13UL, 0x8000000UL, 0xff00ff0fffUL, 0x8000000UL, f_303, 2, "IABS {0}, {1}", 0},
-    {"SHF_1c19", 0xfffUL, 0x8000000UL, 0xc19UL, 0x8000000UL, 0xffffff0fffUL, 0x8011effUL, f_304, 8, "SHF{6?.R}{6=0?.L}{5?.W}{4}{7?.HI} {2}, {3}{r0?.reuse}, {0}, {1}{r2?.reuse}", 0},
-    {"FMUL_1c20", 0xfffUL, 0x8000000UL, 0xc20UL, 0x8000000UL, 0xc00000ffffff0fffUL, 0x871f300UL, f_305, 11, "FMUL{7}{10}{9}{8?.SAT} {0}, {5?-}{6?|}{1}{6?|}{r0?.reuse}, {4?-}{3?|}{2}{3?|}", 0},
-    {"IDP_1c26", 0xfffUL, 0x8000000UL, 0xc26UL, 0x8000000UL, 0xffffff0fffUL, 0x8003effUL, f_309, 7, "IDP{4}{5?.S8}{5=0?.U8} {2}, {3}{r0?.reuse}, {0}, {6?-}{1}{r2?.reuse}", 0},
-    {"DMUL_1c28", 0xfffUL, 0x8000000UL, 0xc28UL, 0x8000000UL, 0xc00000ffffff0fffUL, 0x800c300UL, f_311, 8, "DMUL{7} {0}, {5?-}{6?|}{1}{6?|}, {4?-}{3?|}{2}{3?|}", 0},
-    {"DFMA_1c2b", 0xfffUL, 0x8000000UL, 0xc2bUL, 0x8000000UL, 0xc00000ffffff0fffUL, 0x800cfffUL, f_312, 11, "DFMA{10} {1}, {6?-}{7?|}{2}{7?|}, {5?-}{4?|}{3}{4?|}, {9?-}{8?|}{0}{8?|}", 0},
-    {"I2FP_1c45", 0xfffUL, 0x8000000UL, 0xc45UL, 0x8000000UL, 0xff00ff0fffUL, 0x830fc00UL, f_315, 5, "I2FP.F32{2}{4} {0}, {1}{3}", 0},
-    {"UMOV_1c82", 0xfffUL, 0x8000000UL, 0xc82UL, 0x8000000UL, 0xff00ff0fffUL, 0x8010000UL, f_317, 3, "UMOV{2?.64} {0}, {1}", 1},
-    {"USEL_1c87", 0xfffUL, 0x8000000UL, 0xc87UL, 0x8000000UL, 0xffffff0fffUL, 0xf800000UL, f_318, 4, "USEL.64 {0}, {1}, {2}, {3}", 1},
-    {"FLO_1d00", 0xfffUL, 0x8000000UL, 0xd00UL, 0x8000000UL, 0x800000ff00ff0fffUL, 0x80e0600UL, f_319, 6, "FLO{3=0?.U32}{4?.SH} {0}, {5}{2?~}{1}", 0},
-    {"MUFU_1d08", 0xfffUL, 0x8000000UL, 0xd08UL, 0x8000000UL, 0xc00000ff00ff0fffUL, 0x8003f00UL, f_321, 5, "MUFU{4} {0}, {3?-}{2?|}{1}{2?|}", 0},
-    {"POPC_1d09", 0xfffUL, 0x8000000UL, 0xd09UL, 0x8000000UL, 0x800000ff00ff0fffUL, 0x8000000UL, f_322, 3, "POPC {0}, {2?~}{1}", 0},
-    {"SEL_1e07", 0xfffUL, 0x8000000UL, 0xe07UL, 0x8000000UL, 0xffffff0fffUL, 0xf800000UL, f_326, 4, "SEL.64 {0}, {1}{r0?.reuse}, {2}, {3}", 0},
-    {"DADD_1e29", 0xfffUL, 0x8000000UL, 0xe29UL, 0x8000000UL, 0xc00000ffffff0fffUL, 0x800c300UL, f_333, 8, "DADD{7} {0}, {5?-}{6?|}{1}{6?|}, {4?-}{3?|}{2}{3?|}", 0},
-    {"DFMA_1e2b", 0xfffUL, 0x8000000UL, 0xe2bUL, 0x8000000UL, 0xc00000ffffff0fffUL, 0x800cfffUL, f_334, 11, "DFMA{10} {1}, {6?-}{7?|}{2}{7?|}, {9?-}{8?|}{3}{8?|}, {5?-}{4?|}{0}{4?|}", 0},
+    {"IMNMX_1c17", 0xfffUL, 0x8000000UL, 0xc17UL, 0x8000000UL, 0xffffff0fffUL, 0xfffe600UL, f_304, 8, "IMNMX{5} {2}, {3}, {4}, {0}{r0?.reuse}, {1}, {6}, {7}", 0},
+    {"SHF_1c19", 0xfffUL, 0x8000000UL, 0xc19UL, 0x8000000UL, 0xffffff0fffUL, 0x8011effUL, f_305, 8, "SHF{6?.R}{6=0?.L}{5?.W}{4}{7?.HI} {2}, {3}{r0?.reuse}, {0}, {1}{r2?.reuse}", 0},
+    {"FMUL_1c20", 0xfffUL, 0x8000000UL, 0xc20UL, 0x8000000UL, 0xc00000ffffff0fffUL, 0x871f300UL, f_306, 11, "FMUL{7}{10}{9}{8?.SAT} {0}, {5?-}{6?|}{1}{6?|}{r0?.reuse}, {4?-}{3?|}{2}{3?|}", 0},
+    {"IDP_1c26", 0xfffUL, 0x8000000UL, 0xc26UL, 0x8000000UL, 0xffffff0fffUL, 0x8003effUL, f_310, 7, "IDP{4}{5?.S8}{5=0?.U8} {2}, {3}{r0?.reuse}, {0}, {6?-}{1}{r2?.reuse}", 0},
+    {"DMUL_1c28", 0xfffUL, 0x8000000UL, 0xc28UL, 0x8000000UL, 0xc00000ffffff0fffUL, 0x800c300UL, f_312, 8, "DMUL{7} {0}, {5?-}{6?|}{1}{6?|}, {4?-}{3?|}{2}{3?|}", 0},
+    {"DFMA_1c2b", 0xfffUL, 0x8000000UL, 0xc2bUL, 0x8000000UL, 0xc00000ffffff0fffUL, 0x800cfffUL, f_313, 11, "DFMA{10} {1}, {6?-}{7?|}{2}{7?|}, {5?-}{4?|}{3}{4?|}, {9?-}{8?|}{0}{8?|}", 0},
+    {"I2FP_1c45", 0xfffUL, 0x8000000UL, 0xc45UL, 0x8000000UL, 0xff00ff0fffUL, 0x830fc00UL, f_316, 5, "I2FP.F32{2}{4} {0}, {1}{3}", 0},
+    {"UMOV_1c82", 0xfffUL, 0x8000000UL, 0xc82UL, 0x8000000UL, 0xff00ff0fffUL, 0x8010000UL, f_318, 3, "UMOV{2?.64} {0}, {1}", 1},
+    {"USEL_1c87", 0xfffUL, 0x8000000UL, 0xc87UL, 0x8000000UL, 0xffffff0fffUL, 0xf800000UL, f_319, 4, "USEL.64 {0}, {1}, {2}, {3}", 1},
+    {"FLO_1d00", 0xfffUL, 0x8000000UL, 0xd00UL, 0x8000000UL, 0x800000ff00ff0fffUL, 0x80e0600UL, f_320, 6, "FLO{3=0?.U32}{4?.SH} {0}, {5}{2?~}{1}", 0},
+    {"MUFU_1d08", 0xfffUL, 0x8000000UL, 0xd08UL, 0x8000000UL, 0xc00000ff00ff0fffUL, 0x8003f00UL, f_322, 5, "MUFU{4} {0}, {3?-}{2?|}{1}{2?|}", 0},
+    {"POPC_1d09", 0xfffUL, 0x8000000UL, 0xd09UL, 0x8000000UL, 0x800000ff00ff0fffUL, 0x8000000UL, f_323, 3, "POPC {0}, {2?~}{1}", 0},
+    {"SEL_1e07", 0xfffUL, 0x8000000UL, 0xe07UL, 0x8000000UL, 0xffffff0fffUL, 0xf800000UL, f_327, 4, "SEL.64 {0}, {1}{r0?.reuse}, {2}, {3}", 0},
+    {"DADD_1e29", 0xfffUL, 0x8000000UL, 0xe29UL, 0x8000000UL, 0xc00000ffffff0fffUL, 0x800c300UL, f_334, 8, "DADD{7} {0}, {5?-}{6?|}{1}{6?|}, {4?-}{3?|}{2}{3?|}", 0},
+    {"DSETP_1e2a", 0xfffUL, 0x8000000UL, 0xe2aUL, 0x8000000UL, 0xc00000ffff000fffUL, 0xffeff00UL, f_335, 11, "DSETP{9}{8} {2}, {3}, {6?-}{7?|}{0}{7?|}, {5?-}{4?|}{1}{4?|}, {10}", 0},
+    {"DFMA_1e2b", 0xfffUL, 0x8000000UL, 0xe2bUL, 0x8000000UL, 0xc00000ffffff0fffUL, 0x800cfffUL, f_336, 11, "DFMA{10} {1}, {6?-}{7?|}{2}{7?|}, {9?-}{8?|}{3}{8?|}, {5?-}{4?|}{0}{4?|}", 0},
     {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
 };
-const int sass_nclasses = 337;
+const int sass_nclasses = 339;

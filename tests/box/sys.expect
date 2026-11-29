@@ -59,4 +59,11 @@ after
 trap reset 129
 sh -n 0 
 sh -n bad 2
+setsid own session 1
+setsid -w 6
+setsid 0
+setsid ran
+nohup survived
+nohup 0
+detached
 exit 0

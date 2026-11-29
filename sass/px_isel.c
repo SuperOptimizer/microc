@@ -448,11 +448,13 @@ static void scatter(struct is *s, const struct px_stmt *st, int k, struct val q)
         E(s, vec->n == 4 ? out4[i] : i ? "MOV @0, $1h" : "MOV @0, $1", 2, R(vec[i + 1].reg), q);
 }
 
-/* both members of vector operand k are the constant 0 */
-static int zeros2(struct is *s, const struct px_stmt *st, int k)
+/* A scale's selector, vector operand k: {byte, thread} as constants; byte + 4 * thread, or -1. */
+static int scale_sel(struct is *s, const struct px_stmt *st, int k)
 {
     const struct px_opnd *vec = arg(s, st, k);
-    return vec && vec->kind == PX_O_VEC && vec->n == 2 && vec[1].kind == PX_O_IMM && !vec[1].v && vec[2].kind == PX_O_IMM && !vec[2].v;
+    if (!vec || vec->kind != PX_O_VEC || vec->n != 2 || vec[1].kind != PX_O_IMM || vec[2].kind != PX_O_IMM || vec[2].v > 1 || vec[1].v > 3)
+        return -1;
+    return (int)(vec[1].v | vec[2].v << 2);
 }
 
 /* a / b and a % b of two unsigned 32-bit registers, b not 0, as ptxas computes them: 2^32 / b from the
@@ -485,6 +487,33 @@ static void udiv32(struct is *s, struct val a, struct val b, struct val *q, stru
     E(s, "SEL @0, $1, $2, $3", 4, *q, q1, qa, p2);
     E(s, "IADD @0, $1, -$2", 3, q1, ra, b);
     E(s, "SEL @0, $1, $2, $3", 4, *r, q1, ra, p2);
+}
+
+/* d = the lower 64 bits of a * b (d is neither) */
+static void mul64lo(struct is *s, struct val d, struct val a, struct val b)
+{
+    E(s, "IMAD.WIDE.U32 @0, $1, $2, RZ", 3, d, a, b);
+    E(s, "IMAD @0h, $1h, $2, $0h", 3, d, a, b);
+    E(s, "IMAD @0h, $1, $2h, $0h", 3, d, a, b);
+}
+
+/* d = the upper 64 bits of the unsigned a * b (d is neither) */
+static void mulhi64(struct is *s, struct val d, struct val a, struct val b)
+{
+    struct val t = R(newv(s, PX_R_B64)), x = R(newv(s, PX_R_B64)), m1 = R(newv(s, PX_R_B64)), m2 = R(newv(s, PX_R_B64));
+    E(s, "IMAD.WIDE.U32 @0, $1, $2, RZ", 3, t, a, b);
+    E(s, "MOV @0, $1h", 2, x, t);
+    E(s, "MOV @0h, RZ", 1, x);
+    E(s, "IMAD.WIDE.U32 @0, $1h, $2, $3", 4, m1, a, b, x);
+    E(s, "MOV @0, $1", 2, x, m1);
+    E(s, "MOV @0h, RZ", 1, x);
+    E(s, "IMAD.WIDE.U32 @0, $1, $2h, $3", 4, m2, a, b, x);
+    E(s, "MOV @0, $1h", 2, x, m1);
+    E(s, "MOV @0h, RZ", 1, x);
+    E(s, "IMAD.WIDE.U32 @0, $1h, $2h, $3", 4, d, a, b, x);
+    E(s, "MOV @0, $1h", 2, x, m2);
+    E(s, "MOV @0h, RZ", 1, x);
+    E(s, "IADD.64 @0, $0, $1", 2, d, x);
 }
 
 static void sel(struct is *s, const struct px_stmt *st)
@@ -572,6 +601,13 @@ static void sel(struct is *s, const struct px_stmt *st)
                     E(s, fmt, 1, V(s, st, 0));
                     return;
                 }
+            if (!strcmp(a->sym, "%dynamic_smem_size")) {
+                struct val tt = R(newv(s, PX_R_B32));
+                E(s, "CS2R.32 @0, SR_CgaSize", 1, tt);
+                E(s, "IMAD @0, $0, -0xa0, RZ", 1, tt);
+                E(s, "LDC @0, c[0x0][$1+0x2ac]", 2, V(s, st, 0), tt);
+                return;
+            }
             fail(s, "a special register not selected yet", st);
             return;
         }
@@ -943,6 +979,90 @@ static void sel(struct is *s, const struct px_stmt *st)
         E(s, "SEL @0, $1, $2, $3", 4, V(s, st, 0), nb, x, pz);
         return;
     }
+    /* 64-bit division and remainder, unsigned and signed: the same method with 64-bit steps (the reciprocal
+       from a float is good to 24 bits, two steps make it exact enough for two corrections) */
+    if (na == 3 && (!strcmp(op, "div") || !strcmp(op, "rem")) && (!strcmp(t, "u64") || !strcmp(t, "s64")) && o.n == 2) {
+        struct val a0 = VR(s, st, 1, PX_R_B64), b0 = VR(s, st, 2, PX_R_B64), a = R(newv(s, PX_R_B64)), b = R(newv(s, PX_R_B64));
+        struct val f = R(newv(s, PX_R_B32)), r = R(newv(s, PX_R_B64)), tt = R(newv(s, PX_R_B64)), q = R(newv(s, PX_R_B64));
+        struct val rem = R(newv(s, PX_R_B64)), x = R(newv(s, PX_R_B64)), p = R(newv(s, PX_R_PRED)), one = R(newv(s, PX_R_B64));
+        struct val pz = R(newv(s, PX_R_PRED)), nb = R(newv(s, PX_R_B64)), res;
+        int sg = t[0] == 's', dv = op[0] == 'd', k;
+        if (a0.kind != 0 || b0.kind != 0) {
+            fail(s, "a 64-bit division with a zero operand: not selected yet", st);
+            return;
+        }
+        if (sg) {
+            /* |a|, |b| */
+            E(s, "ISETP.LT.S64.AND @0, PT, $1, RZ, PT", 2, p, a0);
+            E(s, "IADD.64 @0, RZ, -$1", 2, a, a0);
+            E(s, "SEL.64 @0, $0, $1, $2", 3, a, a0, p);
+            E(s, "ISETP.LT.S64.AND @0, PT, $1, RZ, PT", 2, p, b0);
+            E(s, "IADD.64 @0, RZ, -$1", 2, b, b0);
+            E(s, "SEL.64 @0, $0, $1, $2", 3, b, b0, p);
+        } else {
+            E(s, "MOV.64 @0, $1", 2, a, a0);
+            E(s, "MOV.64 @0, $1", 2, b, b0);
+        }
+        E(s, "I2F.U64.RP @0, $1", 2, f, b);
+        E(s, "MUFU.RCP @0, $0", 1, f);
+        E(s, "IADD @0, $0, 0x1ffffffe", 1, f);
+        E(s, "F2I.U64.TRUNC @0, $1", 2, r, f);
+        for (k = 0; k < 2; k++) {
+            mul64lo(s, tt, r, b);
+            E(s, "IADD.64 @0, RZ, -$0", 1, tt);
+            mulhi64(s, x, r, tt);
+            E(s, "IADD.64 @0, $0, $1", 2, r, x);
+        }
+        mulhi64(s, q, r, a);
+        mul64lo(s, tt, q, b);
+        E(s, "IADD.64 @0, $1, -$2", 3, rem, a, tt);
+        E(s, "MOV @0, 0x1", 1, one);
+        E(s, "MOV @0h, RZ", 1, one);
+        for (k = 0; k < 2; k++) {
+            E(s, "ISETP.GE.U64.AND @0, PT, $1, $2, PT", 3, p, rem, b);
+            E(s, "IADD.64 @0, $1, $2", 3, x, q, one);
+            E(s, "SEL.64 @0, $1, $0, $2", 3, q, x, p);
+            E(s, "IADD.64 @0, $1, -$2", 3, x, rem, b);
+            E(s, "SEL.64 @0, $1, $0, $2", 3, rem, x, p);
+        }
+        res = dv ? q : rem;
+        if (sg) {
+            if (dv) {
+                E(s, "LOP3.LUT @0, $1h, $2h, RZ, 0x3c, !PT", 3, f, a0, b0);
+                E(s, "ISETP.LT.AND @0, PT, $1, RZ, PT", 2, p, f);
+            } else
+                E(s, "ISETP.LT.S64.AND @0, PT, $1, RZ, PT", 2, p, a0);
+            E(s, "IADD.64 @0, RZ, -$1", 2, x, res);
+            E(s, "SEL.64 @0, $1, $0, $2", 3, res, x, p);
+        }
+        /* (by 0: all ones) */
+        E(s, "LOP3.LUT @0, $1, $1h, RZ, 0xfc, !PT", 2, f, b0);
+        E(s, "ISETP.EQ.U32.AND @0, PT, $1, RZ, PT", 2, pz, f);
+        E(s, "MOV @0, 0xffffffff", 1, nb);
+        E(s, "MOV @0h, 0xffffffff", 1, nb);
+        E(s, "SEL.64 @0, $1, $2, $3", 4, V(s, st, 0), nb, res, pz);
+        return;
+    }
+    if (na == 3 && !strcmp(op, "mul") && has(&o, "hi") && (!strcmp(t, "u64") || !strcmp(t, "s64"))) {
+        struct val a = VR(s, st, 1, PX_R_B64), b = VR(s, st, 2, PX_R_B64), h = R(newv(s, PX_R_B64));
+        if (a.kind != 0 || b.kind != 0) {
+            fail(s, "the upper half of a product with zero: not selected yet", st);
+            return;
+        }
+        mulhi64(s, h, a, b);
+        if (t[0] == 's') {
+            /* (signed: less b where a is negative, less a where b is) */
+            struct val p = R(newv(s, PX_R_PRED)), x = R(newv(s, PX_R_B64));
+            E(s, "ISETP.LT.S64.AND @0, PT, $1, RZ, PT", 2, p, a);
+            E(s, "IADD.64 @0, $1, -$2", 3, x, h, b);
+            E(s, "SEL.64 @0, $1, $0, $2", 3, h, x, p);
+            E(s, "ISETP.LT.S64.AND @0, PT, $1, RZ, PT", 2, p, b);
+            E(s, "IADD.64 @0, $1, -$2", 3, x, h, a);
+            E(s, "SEL.64 @0, $1, $0, $2", 3, h, x, p);
+        }
+        E(s, "MOV.64 @0, $1", 2, V(s, st, 0), h);
+        return;
+    }
     /* a / b by the reciprocal; a divisor below the smallest normal number is scaled first, and a with it */
     if (na == 3 && !strcmp(st->name, "div.approx.f32")) {
         struct val a = VR(s, st, 1, PX_R_B32), b = VR(s, st, 2, PX_R_B32), tt = R(newv(s, PX_R_B32)), p = R(newv(s, PX_R_PRED));
@@ -1182,7 +1302,7 @@ static void sel(struct is *s, const struct px_stmt *st)
        on after it: MOV Rm, mask; WARPSYNC.COLLECTIVE Rm, L; the operation; ENDCOLLECTIVE; L: (as ptxas -O0
        writes it, and cubit's ptx_lower.rs; -O3 leaves the wrap out where it knows the mask is the whole
        warp, which is not tried here). */
-    if (!strcmp(op, "shfl") || !strcmp(op, "redux") || !strcmp(op, "match") || !strcmp(st->name, "bar.warp.sync")) {
+    if (!strcmp(op, "shfl") || !strcmp(op, "redux") || !strcmp(op, "match") || !strcmp(op, "vote") || !strcmp(st->name, "bar.warp.sync")) {
         int nm = !strcmp(op, "shfl") ? 4 : op[0] == 'b' ? 0 : 2, lend = s->o->nlab++;
         struct val m = VR(s, st, nm, PX_R_B32);
         struct px_minsn *mi;
@@ -1223,6 +1343,22 @@ static void sel(struct is *s, const struct px_stmt *st)
             sprintf(fmt, "%s UR79, $0", form);
             E(s, fmt, 1, VR(s, st, 1, PX_R_B32));
             E(s, "MOV @0, UR79", 1, V(s, st, 0));
+        } else if (!strcmp(op, "vote")) {
+            const struct px_opnd *ps = arg(s, st, 1);
+            if (!ps || ps->kind != PX_O_REG || ps->neg) {
+                fail(s, "a vote on a negated predicate: not selected yet", st);
+                return;
+            }
+            if (!strcmp(st->name, "vote.sync.ballot.b32"))
+                E(s, "VOTE.ANY @0, PT, $1", 2, V(s, st, 0), R(ps->reg));
+            else if (!strcmp(st->name, "vote.sync.any.pred"))
+                E(s, "VOTE.ANY @0, $1", 2, V(s, st, 0), R(ps->reg));
+            else if (!strcmp(st->name, "vote.sync.all.pred"))
+                E(s, "VOTE.ALL @0, $1", 2, V(s, st, 0), R(ps->reg));
+            else {
+                fail(s, "a vote of a kind not selected yet", st);
+                return;
+            }
         } else if (!strcmp(op, "match")) {
             if (strcmp(st->name, "match.any.sync.b32")) {
                 fail(s, "a match of a kind not selected yet", st);
@@ -1265,7 +1401,8 @@ static void sel(struct is *s, const struct px_stmt *st)
         if (mm[k].ptx && na == (mm[k].scaled ? 8 : 4) && !st->guard) {
             const struct px_opnd *dv = arg(s, st, 0);
             struct val a, b, c, d;
-            int j;
+            int j, sa, sb;
+            char mf[PX_MTEXT];
             if (!dv || dv->kind != PX_O_VEC || dv->n != mm[k].nd) {
                 fail(s, "a matrix product whose result is not a vector of the length expected", st);
                 return;
@@ -1275,8 +1412,10 @@ static void sel(struct is *s, const struct px_stmt *st)
                     fail(s, "a matrix product whose result is not in registers", st);
                     return;
                 }
-            if (mm[k].scaled && (!zeros2(s, st, 5) || !zeros2(s, st, 7))) {
-                fail(s, "a block-scaled matrix product with selectors other than {0, 0}: not selected yet", st);
+            sa = mm[k].scaled ? scale_sel(s, st, 5) : 0;
+            sb = mm[k].scaled ? scale_sel(s, st, 7) : 0;
+            if (sa < 0 || sb < 0) {
+                fail(s, "a block-scaled matrix product with a thread selector: not selected yet", st);
                 return;
             }
             a = gather(s, st, 1, mm[k].na);
@@ -1285,7 +1424,14 @@ static void sel(struct is *s, const struct px_stmt *st)
             if (a.kind == 3 || b.kind == 3 || c.kind == 3)
                 return;
             d = R(newv(s, mm[k].nd == 4 ? PX_R_B128 : PX_R_B64));
-            if (mm[k].scaled)
+            if (mm[k].scaled && (sa || sb)) {
+                /* which byte of each scale word: a's in bits 0 to 2 of a uniform register, b's from bit 3 (UR6 is ours) */
+                sprintf(mf, "UMOV UR6, 0x%x", (unsigned)(sa | sb << 3));
+                E(s, mf, 0);
+                strcpy(mf, mm[k].fmt);
+                strcpy(strstr(mf, "URZ"), "UR6");
+                E(s, mf, 6, d, a, b, c, VR(s, st, 4, PX_R_B32), VR(s, st, 6, PX_R_B32));
+            } else if (mm[k].scaled)
                 E(s, mm[k].fmt, 6, d, a, b, c, VR(s, st, 4, PX_R_B32), VR(s, st, 6, PX_R_B32));
             else
                 E(s, mm[k].fmt, 4, d, a, b, c);
@@ -1293,16 +1439,171 @@ static void sel(struct is *s, const struct px_stmt *st)
             return;
         }
     }
+    /* the sparse block-scaled product: d, a, b (4), c, the metadata, its selector (a constant), the two scales.
+       The metadata and a's scale are a pair of registers (read off ptxas -O3), and two idle instructions follow. */
+    if (!strcmp(st->name, "mma.sp::ordered_metadata.sync.aligned.m16n8k128.row.col.kind::mxf4nvf4.block_scale.scale_vec::4X.f32.e2m1.e2m1.f32.ue8m0") &&
+        na == 10 && !st->guard && isimm(s, st, 5) && scale_sel(s, st, 7) == 0 && scale_sel(s, st, 9) == 0) {
+        const struct px_opnd *dv = arg(s, st, 0);
+        struct val a = gather(s, st, 1, 4), b, c, d, ms = R(newv(s, PX_R_B64));
+        int j;
+        if (a.kind == 3)
+            return;
+        b = gather(s, st, 2, 4);
+        if (b.kind == 3)
+            return;
+        c = gather(s, st, 3, 4);
+        if (c.kind == 3 || !dv || dv->kind != PX_O_VEC || dv->n != 4)
+            return;
+        for (j = 1; j <= 4; j++)
+            if (dv[j].kind != PX_O_REG) {
+                fail(s, "a matrix product whose result is not in registers", st);
+                return;
+            }
+        d = R(newv(s, PX_R_B128));
+        E(s, "MOV @0, $1", 2, ms, V(s, st, 4));
+        E(s, "MOV @0h, $1", 2, ms, V(s, st, 6));
+        sprintf(fmt, "OMMA.SF.SP.168128.F32.E2M1.E2M1.E8.4X @0, $1, $2, $3, $4, $5, URZ, 0x%lx", (unsigned long)V(s, st, 5).imm);
+        E(s, fmt, 6, d, a, b, c, ms, VR(s, st, 8, PX_R_B32));
+        E(s, "@!UPT UIADD3 URZ, UPT, UPT, URZ, URZ, URZ", 0);
+        E(s, "@!UPT UIADD3 URZ, UPT, UPT, URZ, URZ, URZ", 0);
+        scatter(s, st, 0, d);
+        return;
+    }
+    if (!strcmp(st->name, "trap") && na == 0) {
+        E(s, "BPT.TRAP 0x1", 0);
+        return;
+    }
+    /* shared memory updated in place */
+    if (na == 2 && !strcmp(op, "red") && has(&o, "shared") && o.n == 4) {
+        const struct px_opnd *a = arg(s, st, 0);
+        const char *ro = o.w[2];
+        char offs[40];
+        if (!a || a->kind != PX_O_MEM || a->reg < 0) {
+            fail(s, "a shared address that is not a register: not selected yet", st);
+            return;
+        }
+        offs[0] = 0;
+        if (a->off)
+            sprintf(offs, a->off < 0 ? "-0x%lx" : "+0x%lx", a->off < 0 ? -a->off : a->off);
+        if (!strcmp(ro, "add") && !strcmp(t, "f32") && !st->guard) {
+            /* (no instruction adds floats there: read, add, and write if nobody wrote in between) */
+            struct val old = R(newv(s, PX_R_B32)), nw = R(newv(s, PX_R_B32)), p = R(newv(s, PX_R_PRED)), ad = R(newv(s, PX_R_B32));
+            int again = s->o->nlab++;
+            struct px_minsn *mi;
+            if (a->off)
+                E(s, "IADD @0, $1, $2", 3, ad, R(a->reg), I((px_u64)a->off & 0xffffffffUL));
+            else
+                E(s, "MOV @0, $1", 2, ad, R(a->reg));
+            mi = newi(s);
+            mi->label = again;
+            E(s, "LDS @0, [$1]", 2, old, ad);
+            E(s, "FADD @0, $1, $2", 3, nw, old, VR(s, st, 1, PX_R_B32));
+            E(s, "ATOMS.CAST.SPIN @0, [$1], $2, $3", 4, p, ad, old, nw);
+            mi = E(s, "BRA", 0);
+            mi->target = again;
+            mi->guard = p.v;
+            mi->gneg = 1;
+            return;
+        }
+        if ((!strcmp(ro, "max") && !strcmp(t, "u32")) || (!strcmp(ro, "add") && (!strcmp(t, "s32") || !strcmp(t, "u32")))) {
+            sprintf(fmt, "ATOMS.%s RZ, [$1%s], $0", ro[0] == 'm' ? "MAX" : !strcmp(t, "s32") ? "ADD.S32" : "ADD", offs);
+            E(s, fmt, 2, VR(s, st, 1, PX_R_B32), R(a->reg));
+            return;
+        }
+    }
+    if (na == 3 && !strcmp(st->name, "atom.global.add.u64")) {
+        const struct px_opnd *a = arg(s, st, 1);
+        char offs[40];
+        if (!a || a->kind != PX_O_MEM || a->reg < 0) {
+            fail(s, "an address that is not a register", st);
+            return;
+        }
+        offs[0] = 0;
+        if (a->off)
+            sprintf(offs, a->off < 0 ? "-0x%lx" : "+0x%lx", a->off < 0 ? -a->off : a->off);
+        s->o->uses_desc = 1;
+        sprintf(fmt, "ATOMG.E.ADD.64.STRONG.GPU PT, @0, desc[UR4][$1.64%s], $2", offs);
+        E(s, fmt, 3, V(s, st, 0), R(a->reg), VR(s, st, 2, PX_R_B64));
+        return;
+    }
+    /* A copy from global to shared memory that the thread does not wait for (cp.async dst, src, bytes [, valid]):
+       with the count of valid bytes given, none valid stores zeros (as ptxas -O0 writes it, the three idle
+       loads before it too). */
+    if (!strcmp(op, "cp") && o.n >= 5 && !strcmp(o.w[1], "async") && (!strcmp(o.w[2], "ca") || !strcmp(o.w[2], "cg")) && (na == 3 || na == 4) &&
+        isimm(s, st, 2) && !st->guard) {
+        const struct px_opnd *da = arg(s, st, 0), *sa = arg(s, st, 1);
+        unsigned long n = (unsigned long)V(s, st, 2).imm;
+        const char *sz = n == 4 ? "" : n == 8 ? ".64" : n == 16 ? ".128" : 0, *by = o.w[2][1] == 'g' ? ".BYPASS" : "";
+        struct val src = R(newv(s, PX_R_B64)), p = R(newv(s, PX_R_PRED)), tt = R(newv(s, PX_R_B64));
+        char doff[40];
+        if (!sz || !da || !sa || da->kind != PX_O_MEM || da->reg < 0 || sa->kind != PX_O_MEM || sa->reg < 0) {
+            fail(s, "an asynchronous copy of a kind not selected yet", st);
+            return;
+        }
+        doff[0] = 0;
+        if (da->off)
+            sprintf(doff, da->off < 0 ? "-0x%lx" : "+0x%lx", da->off < 0 ? -da->off : da->off);
+        s->o->uses_desc = 1;
+        E(s, "IADD.64 @0, $1, $2", 3, src, R(sa->reg), I((px_u64)sa->off));
+        if (na == 4) {
+            struct val v = VR(s, st, 3, PX_R_B32);
+            E(s, "ISETP.EQ.U32.AND @0, PT, $1, RZ, PT", 2, p, v);
+            sprintf(fmt, "IADD @0, -$1, 0x%lx", n);
+            E(s, fmt, 2, tt, v);
+            sprintf(fmt, "LOP3.LUT @0, $0, 0x%lx, RZ, 0xc0, !PT", n - 1);
+            E(s, fmt, 1, tt);
+            E(s, "MOV @0h, RZ", 1, tt);
+            E(s, "IADD.64 @0, $0, $1", 2, src, tt);
+        }
+        E(s, "@!PT LDS RZ, [RZ]", 0);
+        E(s, "@!PT LDS RZ, [RZ]", 0);
+        E(s, "@!PT LDS RZ, [RZ]", 0);
+        if (na == 4) {
+            sprintf(fmt, "LDGSTS.E%s%s.ZFILL [$0%s], desc[UR4][$1.64], !$2", by, sz, doff);
+            E(s, fmt, 3, R(da->reg), src, p);
+        } else {
+            sprintf(fmt, "LDGSTS.E%s%s [$0%s], desc[UR4][$1.64]", by, sz, doff);
+            E(s, fmt, 2, R(da->reg), src);
+        }
+        return;
+    }
+    /* 16-bit members stored to shared memory: packed two to a word */
+    if (!strcmp(op, "st") && has(&o, "shared") && (has(&o, "v2") || has(&o, "v4")) && (!strcmp(t, "u16") || !strcmp(t, "b16")) && na == 2) {
+        const struct px_opnd *a = arg(s, st, 0), *vec = arg(s, st, 1);
+        int n = has(&o, "v4") ? 4 : 2, k;
+        struct val w = R(newv(s, PX_R_B64));
+        char offs[40];
+        if (!a || a->kind != PX_O_MEM || a->reg < 0 || !vec || vec->kind != PX_O_VEC || vec->n != n) {
+            fail(s, "a vector store of a kind not selected yet", st);
+            return;
+        }
+        for (k = 1; k <= n; k++)
+            if (vec[k].kind != PX_O_REG) {
+                fail(s, "a vector with a member that is not a register", st);
+                return;
+            }
+        offs[0] = 0;
+        if (a->off)
+            sprintf(offs, a->off < 0 ? "-0x%lx" : "+0x%lx", a->off < 0 ? -a->off : a->off);
+        E(s, "PRMT @0, $1, 0x5410, $2", 3, w, R(vec[1].reg), R(vec[2].reg));
+        if (n == 4)
+            E(s, "PRMT @0h, $1, 0x5410, $2", 3, w, R(vec[3].reg), R(vec[4].reg));
+        sprintf(fmt, n == 4 ? "STS.64 [$1%s], $0" : "STS [$1%s], $0", offs);
+        E(s, fmt, 2, w, R(a->reg));
+        return;
+    }
     /* vectors: loads into, and stores from, registers that follow each other */
     if ((!strcmp(op, "ld") || !strcmp(op, "st") || !strcmp(op, "ldmatrix")) && (has(&o, "v2") || has(&o, "v4") || op[2] == 'm') && na == 2) {
-        int ld = op[0] == 'l', mat = op[2] == 'm', n4 = mat || has(&o, "v4"), shared = has(&o, "shared"), k;
+        int ld = op[0] == 'l', mat = op[2] == 'm', w64 = !mat && is64(t) && has(&o, "v2");
+        int n4 = mat || has(&o, "v4") || w64, shared = has(&o, "shared"), k;
         const struct px_opnd *a = arg(s, st, ld ? 1 : 0), *vec = arg(s, st, ld ? 0 : 1);
         struct val q = R(newv(s, n4 ? PX_R_B128 : PX_R_B64));
         static const char *const out4[] = {"MOV @0, $1", "MOV @0, $1x", "MOV @0, $1y", "MOV @0, $1z"};
         static const char *const in4[] = {"MOV @0, $1", "MOV @0x, $1", "MOV @0y, $1", "MOV @0z, $1"};
         char offs[40];
-        if (!a || a->kind != PX_O_MEM || a->reg < 0 || !vec || vec->kind != PX_O_VEC || vec->n != (n4 ? 4 : 2) ||
-            (mat && strcmp(st->name, "ldmatrix.sync.aligned.m8n8.x4.shared.b16")) || (!mat && strcmp(t, "b32") && strcmp(t, "f32") && strcmp(t, "u32"))) {
+        if (!a || a->kind != PX_O_MEM || a->reg < 0 || !vec || vec->kind != PX_O_VEC || vec->n != (w64 ? 2 : n4 ? 4 : 2) ||
+            (mat && strcmp(st->name, "ldmatrix.sync.aligned.m8n8.x4.shared.b16")) ||
+            (!mat && !w64 && strcmp(t, "b32") && strcmp(t, "f32") && strcmp(t, "u32"))) {
             fail(s, "a vector load or store of a kind not selected yet", st);
             return;
         }
@@ -1316,7 +1617,13 @@ static void sel(struct is *s, const struct px_stmt *st)
             sprintf(offs, a->off < 0 ? "-0x%lx" : "+0x%lx", a->off < 0 ? -a->off : a->off);
         if (!shared)
             s->o->uses_desc = 1;
-        if (!ld)
+        if (!ld && w64) {
+            /* (two 64-bit values in the four registers) */
+            E(s, "MOV @0, $1", 2, q, R(vec[1].reg));
+            E(s, "MOV @0x, $1h", 2, q, R(vec[1].reg));
+            E(s, "MOV @0y, $1", 2, q, R(vec[2].reg));
+            E(s, "MOV @0z, $1h", 2, q, R(vec[2].reg));
+        } else if (!ld)
             for (k = 0; k < vec->n; k++)
                 E(s, n4 ? in4[k] : k ? "MOV @0h, $1" : "MOV @0, $1", 2, q, R(vec[k + 1].reg));
         if (mat)
@@ -1326,7 +1633,12 @@ static void sel(struct is *s, const struct px_stmt *st)
         else
             sprintf(fmt, ld ? "LD%s.E%s @0, desc[UR4][$1.64%s]" : "ST%s.E%s desc[UR4][$1.64%s], $0", has(&o, "global") ? "G" : "", n4 ? ".128" : ".64", offs);
         E(s, fmt, 2, q, R(a->reg));
-        if (ld)
+        if (ld && w64) {
+            E(s, "MOV @0, $1", 2, R(vec[1].reg), q);
+            E(s, "MOV @0h, $1x", 2, R(vec[1].reg), q);
+            E(s, "MOV @0, $1y", 2, R(vec[2].reg), q);
+            E(s, "MOV @0h, $1z", 2, R(vec[2].reg), q);
+        } else if (ld)
             for (k = 0; k < vec->n; k++)
                 E(s, n4 ? out4[k] : k ? "MOV @0, $1h" : "MOV @0, $1", 2, R(vec[k + 1].reg), q);
         return;

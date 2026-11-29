@@ -26,7 +26,7 @@ def kernel(name, shape, example, raw):
     body = (m.group(3) if m else st).split(None, 1)
     op, args = body[0], body[1] if len(body) > 1 else ''
     base = op.split('.')[0]
-    if base in SKIP or any(c in args for c in '[(|') or 'sp::' in op:
+    if base in SKIP or any(c in args for c in '[(|'):
         return None
     first = re.match(r'\s*(\{[^}]*\}|[^,]*)', args).group(1)
     toks = [t.strip() for t in args.replace('{', '').replace('}', '').split(',')]

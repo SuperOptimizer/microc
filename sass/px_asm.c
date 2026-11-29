@@ -130,9 +130,15 @@ static int rd_fp(const char *t, int kind, sass_u64 *v)
     int top = k == 0 ? 31 : k == 1 ? 31 : 15;
     if ((n = rd_hex(t, v)) != 0)
         return n;
-    if ((t[0] == '+' || t[0] == '-') && !strncmp(t + 1, "INF ", 4)) {
-        *v = inf[k] | (t[0] == '-' ? (sass_u64)1 << top : 0);
-        return 5;
+    /* (+INF, -INF, +QNAN, -QNAN, at a line's end or with the space nvdisasm leaves before a comma; a NaN is
+       the quiet one with no other bits) */
+    if ((t[0] == '+' || t[0] == '-') && (!strncmp(t + 1, "INF", 3) || !strncmp(t + 1, "QNAN", 4))) {
+        static const sass_u64 qn[4] = {0x00400000UL, 0x00080000UL, 0x0040UL, 0x0200UL};
+        int nan = t[1] == 'Q', len = nan ? 5 : 4;
+        if (!((t[len] >= 'A' && t[len] <= 'Z') || (t[len] >= '0' && t[len] <= '9'))) {
+            *v = inf[k] | (nan ? qn[k] : 0) | (t[0] == '-' ? (sass_u64)1 << top : 0);
+            return len + (t[len] == ' ');
+        }
     }
     if (!strncmp(t, "-0.0 ", 5)) {
         *v = (sass_u64)1 << top;

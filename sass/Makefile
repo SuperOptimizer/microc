@@ -1,0 +1,28 @@
+# sass/ - cubin reader/writer and SASS encoder/decoder for sm_120 / sm_120a.
+# Stand-alone; nothing here is built by the top-level Makefile.
+#
+#   make            build ./sasstool from the checked-in tables
+#   make tables     regenerate sasstab.c from sm120.def
+#   make check WORK=dir PTX="dirs or files"
+#                   compile the PTX with ptxas, then run the round-trip and
+#                   nvdisasm-parity checks (needs the CUDA toolkit, no GPU)
+#
+# sm120.def itself is produced by gen/draft.py, which probes nvdisasm; see
+# docs/sass-sm120.md, "Regenerating the tables".
+
+CC ?= cc
+CFLAGS = -std=c89 -pedantic -Wall -Wextra -Werror -O2
+
+sasstool: sasstool.c sass.c sasstab.c cubin.c sass.h cubin.h eiattr.h
+	$(CC) $(CFLAGS) -o $@ sasstool.c sass.c sasstab.c cubin.c
+
+tables:
+	python3 gen/mktab.py sm120.def sasstab.c
+
+check: sasstool
+	python3 corpus.py $(WORK) $(PTX)
+
+clean:
+	rm -f sasstool
+
+.PHONY: tables check clean

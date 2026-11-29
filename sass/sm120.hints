@@ -1,0 +1,20 @@
+# hints for gen/draft.py (sm_120a, CUDA 13.3 nvdisasm)
+
+# IMAD with an immediate: nvdisasm decorates the mnemonic by value
+#   .MOV  when Ra is RZ, or the immediate is 0, or it is 1 and Rc is RZ
+#   .IADD when the immediate is 1 (and Rc is a register)
+#   .SHL  when Rc is RZ and the immediate is 2^1..2^30 except 2^16
+# and not at all in the .X form.
+sub IMAD_824* #IMAD{@73=0?.U32}{@74?.X}#IMAD{@74=0?{@24=255?.MOV}{@24!=255?{@32=0?.MOV}{@32=1?{@64=255?.MOV}{@64!=255?.IADD}}{@64=255?{@32^?{@32!=1?{@32!=65536?{@32!=2147483648?.SHL}}}}}}}{@73=0?.U32}{@74?.X}#
+sub IMAD_824* #IMAD{@73=0?.U32} #IMAD{@24=255?.MOV}{@24!=255?{@32=0?.MOV}{@32=1?{@64=255?.MOV}{@64!=255?.IADD}}{@64=255?{@32^?{@32!=1?{@32!=65536?{@32!=2147483648?.SHL}}}}}}{@73=0?.U32} #
+# a constant-bank address with no index register and offset 0 prints "RZ"
+sub LDC_b82* #c[{@54}][{@38}]#c[{@54}][{@38=0?RZ}{@38!=0?{@38}}]#
+# IMAD with registers: .MOV when a multiplicand is RZ
+sub IMAD_224 #IMAD{@73=0?.U32} #IMAD{@24=255?.MOV}{@24!=255?{@32=255?.MOV}}{@73=0?.U32} #
+sub IMAD_424 #IMAD{@73=0?.U32}{@74?.X}#IMAD{@74=0?{@24=255?.MOV}{@24!=255?{@64=255?.MOV}}}{@73=0?.U32}{@74?.X}#
+# the .X form's carry operand comes after the addend's .reuse
+sub IMAD_824* #{@74?, !PT}{r2?.reuse}#{r2?.reuse}{@74?, !PT}#
+# MOV.64 has no write mask operand
+sub MOV_202 #{@72}#{@80=0?{@72}}#
+sub MOV_1c02 #{@72}#{@80=0?{@72}}#
+sub LDCU_17ac* #c[{@54}][{@37}]#c[{@54}][{@37=0?URZ}{@37!=0?{@37}}]#

@@ -1,0 +1,505 @@
+# SASS for sm_120 / sm_120a: encoding, cubin container, and what is not yet known
+
+Stage 1 of a replacement for `ptxas`: read and write what ptxas produces,
+bit for bit, and say exactly which parts are understood. Code is in `sass/`.
+Everything below was measured with the CUDA 13.3 toolkit (`ptxas`,
+`nvdisasm`, `nvcc`), no GPU involved.
+
+Each statement carries one of three labels:
+
+- **confirmed**: checked against ptxas output or nvdisasm behaviour on this machine;
+- **inferred**: consistent with everything observed, but the meaning comes from
+  literature on older architectures or from names, not from a test of ours;
+- **unknown**: carried as bytes.
+
+A round trip proves encoding fidelity. It does not prove that the
+scheduling fields are understood, and section 4 keeps the two apart.
+
+## 1. What is in `sass/`
+
+| file | purpose |
+|---|---|
+| `cubin.h`, `cubin.c` | ELF64 cubin reader, layout engine, writer; symbol, rela and `.nv.info` record access |
+| `sass.h`, `sass.c` | table-driven decode, encode, print of one 128-bit instruction |
+| `sm120.def` | the instruction classes, as data (317 classes, 103 enumerations) |
+| `sasstab.c` | C tables generated from `sm120.def` by `gen/mktab.py` |
+| `sm120.hints` | the hand-written input of the class deriver (value-dependent aliases) |
+| `eiattr.h` | `.nv.info` attribute codes seen, with nvdisasm's names |
+| `sasstool.c` | CLI: `rt` (round trip), `dis`, `info`, `check` |
+| `corpus.py` | the corpus runner |
+| `gen/draft.py` | derives `sm120.def` by probing nvdisasm |
+| `gen/nvdoracle.py` | cached, bisecting wrapper around `nvdisasm -b SM120a` |
+| `gen/fuzz.py` | random field values per class, compared with nvdisasm |
+| `gen/sched.py` | statistics on the scheduling fields over a corpus |
+| `gen/xcheck.py` | one-way comparison of our field positions with a denvdis description file |
+| `Makefile` | `make` builds `sasstool` with `-std=c89 -pedantic -Wall -Wextra -Werror` |
+
+The C code has no dependencies. Python is used only for generators and
+analysis.
+
+### Corpus runner
+
+    make -C sass
+    python3 sass/corpus.py WORK  DIR_OR_FILE...
+
+`*.ptx` are compiled with `ptxas -arch=sm_120a -O3`; `*.o` / `*.cubin` are
+taken as they are. It prints instructions, distinct words, mnemonics,
+opcodes, then the `sasstool rt` totals (files not identical, opaque
+instructions, stray bits, re-encode differences) and the `sasstool check`
+totals (the same plus text differences against nvdisasm).
+
+### Results (confirmed)
+
+Corpus: 184 cubins from the 190 distinct PTX files of the ufsm build and
+`tests/cuda` (ptxas rejects 6, which are negative tests), plus 168 cubins
+made by `nvcc -arch=sm_120a -O3 -cubin` from `tests/cuda/*.cu` and the
+sass-king sample sources; 345 distinct files.
+
+| | |
+|---|---|
+| instructions | 9,377,296 |
+| distinct 128-bit words | 1,226,438 |
+| code sections | 1,360 |
+| mnemonics / opcodes | 130 / 253 |
+| classes in table / seen | 317 / 316 |
+| files not byte-identical after read, re-encode, re-layout, write | 0 of 345 |
+| instructions with no class (carried opaque) | 0 |
+| instructions with bits outside the class's fields | 0 |
+| re-encode differences | 0 |
+| text differences against `nvdisasm -b SM120a` | 0 |
+
+The tables were derived from this corpus, so the numbers above measure
+fidelity, not generalisation. Two measures of the latter:
+
+- **Held out** (not used for derivation): the same PTX at `-O1`, 46 cubins,
+  633,664 instructions, 174,496 distinct words. Files identical 46 of 46;
+  2 instructions have no class (`HADD2` and `HFMA2` with two half-float
+  immediates) and are carried as raw words; 0 stray, 0 re-encode, 0 text
+  differences.
+- Before the nvcc cubins were added to the derivation set, the tables
+  built from ptxas-of-ufsm output alone left 662 of 51,696 nvcc
+  instructions without a class (about 40 mnemonics, among them `R2P`, `BREAK`,
+  `NANOSLEEP`, `MEMBAR`, `BRXU`, `CCTL`, `ACQBULK`). That is the
+  expected miss rate on code of a different kind.
+- **Fuzz** (`gen/fuzz.py`, 64 random field assignments per class): 19,840
+  words made, 18,413 accepted by nvdisasm, 0 stray, 0 re-encode
+  differences, 372 text differences in 31 classes (section 7).
+
+Coverage of the ISA: the description file denvdis extracts from nvdisasm
+lists 578 opcodes for sm_120; we have 253 (all of ours occur there). The
+other 325 (textures, surfaces, ray tracing, graphics, most 64-bit FP
+variants not reached, ...) never appeared.
+
+## 2. Instruction format
+
+One instruction is 128 bits, stored as two little-endian 64-bit words;
+bit 0 is the least significant bit of the first. (**confirmed**)
+
+| bits | field | status |
+|---|---|---|
+| 0..11, 91 | opcode, 13 bits (bit 91 is the top bit) | confirmed |
+| 12..14 | guard predicate, 7 = `PT` | confirmed |
+| 15 | guard negated | confirmed |
+| 16..90, 92..101, 104 | operands and modifiers, per class | confirmed per class |
+| 102..103 | `pm_pred` | unknown meaning; 0 in every instruction of the corpus; nvdisasm accepts any value and prints nothing |
+| 105..108 | stall count | encoding confirmed, meaning inferred |
+| 109 | 1 = do not yield | encoding confirmed, meaning inferred |
+| 110..112 | write barrier, 7 = none | encoding confirmed, meaning inferred |
+| 113..115 | read barrier, 7 = none | encoding confirmed, meaning inferred |
+| 116..121 | wait mask over barriers 0..5 | encoding confirmed, meaning inferred |
+| 122..124 | operand reuse flags (when bit 109 = 1) or batch code (when 0) | reuse confirmed (nvdisasm prints `.reuse`); batch inferred |
+| 125..127 | nothing | 0 everywhere |
+
+"Guard" for a few classes is a uniform predicate (`@UP0`); the class says
+so (`UG`).
+
+### Classes
+
+`sm120.def` describes each class as: opcode, pinned bits, fields, text
+template.
+
+    C FFMA_223 0x223 81=0
+    F f0 R 64+8          register, bits 64..71
+    F f10 E:FMZ 76+1,80+1   enumeration over bits 76 and 80
+    T FFMA{f10}... {f1}, {f2}{r0?.reuse}, ...
+
+Field kinds: register, uniform register, predicate, B register, unsigned /
+signed / scaled immediates, float32, high half of a double, half float,
+bfloat16, pc-relative target, memory offset (signed, optionally scaled),
+bit set, enumeration, flag. A field may be made of up to 8 bit ranges.
+The template language has conditionals on field values, which is how
+nvdisasm's value-dependent spellings are matched (`IMAD.MOV`, `IMAD.SHL`,
+`c[0x0][RZ]`, omitted zero offsets).
+
+`sass_decode` gives `SASS_OK`, `SASS_E_UNKNOWN` (no class; the two raw
+words are kept and re-emitted) or `SASS_E_STRAY` (a class matches but a bit
+no field owns is set). `sass_encode` is the exact inverse for both.
+
+### How the tables were derived
+
+Nothing is copied from NVIDIA's machine description or from denvdis's copy
+of it. `gen/draft.py` takes, per opcode, one instruction from the corpus
+and asks `nvdisasm -b SM120a -ndf` about variations of it: every single
+bit flipped, pairs of bits, whole fields enumerated, zero values, the same
+word at two addresses (pc-relative fields). From the changes in the text it
+classifies each bit as pinned, numeric (with weight), float, enumeration
+member or without effect, groups enumeration bits by an independence test,
+and writes the class and its template. Opcodes whose operand shape depends
+on a mode bit are split on that bit, recursively.
+
+Consequences worth knowing:
+
+- 1,205 bit pins exist. Some separate real variants. Others pin a bit
+  only because the corpus never varied it and the deriver could not model
+  the alternative. 435 bits are "always 1, no visible effect in the text".
+  A pinned bit that takes another value in new code yields `SASS_E_UNKNOWN`,
+  never a wrong decode.
+- nvdisasm in raw mode is lenient about bits it does not use, so "nvdisasm
+  prints the same" was never taken as "bit unused" unless the corpus also
+  had it constant.
+
+### Cross-check against denvdis (confirmed, one-way)
+
+`gen/xcheck.py` compares our register and immediate fields with the
+`ENCODING` lines of denvdis's `sm120_1.txt`: 1,074 of 1,077 fields lie
+inside a field the description names for the same opcode. The three that
+do not are the B-register operand of `BSSY` / `BSYNC` / `BREAK`: ours is
+6 bits (16..21), the description says 4 (16..19). The common-field layout
+in the table above agrees with the description's names (`Pg`, `pm_pred`,
+`req_bit_set`, `src_rel_sb`, `dst_wr_sb`, `opex`).
+
+### Text conventions of nvdisasm (confirmed)
+
+- Floats: `%.20g` below 1e9 in magnitude, `%.20e` otherwise; `-0.0 `,
+  `+INF `, `-QNAN `, `+SNAN ` with a trailing blank.
+- Negative memory offsets print as `+-0x...`.
+- `RZ` is 255; `URZ` is all ones of the field's width.
+- Raw mode prints branch targets as `address + 16 + displacement`.
+- Raw mode does not print scheduling fields except `.reuse`.
+  `sasstool dis` prints them CuAssembler-style: `[B0-----:R-:W2:Y:S04]`.
+
+## 3. The cubin container
+
+An ELF64 little-endian file: `e_type` EXEC, `e_machine` 190, OS ABI 0x41,
+ABI version 8, `e_flags` 0x06007802 with the SM number in bits 8..15
+(0x78 = 120). Compiling the same PTX for `sm_120` and `sm_120a` gives files
+that differ in 4 bytes, none in code (tool-info and attribute bytes).
+(**confirmed**, one small kernel)
+
+### Layout rules (confirmed on every file of the corpus)
+
+`cubin_layout` recomputes every offset; the writer does not replay stored
+offsets.
+
+1. ELF header, then sections in header order, each at the previous end
+   rounded up to its alignment. `NOBITS` sections take no file space.
+2. Section header table after the last section, aligned to 8; program
+   header table straight after it.
+3. Segments: `PT_PHDR` and a first `PT_LOAD` cover the program header
+   table; each further `PT_LOAD` covers one run of consecutive allocated
+   sections of one protection class (R, RX, RW). The RW segment's file size
+   runs to the first `NOBITS` offset and its memory size adds the `NOBITS`
+   sizes.
+4. Three things are not derived and are carried per section:
+   - `pad`: 36 zero bytes before `.strtab` in every file; a further 24 or 40
+     before `.symtab` in 7 files. **unknown** why.
+   - `alias`: the `.nv.merc.*` copies of data sections (`.nv.merc.nv.constant*`,
+     `.nv.merc.nv.global.init`, `.nv.merc.debug_frame` when empty) point at
+     the bytes of the section they mirror instead of having their own.
+   - `.shstrtab` contents: it holds names of sections that are not present
+     (`.symtab_shndx`, `.rel.debug_frame`, `.nv.prototype`, ...), so it is
+     kept as bytes.
+
+### Sections
+
+| section | type | content | status |
+|---|---|---|---|
+| `.text.<fn>` | PROGBITS, AX, align 128 | 16-byte instructions | confirmed |
+| `.nv.info` | 0x70000000 | file-level attribute records | record format confirmed |
+| `.nv.info.<fn>` | 0x70000000, `sh_info` = text section | per-function attribute records | record format confirmed, payloads partly |
+| `.nv.constant0.<fn>` | PROGBITS, A | constant bank 0 image; kernel parameters live at the offset `EIATTR_PARAM_CBANK` gives | confirmed |
+| `.nv.constant<n>.*`, `.nv.global`, `.nv.global.init` | PROGBITS / NOBITS | other banks and globals | carried |
+| `.nv.shared.reserved.0` | NOBITS | reserved shared memory | carried |
+| `.nv.callgraph` | 0x70000001, entries of 8 | (caller symbol, callee or negative code) pairs | layout confirmed, codes inferred |
+| `.symtab`, `.strtab`, `.rela.*` | standard | standard ELF64 | confirmed |
+| `.debug_frame`, `.rela.debug_frame` | standard | DWARF CFI | carried |
+| `.note.nv.tkinfo`, `.note.nv.cuinfo` | NOTE | toolkit strings and version | carried |
+| `.nv.compat` | 0x70000086 | 4-byte records | unknown |
+| `.nv.capmerc.text.<fn>` | 0x70000016 | "Mercury" form of the function: 16-byte header, then 16/32-byte records, about 0.27 of the text size | **unknown** |
+| `.nv.merc.nv.info*` | 0x70000083 | attribute records in the same format; one 32-byte attribute nvdisasm does not name | format confirmed |
+| `.nv.merc.symtab`, `.nv.merc.rela.*` | 0x70000085 / 0x70000082 | symbols and relocations for the Mercury form; function sizes and exit offsets differ from `.text` | layout confirmed, meaning unknown |
+
+No `.nv.rel.action` section occurs in this corpus.
+
+### `.nv.info` records (confirmed)
+
+`{u8 format, u8 attribute, u16 value-or-size, payload}`; format 1 no
+value, 2 byte value, 3 16-bit value, 4 `size` bytes of payload follow.
+24 attribute codes occur; names in `eiattr.h` are the ones nvdisasm prints.
+Those a code generator must produce itself:
+
+| code | name | payload |
+|---|---|---|
+| 0x2f | REGCOUNT | (function symbol, registers used) |
+| 0x11, 0x12 | FRAME_SIZE, MIN_STACK_SIZE | (function symbol, bytes) |
+| 0x1b | MAXREG_COUNT | 16-bit value |
+| 0x17 | KPARAM_INFO | one per parameter: index, offset, size |
+| 0x0a, 0x19 | PARAM_CBANK, CBANK_PARAM_SIZE | bank symbol, offset and size of the parameter block |
+| 0x1c | EXIT_INSTR_OFFSETS | byte offsets of every `EXIT` |
+| 0x28, 0x29 | COOP_GROUP_INSTR_OFFSETS, COOP_GROUP_MASK_REGIDS | offsets of cooperative instructions and their mask registers |
+| 0x31 | INT_WARP_WIDE_INSTR_OFFSETS | offsets of warp-wide instructions |
+| 0x34 | INDIRECT_BRANCH_TARGETS | jump-table targets of `BRX` |
+| 0x4c | NUM_BARRIERS | |
+| 0x1e | CRS_STACK_SIZE | call/return stack |
+| 0x36, 0x6b | SW_WAR, NVSAL_SW_WAR | workaround flags |
+| 0x37, 0x66, 0x5f | CUDA_API_VERSION, LANGUAGE, MERCURY_ISA_VERSION | constants |
+
+The reader and writer handle the record structure for all of them. The
+semantics of the payloads beyond what the names say are **inferred**: several of
+them are offsets into the code, so any pass that moves instructions must
+rewrite them.
+
+## 4. The scheduling fields
+
+### Encoding (confirmed by probing nvdisasm)
+
+Bits 105..109 and 122..124 form one 8-bit value that nvdisasm validates as
+a whole:
+
+- bits 105..109 = 0: legal (seen on `NOP` padding and a few branches);
+- 1..15: stall 1..15 with bit 109 clear;
+- 17..27: stall 1..11 with bit 109 set; 16 and 28..31 are illegal;
+- bits 122..124 non-zero with bit 109 set: operand reuse flags, legal only
+  on classes that have that many register sources (`MOV R, imm` accepts none);
+- bits 122..124 non-zero with bit 109 clear: values 1, 2, 4, 5 are accepted
+  on any instruction (stall 1..15), 3, 6, 7 only where they are reuse flags.
+  The description file calls this `batch_t` (BATCH_START, BATCH_START_TILE,
+  BATCH_END, BARRIER_EXEMPT). **ptxas never emitted one**: all 3.3 million
+  yielding instructions of the corpus have 0 there.
+- write and read barrier fields accept any value on any instruction.
+
+So stall counts above 11 always come with bit 109 clear. In the corpus,
+stall 12..15 occur 446,449 times, all with bit 109 clear.
+
+### Meaning (inferred: from literature on Volta to Ampere, not tested on Blackwell)
+
+- **stall**: cycles before the same warp may issue its next instruction.
+- **bit 109**: clear lets the scheduler switch to another warp after this
+  instruction.
+- **write barrier n**: the instruction increments scoreboard counter n at
+  issue and decrements it when its result is written.
+- **read barrier n**: the same, released when the sources have been read.
+- **wait mask**: the instruction does not issue until every selected counter is 0.
+- **reuse**: the operand's value is kept in the operand cache of that slot
+  for the next instruction.
+
+None of this can be established without running code on a GPU, which this
+stage did not do.
+
+### What ptxas does (confirmed as statistics, `gen/sched.py`)
+
+The dependency measurements are over the 184 ptxas cubins (9.44 million
+instructions, identical files counted each time); the stall and barrier
+counts in section 4's encoding notes are over the 345-file corpus.
+
+- **Barrier discipline.** Of 8,938,356 register reads in straight-line
+  code, none reads a register whose producer holds a write barrier that
+  no instruction in between has waited on. This is the one scheduling
+  rule we can state as never violated by ptxas.
+- **Who takes a write barrier.** Always: `LDG`, `LD`, `LDL`, `LDCU`,
+  `S2R`, `DADD`, `BREV`, `ATOMG`. Almost always: `LDC`, `MUFU` (85%), `F2I`,
+  `I2F`, `FRND`, `DFMA`, `DMUL`, `SHFL`, `LDS` (87%). Never: integer and
+  single-precision arithmetic, logic, shifts, selects, `MOV`, compares,
+  branches, stores, the tensor operations (`HMMA`, `QMMA`, `IMMA`, `OMMA`).
+- **Who takes a read barrier.** Stores (`STG` 67%, `STL` 78%, `STS` 90%,
+  `ST`), `REDG`, `LDGSTS`, atomics, and a minority of loads.
+- **Counters.** Counter 0 is used most, 5 least; 8,341 instructions use the
+  same counter for both barriers. 85% of instructions wait on nothing.
+- **Fixed stalls.** `BSYNC`, `CALL`, `BRX` always 5; `EXIT`, `RET`,
+  `WARPSYNC` 5 (rarely more); `BRA` at least 5 (0 in 1,360 cases);
+  `DEPBAR` 4 or more.
+- **Smallest sum of stall counts between a producer and its first
+  consumer** (no write barrier on the producer; pairs seen thousands of
+  times):
+
+  | producer -> consumer | smallest sum |
+  |---|---|
+  | `FMUL`/`FFMA`/`FADD` -> `FFMA`/`FMUL`/`FADD` | 4 |
+  | `FMUL`/`FADD` -> `FSETP`, `LOP3`, `SHFL`, stores | 5 |
+  | `IMAD` -> `IMAD`, `FMUL` | 4 |
+  | `IMAD` -> `ISETP`, `LOP3`, loads, stores | 5 |
+  | `SHF`/`LOP3`/`PRMT` -> `SHF`/`LOP3`/`PRMT`/`F2FP`/`I2FP`/`LEA` | 4 |
+  | `SHF`/`LOP3`/`SEL`/`VIMNMX`/`MOV`/`IADD`/`LEA` -> `IADD`, `IMAD`, `ISETP`, stores | 5 |
+  | `IADD`/`MOV` -> `LD`, `LDG` (address) | 5 or 6 |
+  | `QMMA` -> `STL` | 28 |
+  | `ISETP`/`FSETP`/`PLOP3` -> guard of a later instruction, `BRA`, `VOTEU` | 13 |
+  | `ISETP`/`FSETP`/`PLOP3` -> predicate operand of `SEL`, `ISETP`, `PLOP3` | 5 |
+  | `DSETP` -> guard | 2 |
+
+  The operand roles in this measurement come from the text by a heuristic
+  (first non-predicate register is the destination), so entries supported
+  by one or two instances are not reliable and were left out.
+
+These are observations of ptxas's output. They bound what ptxas considers
+safe; they do not say what the hardware needs.
+
+## 5. External sources: what they give
+
+**redplait/denvdis** (code LGPL-2.1).
+- Verified: `data12/sm120_1.txt` describes 1,414 instruction classes of
+  sm_120 with operand formats, bit ranges, opcodes and properties
+  (`MIN_WAIT_NEEDED`, `INSTRUCTION_TYPE`, `VIRTUAL_QUEUE`, operand sizes);
+  our independently derived fields agree with it (section 2).
+  `data12/sm120_2.txt` has latency tables per resource (register, uniform
+  register, predicate, scoreboard, ...) as producer-set by consumer-set
+  matrices in three kinds: `TABLE_TRUE` (read after write), `TABLE_OUTPUT`
+  (write after write), `TABLE_ANTI` (write after read).
+- Verified not useful: `ops/c8.txt`, called a ptxas latency table, holds
+  names and string lengths only.
+- Not verified: that the latency tables describe Blackwell hardware or
+  what ptxas uses. Reading them as "sum of stalls from producer to
+  consumer must reach the table value" does not reproduce ptxas: for
+  single-precision producers the table equals our measured minimum
+  (FMUL->FFMA 4, FMUL->FSETP 5, IMAD->LOP3 5), but for integer producers
+  the table says 6 where ptxas uses 4 or 5 (SHF->LOP3 4), for the same
+  producers into memory operations 8 where ptxas uses 5, and for compare
+  into guard 14 against 13. In the dozen pairs compared the table was
+  never below the measurement. Either the model has a per-consumer
+  offset we do not know, or ptxas uses other numbers.
+- **Licence**: the repository's licence covers the author's code. The two
+  data files are NVIDIA's machine description, decrypted from the
+  `nvdisasm` binary; the repository's licence cannot grant rights in them.
+  They are not in this tree and nothing was copied from them. They were
+  used for the comparisons above only.
+
+**arXiv 2609.18662** (Ma and He, "Automated Instruction Encoding Synthesis
+for Modern GPU ISA Compression"). A paper about compressing the encoding,
+not a reference for it. Useful statements: 128-bit words with 13 opcode
+bits, 4 predicate bits, 22 scheduling bits, 14 unused (consistent with
+section 2). Its released tool (MIT) depends on an extraction method that
+works up to CUDA 12.8. Nothing on scheduling semantics.
+
+**Older reverse-engineering work** (CuAssembler, TuringAs, Jia et al.,
+Huerta et al. arXiv 2503.20481): the source of the field meanings in
+section 4; all on Volta to Ampere.
+
+## 6. Regenerating the tables
+
+    export SASS_NVD_CACHE=cache.pkl SASS_NVD_TMP=tmpdir
+    python3 sass/corpus.py WORK <ptx and cubins>
+    python3 sass/gen/draft.py WORK/rawdb.pkl sass/sm120.hints sass/sm120.def
+    make -C sass tables && make -C sass
+    sass/sasstool check WORK/rawdb.txt 1
+
+A full derivation takes about 40 minutes with a warm oracle cache and
+much longer cold. It is deterministic: rerunning it on the corpus above
+reproduces the checked-in `sm120.def` exactly. `sm120.hints` holds the hand knowledge:
+substitutions in generated templates for value-dependent spellings.
+
+## 7. Gaps
+
+Encoding:
+
+1. Classes exist only for what the corpus contains: 253 of about 578 opcodes.
+2. Pins on bits that were constant in the corpus make some classes narrower
+   than the real instruction. New code can hit `SASS_E_UNKNOWN` (2 in
+   633,664 held out at `-O1`; 662 in 51,696 for nvcc output before it was
+   added). Unknown instructions survive a round trip but cannot be edited.
+3. 435 bits that are always 1 and change nothing in the text: unexplained.
+4. Text only, encoding unaffected; fuzz differences in 31 classes, all
+   forms ptxas did not emit: bfloat16 against half-float immediates under
+   `.BF16_V2` (`HFMA2`, `HMUL2`, `HSETP2`, `HMNMX2`, `HADD2`), `.B1`/`.H1`
+   selectors of `I2F`/`UI2F`, optional predicate of `R2UR`, operand order of
+   `UISETP.EX`, scaled-index and base-less address forms (`LDS`, `STS`,
+   `ATOMS`, `ATOMG`, `LDL`, `STL`), B registers above the
+   legal range, `WARPSYNC` displacement width.
+5. `pm_pred` (bits 102..103) and the batch codes: never emitted by ptxas,
+   meaning unknown.
+6. The B-register field is 6 bits here, 4 in the description file.
+7. Only `sm_120a` PTX was compiled in bulk. `sm_120` differs in header
+   bytes on one test; the instruction set was not compared.
+
+Container:
+
+8. The Mercury sections (`.nv.capmerc.text.*`, `.nv.merc.*`) are carried
+   as bytes. Whether the driver reads them when loading a cubin is
+   **unknown**. If it does, any change to `.text` must be mirrored there
+   and we cannot do that yet. This is the largest risk for stage 2 and
+   needs one GPU experiment (below).
+9. The zero padding before `.strtab` / `.symtab`: reproduced, not explained.
+10. `.nv.compat`, the note sections, `.debug_frame`: carried.
+11. `.nv.rel.action` and relocations inside code (calls to external
+    functions, global addresses) did not occur; the rela reader handles the
+    standard layout only.
+12. Payload semantics of most `.nv.info` attributes are taken from their names.
+
+Scheduling:
+
+13. Every meaning in section 4 is inferred. No experiment has shown what a
+    too-small stall or a missing barrier does on this hardware.
+14. How ptxas picks a stall count is not known: the table model of
+    section 5 does not reproduce it.
+15. When ptxas clears bit 109 is not characterised beyond "always for
+    stall above 11, mostly for stall 3..7, almost never for stall 1".
+16. When ptxas sets `.reuse` is not characterised (it needs bit 109 set and
+    occurs almost only with stall 1 or 2).
+
+## 8. Plan
+
+### Stage 2: a post-pass over ptxas output
+
+Goal: take ptxas's cubin, change instructions, write a cubin the driver
+runs. In order:
+
+1. **Decide the Mercury question first** (needs a GPU, minutes): load a
+   cubin with the `.nv.capmerc.*` / `.nv.merc.*` sections removed, and one
+   with `.text` changed but those sections left alone, and see which code
+   runs. Everything after depends on the answer.
+2. **Same-length edits**: change operands or swap one instruction for
+   another in place, copy scheduling fields. Validates the encoder on the
+   device with no layout change. A first real use: the register choice of
+   a spill reload.
+3. **Length-changing edits**: needs a small IR over a function: basic
+   blocks from branch targets, `BSSY`/`BSYNC` pairs, `BRX` tables;
+   re-resolve pc-relative fields; rewrite the offset-carrying attributes
+   (EXIT, COOP_GROUP, INT_WARP_WIDE, INDIRECT_BRANCH_TARGETS), symbol
+   sizes, `.debug_frame` ranges, `REGCOUNT` if registers change; pad to the
+   section alignment with the `NOP` / `BRA` tail ptxas uses.
+4. **Scheduling for edited code**, conservative: keep ptxas's fields on
+   untouched instructions; for new or moved ones use a write barrier plus
+   wait on every class in the "always takes a barrier" list, and for the
+   rest a stall sum to each consumer of at least the largest value ptxas
+   itself ever used for that producer/consumer class pair, measured by
+   `gen/sched.py` as a maximum instead of a minimum. This costs cycles and is safe only under the
+   inferred model; item 1's GPU access should also be used to run a
+   deliberately under-stalled kernel and see whether results change.
+
+### Stage 3: own instruction selection, register allocation, scheduling
+
+The encoder side is ready for the 253 opcodes seen. Missing are the
+semantics, in rising order of difficulty:
+
+- **Instruction semantics**: the tables say how to spell an instruction,
+  not what it computes. For the subset ufsm needs (the 130 mnemonics, far
+  fewer in hot code) this is a hand-written table checked by differential
+  testing on the GPU against ptxas-compiled PTX.
+- **ABI**: parameter block in constant bank 0, `R1` apparently the stack
+  pointer (kernels start by loading it from constant bank 0; inferred),
+  uniform registers for descriptors, the attribute records of section 3.
+  Most can be read off ptxas output for a given signature.
+- **Scheduling**: are denvdis's tables enough? **Not as they stand.**
+  They give a structure (three dependency kinds per resource, producer
+  and consumer sets, which classes need a barrier) and numbers that are
+  upper bounds on what ptxas emits in every pair we compared, but we cannot
+  reproduce ptxas's stalls from them, they are NVIDIA's data, which we
+  should not ship, and nobody has validated them on Blackwell. The practical route:
+  build our own latency matrix from ptxas output with `gen/sched.py`
+  extended to proper operand roles (from the class table instead of the
+  text heuristic) and to write-after-write and write-after-read pairs;
+  check it against the description for sanity; then validate on the
+  device by lowering one entry at a time until results break. A scheduler
+  that satisfies "barrier discipline plus measured minimum stall sums"
+  would be as aggressive as ptxas wherever ptxas was aggressive and
+  conservative elsewhere.
+- **Yield and reuse**: start with never-reuse and ptxas's observed yield
+  pattern; both are performance, not correctness, under the inferred model.

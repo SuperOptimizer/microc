@@ -1,0 +1,360 @@
+/* sass.c - decode, encode and print sm_120(a) SASS from the class tables. */
+#include "sass.h"
+
+#include <stdio.h>
+#include <string.h>
+
+/* bits [pos, pos+len) of the 128-bit word, len <= 64 */
+static sass_u64 getbits(sass_u64 lo, sass_u64 hi, unsigned pos, unsigned len)
+{
+    sass_u64 v;
+    if (len == 0) return 0;
+    if (pos >= 64) {
+        v = hi >> (pos - 64);
+    } else {
+        v = lo >> pos;
+        if (pos && pos + len > 64) v |= hi << (64 - pos);
+    }
+    if (len < 64) v &= (((sass_u64)1) << len) - 1;
+    return v;
+}
+
+static void putbits(sass_u64 *lo, sass_u64 *hi, unsigned pos, unsigned len, sass_u64 v)
+{
+    if (len == 0) return;
+    if (len < 64) v &= (((sass_u64)1) << len) - 1;
+    if (pos >= 64) {
+        *hi |= v << (pos - 64);
+    } else {
+        *lo |= v << pos;
+        if (pos && pos + len > 64) *hi |= v >> (64 - pos);
+    }
+}
+
+/* bits of the fields all classes share */
+#define COMMON_LO ((sass_u64)0xf000)
+#define COMMON_HI (((sass_u64)3 << (102 - 64)) | ((sass_u64)0xfffff << (105 - 64)))
+
+int sass_decode(sass_u64 lo, sass_u64 hi, struct sass_insn *in)
+{
+    int i, j;
+    const struct sass_class *c = 0;
+
+    memset(in, 0, sizeof *in);
+    in->pg = (unsigned)getbits(lo, hi, 12, 3);
+    in->pg_not = (unsigned)getbits(lo, hi, 15, 1);
+    in->pm = (unsigned)getbits(lo, hi, 102, 2);
+    in->stall = (unsigned)getbits(lo, hi, 105, 4);
+    in->noyield = (unsigned)getbits(lo, hi, 109, 1);
+    in->wbar = (unsigned)getbits(lo, hi, 110, 3);
+    in->rbar = (unsigned)getbits(lo, hi, 113, 3);
+    in->wait = (unsigned)getbits(lo, hi, 116, 6);
+    in->ex = (unsigned)getbits(lo, hi, 122, 3);
+
+    for (i = 0; i < sass_nclasses; i++) {
+        c = &sass_classes[i];
+        if ((lo & c->mask_lo) == c->val_lo && (hi & c->mask_hi) == c->val_hi) break;
+    }
+    if (i == sass_nclasses) {
+        in->cls = -1;
+        in->raw_lo = lo;
+        in->raw_hi = hi;
+        return SASS_E_UNKNOWN;
+    }
+    in->cls = i;
+    for (j = 0; j < c->nf; j++) {
+        const struct sass_field *f = &c->f[j];
+        sass_u64 v = 0;
+        unsigned sh = 0, k;
+        for (k = 0; k < f->nr; k++) {
+            v |= getbits(lo, hi, f->r[k][0], f->r[k][1]) << sh;
+            sh += f->r[k][1];
+        }
+        in->f[j] = v;
+    }
+    if ((lo & ~(c->use_lo | COMMON_LO)) || (hi & ~(c->use_hi | COMMON_HI))) {
+        in->raw_lo = lo;
+        in->raw_hi = hi;
+        return SASS_E_STRAY;
+    }
+    return SASS_OK;
+}
+
+void sass_encode(const struct sass_insn *in, sass_u64 *lo, sass_u64 *hi)
+{
+    const struct sass_class *c;
+    int j;
+
+    if (in->cls < 0) {
+        *lo = in->raw_lo;
+        *hi = in->raw_hi;
+        return;
+    }
+    c = &sass_classes[in->cls];
+    *lo = c->val_lo;
+    *hi = c->val_hi;
+    for (j = 0; j < c->nf; j++) {
+        const struct sass_field *f = &c->f[j];
+        unsigned sh = 0, k;
+        for (k = 0; k < f->nr; k++) {
+            putbits(lo, hi, f->r[k][0], f->r[k][1], in->f[j] >> sh);
+            sh += f->r[k][1];
+        }
+    }
+    putbits(lo, hi, 12, 3, in->pg);
+    putbits(lo, hi, 15, 1, in->pg_not);
+    putbits(lo, hi, 102, 2, in->pm);
+    putbits(lo, hi, 105, 4, in->stall);
+    putbits(lo, hi, 109, 1, in->noyield);
+    putbits(lo, hi, 110, 3, in->wbar);
+    putbits(lo, hi, 113, 3, in->rbar);
+    putbits(lo, hi, 116, 6, in->wait);
+    putbits(lo, hi, 122, 3, in->ex);
+}
+
+/* ---- printing ---------------------------------------------------------- */
+
+static char *puts_(char *p, const char *s)
+{
+    while (*s) *p++ = *s++;
+    return p;
+}
+
+static double bits_to_f32(unsigned v)
+{
+    float f;
+    memcpy(&f, &v, 4);
+    return f;
+}
+
+static double bits_to_f64(sass_u64 v)
+{
+    double d;
+    memcpy(&d, &v, 8);
+    return d;
+}
+
+static double half_to_double(unsigned h)
+{
+    unsigned s = (h >> 15) & 1, e = (h >> 10) & 31, m = h & 1023;
+    unsigned bits;
+    if (e == 0) {
+        if (m == 0) {
+            bits = s << 31;
+        } else {
+            int k = 0;
+            while (!(m & 1024)) {
+                m <<= 1;
+                k++;
+            }
+            m &= 1023;
+            bits = (s << 31) | ((unsigned)(127 - 15 - k + 1) << 23) | (m << 13);
+        }
+    } else if (e == 31) {
+        bits = (s << 31) | 0x7f800000u | (m << 13);
+    } else {
+        bits = (s << 31) | ((e - 15 + 127) << 23) | (m << 13);
+    }
+    return bits_to_f32(bits);
+}
+
+/* Floating immediates as nvdisasm writes them: "%.20g" below 1e9 in
+ * magnitude and "%.20e" from there up, "-0.0 " for negative zero, and
+ * "+INF " / "-QNAN " / "+SNAN " for the rest (each with a trailing blank).
+ * expbits/mantbits describe the encoding v is in. */
+static char *put_fp(char *p, double d, sass_u64 v, int expbits, int mantbits)
+{
+    sass_u64 sign = (v >> (expbits + mantbits)) & 1;
+    sass_u64 e = (v >> mantbits) & ((((sass_u64)1) << expbits) - 1);
+    sass_u64 m = v & ((((sass_u64)1) << mantbits) - 1);
+    if (e == (((sass_u64)1) << expbits) - 1) {
+        *p++ = sign ? '-' : '+';
+        if (m == 0) return puts_(p, "INF ");
+        return puts_(p, (m >> (mantbits - 1)) & 1 ? "QNAN " : "SNAN ");
+    }
+    if (e == 0 && m == 0) return puts_(p, sign ? "-0.0 " : "0");
+    if (d >= 1e9 || d <= -1e9) return p + sprintf(p, "%.20e", d);
+    return p + sprintf(p, "%.20g", d);
+}
+
+static char *put_field(char *p, const struct sass_field *f, sass_u64 v, sass_u64 pc)
+{
+    unsigned w = f->width;
+    switch (f->kind) {
+    case SASS_K_REG:
+        if (v == 255) return puts_(p, "RZ");
+        return p + sprintf(p, "R%lu", v);
+    case SASS_K_UREG:
+        if (v == (((sass_u64)1) << w) - 1) return puts_(p, "URZ");
+        return p + sprintf(p, "UR%lu", v);
+    case SASS_K_PRED:
+        if (v == 7) return puts_(p, "PT");
+        return p + sprintf(p, "P%lu", v);
+    case SASS_K_UPRED:
+        if (v == 7) return puts_(p, "UPT");
+        return p + sprintf(p, "UP%lu", v);
+    case SASS_K_BREG:
+        return p + sprintf(p, "B%lu", v);
+    case SASS_K_HEX:
+        return p + sprintf(p, "0x%lx", v);
+    case SASS_K_SCALED:
+        return p + sprintf(p, "0x%lx", v << f->arg);
+    case SASS_K_DEC:
+        return p + sprintf(p, "%lu", v);
+    case SASS_K_SHEX:
+        if (w < 64 && (v >> (w - 1)) & 1)
+            return p + sprintf(p, "-0x%lx", ((((sass_u64)1) << w) - v) << f->arg);
+        if (w == 64 && (long)v < 0) return p + sprintf(p, "-0x%lx", ((sass_u64)0 - v) << f->arg);
+        return p + sprintf(p, "0x%lx", v << f->arg);
+    case SASS_K_MEMOFF:
+        if (v == 0) return p;
+        if (w < 64 && (v >> (w - 1)) & 1) return p + sprintf(p, "+-0x%lx", ((((sass_u64)1) << w) - v) << f->arg);
+        return p + sprintf(p, "+0x%lx", v << f->arg);
+    case SASS_K_UMEMOFF:
+        if (v == 0) return p;
+        return p + sprintf(p, "+0x%lx", v << f->arg);
+    case SASS_K_REL: {
+        sass_u64 t = v;
+        if (w < 64 && (v >> (w - 1)) & 1) t = v | ~((((sass_u64)1) << w) - 1);
+        t = pc + 16 + (t << f->arg);
+        if ((long)t < 0) return p + sprintf(p, "-0x%lx", (sass_u64)0 - t);
+        return p + sprintf(p, "0x%lx", t);
+    }
+    case SASS_K_F32:
+        return put_fp(p, bits_to_f32((unsigned)v), v, 8, 23);
+    case SASS_K_F64HI:
+        return put_fp(p, bits_to_f64(v << 32), v, 11, 20);
+    case SASS_K_BF16:
+        return put_fp(p, bits_to_f32((unsigned)v << 16), v, 8, 7);
+    case SASS_K_F16:
+        return put_fp(p, half_to_double((unsigned)v), v, 5, 10);
+    case SASS_K_ENUM: {
+        const struct sass_enum *e = &sass_enums[f->arg];
+        if (v < (sass_u64)e->n && e->val[v]) return puts_(p, e->val[v]);
+        return p + sprintf(p, "<%s:%lu>", e->name, v);
+    }
+    case SASS_K_BITSET: {
+        int i, first = 1;
+        *p++ = '{';
+        for (i = 0; i < (int)w; i++)
+            if ((v >> i) & 1) {
+                if (!first) *p++ = ',';
+                p += sprintf(p, "%d", i);
+                first = 0;
+            }
+        *p++ = '}';
+        return p;
+    }
+    default:
+        return p;
+    }
+}
+
+/* Run the text template s[0..n).  "{f}" prints field f; "{f?body}",
+ * "{f=v?body}", "{f!=v?body}" and "{f^?body}" (f is a power of two) run
+ * body (which may nest) when the test holds; f is a field index or r0..r2
+ * for the reuse flags; "{f#x}" prints f as plain hexadecimal. */
+static char *run_fmt(const struct sass_insn *in, const struct sass_class *c, const char *s,
+                     const char *end, sass_u64 pc, char *p)
+{
+    while (s < end) {
+        sass_u64 v, eq = 0;
+        int idx = -1, have_eq = 0, neg = 0;
+        if (*s != '{') {
+            *p++ = *s++;
+            continue;
+        }
+        s++;
+        if (*s == 'r') {
+            v = in->noyield ? (in->ex >> (s[1] - '0')) & 1 : 0;
+            s += 2;
+        } else {
+            idx = 0;
+            while (*s >= '0' && *s <= '9') idx = idx * 10 + (*s++ - '0');
+            v = in->f[idx];
+        }
+        if (*s == '^') {
+            /* "{n^?text}": the value is a power of two */
+            v = (v != 0 && (v & (v - 1)) == 0);
+            s++;
+        }
+        if (*s == '!' && s[1] == '=') {
+            neg = 1;
+            s++;
+        }
+        if (*s == '=') {
+            have_eq = 1;
+            s++;
+            while (*s >= '0' && *s <= '9') eq = eq * 10 + (sass_u64)(*s++ - '0');
+        }
+        if (*s == '?') {
+            const char *b = ++s;
+            int depth = 1, on = have_eq ? (v == eq) : (v != 0);
+            if (neg) on = !on;
+            while (s < end) {
+                if (*s == '{') depth++;
+                if (*s == '}' && --depth == 0) break;
+                s++;
+            }
+            if (on) p = run_fmt(in, c, b, s, pc, p);
+        } else if (*s == '#' && idx >= 0) {
+            /* "{n#x}": plain hexadecimal whatever the field's kind;
+             * "{n#s}": the same, signed in the field's width;
+             * "{n#b}" / "{n#h}": as a bfloat16 / IEEE half */
+            const struct sass_field *f = &c->f[idx];
+            unsigned w = f->width;
+            if (s[1] == 'b') {
+                p = put_fp(p, bits_to_f32((unsigned)v << 16), v, 8, 7);
+            } else if (s[1] == 'h') {
+                p = put_fp(p, half_to_double((unsigned)v), v, 5, 10);
+            } else if (s[1] == 's' && w < 64 && ((v >> (w - 1)) & 1)) {
+                p += sprintf(p, "-0x%lx", (((sass_u64)1) << w) - v);
+            } else {
+                p += sprintf(p, "0x%lx", v << (f->kind == SASS_K_UMEMOFF ? f->arg : 0));
+            }
+            s += 2;
+        } else if (idx >= 0) {
+            p = put_field(p, &c->f[idx], v, pc);
+        }
+        if (s < end && *s == '}') s++;
+    }
+    return p;
+}
+
+void sass_print(const struct sass_insn *in, sass_u64 pc, char *buf)
+{
+    const struct sass_class *c;
+    char *p = buf;
+
+    if (in->cls < 0) {
+        sprintf(buf, ".word128 0x%016lx%016lx", in->raw_hi, in->raw_lo);
+        return;
+    }
+    c = &sass_classes[in->cls];
+    if (!(c->flags & SASS_CF_OWNGUARD) && (in->pg != 7 || in->pg_not)) {
+        *p++ = '@';
+        if (in->pg_not) *p++ = '!';
+        if (c->flags & SASS_CF_UGUARD) *p++ = 'U';
+        if (in->pg == 7)
+            p = puts_(p, "PT ");
+        else
+            p += sprintf(p, "P%u ", in->pg);
+    }
+    p = run_fmt(in, c, c->fmt, c->fmt + strlen(c->fmt), pc, p);
+    *p = 0;
+}
+
+void sass_print_ctl(const struct sass_insn *in, char *buf)
+{
+    int i;
+    char *p = buf;
+    *p++ = '[';
+    *p++ = 'B';
+    for (i = 0; i < 6; i++) *p++ = (in->wait >> i) & 1 ? (char)('0' + i) : '-';
+    p += sprintf(p, ":R%c:W%c:%c:S%02u", in->rbar == 7 ? '-' : (char)('0' + in->rbar),
+                 in->wbar == 7 ? '-' : (char)('0' + in->wbar), in->noyield ? '-' : 'Y', in->stall);
+    if (in->ex) p += sprintf(p, ":X%u", in->ex);
+    if (in->pm) p += sprintf(p, ":PM%u", in->pm);
+    *p++ = ']';
+    *p = 0;
+}

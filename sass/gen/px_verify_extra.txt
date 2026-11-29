@@ -65,3 +65,9 @@
        1 mul.rz.f64 f64,f64,f64	mul.rz.f64 %fd8, %fd7, %fd9;
        1 cvt.rzi.u32.f64 r32,f64	cvt.rzi.u32.f64 %r8, %fd7;
        1 cvt.rn.ftz.f32.f64 f32,f64	cvt.rn.ftz.f32.f64 %f8, %fd7;
+       1 mma.sync.aligned.m16n8k64.row.col.kind::mxf4nvf4.block_scale.scale_vec::4X.f32.e2m1.e2m1.f32.ue4m3 {f32,f32,f32,f32},{r32,r32,r32,r32},{r32,r32},{f32,f32,f32,f32},r32,{i,i},r32,{i,i}	mma.sync.aligned.m16n8k64.row.col.kind::mxf4nvf4.block_scale.scale_vec::4X.f32.e2m1.e2m1.f32.ue4m3 {%f0,%f1,%f2,%f3}, {%r347,%r348,%r349,%r350}, {%r437,%r438}, {%f0,%f1,%f2,%f3}, %r368, {0, 0}, %r460, {0, 0};
+       1 mma.sp::ordered_metadata.sync.aligned.m16n8k64.row.col.kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e4m3.e4m3.f32.ue8m0 {f32,f32,f32,f32},{r32,r32,r32,r32},{r32,r32,r32,r32},{f32,f32,f32,f32},r32,i,r32,{i,i},r32,{i,i}	mma.sp::ordered_metadata.sync.aligned.m16n8k64.row.col.kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e4m3.e4m3.f32.ue8m0 {%f0,%f1,%f2,%f3}, {%r5,%r7,%r9,%r11}, {%r6,%r8,%r10,%r12}, {%f0,%f1,%f2,%f3}, %r13, 0x0, %r14, {0, 0}, %r15, {0, 0};
+       1 mma.sp::ordered_metadata.sync.aligned.m16n8k128.row.col.kind::mxf4.block_scale.scale_vec::2X.f32.e2m1.e2m1.f32.ue8m0 {f32,f32,f32,f32},{r32,r32,r32,r32},{r32,r32,r32,r32},{f32,f32,f32,f32},r32,i,r32,{i,i},r32,{i,i}	mma.sp::ordered_metadata.sync.aligned.m16n8k128.row.col.kind::mxf4.block_scale.scale_vec::2X.f32.e2m1.e2m1.f32.ue8m0 {%f0,%f1,%f2,%f3}, {%r5,%r7,%r9,%r11}, {%r6,%r8,%r10,%r12}, {%f0,%f1,%f2,%f3}, %r13, 0x0, %r14, {0, 0}, %r15, {0, 0};
+       1 add.rm.f64 f64,f64,f64	add.rm.f64 %fd8, %fd7, %fd9;
+       1 sub.rz.f64 f64,f64,f64	sub.rz.f64 %fd8, %fd7, %fd9;
+       1 mul.rp.f64 f64,f64,f64	mul.rp.f64 %fd8, %fd7, %fd9;

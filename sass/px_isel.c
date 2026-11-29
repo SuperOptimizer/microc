@@ -1041,7 +1041,8 @@ static void sel(struct is *s, const struct px_stmt *st)
     struct opw o;
     const char *op, *t;
     char fmt[160];
-    int ftz, na = nargs(s, st);
+    int ftz, na = nargs(s, st), spk;
+    const char *spmn = 0;
     words(st->name, &o);
     op = o.w[0];
     t = last(&o);
@@ -2040,6 +2041,9 @@ static void sel(struct is *s, const struct px_stmt *st)
             {"mul.f64", "DMUL @0, $1, $2", PX_R_B64}, {"fma.rn.f64", "DFMA @0, $1, $2, $3", PX_R_B64},
             {"add.rn.f64", "DADD @0, $1, $2", PX_R_B64}, {"sub.rn.f64", "DADD @0, $1, -$2", PX_R_B64},
             {"mul.rn.f64", "DMUL @0, $1, $2", PX_R_B64},
+            {"add.rz.f64", "DADD.RZ @0, $1, $2", PX_R_B64}, {"sub.rz.f64", "DADD.RZ @0, $1, -$2", PX_R_B64}, {"mul.rz.f64", "DMUL.RZ @0, $1, $2", PX_R_B64},
+            {"add.rm.f64", "DADD.RM @0, $1, $2", PX_R_B64}, {"sub.rm.f64", "DADD.RM @0, $1, -$2", PX_R_B64}, {"mul.rm.f64", "DMUL.RM @0, $1, $2", PX_R_B64},
+            {"add.rp.f64", "DADD.RP @0, $1, $2", PX_R_B64}, {"sub.rp.f64", "DADD.RP @0, $1, -$2", PX_R_B64}, {"mul.rp.f64", "DMUL.RP @0, $1, $2", PX_R_B64},
             {"cvt.rni.s32.f32", "F2I.NTZ @0, $1", PX_R_B32}, {"cvt.rni.u32.f32", "F2I.U32.NTZ @0, $1", PX_R_B32},
             {"add.f16x2", "HADD2 @0, $1, $2", PX_R_B32}, {"sub.f16x2", "HADD2 @0, $1, -$2", PX_R_B32},
             {"mul.f16x2", "HMUL2 @0, $1, $2", PX_R_B32}, {"brev.b32", "BREV @0, $1", PX_R_B32},
@@ -2448,6 +2452,8 @@ static void sel(struct is *s, const struct px_stmt *st)
              "OMMA.SF.16864.F32.E2M1.E2M1.E8.4X @0, $1, $2, $3, $4, $5, URZ", 4, 4, 2, 1},
             {"mma.sync.aligned.m16n8k32.row.col.kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e4m3.e4m3.f32.ue8m0",
              "QMMA.SF.16832.F32.E4M3.E4M3.E8 @0, $1, $2, $3, $4, $5, URZ", 4, 4, 2, 1},
+            {"mma.sync.aligned.m16n8k64.row.col.kind::mxf4nvf4.block_scale.scale_vec::4X.f32.e2m1.e2m1.f32.ue4m3",
+             "OMMA.SF.16864.F32.E2M1.E2M1.UE4M3.4X @0, $1, $2, $3, $4, $5, URZ", 4, 4, 2, 1},
             {0, 0, 0, 0, 0, 0}};
         int k;
         for (k = 0; mm[k].ptx && strcmp(mm[k].ptx, st->name); k++)
@@ -2495,8 +2501,17 @@ static void sel(struct is *s, const struct px_stmt *st)
     }
     /* the sparse block-scaled product: d, a, b (4), c, the metadata, its selector (a constant), the two scales.
        The metadata and a's scale are a pair of registers (read off ptxas -O3), and two idle instructions follow. */
-    if (!strcmp(st->name, "mma.sp::ordered_metadata.sync.aligned.m16n8k128.row.col.kind::mxf4nvf4.block_scale.scale_vec::4X.f32.e2m1.e2m1.f32.ue8m0") &&
-        na == 10 && !st->guard && isimm(s, st, 5) && scale_sel(s, st, 7) == 0 && scale_sel(s, st, 9) == 0) {
+    {
+        static const char *const spm[][2] = {
+            {"mma.sp::ordered_metadata.sync.aligned.m16n8k128.row.col.kind::mxf4nvf4.block_scale.scale_vec::4X.f32.e2m1.e2m1.f32.ue8m0", "OMMA.SF.SP.168128.F32.E2M1.E2M1.E8.4X"},
+            {"mma.sp::ordered_metadata.sync.aligned.m16n8k128.row.col.kind::mxf4.block_scale.scale_vec::2X.f32.e2m1.e2m1.f32.ue8m0", "OMMA.SF.SP.168128.F32.E2M1.E2M1.E8"},
+            {"mma.sp::ordered_metadata.sync.aligned.m16n8k64.row.col.kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e4m3.e4m3.f32.ue8m0", "QMMA.SF.SP.16864.F32.E4M3.E4M3.E8"},
+            {0, 0}};
+        for (spk = 0; spm[spk][0] && strcmp(spm[spk][0], st->name); spk++)
+            ;
+        spmn = spm[spk][1];
+    }
+    if (spmn && na == 10 && !st->guard && isimm(s, st, 5) && scale_sel(s, st, 7) == 0 && scale_sel(s, st, 9) == 0) {
         const struct px_opnd *dv = arg(s, st, 0);
         struct val a = gather(s, st, 1, 4), b, c, d, ms = R(newv(s, PX_R_B64));
         int j;
@@ -2516,7 +2531,7 @@ static void sel(struct is *s, const struct px_stmt *st)
         d = R(newv(s, PX_R_B128));
         E(s, "MOV ^0, $1", 2, ms, V(s, st, 4));
         E(s, "MOV @0h, $1", 2, ms, V(s, st, 6));
-        sprintf(fmt, "OMMA.SF.SP.168128.F32.E2M1.E2M1.E8.4X @0, $1, $2, $3, $4, $5, URZ, 0x%lx", (unsigned long)V(s, st, 5).imm);
+        sprintf(fmt, "%s @0, $1, $2, $3, $4, $5, URZ, 0x%lx", spmn, (unsigned long)V(s, st, 5).imm);
         E(s, fmt, 6, d, a, b, c, ms, VR(s, st, 8, PX_R_B32));
         E(s, "@!UPT UIADD3 URZ, UPT, UPT, URZ, URZ, URZ", 0);
         E(s, "@!UPT UIADD3 URZ, UPT, UPT, URZ, URZ, URZ", 0);

@@ -55,6 +55,14 @@ int gzip_main(int argc, char **argv);
 int bzip2_main(int argc, char **argv);
 int tar_main(int argc, char **argv);
 int init_main(int argc, char **argv);
+int timeout_main(int argc, char **argv);
+int flock_main(int argc, char **argv);
+int nice_main(int argc, char **argv);
+int du_main(int argc, char **argv);
+int df_main(int argc, char **argv);
+int ps_main(int argc, char **argv);
+int pgrep_main(int argc, char **argv);
+int md5sum_main(int argc, char **argv);
 
 static const struct {
     const char *name;
@@ -126,5 +134,13 @@ static const struct {
     { "zcat", gzip_main },
     { "tar", tar_main },
     { "init", init_main },
+    { "timeout", timeout_main },
+    { "flock", flock_main },
+    { "nice", nice_main },
+    { "du", du_main },
+    { "df", df_main },
+    { "ps", ps_main },
+    { "pgrep", pgrep_main },
+    { "md5sum", md5sum_main },
     { 0, 0 }
 };

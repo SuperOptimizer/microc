@@ -1,5 +1,8 @@
 /* mbox: dispatch on the name the program was run as, or on the first argument. */
 #include "box.h"
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
 
 const char *prog = "mbox";
 char *box_self;
@@ -212,6 +215,9 @@ void box_exec(char **argv, char **env)
         argv[0] += 9;
     if (!strchr(argv[0], '/') && (fn = find_applet(argv[0])) != 0) {
         environ = env;
+#ifdef __linux__
+        prctl(PR_SET_NAME, (unsigned long)argv[0], 0, 0, 0); /* (run in this copy of the shell: ps / pgrep see its name) */
+#endif
         exit(run_applet(fn, argc, argv));
     }
     for (i = 0; env[i]; i++)

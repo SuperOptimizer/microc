@@ -3,8 +3,12 @@
  *
  * The machine: R0 ... R254 of 32 bits (R1 is the kernel's stack pointer and is left alone; a 64-bit value is
  * an even register and the next), P0 ... P6. An interval runs from the first to the last instruction at which
- * the register is alive (liveness over the blocks, so a loop keeps what it needs), with no holes. A function
- * that needs more registers at once than there are is refused: nothing is put in memory yet. */
+ * the register is alive (liveness over the blocks, so a loop keeps what it needs), with no holes.
+ *
+ * When more are alive at once than the machine has, the ones alive there whose intervals reach furthest are
+ * put in the frame (above the function's local variables, from R1): each instruction that names one gets a
+ * register of its own for it, loaded before the instruction if it reads it and stored after if it writes it,
+ * and the allocation is tried again. Predicates and vectors of four are never put there. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -40,7 +44,10 @@ static int cmp_iv(const void *x, const void *y)
     return p->a != q->a ? (p->a < q->a ? -1 : 1) : (p->v < q->v ? -1 : p->v > q->v);
 }
 
-int px_ra(struct px_mfunc *o, const char **err)
+#define NVICT 24
+
+/* one try; 0 with *nvict registers to put in memory (none: it cannot be helped) */
+static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nospill, int nns, int *vict, int *nvict)
 {
     static char errbuf[200];
     int ni = o->ni, nv = o->nv, nb = 0, i, k, b, w = (nv + 31) / 32, ch, nstmt = o->nlab;
@@ -48,6 +55,8 @@ int px_ra(struct px_mfunc *o, const char **err)
     unsigned *in, *out, *gen, *kill;
     struct iv *ivs;
     unsigned char usedr[NREG + 1], usedp[NPRED];
+    *nvict = 0;
+    free(o->phys);
     o->phys = (int *)malloc((size_t)(nv + 1) * sizeof(int));
     o->nregs = 2;
     /* blocks */
@@ -83,7 +92,7 @@ int px_ra(struct px_mfunc *o, const char **err)
         /* (what is read first; a 64-bit register written by halves, or anything written under a guard, is read too) */
         for (k = 0; k < mi->nop; k++) {
             /* (a write of one part of a wider register by a MOV keeps the rest: it is read too) */
-            int v = mi->op[k].v, partial = mi->op[k].def && (mi->guard >= 0 || (wide(o->vkind[v]) && (mi->op[k].half || !strncmp(mi->text, "MOV \1", 5))));
+            int v = mi->op[k].v, partial = mi->op[k].def && (mi->guard >= 0 || mi->op[k].def == 1) && (mi->guard >= 0 || (wide(o->vkind[v]) && (mi->op[k].half || !strncmp(mi->text, "MOV \1", 5))));
             if ((!mi->op[k].def || partial) && !BIT(kill, b, v))
                 SET(gen, b, v);
         }
@@ -200,6 +209,26 @@ int px_ra(struct px_mfunc *o, const char **err)
             sprintf(errbuf, "%s: more %s alive at once than the machine has (at instruction %d of %d)", o->f->name,
                     kind == PX_R_PRED ? "predicates" : "registers", ivs[i].a, ni);
             *err = errbuf;
+            if (kind != PX_R_PRED) {
+                /* the ones alive here that may go to memory, those that end last first */
+                int n = 0, q, x;
+                for (j = 0; j < nact; j++) {
+                    int u = ivs[act[j]].v;
+                    if (o->vkind[u] == PX_R_PRED || o->vkind[u] == PX_R_B128 || (u < nns && nospill[u]))
+                        continue;
+                    /* (vict holds interval numbers, by their ends, the furthest first) */
+                    for (q = n; q > 0 && ivs[vict[q - 1]].b < ivs[act[j]].b; q--)
+                        if (q < NVICT)
+                            vict[q] = vict[q - 1];
+                    if (q < NVICT)
+                        vict[q] = act[j];
+                    if (n < NVICT)
+                        n++;
+                }
+                for (x = 0; x < n; x++)
+                    vict[x] = ivs[vict[x]].v;
+                *nvict = n;
+            }
             free(blk);
             free(first);
             free(lab2blk);
@@ -220,6 +249,114 @@ int px_ra(struct px_mfunc *o, const char **err)
     free(ivs);
     free(act);
     return 1;
+}
+
+static int newvreg(struct px_mfunc *o, int kind, int *capv)
+{
+    if (o->nv >= *capv) {
+        *capv = o->nv * 2 + 256;
+        o->vkind = (unsigned char *)realloc(o->vkind, (size_t)*capv);
+    }
+    o->vkind[o->nv] = (unsigned char)kind;
+    return o->nv++;
+}
+
+int px_ra(struct px_mfunc *o, const char **err)
+{
+    unsigned char *nospill = 0;
+    int nns = 0, vict[NVICT], nvict, round, capv = 0;
+    long *slot = 0; /* of a register in memory: its place from R1, else -1 */
+    long top = o->frame;
+    o->phys = 0;
+    for (round = 0; round < 4000; round++) {
+        struct px_minsn *ni;
+        int i, k, n = 0, x, nv0 = o->nv;
+        if (ra_try(o, err, nospill, nns, vict, &nvict)) {
+            o->frame = (top + 15) / 16 * 16;
+            free(nospill);
+            free(slot);
+            return 1;
+        }
+        if (!nvict)
+            break;
+        slot = (long *)realloc(slot, (size_t)(nv0 + 1) * sizeof *slot);
+        for (i = 0; i < nv0; i++)
+            slot[i] = -1;
+        for (x = 0; x < nvict; x++) {
+            long sz = width(o->vkind[vict[x]]) * 4;
+            top = (top + sz - 1) / sz * sz;
+            slot[vict[x]] = top;
+            top += sz;
+        }
+        /* every instruction that names one: a register of its own, loaded before and stored after */
+        ni = (struct px_minsn *)malloc(((size_t)o->ni * 3 + 16) * sizeof *ni);
+        for (i = 0; i < o->ni; i++) {
+            struct px_minsn cur = o->i[i];
+            int nafter = 0, done[PX_MAXOPS], nd = 0;
+            struct px_minsn post[PX_MAXOPS];
+            for (k = 0; k < cur.nop; k++) {
+                int v = cur.op[k].v, q, rd = 0, wr = 0, t, wd64;
+                if (v >= nv0 || slot[v] < 0)
+                    continue;
+                for (q = 0; q < nd && done[q] != v; q++)
+                    ;
+                if (q < nd)
+                    continue;
+                done[nd++] = v;
+                wd64 = wide(o->vkind[v]);
+                for (q = 0; q < cur.nop; q++)
+                    if (cur.op[q].v == v) {
+                        if (cur.op[q].def) {
+                            wr = 1;
+                            if (cur.guard >= 0 || (cur.op[q].def == 1 && wd64 && (cur.op[q].half || !strncmp(cur.text, "MOV \1", 5))))
+                                rd = 1;
+                        } else
+                            rd = 1;
+                    }
+                t = newvreg(o, o->vkind[v], &capv);
+                for (q = 0; q < cur.nop; q++)
+                    if (cur.op[q].v == v)
+                        cur.op[q].v = t;
+                if (rd) {
+                    struct px_minsn *m = &ni[n++];
+                    memset(m, 0, sizeof *m);
+                    sprintf(m->text, "LDL%s \1%d, [R1+0x%lx]", wd64 ? ".64" : "", 0, slot[v]);
+                    if (!slot[v])
+                        sprintf(m->text, "LDL%s \1%d, [R1]", wd64 ? ".64" : "", 0);
+                    m->op[0].v = t;
+                    m->op[0].def = 1;
+                    m->nop = 1;
+                    m->guard = m->label = m->target = -1;
+                    m->stmt = cur.stmt;
+                }
+                if (wr) {
+                    struct px_minsn *m = &post[nafter++];
+                    memset(m, 0, sizeof *m);
+                    sprintf(m->text, "STL%s [R1+0x%lx], \1%d", wd64 ? ".64" : "", slot[v], 0);
+                    if (!slot[v])
+                        sprintf(m->text, "STL%s [R1], \1%d", wd64 ? ".64" : "", 0);
+                    m->op[0].v = t;
+                    m->nop = 1;
+                    m->guard = m->label = m->target = -1;
+                    m->stmt = cur.stmt;
+                }
+            }
+            ni[n++] = cur;
+            for (k = 0; k < nafter; k++)
+                ni[n++] = post[k];
+        }
+        free(o->i);
+        o->i = ni;
+        o->ni = n;
+        /* (the new registers live for one instruction: they stay) */
+        nospill = (unsigned char *)realloc(nospill, (size_t)o->nv + 1);
+        for (i = nns; i < o->nv; i++)
+            nospill[i] = (unsigned char)(i >= nv0);
+        nns = o->nv;
+    }
+    free(nospill);
+    free(slot);
+    return 0;
 }
 
 /* An instruction as text with the machine's registers; a branch's target as ".L<n>". */

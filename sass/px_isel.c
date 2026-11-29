@@ -59,6 +59,7 @@ struct val {
 };
 
 void (*px_isel_survey)(const struct px_func *f, const struct px_stmt *st, const char *why);
+long (*px_isel_gslot)(const char *name);
 
 static void fail(struct is *s, const char *why, const struct px_stmt *st)
 {
@@ -137,8 +138,9 @@ static struct px_minsn *E(struct is *s, const char *fmt, int nv, ...)
         v[k] = va_arg(ap, struct val);
     va_end(ap);
     for (p = fmt; *p && n < PX_MTEXT - 40; p++) {
-        if ((*p == '$' || *p == '@') && p[1] >= '0' && p[1] <= '9') {
-            int def = *p == '@', idx = p[1] - '0', half = 0;
+        if ((*p == '$' || *p == '@' || *p == '^') && p[1] >= '0' && p[1] <= '9') {
+            /* ("^": written, and the first write of a value made by parts: nothing of it is read) */
+            int def = *p == '@' ? 1 : *p == '^' ? 2 : 0, idx = p[1] - '0', half = 0;
             p++;
             if (p[1] == 'h') {
                 half = 1;
@@ -231,7 +233,7 @@ static struct val VR(struct is *s, const struct px_stmt *st, int k, int kind)
         struct val t;
         if (kind == PX_R_B64 || kind == PX_R_F64) {
             t = R(newv(s, PX_R_B64));
-            E(s, "MOV @0, $1", 2, t, I(x.imm & 0xffffffffUL));
+            E(s, "MOV ^0, $1", 2, t, I(x.imm & 0xffffffffUL));
             E(s, "MOV @0h, $1", 2, t, I(x.imm >> 32));
             return t;
         }
@@ -411,7 +413,7 @@ static const char *sfx_ld(const char *t)
 /* The members of vector operand k (n of them: 2 or 4) in registers that follow each other; kind 3 on failure. */
 static struct val gather(struct is *s, const struct px_stmt *st, int k, int n)
 {
-    static const char *const in4[] = {"MOV @0, $1", "MOV @0x, $1", "MOV @0y, $1", "MOV @0z, $1"};
+    static const char *const in4[] = {"MOV ^0, $1", "MOV @0x, $1", "MOV @0y, $1", "MOV @0z, $1"};
     const struct px_opnd *vec = arg(s, st, k);
     struct val q, bad;
     int i;
@@ -433,7 +435,7 @@ static struct val gather(struct is *s, const struct px_stmt *st, int k, int n)
             fail(s, "a vector with a member that is neither a register nor a constant", st);
             return bad;
         }
-        E(s, n == 4 ? in4[i] : i ? "MOV @0h, $1" : "MOV @0, $1", 2, q, m);
+        E(s, n == 4 ? in4[i] : i ? "MOV @0h, $1" : "MOV ^0, $1", 2, q, m);
     }
     return q;
 }
@@ -452,7 +454,7 @@ static void scatter(struct is *s, const struct px_stmt *st, int k, struct val q)
 static int scale_sel(struct is *s, const struct px_stmt *st, int k)
 {
     const struct px_opnd *vec = arg(s, st, k);
-    if (!vec || vec->kind != PX_O_VEC || vec->n != 2 || vec[1].kind != PX_O_IMM || vec[2].kind != PX_O_IMM || vec[2].v > 1 || vec[1].v > 3)
+    if (!vec || vec->kind != PX_O_VEC || vec->n != 2 || vec[1].kind != PX_O_IMM || vec[2].kind != PX_O_IMM || vec[2].v > 3 || vec[1].v > 3)
         return -1;
     return (int)(vec[1].v | vec[2].v << 2);
 }
@@ -502,16 +504,16 @@ static void mulhi64(struct is *s, struct val d, struct val a, struct val b)
 {
     struct val t = R(newv(s, PX_R_B64)), x = R(newv(s, PX_R_B64)), m1 = R(newv(s, PX_R_B64)), m2 = R(newv(s, PX_R_B64));
     E(s, "IMAD.WIDE.U32 @0, $1, $2, RZ", 3, t, a, b);
-    E(s, "MOV @0, $1h", 2, x, t);
+    E(s, "MOV ^0, $1h", 2, x, t);
     E(s, "MOV @0h, RZ", 1, x);
     E(s, "IMAD.WIDE.U32 @0, $1h, $2, $3", 4, m1, a, b, x);
-    E(s, "MOV @0, $1", 2, x, m1);
+    E(s, "MOV ^0, $1", 2, x, m1);
     E(s, "MOV @0h, RZ", 1, x);
     E(s, "IMAD.WIDE.U32 @0, $1, $2h, $3", 4, m2, a, b, x);
-    E(s, "MOV @0, $1h", 2, x, m1);
+    E(s, "MOV ^0, $1h", 2, x, m1);
     E(s, "MOV @0h, RZ", 1, x);
     E(s, "IMAD.WIDE.U32 @0, $1h, $2h, $3", 4, d, a, b, x);
-    E(s, "MOV @0, $1h", 2, x, m2);
+    E(s, "MOV ^0, $1h", 2, x, m2);
     E(s, "MOV @0h, RZ", 1, x);
     E(s, "IADD.64 @0, $0, $1", 2, d, x);
 }
@@ -621,10 +623,58 @@ static void sel(struct is *s, const struct px_stmt *st)
                 if (loff + a->off)
                     E(s, "IADD @0, R1, $1", 2, d, I((px_u64)(loff + a->off)));
                 else
-                    E(s, "MOV @0, R1", 1, d);
+                    E(s, "MOV ^0, R1", 1, d);
                 if (is64(t))
                     E(s, "MOV @0h, RZ", 1, d);
                 return;
+            }
+            if (off < 0 && is64(t)) {
+                /* a global variable: its address is in constant bank 4; a constant: its place in bank 3 */
+                long slot = -1, coff = 0;
+                int i, isg = 0, isc = 0;
+                for (i = 0; i < s->m->nvar; i++) {
+                    const struct px_var *v = &s->m->var[i];
+                    long esz = strstr(v->type, "64") ? 8 : strstr(v->type, "32") ? 4 : strstr(v->type, "16") ? 2 : 1;
+                    long al = v->align ? (long)v->align : esz;
+                    if (strstr(v->space, ".global")) {
+                        slot++;
+                        if (!strcmp(v->name, a->sym)) {
+                            isg = 1;
+                            break;
+                        }
+                    } else if (strstr(v->space, ".const")) {
+                        coff = (coff + al - 1) / al * al;
+                        if (!strcmp(v->name, a->sym)) {
+                            isc = 1;
+                            break;
+                        }
+                        coff += esz * (v->count ? (long)v->count : 1);
+                    }
+                }
+                if (isg) {
+                    slot = px_isel_gslot ? px_isel_gslot(a->sym) : slot * 8;
+                    if (slot < 0) {
+                        fail(s, "a global variable the cubin has no place for", st);
+                        return;
+                    }
+                    if (slot) {
+                        sprintf(fmt, "LDC.64 @0, c[0x4][0x%lx]", slot);
+                        E(s, fmt, 1, d);
+                    } else {
+                        /* (the first place is read through a register holding 0, as ptxas does) */
+                        struct val z = R(newv(s, PX_R_B32));
+                        E(s, "MOV @0, 0x0", 1, z);
+                        E(s, "LDC.64 @0, c[0x4][$1]", 2, d, z);
+                    }
+                    if (a->off)
+                        E(s, "IADD.64 @0, $0, $1", 2, d, I((px_u64)a->off));
+                    return;
+                }
+                if (isc) {
+                    E(s, "MOV ^0, $1", 2, d, I((px_u64)(coff + a->off)));
+                    E(s, "MOV @0h, RZ", 1, d);
+                    return;
+                }
             }
             tmp = R(newv(s, PX_R_B32));
             if (off < 0) {
@@ -641,7 +691,7 @@ static void sel(struct is *s, const struct px_stmt *st)
         if (is64(t)) {
             struct val x = V(s, st, 1);
             if (x.kind == 1) {
-                E(s, "MOV @0, $1", 2, V(s, st, 0), I(x.imm & 0xffffffffUL));
+                E(s, "MOV ^0, $1", 2, V(s, st, 0), I(x.imm & 0xffffffffUL));
                 E(s, "MOV @0h, $1", 2, V(s, st, 0), I(x.imm >> 32));
             } else
                 E(s, "MOV.64 @0, $1", 2, V(s, st, 0), x);
@@ -732,7 +782,7 @@ static void sel(struct is *s, const struct px_stmt *st)
             return;
         }
         if ((!strcmp(to, "u64") || !strcmp(to, "s64")) && !strcmp(from, "u32")) {
-            E(s, "MOV @0, $1", 2, V(s, st, 0), V(s, st, 1));
+            E(s, "MOV ^0, $1", 2, V(s, st, 0), V(s, st, 1));
             E(s, "MOV @0h, RZ", 1, V(s, st, 0));
             return;
         }
@@ -903,7 +953,7 @@ static void sel(struct is *s, const struct px_stmt *st)
     if (na == 2 && !strcmp(st->name, "cvta.shared.u64")) {
         struct val hi = R(newv(s, PX_R_B32)), a = VR(s, st, 1, PX_R_B64);
         E(s, "S2R @0, SR_SWINHI", 1, hi);
-        E(s, "MOV @0, $1", 2, V(s, st, 0), a);
+        E(s, "MOV ^0, $1", 2, V(s, st, 0), a);
         E(s, "MOV @0h, $1", 2, V(s, st, 0), hi);
         return;
     }
@@ -1016,7 +1066,7 @@ static void sel(struct is *s, const struct px_stmt *st)
         mulhi64(s, q, r, a);
         mul64lo(s, tt, q, b);
         E(s, "IADD.64 @0, $1, -$2", 3, rem, a, tt);
-        E(s, "MOV @0, 0x1", 1, one);
+        E(s, "MOV ^0, 0x1", 1, one);
         E(s, "MOV @0h, RZ", 1, one);
         for (k = 0; k < 2; k++) {
             E(s, "ISETP.GE.U64.AND @0, PT, $1, $2, PT", 3, p, rem, b);
@@ -1038,7 +1088,7 @@ static void sel(struct is *s, const struct px_stmt *st)
         /* (by 0: all ones) */
         E(s, "LOP3.LUT @0, $1, $1h, RZ, 0xfc, !PT", 2, f, b0);
         E(s, "ISETP.EQ.U32.AND @0, PT, $1, RZ, PT", 2, pz, f);
-        E(s, "MOV @0, 0xffffffff", 1, nb);
+        E(s, "MOV ^0, 0xffffffff", 1, nb);
         E(s, "MOV @0h, 0xffffffff", 1, nb);
         E(s, "SEL.64 @0, $1, $2, $3", 4, V(s, st, 0), nb, res, pz);
         return;
@@ -1183,7 +1233,7 @@ static void sel(struct is *s, const struct px_stmt *st)
                     v[j] = VR(s, st, j, one[k].kind);
                     if (v[j].kind == 2 && one[k].kind == PX_R_B64) { /* (no zero register of 64 bits) */
                         v[j] = R(newv(s, PX_R_B64));
-                        E(s, "MOV @0, RZ", 1, v[j]);
+                        E(s, "MOV ^0, RZ", 1, v[j]);
                         E(s, "MOV @0h, RZ", 1, v[j]);
                     }
                 }
@@ -1263,6 +1313,35 @@ static void sel(struct is *s, const struct px_stmt *st)
         }
         E(s, "MOV.64 @0, $1", 2, d, tmp);
         return;
+    }
+    /* constants: bank 3, the address is the place in it; cvta.const adds the bank's base (c[0x0][0x120]) */
+    if (!strcmp(op, "ld") && has(&o, "const") && o.n == 3 && na == 2) {
+        const struct px_opnd *a = arg(s, st, 1);
+        char offs[40];
+        if (!a || a->kind != PX_O_MEM || a->reg < 0) {
+            fail(s, "a constant's address that is not a register: not selected yet", st);
+            return;
+        }
+        offs[0] = 0;
+        if (a->off)
+            sprintf(offs, a->off < 0 ? "-0x%lx" : "+0x%lx", a->off < 0 ? -a->off : a->off);
+        sprintf(fmt, "LDC%s @0, c[0x3][$1%s]", sfx_ld(t), offs);
+        E(s, fmt, 2, V(s, st, 0), R(a->reg));
+        return;
+    }
+    if (na == 2 && !strcmp(st->name, "cvta.const.u64")) {
+        struct val b = R(newv(s, PX_R_B64));
+        E(s, "LDC.64 @0, c[0x0][0x120]", 1, b);
+        E(s, "IADD.64 @0, $1, $2", 3, V(s, st, 0), VR(s, st, 1, PX_R_B64), b);
+        return;
+    }
+    if (na == 2 && !strcmp(op, "red") && o.n == 3 && !strcmp(o.w[1], "add") && (!strcmp(t, "u32") || !strcmp(t, "s32"))) {
+        const struct px_opnd *a = arg(s, st, 0);
+        if (a && a->kind == PX_O_MEM && a->reg >= 0 && !a->off) {
+            s->o->uses_desc = 1;
+            E(s, "ATOM.E.ADD.STRONG.GPU PT, RZ, desc[UR4][$1.64], $0", 2, VR(s, st, 1, PX_R_B32), R(a->reg));
+            return;
+        }
     }
     if (na == 2 && !strcmp(op, "red") && has(&o, "global") && o.n == 4) {
         const struct px_opnd *a = arg(s, st, 0);
@@ -1460,7 +1539,7 @@ static void sel(struct is *s, const struct px_stmt *st)
                 return;
             }
         d = R(newv(s, PX_R_B128));
-        E(s, "MOV @0, $1", 2, ms, V(s, st, 4));
+        E(s, "MOV ^0, $1", 2, ms, V(s, st, 4));
         E(s, "MOV @0h, $1", 2, ms, V(s, st, 6));
         sprintf(fmt, "OMMA.SF.SP.168128.F32.E2M1.E2M1.E8.4X @0, $1, $2, $3, $4, $5, URZ, 0x%lx", (unsigned long)V(s, st, 5).imm);
         E(s, fmt, 6, d, a, b, c, ms, VR(s, st, 8, PX_R_B32));
@@ -1599,7 +1678,7 @@ static void sel(struct is *s, const struct px_stmt *st)
         const struct px_opnd *a = arg(s, st, ld ? 1 : 0), *vec = arg(s, st, ld ? 0 : 1);
         struct val q = R(newv(s, n4 ? PX_R_B128 : PX_R_B64));
         static const char *const out4[] = {"MOV @0, $1", "MOV @0, $1x", "MOV @0, $1y", "MOV @0, $1z"};
-        static const char *const in4[] = {"MOV @0, $1", "MOV @0x, $1", "MOV @0y, $1", "MOV @0z, $1"};
+        static const char *const in4[] = {"MOV ^0, $1", "MOV @0x, $1", "MOV @0y, $1", "MOV @0z, $1"};
         char offs[40];
         if (!a || a->kind != PX_O_MEM || a->reg < 0 || !vec || vec->kind != PX_O_VEC || vec->n != (w64 ? 2 : n4 ? 4 : 2) ||
             (mat && strcmp(st->name, "ldmatrix.sync.aligned.m8n8.x4.shared.b16")) ||
@@ -1619,13 +1698,13 @@ static void sel(struct is *s, const struct px_stmt *st)
             s->o->uses_desc = 1;
         if (!ld && w64) {
             /* (two 64-bit values in the four registers) */
-            E(s, "MOV @0, $1", 2, q, R(vec[1].reg));
+            E(s, "MOV ^0, $1", 2, q, R(vec[1].reg));
             E(s, "MOV @0x, $1h", 2, q, R(vec[1].reg));
             E(s, "MOV @0y, $1", 2, q, R(vec[2].reg));
             E(s, "MOV @0z, $1h", 2, q, R(vec[2].reg));
         } else if (!ld)
             for (k = 0; k < vec->n; k++)
-                E(s, n4 ? in4[k] : k ? "MOV @0h, $1" : "MOV @0, $1", 2, q, R(vec[k + 1].reg));
+                E(s, n4 ? in4[k] : k ? "MOV @0h, $1" : "MOV ^0, $1", 2, q, R(vec[k + 1].reg));
         if (mat)
             sprintf(fmt, "LDSM.16.M88.4 @0, [$1%s]", offs);
         else if (shared)
@@ -1634,9 +1713,9 @@ static void sel(struct is *s, const struct px_stmt *st)
             sprintf(fmt, ld ? "LD%s.E%s @0, desc[UR4][$1.64%s]" : "ST%s.E%s desc[UR4][$1.64%s], $0", has(&o, "global") ? "G" : "", n4 ? ".128" : ".64", offs);
         E(s, fmt, 2, q, R(a->reg));
         if (ld && w64) {
-            E(s, "MOV @0, $1", 2, R(vec[1].reg), q);
+            E(s, "MOV ^0, $1", 2, R(vec[1].reg), q);
             E(s, "MOV @0h, $1x", 2, R(vec[1].reg), q);
-            E(s, "MOV @0, $1y", 2, R(vec[2].reg), q);
+            E(s, "MOV ^0, $1y", 2, R(vec[2].reg), q);
             E(s, "MOV @0h, $1z", 2, R(vec[2].reg), q);
         } else if (ld)
             for (k = 0; k < vec->n; k++)

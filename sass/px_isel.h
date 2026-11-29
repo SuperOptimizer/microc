@@ -9,7 +9,7 @@
 
 struct px_mop {
     int v;              /* the virtual register */
-    unsigned char def;  /* written by the instruction */
+    unsigned char def;  /* written by the instruction (2: and that begins a value written by parts) */
     unsigned char half; /* which 32 bits of a wider register: 1 the upper half of a 64-bit one, 0 to 3 of a vector of four */
 };
 
@@ -40,6 +40,10 @@ struct px_mfunc {
 
 /* When set, a statement that is not selected is reported here and selection goes on (for counting what is
    missing): the function px_isel returns is then not complete. */
+/* Where the address of a global variable stands in constant bank 4 (8 bytes each, filled in by relocations):
+   set to the cubin's own table when the code goes into one (px_cc.c); -1: the variable has no place there.
+   0: the variables in the order they are declared. */
+extern long (*px_isel_gslot)(const char *name);
 extern void (*px_isel_survey)(const struct px_func *f, const struct px_stmt *st, const char *why);
 
 /* 0 and *err (a static buffer naming the statement) when something is not selected yet. */

@@ -139,7 +139,7 @@ static int foreign_attr(const struct cu_sec *t)
         return 0xff;
     for (i = 0; i < n; i++)
         switch (a[i].attr) {
-        case 0x28: case 0x31: case 0x1f: case 0x25: case 0x27: case 0x44: case 0x55: case 0x34:
+        case 0x1f: case 0x25: case 0x27:
             return a[i].attr;
         }
     return 0;
@@ -171,6 +171,10 @@ static void put_places(struct cu_sec *t, const struct px_code *c)
                 at = m;
             continue;
         }
+        /* (lists of ptxas's collective instructions, its indirect branches, annotations, unused load bytes:
+           our code has none of the first kind when it gets here, and the others describe ptxas's code) */
+        if (a[i].attr == 0x28 || a[i].attr == 0x29 || a[i].attr == 0x31 || a[i].attr == 0x34 || a[i].attr == 0x55 || a[i].attr == 0x44)
+            continue;
         b[m++] = a[i];
     }
     if (at < 0)
@@ -206,6 +210,42 @@ static void put_places(struct cu_sec *t, const struct px_code *c)
     free(s2);
 }
 
+/* the cubin's table of global addresses: variable -> place in constant bank 4 */
+static struct {
+    char name[160];
+    long off;
+} gtab[256];
+static int ngtab;
+
+static long gslot(const char *name)
+{
+    int i;
+    for (i = 0; i < ngtab; i++)
+        if (!strcmp(gtab[i].name, name))
+            return gtab[i].off;
+    return -1;
+}
+
+static void read_gtab(const struct cubin *c)
+{
+    int k = cubin_find(c, ".rela.nv.constant4"), n, i, ns;
+    struct cu_rela r[256];
+    struct cu_sym *sy;
+    ngtab = 0;
+    if (k < 0 || c->sec[k].link >= (cu_u32)c->nsec)
+        return;
+    n = cubin_relas(&c->sec[k], r, 256);
+    ns = (int)(c->sec[c->sec[k].link].size / 24);
+    sy = (struct cu_sym *)malloc((size_t)(ns + 1) * sizeof *sy);
+    ns = cubin_syms(c, (int)c->sec[k].link, sy, ns);
+    for (i = 0; i < n; i++)
+        if ((int)r[i].sym < ns && sy[r[i].sym].name && strlen(sy[r[i].sym].name) < sizeof gtab[0].name && !r[i].addend) {
+            strcpy(gtab[ngtab].name, sy[r[i].sym].name);
+            gtab[ngtab++].off = (long)r[i].off;
+        }
+    free(sy);
+}
+
 int px_install(const unsigned char *img, size_t len, const char *ptx, size_t ptxlen, unsigned char **out, size_t *olen,
                FILE *log, char *why)
 {
@@ -223,6 +263,8 @@ int px_install(const unsigned char *img, size_t len, const char *ptx, size_t ptx
         px_free(m);
         return -1;
     }
+    read_gtab(&c);
+    px_isel_gslot = gslot;
     for (i = 1; i < c.nsec && !r; i++) {
         struct cu_sec *s = &c.sec[i];
         const struct px_func *f = 0;
@@ -245,6 +287,16 @@ int px_install(const unsigned char *img, size_t len, const char *ptx, size_t ptx
         }
         info = info_of(&c, i);
         fa = info < 0 ? 0xff : foreign_attr(&c.sec[info]);
+        if (!fa) {
+            /* (collectives need their lists: sass/pxpass.c writes them, this does not) */
+            int j2;
+            char b2[400];
+            for (j2 = 0; j2 < code.n && !fa; j2++) {
+                sass_print(&code.in[j2], 0, b2);
+                if (strstr(b2, "SHFL") || strstr(b2, "REDUX") || strstr(b2, "MATCH") || strstr(b2, "VOTE"))
+                    fa = 0x28;
+            }
+        }
         if (fa || code.nregs + 3 > 255) {
             if (log)
                 fprintf(log, "px: %s: kept (attribute 0x%02x of its code is not rewritten yet)\n", f->name, fa);
@@ -326,6 +378,7 @@ int px_install(const unsigned char *img, size_t len, const char *ptx, size_t ptx
             r = 1;
         }
     }
+    px_isel_gslot = 0;
     cubin_free(&c);
     px_free(m);
     return r ? -1 : done;

@@ -281,7 +281,11 @@ int px_install(const unsigned char *img, size_t len, const char *ptx, size_t ptx
                 continue;
             for (o = 0; o + 24 <= t->size; o += 24) {
                 unsigned char *y = t->data + o;
-                if ((int)(y[6] | y[7] << 8) == i && (y[4] & 15) == 2) {
+                if ((int)(y[6] | y[7] << 8) != i)
+                    continue;
+                /* (the section's symbol and the function's: both at its start) */
+                wr64(y + 8, 0);
+                if ((y[4] & 15) == 2) {
                     wr64(y + 16, (unsigned long)s->size);
                     symidx = (int)(o / 24);
                 }
@@ -290,11 +294,13 @@ int px_install(const unsigned char *img, size_t len, const char *ptx, size_t ptx
         /* the register count: two more than are named, and what ptxas wrote if that is more */
         for (k = 1; k < c.nsec; k++) {
             struct cu_sec *t = &c.sec[k];
-            struct cu_attr a[1024];
-            int n, q;
+            struct cu_attr *a;
+            int n, q, max;
             if (t->type != CU_SHT_CUDA_INFO || (t->flags & CU_SHF_INFO_LINK) || !t->data)
                 continue;
-            n = cubin_attrs(t, a, 1024);
+            max = (int)(t->size / 4) + 1;
+            a = (struct cu_attr *)malloc((size_t)max * sizeof *a);
+            n = cubin_attrs(t, a, max);
             for (q = 0; q < n; q++)
                 if (a[q].fmt == 4 && a[q].val >= 8 && (int)rd32(a[q].payload) == symidx) {
                     if (a[q].attr == 0x2f && (int)rd32(a[q].payload + 4) < code.nregs + 3)
@@ -303,6 +309,7 @@ int px_install(const unsigned char *img, size_t len, const char *ptx, size_t ptx
                     if ((a[q].attr == 0x11 || a[q].attr == 0x12) && (long)rd32(a[q].payload + 4) < code.frame)
                         wr32(t->data + a[q].off + 8, (unsigned)code.frame);
                 }
+            free(a);
         }
         put_places(&c.sec[info], &code);
         if (log)

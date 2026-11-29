@@ -65,7 +65,7 @@ static Func *funcs;
 static Local *locals;
 static int nlocals, caplocals;
 static int status, substatus;
-static int eflag, xflag, uflag, fflag;
+static int eflag, xflag, uflag, fflag, nflag;
 static int noerr, brkn, contn, retp, loopdepth, funcdepth;
 static char **posv;
 static int posc;
@@ -2078,7 +2078,8 @@ static int set_option(int c, int on)
     case 'x': xflag = on; break;
     case 'u': uflag = on; break;
     case 'f': fflag = on; break;
-    case 'a': case 'b': case 'h': case 'm': case 'C': case 'v': case 'n': break;
+    case 'a': case 'b': case 'h': case 'm': case 'C': case 'v': break;
+    case 'n': nflag = on; break; /* (parse only: run() does nothing) */
     default: return -1;
     }
     return 0;
@@ -2785,7 +2786,7 @@ static int run(Node *n, int flags)
 {
     int st = 0, mark, pid;
     Func *f;
-    if (!n)
+    if (!n || nflag)
         return 0;
     switch (n->type) {
     case N_CMD:

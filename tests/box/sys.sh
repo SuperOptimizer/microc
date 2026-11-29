@@ -44,3 +44,5 @@ sh -c 'trap "echo bye" EXIT; trap "exit 5" INT; kill -s INT $$; echo no'; echo "
 sh -c 'trap "echo usr1" USR1; sleep 5 & q=$!; (sleep 0.2; kill -USR1 $$) & wait $q; echo "wait $?"; kill $q'
 sh -c 'trap "echo parent" TERM; (trap; kill -TERM $$; sleep 0.1); echo after'
 sh -c 'trap "echo t" HUP; trap HUP; kill -HUP $$; echo no'; echo "trap reset $?"
+printf 'echo ran\ntouch nx\n' > n1; sh -n n1; echo "sh -n $? $(ls nx 2>/dev/null)"
+printf 'if true; then echo x\n' > n2; sh -n n2 2>/dev/null; echo "sh -n bad $?"

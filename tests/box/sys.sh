@@ -1,0 +1,46 @@
+cd "$W"
+# md5sum (RFC 1321 test vectors), du, df, timeout, flock, nice, ps, pgrep, and the shell's signal traps
+printf '' > e; printf 'abc' > a; printf 'message digest' > m; printf '12345678901234567890123456789012345678901234567890123456789012345678901234567890' > l
+md5sum e a m l
+printf abc | md5sum
+mkdir -p d/s; printf 'hello\n' > d/f; printf '0123456789' > d/s/g; ln d/f d/h
+du -sb d; du -b d | sort; du -b --apparent-size d/f; du -bc d/f d/s/g
+du -s d | awk '{ print ($1 > 0), $2 }'; du -sh d | awk '{ print ($1 ~ /^[0-9.]+[KMG]?$/), $2 }'
+df -B1G --output=avail . | awk 'NR == 1 { print $1 } NR == 2 { print ($1 ~ /^[0-9]+$/) }'
+df -h . | awk 'NR == 1 { print $1, $2, $6, $7 } NR == 2 { print NF }'
+df -P . | awk 'NR == 1 { print $2, $5 }'
+timeout 0.2 sleep 5; echo "timeout $?"
+timeout -k 0.2 0.2 sh -c 'trap "" TERM; sleep 5'; echo "timeout -k $?"
+timeout -s KILL 0.2 sleep 5; echo "timeout -s KILL $?"
+timeout 5 sh -c 'exit 7'; echo "timeout pass $?"
+timeout 1m true; echo "timeout 1m $?"
+flock -x lk sh -c 'echo in lock'; echo "flock $?"
+flock lk -c 'echo c form'; echo "flock -c $?"
+flock -s . true; echo "flock dir $?"
+flock lk sleep 1 &
+sleep 0.3
+flock -x -w 0.2 -E 75 lk true; echo "flock -w busy $?"
+flock -n -E 76 lk true; echo "flock -n busy $?"
+flock -s -w 5 lk true; echo "flock -w waited $?"
+(exec 9> lk2; flock -x 9; echo "fd locked $?"; flock -n -E 77 lk2 true; echo "fd held $?"; flock -u 9; flock -n lk2 true; echo "fd unlocked $?")
+nice; nice -n 5 nice; nice -n 3 sh -c 'exit 4'; echo "nice $?"
+sleep 30 &
+p=$!
+sleep 0.3
+ps -o pid= -p $p | awk -v p=$p '{ print ($1 == p) }'
+ps -o pid,etime,comm -p $p | awk -v p=$p 'NR == 1 { print } NR == 2 { print ($1 == p), ($2 ~ /^[0-9][0-9]:[0-9][0-9]$/), $3 }'
+ps -eo pid,etime,comm | awk -v p=$p '$1 == p { print "in -e:", $3 }'
+ps -eo pid= -o comm= | awk -v p=$p '$1 == p { print "no header:", $2 }'
+pgrep -x sleep | awk -v p=$p '$1 == p { print "pgrep -x" }'
+pgrep -x slee; echo "pgrep -x part $?"
+pgrep -f 'tests/box/sys[.]sh' | awk -v p=$$ '$1 == p { print "pgrep -f" }'
+pgrep -l -x sleep | awk -v p=$p '$1 == p { print "pgrep -l:", $2 }'
+pgrep -f 'pgrep -f nomatch'; echo "pgrep self $?"
+kill $p
+wait $p; echo "wait $?"
+sh -c 'trap "" TERM; kill -TERM $$; echo ignored'
+sh -c 'trap "echo caught; exit 3" TERM; kill $$; echo no'; echo "trap $?"
+sh -c 'trap "echo bye" EXIT; trap "exit 5" INT; kill -s INT $$; echo no'; echo "trap exit $?"
+sh -c 'trap "echo usr1" USR1; sleep 5 & q=$!; (sleep 0.2; kill -USR1 $$) & wait $q; echo "wait $?"; kill $q'
+sh -c 'trap "echo parent" TERM; (trap; kill -TERM $$; sleep 0.1); echo after'
+sh -c 'trap "echo t" HUP; trap HUP; kill -HUP $$; echo no'; echo "trap reset $?"

@@ -71,11 +71,18 @@ static char **posv;
 static int posc;
 static char *arg0;
 static char *trap_exit;
+/* signal traps: trap_cmd[s] the action ("" = ignored, set to SIG_IGN), run between commands once the handler has marked it
+   pending; a foreground child is waited for first (as sh does), the wait builtin returns 128 + s at once */
+#define NTRAPSIG 32
+static char *trap_cmd[NTRAPSIG];
+static volatile sig_atomic_t trap_pend[NTRAPSIG], trap_any;
 static int shpid, bgpid, curline;
 static int optpos;
 
 static int run(Node *n, int flags);
 static int run_string(const char *s);
+static void trap_child(void);
+static void trap_run(void);
 static void sh_exit(int st);
 static char *exp_str(const char *word);
 
@@ -919,7 +926,7 @@ static char *cmdsubst(const char *cmd)
             dup2(fd[1], 1);
             close(fd[1]);
         }
-        trap_exit = 0;
+        trap_child();
         noerr = 0;
         run_string(cmd);
         sh_exit(status);
@@ -1793,6 +1800,67 @@ static int redirect(Redir *r, int save)
 
 /* ---- running programs */
 
+static const struct {
+    const char *name;
+    int sig;
+} trap_names[] = {{"HUP", SIGHUP}, {"INT", SIGINT}, {"QUIT", SIGQUIT}, {"TERM", SIGTERM}, {"USR1", SIGUSR1}, {"USR2", SIGUSR2},
+                  {"ALRM", SIGALRM}, {"PIPE", SIGPIPE}, {"CHLD", SIGCHLD}, {"CONT", SIGCONT}, {"TSTP", SIGTSTP}, {"KILL", SIGKILL},
+                  {"STOP", SIGSTOP}, {"ABRT", SIGABRT}, {"SEGV", SIGSEGV}, {"BUS", SIGBUS}, {"FPE", SIGFPE}, {"ILL", SIGILL},
+                  {"TRAP", SIGTRAP}, {"SYS", SIGSYS}, {"0", 0}, {0, 0}};
+
+static void on_trap(int sig)
+{
+    if (sig > 0 && sig < NTRAPSIG)
+        trap_pend[sig] = 1, trap_any = 1;
+}
+
+/* a copy of the shell (subshell, pipeline part, background job, command substitution, program about to run) drops the
+   EXIT trap and the signal actions; ignored signals stay ignored */
+static void trap_child(void)
+{
+    int s;
+    trap_exit = 0;
+    for (s = 1; s < NTRAPSIG; s++)
+        if (trap_cmd[s]) {
+            if (*trap_cmd[s])
+                signal(s, SIG_DFL);
+            free(trap_cmd[s]);
+            trap_cmd[s] = 0;
+        }
+    trap_any = 0;
+}
+
+/* a last command is not exec'd in place while the shell still has to run an action after it */
+static int has_traps(void)
+{
+    int s;
+    if (trap_exit)
+        return 1;
+    for (s = 1; s < NTRAPSIG; s++)
+        if (trap_cmd[s] && *trap_cmd[s])
+            return 1;
+    return 0;
+}
+
+static void trap_run(void)
+{
+    int s, save;
+    while (trap_any) {
+        trap_any = 0;
+        for (s = 1; s < NTRAPSIG; s++)
+            if (trap_pend[s]) {
+                trap_pend[s] = 0;
+                if (trap_cmd[s] && *trap_cmd[s]) {
+                    char *t = xstrdup(trap_cmd[s]);
+                    save = status;
+                    run_string(t);
+                    status = save;
+                    free(t);
+                }
+            }
+    }
+}
+
 static int wait_for(int pid)
 {
     int st = 0;
@@ -1813,6 +1881,7 @@ static void exec_program(char **argv)
 {
     fflush(stdout);
     prog = arg0 ? arg0 : "sh";
+    trap_child();
     box_exec(argv, make_env());
 }
 
@@ -2197,12 +2266,44 @@ static int b_trap(int argc, char **argv)
         i--;
         action = "-";
     }
-    for (; i < argc; i++)
-        if (!strcmp(argv[i], "EXIT") || !strcmp(argv[i], "0")) {
+    for (; i < argc; i++) {
+        const char *s = argv[i];
+        int k, sig = -1;
+        struct sigaction sa;
+        if (!strcmp(s, "EXIT") || !strcmp(s, "0")) {
             free(trap_exit);
             trap_exit = strcmp(action, "-") && *action ? xstrdup(action) : 0;
+            continue;
         }
+        if (!strncmp(s, "SIG", 3))
+            s += 3;
+        for (k = 0; trap_names[k].name; k++)
+            if (!strcmp(s, trap_names[k].name))
+                sig = trap_names[k].sig;
+        if (sig < 0 && isdigit((unsigned char)*s))
+            sig = atoi(s);
+        if (sig <= 0 || sig >= NTRAPSIG || sig == SIGKILL || sig == SIGSTOP) {
+            sh_err("trap: %s: bad signal", argv[i]);
+            return 1;
+        }
+        free(trap_cmd[sig]);
+        trap_cmd[sig] = strcmp(action, "-") ? xstrdup(action) : 0;
+        memset(&sa, 0, sizeof sa);
+        sa.sa_handler = !trap_cmd[sig] ? SIG_DFL : !*action ? SIG_IGN : on_trap; /* (no SA_RESTART: waits see EINTR) */
+        sigaction(sig, &sa, 0);
+    }
     return 0;
+}
+
+/* a trapped signal interrupted wait: its status is 128 + the signal, the action runs after it */
+static int wait_trapped(void)
+{
+    int s, sig = 0;
+    for (s = 1; s < NTRAPSIG; s++)
+        if (trap_pend[s] && !sig)
+            sig = s;
+    trap_run();
+    return 128 + sig;
 }
 
 static int b_wait(int argc, char **argv)
@@ -2210,11 +2311,20 @@ static int b_wait(int argc, char **argv)
     int st = 0, i;
     if (argc < 2) {
         while (waitpid(-1, &st, 0) > 0 || errno == EINTR)
-            ;
+            if (trap_any)
+                return wait_trapped();
         return 0;
     }
-    for (i = 1; i < argc; i++)
-        st = wait_for(atoi(argv[i]));
+    for (i = 1; i < argc; i++) {
+        int pid = atoi(argv[i]);
+        while (waitpid(pid, &st, 0) < 0) {
+            if (errno != EINTR)
+                return 127;
+            if (trap_any)
+                return wait_trapped();
+        }
+        st = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
+    }
     return st;
 }
 
@@ -2305,9 +2415,7 @@ static int b_getopts(int argc, char **argv)
 
 static int b_kill(int argc, char **argv)
 {
-    static const char *const names[] = { "0", "HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "EMT", "FPE", "KILL",
-                                         "BUS", "SEGV", "SYS", "PIPE", "ALRM", "TERM", 0 };
-    int i = 1, sig = 15, st = 0, k;
+    int i = 1, sig = SIGTERM, st = 0, k;
     if (argc > 1 && argv[1][0] == '-' && argv[1][1]) {
         const char *s = argv[1] + 1;
         if (!strcmp(s, "s") && argc > 2) {
@@ -2320,13 +2428,13 @@ static int b_kill(int argc, char **argv)
         if (isdigit((unsigned char)*s))
             sig = atoi(s);
         else {
-            for (k = 0; names[k] && strcmp(names[k], s); k++)
+            for (k = 0; trap_names[k].name && strcmp(trap_names[k].name, s); k++)
                 ;
-            if (!names[k]) {
+            if (!trap_names[k].name) {
                 sh_err("kill: unknown signal %s", s);
                 return 2;
             }
-            sig = k;
+            sig = trap_names[k].sig; /* (by name: the numbers differ between Linux and macOS) */
         }
     }
     for (; i < argc; i++)
@@ -2517,7 +2625,7 @@ static int run_cmd(Node *n, int flags)
         return st;
     }
     fflush(stdout);
-    if (!(flags & F_LAST) || trap_exit) {
+    if (!(flags & F_LAST) || has_traps()) {
         pid = fork();
         if (pid < 0) {
             sh_err("fork failed");
@@ -2567,7 +2675,7 @@ static int run_pipe(Node *n)
                 dup2(fd[1], 1);
                 close(fd[1]);
             }
-            trap_exit = 0;
+            trap_child();
             st = run(c, F_LAST);
             sh_exit(st);
         }
@@ -2688,7 +2796,7 @@ static int run(Node *n, int flags)
         break;
     case N_SUB:
         fflush(stdout);
-        if (!(flags & F_LAST) || trap_exit) {
+        if (!(flags & F_LAST) || has_traps()) {
             pid = fork();
             if (pid < 0) {
                 sh_err("fork failed");
@@ -2698,7 +2806,7 @@ static int run(Node *n, int flags)
                 st = wait_for(pid);
                 break;
             }
-            trap_exit = 0;
+            trap_child();
         }
         if (redirect(n->redirs, 0) < 0)
             exit(1);
@@ -2733,7 +2841,7 @@ static int run(Node *n, int flags)
                 dup2(fd, 0);
                 close(fd);
             }
-            trap_exit = 0;
+            trap_child();
             st = run(n->a, F_LAST);
             sh_exit(st);
         }
@@ -2761,6 +2869,8 @@ static int run(Node *n, int flags)
         status = st;
         return st;
     }
+    if (trap_any)
+        trap_run();
     status = st;
     if (st && eflag && !noerr && !unwinding())
         sh_exit(st);

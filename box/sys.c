@@ -1,0 +1,1100 @@
+/* Process and file-system tools for the pod scripts that run in the hostfs image (mkhostfs.sh): timeout, flock, nice, du, df,
+   ps, pgrep, md5sum. The forms the ufsm pod scripts use, as coreutils / util-linux / procps write them:
+     timeout [-k DUR] [-s SIG] [--foreground] DUR CMD...   exit 124 on time out (128 + 9 when -k had to kill), else CMD's status
+     flock [-s|-x|-e] [-n] [-w SECS] [-E CODE] [-o] FILE|DIR CMD... | FILE -c CMD | FD     (-u FD: unlock)
+     nice [-n N] [CMD...]                                    no CMD: prints the niceness
+     du [-s] [-a] [-b] [-k] [-m] [-h] [-c] [--apparent-size] PATH...
+     df [-h] [-k] [-B SIZE] [-P] [--output=FIELD,...] [PATH...]   fields: source size used avail pcent target
+     ps [-e|-A] [-p PID,...] [-o FIELD,...]   fields: pid ppid pgid sid etime etimes time args cmd command comm stat rss vsz nice
+     pgrep [-x] [-f] [-l] [-a] [-n] [-o] [-P PPID] [-d DELIM] PATTERN   (ERE; never matches itself)
+     md5sum [FILE...]
+   ps / pgrep read /proc, df reads /proc/self/mounts: Linux. On another host (the --hosted mbox of macOS) those say so and exit 2,
+   and flock / nice / df need calls the macOS host library does not have. */
+#include "box.h"
+#ifdef __linux__
+#include <sys/file.h>
+#include <sys/resource.h>
+#include <sys/statvfs.h>
+#endif
+
+static void nap(double s)
+{
+    struct timeval tv;
+    if (s <= 0)
+        return;
+    tv.tv_sec = (long)s;
+    tv.tv_usec = (long)((s - (double)tv.tv_sec) * 1e6);
+    select(0, 0, 0, 0, &tv);
+}
+
+static double now_s(void)
+{
+    struct timeval tv;
+    gettimeofday(&tv, 0);
+    return (double)tv.tv_sec + tv.tv_usec * 1e-6;
+}
+
+/* 10, 1.5, 2m, 1h, 1d */
+static double duration(const char *s)
+{
+    char *e;
+    double v = strtod(s, &e);
+    if (e == s || v < 0)
+        die("invalid time interval '%s'", s);
+    if (*e == 's')
+        e++;
+    else if (*e == 'm')
+        v *= 60, e++;
+    else if (*e == 'h')
+        v *= 3600, e++;
+    else if (*e == 'd')
+        v *= 86400, e++;
+    if (*e)
+        die("invalid time interval '%s'", s);
+    return v;
+}
+
+static const struct {
+    const char *name;
+    int sig;
+} sigs[] = {{"HUP", SIGHUP}, {"INT", SIGINT}, {"QUIT", SIGQUIT}, {"KILL", SIGKILL}, {"TERM", SIGTERM}, {"USR1", SIGUSR1},
+            {"USR2", SIGUSR2}, {"ALRM", SIGALRM}, {"CONT", SIGCONT}, {"STOP", SIGSTOP}, {0, 0}};
+
+static int signum(const char *s)
+{
+    int i;
+    if (isdigit((unsigned char)*s))
+        return atoi(s);
+    if (!strncmp(s, "SIG", 3))
+        s += 3;
+    for (i = 0; sigs[i].name; i++)
+        if (!strcmp(s, sigs[i].name))
+            return sigs[i].sig;
+    die("invalid signal '%s'", s);
+    return 0;
+}
+
+static volatile int got_sig;
+static void on_sig(int s) { got_sig = s; }
+
+int timeout_main(int argc, char **argv)
+{
+    int i = 1, sig = SIGTERM, pid, st = 0, killed = 0, timed = 0, r;
+    double kafter = -1, t, end;
+    struct sigaction sa;
+    for (; i < argc && argv[i][0] == '-' && argv[i][1]; i++) {
+        const char *a = argv[i];
+        if (!strcmp(a, "--"))  {
+            i++;
+            break;
+        }
+        if (!strcmp(a, "--foreground") || !strcmp(a, "--preserve-status") || !strcmp(a, "-v") || !strcmp(a, "--verbose"))
+            continue;
+        if (!strcmp(a, "-k") || !strcmp(a, "--kill-after")) {
+            if (++i >= argc)
+                die("option requires an argument -- k");
+            kafter = duration(argv[i]);
+        } else if (!strncmp(a, "-k", 2))
+            kafter = duration(a + 2);
+        else if (!strncmp(a, "--kill-after=", 13))
+            kafter = duration(a + 13);
+        else if (!strcmp(a, "-s") || !strcmp(a, "--signal")) {
+            if (++i >= argc)
+                die("option requires an argument -- s");
+            sig = signum(argv[i]);
+        } else if (!strncmp(a, "--signal=", 9))
+            sig = signum(a + 9);
+        else
+            die("invalid option '%s'", a);
+    }
+    if (i + 1 >= argc)
+        die("usage: timeout [-k DUR] [-s SIG] DUR CMD...");
+    t = duration(argv[i++]);
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_sig;
+    sigaction(SIGTERM, &sa, 0);
+    sigaction(SIGINT, &sa, 0);
+    sigaction(SIGHUP, &sa, 0);
+    fflush(stdout);
+    pid = fork();
+    if (pid < 0)
+        die("fork: %s", strerror(errno));
+    if (pid == 0) {
+        sa.sa_handler = SIG_DFL;
+        sigaction(SIGTERM, &sa, 0);
+        sigaction(SIGINT, &sa, 0);
+        sigaction(SIGHUP, &sa, 0);
+        box_exec(argv + i, environ);
+    }
+    end = t > 0 ? now_s() + t : 1e300;
+    for (;;) {
+        r = waitpid(pid, &st, WNOHANG);
+        if (r == pid)
+            break;
+        if (r < 0 && errno != EINTR)
+            die("waitpid: %s", strerror(errno));
+        if (got_sig) { /* passed on, as coreutils does */
+            kill(pid, got_sig);
+            got_sig = 0;
+        }
+        if (now_s() >= end) {
+            if (!timed) {
+                timed = 1;
+                kill(pid, sig);
+                end = kafter >= 0 ? now_s() + kafter : 1e300;
+            } else if (!killed) {
+                killed = 1;
+                kill(pid, SIGKILL);
+                end = 1e300;
+            }
+        }
+        nap(0.01);
+    }
+    if (killed)
+        return 128 + SIGKILL;
+    if (timed)
+        return 124;
+    return WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
+}
+
+#ifdef __linux__
+int flock_main(int argc, char **argv)
+{
+    int i = 1, op = LOCK_EX, nb = 0, unlock = 0, close_fd = 0, fd = -1, conflict = 1, st, pid;
+    double wait = -1, end;
+    char *file = 0, *cmd = 0, *e;
+    for (; i < argc && argv[i][0] == '-' && argv[i][1]; i++) {
+        const char *a = argv[i];
+        if (!strcmp(a, "-s") || !strcmp(a, "--shared"))
+            op = LOCK_SH;
+        else if (!strcmp(a, "-x") || !strcmp(a, "-e") || !strcmp(a, "--exclusive"))
+            op = LOCK_EX;
+        else if (!strcmp(a, "-n") || !strcmp(a, "--nonblock"))
+            nb = 1;
+        else if (!strcmp(a, "-u") || !strcmp(a, "--unlock"))
+            unlock = 1;
+        else if (!strcmp(a, "-o") || !strcmp(a, "--close"))
+            close_fd = 1;
+        else if (!strcmp(a, "-w") || !strcmp(a, "--timeout")) {
+            if (++i >= argc)
+                die("option requires an argument -- w");
+            wait = duration(argv[i]);
+        } else if (!strcmp(a, "-E") || !strcmp(a, "--conflict-exit-code")) {
+            if (++i >= argc)
+                die("option requires an argument -- E");
+            conflict = atoi(argv[i]);
+        } else if (!strcmp(a, "-c") || !strcmp(a, "--command"))
+            break;
+        else if (!strcmp(a, "--"))
+            break;
+        else
+            die("invalid option '%s'", a);
+    }
+    if (i < argc && !strcmp(argv[i], "--"))
+        i++;
+    if (i >= argc)
+        die("usage: flock [-s|-x] [-n] [-w SECS] [-E CODE] FILE CMD... | FILE -c CMD | FD");
+    /* FD form: a number and nothing after it */
+    if (i + 1 == argc && (fd = (int)strtol(argv[i], &e, 10), *argv[i] && !*e))
+        ;
+    else {
+        fd = -1;
+        file = argv[i++];
+        if (i < argc && !strcmp(argv[i], "-c")) {
+            if (++i >= argc)
+                die("-c needs a command");
+            cmd = argv[i++];
+        }
+        if (!cmd && i >= argc)
+            die("no command for %s", file);
+        fd = open(file, O_RDONLY | O_CREAT | O_NOCTTY, 0666);
+        if (fd < 0 && (errno == EISDIR || errno == EACCES))
+            fd = open(file, O_RDONLY | O_NOCTTY);
+        if (fd < 0)
+            die("cannot open lock file %s: %s", file, strerror(errno));
+    }
+    if (unlock)
+        op = LOCK_UN;
+    end = wait > 0 ? now_s() + wait : 0;
+    while (flock(fd, op | ((nb || wait >= 0) && !unlock ? LOCK_NB : 0)) < 0) {
+        if (errno == EINTR)
+            continue;
+        if (errno != EWOULDBLOCK && errno != EAGAIN)
+            die("%s: %s", file ? file : argv[i], strerror(errno));
+        if (nb || wait == 0 || (wait > 0 && now_s() >= end))
+            return conflict;
+        nap(0.05);
+    }
+    if (!file)
+        return 0;
+    fflush(stdout);
+    pid = fork();
+    if (pid < 0)
+        die("fork: %s", strerror(errno));
+    if (pid == 0) {
+        if (close_fd)
+            close(fd);
+        if (cmd) {
+            char *av[4];
+            av[0] = "sh";
+            av[1] = "-c";
+            av[2] = cmd;
+            av[3] = 0;
+            box_exec(av, environ);
+        }
+        box_exec(argv + i, environ);
+    }
+    while (waitpid(pid, &st, 0) < 0)
+        if (errno != EINTR)
+            return 127;
+    return WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
+}
+
+int nice_main(int argc, char **argv)
+{
+    int i = 1, inc = 10;
+    char *e;
+    if (i < argc && !strcmp(argv[i], "-n")) {
+        if (i + 1 >= argc)
+            die("option requires an argument -- n");
+        inc = (int)strtol(argv[i + 1], &e, 10);
+        if (*e)
+            die("invalid adjustment '%s'", argv[i + 1]);
+        i += 2;
+    } else if (i < argc && !strncmp(argv[i], "-n", 2) && argv[i][2]) {
+        inc = atoi(argv[i] + 2);
+        i++;
+    } else if (i < argc && argv[i][0] == '-' && isdigit((unsigned char)argv[i][1])) {
+        inc = atoi(argv[i] + 1);
+        i++;
+    }
+    if (i < argc && !strcmp(argv[i], "--"))
+        i++;
+    errno = 0;
+    if (i >= argc) {
+        printf("%d\n", getpriority(PRIO_PROCESS, 0));
+        return 0;
+    }
+    errno = 0;
+    if (nice(inc) == -1 && errno)
+        warn("cannot set niceness: %s", strerror(errno));
+    box_exec(argv + i, environ);
+    return 127;
+}
+#else
+static int not_here(const char *name)
+{
+    fprintf(stderr, "%s: not on this host (Linux only)\n", name);
+    return 2;
+}
+int flock_main(int argc, char **argv) { (void)argc; (void)argv; return not_here("flock"); }
+int nice_main(int argc, char **argv) { (void)argc; (void)argv; return not_here("nice"); }
+#endif
+
+/* sizes: -h powers of 1024 with one decimal below 10 (as coreutils), else in units of `unit` bytes, rounded up */
+static void put_size(unsigned long long bytes, int human, unsigned long long unit)
+{
+    if (human) {
+        static const char *suf = "KMGTPE";
+        double v = (double)bytes;
+        int k = -1;
+        if (bytes < 1024) {
+            printf("%llu", bytes);
+            return;
+        }
+        while (v >= 1024 && k < 5)
+            v /= 1024, k++;
+        if (v < 10) {
+            v = (double)(long long)(v * 10 + 0.999999) / 10;
+            if (v >= 10)
+                printf("%.0f%c", v, suf[k]);
+            else
+                printf("%.1f%c", v, suf[k]);
+        } else
+            printf("%.0f%c", (double)(long long)(v + 0.999999), suf[k]);
+        return;
+    }
+    printf("%llu", (bytes + unit - 1) / unit);
+}
+
+typedef struct {
+    int all, summary, apparent, human, total;
+    unsigned long long unit;
+    dev_t *dev;
+    ino_t *ino;
+    size_t n, cap;
+} Du;
+
+static int du_seen(Du *d, const struct stat *s)
+{
+    size_t i;
+    if (s->st_nlink < 2 || S_ISDIR(s->st_mode))
+        return 0;
+    for (i = 0; i < d->n; i++)
+        if (d->ino[i] == s->st_ino && d->dev[i] == s->st_dev)
+            return 1;
+    if (d->n == d->cap) {
+        d->cap = d->cap ? 2 * d->cap : 64;
+        d->dev = xrealloc(d->dev, d->cap * sizeof *d->dev);
+        d->ino = xrealloc(d->ino, d->cap * sizeof *d->ino);
+    }
+    d->dev[d->n] = s->st_dev;
+    d->ino[d->n++] = s->st_ino;
+    return 0;
+}
+
+static void du_line(Du *d, unsigned long long b, const char *path)
+{
+    put_size(b, d->human, d->unit);
+    printf("\t%s\n", path);
+}
+
+static unsigned long long du_walk(Du *d, const char *path, int depth, int *err)
+{
+    struct stat s;
+    unsigned long long sum;
+    if (lstat(path, &s) < 0) {
+        warn("cannot access '%s': %s", path, strerror(errno));
+        *err = 1;
+        return 0;
+    }
+    if (du_seen(d, &s))
+        return 0;
+    /* (apparent sizes count a directory as 0, as coreutils 9) */
+    sum = d->apparent ? (S_ISDIR(s.st_mode) ? 0 : (unsigned long long)s.st_size) : (unsigned long long)s.st_blocks * 512;
+    if (S_ISDIR(s.st_mode)) {
+        DIR *dp = opendir(path);
+        struct dirent *e;
+        if (!dp) {
+            warn("cannot read directory '%s': %s", path, strerror(errno));
+            *err = 1;
+        } else {
+            while ((e = readdir(dp)) != 0) {
+                Buf b = {0};
+                if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
+                    continue;
+                bputs(&b, path);
+                if (b.n && b.s[b.n - 1] != '/')
+                    bputc(&b, '/');
+                bputs(&b, e->d_name);
+                sum += du_walk(d, bstr(&b), depth + 1, err);
+                free(b.s);
+            }
+            closedir(dp);
+        }
+        if (!d->summary || depth == 0)
+            du_line(d, sum, path);
+    } else if (depth == 0 || (d->all && !d->summary))
+        du_line(d, sum, path);
+    return sum;
+}
+
+int du_main(int argc, char **argv)
+{
+    Du d;
+    int i = 1, err = 0, any = 0;
+    unsigned long long tot = 0;
+    memset(&d, 0, sizeof d);
+    d.unit = 1024;
+    for (; i < argc && argv[i][0] == '-' && argv[i][1]; i++) {
+        const char *a = argv[i];
+        if (!strcmp(a, "--")) {
+            i++;
+            break;
+        }
+        if (!strcmp(a, "--apparent-size")) {
+            d.apparent = 1;
+            continue;
+        }
+        if (!strcmp(a, "--summarize")) {
+            d.summary = 1;
+            continue;
+        }
+        if (!strcmp(a, "--human-readable")) {
+            d.human = 1;
+            continue;
+        }
+        if (!strcmp(a, "--bytes")) {
+            d.apparent = 1, d.unit = 1;
+            continue;
+        }
+        if (a[1] == '-')
+            die("invalid option '%s'", a);
+        for (a++; *a; a++)
+            switch (*a) {
+            case 's': d.summary = 1; break;
+            case 'a': d.all = 1; break;
+            case 'b': d.apparent = 1, d.unit = 1; break;
+            case 'k': d.unit = 1024; break;
+            case 'm': d.unit = 1024 * 1024; break;
+            case 'h': d.human = 1; break;
+            case 'c': d.total = 1; break;
+            case 'x': case 'L': case 'P': break;
+            default: die("invalid option -- '%c'", *a);
+            }
+    }
+    for (; i < argc; i++, any = 1)
+        tot += du_walk(&d, argv[i], 0, &err);
+    if (!any)
+        tot += du_walk(&d, ".", 0, &err);
+    if (d.total)
+        du_line(&d, tot, "total");
+    free(d.dev);
+    free(d.ino);
+    return err;
+}
+
+#ifdef __linux__
+typedef struct {
+    char *src, *dir;
+} Mnt;
+
+static Mnt *mounts(size_t *n)
+{
+    FILE *f = fopen("/proc/self/mounts", "r");
+    Mnt *m = 0;
+    size_t cap = 0;
+    Buf b = {0};
+    *n = 0;
+    if (!f)
+        return 0;
+    while (readline(f, &b)) {
+        char *s = bstr(&b), *sp = strchr(s, ' '), *d, *dp;
+        if (!sp)
+            continue;
+        *sp = 0;
+        d = sp + 1;
+        if ((dp = strchr(d, ' ')) != 0)
+            *dp = 0;
+        if (*n == cap) {
+            cap = cap ? 2 * cap : 32;
+            m = xrealloc(m, cap * sizeof *m);
+        }
+        m[*n].src = xstrdup(s);
+        m[(*n)++].dir = xstrdup(d);
+        b.n = 0;
+    }
+    free(b.s);
+    fclose(f);
+    return m;
+}
+
+/* the mount a path is on: the longest mount point that is a prefix of its real path (the last one when mounted over) */
+static int mount_of(Mnt *m, size_t n, const char *path)
+{
+    char real[PATH_MAX];
+    size_t i, best = 0, len;
+    int at = -1;
+    if (!realpath(path, real))
+        return -1;
+    for (i = 0; i < n; i++) {
+        len = strlen(m[i].dir);
+        if (!strncmp(real, m[i].dir, len) && (real[len] == '/' || !real[len] || len == 1) && len >= best)
+            best = len, at = (int)i;
+    }
+    return at;
+}
+
+static unsigned long long block_size(const char *s)
+{
+    char *e;
+    unsigned long long v = strtoull(s, &e, 10);
+    if (e == s)
+        v = 1;
+    switch (*e) {
+    case 'K': case 'k': v *= 1024ULL; break;
+    case 'M': v *= 1024ULL * 1024; break;
+    case 'G': v *= 1024ULL * 1024 * 1024; break;
+    case 'T': v *= 1024ULL * 1024 * 1024 * 1024; break;
+    case 0: break;
+    default: die("invalid block size '%s'", s);
+    }
+    return v ? v : 1;
+}
+
+int df_main(int argc, char **argv)
+{
+    int i = 1, human = 0, err = 0, nf = 0, k, hdr = 1, posix = 0;
+    unsigned long long unit = 1024;
+    char *fields[8], *outp = 0;
+    size_t nm = 0, j;
+    Mnt *m;
+    for (; i < argc && argv[i][0] == '-' && argv[i][1]; i++) {
+        const char *a = argv[i];
+        if (!strcmp(a, "-h") || !strcmp(a, "--human-readable"))
+            human = 1;
+        else if (!strcmp(a, "-k"))
+            unit = 1024;
+        else if (!strcmp(a, "-P") || !strcmp(a, "--portability"))
+            posix = 1;
+        else if (!strcmp(a, "-T") || !strcmp(a, "-l"))
+            ;
+        else if (!strcmp(a, "-B") || !strcmp(a, "--block-size")) {
+            if (++i >= argc)
+                die("option requires an argument -- B");
+            unit = block_size(argv[i]);
+        } else if (!strncmp(a, "-B", 2))
+            unit = block_size(a + 2);
+        else if (!strncmp(a, "--block-size=", 13))
+            unit = block_size(a + 13);
+        else if (!strcmp(a, "--output"))
+            outp = "source,size,used,avail,pcent,target";
+        else if (!strncmp(a, "--output=", 9))
+            outp = (char *)a + 9;
+        else if (!strcmp(a, "--"))  {
+            i++;
+            break;
+        } else
+            die("invalid option '%s'", a);
+    }
+    if (!outp)
+        outp = "source,size,used,avail,pcent,target";
+    outp = xstrdup(outp);
+    for (fields[nf] = strtok(outp, ","); fields[nf] && nf < 7; fields[++nf] = strtok(0, ","))
+        if (strcmp(fields[nf], "source") && strcmp(fields[nf], "size") && strcmp(fields[nf], "used") && strcmp(fields[nf], "avail") &&
+            strcmp(fields[nf], "pcent") && strcmp(fields[nf], "target"))
+            die("'%s': not a field (source size used avail pcent target)", fields[nf]);
+    m = mounts(&nm);
+    for (k = 0; hdr && k < nf; k++) {
+        const char *f = fields[k], *h;
+        char buf[32];
+        if (!strcmp(f, "source"))
+            h = "Filesystem";
+        else if (!strcmp(f, "size")) {
+            if (human)
+                h = "Size";
+            else if (unit == 1024)
+                h = posix ? "1024-blocks" : "1K-blocks";
+            else {
+                snprintf(buf, sizeof buf, "%llu-blocks", unit);
+                h = buf;
+            }
+        } else if (!strcmp(f, "used"))
+            h = "Used";
+        else if (!strcmp(f, "avail"))
+            h = human || unit != 1024 || nf == 1 ? "Avail" : "Available";
+        else if (!strcmp(f, "pcent"))
+            h = posix ? "Capacity" : "Use%";
+        else
+            h = "Mounted on";
+        printf(k ? " %s" : "%s", h);
+    }
+    printf("\n");
+    for (j = 0;; j++) {
+        struct statvfs v;
+        const char *path;
+        int at;
+        unsigned long long fr, size, avail, used;
+        if (i < argc) {
+            if (j >= (size_t)(argc - i))
+                break;
+            path = argv[i + j];
+            at = mount_of(m, nm, path);
+        } else {
+            if (j >= nm)
+                break;
+            path = m[j].dir;
+            at = (int)j;
+        }
+        if (statvfs(path, &v) < 0) {
+            warn("%s: %s", path, strerror(errno));
+            err = 1;
+            continue;
+        }
+        if (i >= argc && v.f_blocks == 0)
+            continue; /* (proc, sysfs and such, as df without -a) */
+        fr = v.f_frsize ? v.f_frsize : v.f_bsize;
+        size = (unsigned long long)v.f_blocks * fr;
+        avail = (unsigned long long)v.f_bavail * fr;
+        used = ((unsigned long long)v.f_blocks - v.f_bfree) * fr;
+        for (k = 0; k < nf; k++) {
+            const char *f = fields[k];
+            if (k)
+                printf(" ");
+            if (!strcmp(f, "source"))
+                printf("%s", at >= 0 ? m[at].src : "-");
+            else if (!strcmp(f, "size"))
+                put_size(size, human, unit);
+            else if (!strcmp(f, "used"))
+                put_size(used, human, unit);
+            else if (!strcmp(f, "avail"))
+                put_size(avail, human, unit);
+            else if (!strcmp(f, "pcent")) {
+                if (used + avail)
+                    printf("%llu%%", (used * 100 + used + avail - 1) / (used + avail));
+                else
+                    printf("-");
+            } else
+                printf("%s", at >= 0 ? m[at].dir : path);
+        }
+        printf("\n");
+    }
+    for (j = 0; j < nm; j++) {
+        free(m[j].src);
+        free(m[j].dir);
+    }
+    free(m);
+    free(outp);
+    return err;
+}
+
+/* ---- /proc ---- */
+typedef struct {
+    int pid, ppid, pgid, sid, nice;
+    char state;
+    char comm[64];
+    unsigned long long start, utime, stime, vsz, rss;
+    char *args; /* the command line, spaces between the arguments; [comm] when empty */
+} Proc;
+
+static long clk_tck(void)
+{
+    long t = sysconf(_SC_CLK_TCK);
+    return t > 0 ? t : 100;
+}
+
+static int proc_read(int pid, Proc *p)
+{
+    char path[64], *s, *e;
+    size_t n, k;
+    long long v[40];
+    int i;
+    memset(p, 0, sizeof *p);
+    snprintf(path, sizeof path, "/proc/%d/stat", pid);
+    if (!(s = readfile(path, &n)))
+        return -1;
+    /* pid (comm) state ppid pgrp session tty tpgid flags minflt cminflt majflt cmajflt utime stime cutime cstime prio nice
+       nthreads itreal starttime vsize rss */
+    e = strrchr(s, ')');
+    if (!e || !strchr(s, '(')) {
+        free(s);
+        return -1;
+    }
+    *e = 0;
+    k = (size_t)(e - strchr(s, '(') - 1);
+    if (k >= sizeof p->comm)
+        k = sizeof p->comm - 1;
+    memcpy(p->comm, strchr(s, '(') + 1, k);
+    p->comm[k] = 0;
+    p->pid = pid;
+    e += 2;
+    p->state = *e++;
+    for (i = 0; i < 22 && *e; i++)
+        v[i] = strtoll(e, &e, 10);
+    p->ppid = (int)v[0], p->pgid = (int)v[1], p->sid = (int)v[2];
+    p->utime = (unsigned long long)v[10], p->stime = (unsigned long long)v[11], p->nice = (int)v[15];
+    p->start = (unsigned long long)v[18], p->vsz = (unsigned long long)v[19], p->rss = (unsigned long long)v[20] * (unsigned long long)getpagesize();
+    free(s);
+    snprintf(path, sizeof path, "/proc/%d/cmdline", pid);
+    if ((s = readfile(path, &n)) != 0 && n) {
+        for (k = 0; k + 1 < n; k++)
+            if (!s[k])
+                s[k] = ' ';
+        while (n && (!s[n - 1] || s[n - 1] == ' '))
+            s[--n] = 0;
+        p->args = s;
+    } else {
+        free(s);
+        p->args = xmalloc(strlen(p->comm) + 3);
+        sprintf(p->args, "[%s]", p->comm);
+    }
+    return 0;
+}
+
+static int *all_pids(size_t *n)
+{
+    DIR *d = opendir("/proc");
+    struct dirent *e;
+    int *v = 0;
+    size_t cap = 0;
+    *n = 0;
+    if (!d)
+        die("/proc: %s", strerror(errno));
+    while ((e = readdir(d)) != 0) {
+        char *x;
+        long pid = strtol(e->d_name, &x, 10);
+        if (*x || pid <= 0)
+            continue;
+        if (*n == cap) {
+            cap = cap ? 2 * cap : 256;
+            v = xrealloc(v, cap * sizeof *v);
+        }
+        v[(*n)++] = (int)pid;
+    }
+    closedir(d);
+    return v;
+}
+
+static int cmp_int(const void *a, const void *b)
+{
+    int x = *(const int *)a, y = *(const int *)b;
+    return x < y ? -1 : x > y;
+}
+
+/* seconds since the process started */
+static long long age_s(const Proc *p)
+{
+    static double up = -1;
+    if (up < 0) {
+        size_t n;
+        char *s = readfile("/proc/uptime", &n);
+        up = s ? strtod(s, 0) : 0;
+        free(s);
+    }
+    return (long long)(up - (double)p->start / (double)clk_tck());
+}
+
+static void fmt_etime(long long t, char *b, size_t n)
+{
+    long long d = t / 86400, h = t / 3600 % 24, m = t / 60 % 60, s = t % 60;
+    if (t < 0)
+        t = 0;
+    if (d)
+        snprintf(b, n, "%lld-%02lld:%02lld:%02lld", d, h, m, s);
+    else if (h)
+        snprintf(b, n, "%02lld:%02lld:%02lld", h, m, s);
+    else
+        snprintf(b, n, "%02lld:%02lld", m, s);
+}
+
+static const char *ps_head(const char *f)
+{
+    if (!strcmp(f, "pid")) return "PID";
+    if (!strcmp(f, "ppid")) return "PPID";
+    if (!strcmp(f, "pgid") || !strcmp(f, "pgrp")) return "PGID";
+    if (!strcmp(f, "sid")) return "SID";
+    if (!strcmp(f, "etime")) return "ELAPSED";
+    if (!strcmp(f, "etimes")) return "ELAPSED";
+    if (!strcmp(f, "time")) return "TIME";
+    if (!strcmp(f, "args") || !strcmp(f, "command")) return "COMMAND";
+    if (!strcmp(f, "cmd")) return "CMD";
+    if (!strcmp(f, "comm")) return "COMMAND";
+    if (!strcmp(f, "stat") || !strcmp(f, "s")) return "S";
+    if (!strcmp(f, "rss")) return "RSS";
+    if (!strcmp(f, "vsz")) return "VSZ";
+    if (!strcmp(f, "nice") || !strcmp(f, "ni")) return "NI";
+    return 0;
+}
+
+static int ps_right(const char *f) { return strcmp(f, "args") && strcmp(f, "cmd") && strcmp(f, "command") && strcmp(f, "comm") && strcmp(f, "stat") && strcmp(f, "s"); }
+static int ps_width(const char *f)
+{
+    if (!strcmp(f, "etime") || !strcmp(f, "time")) return 11;
+    if (!strcmp(f, "rss") || !strcmp(f, "vsz")) return 8;
+    if (!strcmp(f, "stat") || !strcmp(f, "s") || !strcmp(f, "nice") || !strcmp(f, "ni")) return 3;
+    return 7;
+}
+
+int ps_main(int argc, char **argv)
+{
+    char *spec = 0, *heads[16], *fields[16], *pidlist = 0, buf[64];
+    int nf = 0, i, k, all = 0, any_head = 0;
+    size_t np, j;
+    int *pids;
+    for (i = 1; i < argc; i++) {
+        const char *a = argv[i];
+        if (a[0] != '-') { /* BSD style: ps ax, ps aux: every process */
+            all = 1;
+            continue;
+        }
+        for (a++; *a; a++) {
+            if (*a == 'e' || *a == 'A' || *a == 'a' || *a == 'x')
+                all = 1;
+            else if (*a == 'f' || *a == 'w' || *a == 'l' || *a == 'H')
+                ;
+            else if (*a == 'o' || *a == 'p') {
+                const char *v = a[1] ? a + 1 : i + 1 < argc ? argv[++i] : 0;
+                if (!v)
+                    die("option requires an argument -- %c", *a);
+                if (*a == 'o') {
+                    if (spec) { /* several -o: joined by \001, which also ends a header */
+                        char *t = xmalloc(strlen(spec) + strlen(v) + 2);
+                        sprintf(t, "%s\001%s", spec, v);
+                        free(spec);
+                        spec = t;
+                    } else
+                        spec = xstrdup(v);
+                } else
+                    pidlist = xstrdup(v);
+                break;
+            } else
+                die("invalid option -- '%c'", *a);
+        }
+    }
+    if (!spec)
+        spec = xstrdup("pid,etime,args");
+    /* FIELD or FIELD=HEADER (an empty header: none); only the last field's header may hold commas */
+    {
+        char *s = spec, *c;
+        while (s && *s && nf < 16) {
+            char *eq = 0;
+            c = s + strcspn(s, ",\001");
+            for (k = 0; s + k < c; k++)
+                if (s[k] == '=') {
+                    eq = s + k;
+                    break;
+                }
+            if (eq) /* (the rest of this -o is this field's header) */
+                c = s + strcspn(s, "\001");
+            if (!*c)
+                c = 0;
+            if (c)
+                *c = 0;
+            if (eq) {
+                *eq = 0;
+                heads[nf] = eq + 1;
+            } else
+                heads[nf] = 0;
+            fields[nf] = s;
+            if (!ps_head(s))
+                die("unknown field '%s' (pid ppid pgid sid etime etimes time args cmd command comm stat rss vsz nice)", s);
+            if (!heads[nf])
+                heads[nf] = (char *)ps_head(s);
+            if (*heads[nf])
+                any_head = 1;
+            nf++;
+            s = c ? c + 1 : 0;
+        }
+    }
+    if (pidlist) {
+        char *t;
+        np = 0;
+        pids = 0;
+        for (t = strtok(pidlist, ", "); t; t = strtok(0, ", ")) {
+            pids = xrealloc(pids, (np + 1) * sizeof *pids);
+            pids[np++] = atoi(t);
+        }
+    } else {
+        pids = all_pids(&np);
+        qsort(pids, np, sizeof *pids, cmp_int);
+    }
+    (void)all; /* (no terminal sessions in a pod: -e and none are the same list) */
+    if (any_head) {
+        for (k = 0; k < nf; k++) {
+            int w = k == nf - 1 && !ps_right(fields[k]) ? 0 : ps_width(fields[k]);
+            if (ps_right(fields[k]))
+                printf(k ? " %*s" : "%*s", w, heads[k]);
+            else
+                printf(k ? " %-*s" : "%-*s", w, heads[k]);
+        }
+        printf("\n");
+    }
+    for (j = 0; j < np; j++) {
+        Proc p;
+        if (proc_read(pids[j], &p) < 0)
+            continue;
+        for (k = 0; k < nf; k++) {
+            const char *f = fields[k];
+            int w = ps_width(f), last = k == nf - 1;
+            if (k)
+                printf(" ");
+            if (!strcmp(f, "pid")) printf("%*d", w, p.pid);
+            else if (!strcmp(f, "ppid")) printf("%*d", w, p.ppid);
+            else if (!strcmp(f, "pgid") || !strcmp(f, "pgrp")) printf("%*d", w, p.pgid);
+            else if (!strcmp(f, "sid")) printf("%*d", w, p.sid);
+            else if (!strcmp(f, "etime")) { fmt_etime(age_s(&p), buf, sizeof buf); printf("%*s", w, buf); }
+            else if (!strcmp(f, "etimes")) printf("%*lld", w, age_s(&p));
+            else if (!strcmp(f, "time")) {
+                long long t = (long long)((p.utime + p.stime) / (unsigned long long)clk_tck());
+                snprintf(buf, sizeof buf, "%02lld:%02lld:%02lld", t / 3600, t / 60 % 60, t % 60);
+                printf("%*s", w, buf);
+            }
+            else if (!strcmp(f, "args") || !strcmp(f, "cmd") || !strcmp(f, "command")) printf(last ? "%s" : "%-30.30s", p.args);
+            else if (!strcmp(f, "comm")) printf(last ? "%s" : "%-15.15s", p.comm);
+            else if (!strcmp(f, "stat") || !strcmp(f, "s")) printf("%-*c", w, p.state);
+            else if (!strcmp(f, "rss")) printf("%*llu", w, p.rss / 1024);
+            else if (!strcmp(f, "vsz")) printf("%*llu", w, p.vsz / 1024);
+            else printf("%*d", w, p.nice);
+        }
+        printf("\n");
+        free(p.args);
+    }
+    free(pids);
+    free(pidlist);
+    free(spec);
+    return 0;
+}
+
+int pgrep_main(int argc, char **argv)
+{
+    int i = 1, exact = 0, full = 0, list = 0, listfull = 0, newest = 0, oldest = 0, ppid = -1, found = 0, self = getpid(), ic = 0;
+    int best = -1;
+    unsigned long long bstart = 0;
+    const char *delim = "\n", *pat = 0;
+    regex_t re;
+    size_t np, j;
+    int *pids;
+    for (; i < argc; i++) {
+        const char *a = argv[i];
+        if (a[0] != '-' || !a[1]) {
+            if (pat)
+                die("only one pattern");
+            pat = a;
+            continue;
+        }
+        if (!strcmp(a, "-P") || !strcmp(a, "-d")) {
+            if (i + 1 >= argc)
+                die("option requires an argument -- %c", a[1]);
+            if (a[1] == 'P')
+                ppid = atoi(argv[++i]);
+            else
+                delim = argv[++i];
+            continue;
+        }
+        for (a++; *a; a++)
+            switch (*a) {
+            case 'x': exact = 1; break;
+            case 'f': full = 1; break;
+            case 'l': list = 1; break;
+            case 'a': listfull = 1; break;
+            case 'n': newest = 1; break;
+            case 'o': oldest = 1; break;
+            case 'i': ic = 1; break;
+            default: die("invalid option -- '%c'", *a);
+            }
+    }
+    if (!pat)
+        die("usage: pgrep [-x] [-f] [-l] [-a] [-n] [-o] [-P PPID] PATTERN");
+    {
+        Buf b = {0};
+        if (exact)
+            bputc(&b, '^'), bputc(&b, '(');
+        bputs(&b, pat);
+        if (exact)
+            bputc(&b, ')'), bputc(&b, '$');
+        if (regcomp(&re, bstr(&b), REG_EXTENDED | REG_NOSUB | (ic ? REG_ICASE : 0)))
+            die("invalid pattern '%s'", pat);
+        free(b.s);
+    }
+    pids = all_pids(&np);
+    qsort(pids, np, sizeof *pids, cmp_int);
+    for (j = 0; j < np; j++) {
+        Proc p;
+        if (pids[j] == self || proc_read(pids[j], &p) < 0)
+            continue;
+        if ((ppid < 0 || p.ppid == ppid) && !regexec(&re, full ? p.args : p.comm, 0, 0, 0)) {
+            if (newest || oldest) {
+                if (best < 0 || (newest ? p.start >= bstart : p.start < bstart))
+                    best = p.pid, bstart = p.start;
+            } else {
+                if (found)
+                    fputs(delim, stdout);
+                if (listfull)
+                    printf("%d %s", p.pid, p.args);
+                else if (list)
+                    printf("%d %s", p.pid, p.comm);
+                else
+                    printf("%d", p.pid);
+                found = 1;
+            }
+        }
+        free(p.args);
+    }
+    if (best >= 0) {
+        printf("%d", best);
+        found = 1;
+    }
+    if (found)
+        printf("\n");
+    regfree(&re);
+    free(pids);
+    return found ? 0 : 1;
+}
+#else
+int df_main(int argc, char **argv) { (void)argc; (void)argv; return not_here("df"); }
+int ps_main(int argc, char **argv) { (void)argc; (void)argv; return not_here("ps"); }
+int pgrep_main(int argc, char **argv) { (void)argc; (void)argv; return not_here("pgrep"); }
+#endif
+
+/* ---- MD5 (RFC 1321) ---- */
+static void md5_block(unsigned int *h, const unsigned char *p)
+{
+    static const unsigned int k[64] = {
+        0xd76aa478u, 0xe8c7b756u, 0x242070dbu, 0xc1bdceeeu, 0xf57c0fafu, 0x4787c62au, 0xa8304613u, 0xfd469501u,
+        0x698098d8u, 0x8b44f7afu, 0xffff5bb1u, 0x895cd7beu, 0x6b901122u, 0xfd987193u, 0xa679438eu, 0x49b40821u,
+        0xf61e2562u, 0xc040b340u, 0x265e5a51u, 0xe9b6c7aau, 0xd62f105du, 0x02441453u, 0xd8a1e681u, 0xe7d3fbc8u,
+        0x21e1cde6u, 0xc33707d6u, 0xf4d50d87u, 0x455a14edu, 0xa9e3e905u, 0xfcefa3f8u, 0x676f02d9u, 0x8d2a4c8au,
+        0xfffa3942u, 0x8771f681u, 0x6d9d6122u, 0xfde5380cu, 0xa4beea44u, 0x4bdecfa9u, 0xf6bb4b60u, 0xbebfbc70u,
+        0x289b7ec6u, 0xeaa127fau, 0xd4ef3085u, 0x04881d05u, 0xd9d4d039u, 0xe6db99e5u, 0x1fa27cf8u, 0xc4ac5665u,
+        0xf4292244u, 0x432aff97u, 0xab9423a7u, 0xfc93a039u, 0x655b59c3u, 0x8f0ccc92u, 0xffeff47du, 0x85845dd1u,
+        0x6fa87e4fu, 0xfe2ce6e0u, 0xa3014314u, 0x4e0811a1u, 0xf7537e82u, 0xbd3af235u, 0x2ad7d2bbu, 0xeb86d391u};
+    static const unsigned char r[64] = {7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20,
+                                        5, 9, 14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+                                        6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21};
+    unsigned int w[16], a = h[0], b = h[1], c = h[2], d = h[3], f, t;
+    int i, g;
+    for (i = 0; i < 16; i++)
+        w[i] = (unsigned)p[i * 4] | (unsigned)p[i * 4 + 1] << 8 | (unsigned)p[i * 4 + 2] << 16 | (unsigned)p[i * 4 + 3] << 24;
+    for (i = 0; i < 64; i++) {
+        if (i < 16)
+            f = (b & c) | (~b & d), g = i;
+        else if (i < 32)
+            f = (d & b) | (~d & c), g = (5 * i + 1) % 16;
+        else if (i < 48)
+            f = b ^ c ^ d, g = (3 * i + 5) % 16;
+        else
+            f = c ^ (b | ~d), g = (7 * i) % 16;
+        f &= 0xffffffffu;
+        t = d;
+        d = c;
+        c = b;
+        f = (a + f + k[i] + w[g]) & 0xffffffffu;
+        b = (b + (((f << r[i]) | (f >> (32 - r[i]))) & 0xffffffffu)) & 0xffffffffu;
+        a = t;
+    }
+    h[0] = (h[0] + a) & 0xffffffffu;
+    h[1] = (h[1] + b) & 0xffffffffu;
+    h[2] = (h[2] + c) & 0xffffffffu;
+    h[3] = (h[3] + d) & 0xffffffffu;
+}
+
+static int md5_file(const char *name)
+{
+    unsigned int h[4] = {0x67452301u, 0xefcdab89u, 0x98badcfeu, 0x10325476u};
+    unsigned char buf[64];
+    FILE *f = strcmp(name, "-") ? fopen(name, "rb") : stdin;
+    size_t n, fill = 0;
+    unsigned long long len = 0, bits;
+    int i;
+    if (!f) {
+        warn("%s: %s", name, strerror(errno));
+        return 1;
+    }
+    while ((n = fread(buf + fill, 1, 64 - fill, f)) > 0) {
+        fill += n;
+        len += n;
+        if (fill == 64) {
+            md5_block(h, buf);
+            fill = 0;
+        }
+    }
+    if (f != stdin)
+        fclose(f);
+    bits = len * 8;
+    buf[fill++] = 0x80;
+    if (fill > 56) {
+        memset(buf + fill, 0, 64 - fill);
+        md5_block(h, buf);
+        fill = 0;
+    }
+    memset(buf + fill, 0, 64 - fill);
+    for (i = 0; i < 8; i++)
+        buf[56 + i] = (unsigned char)(bits >> (8 * i));
+    md5_block(h, buf);
+    for (i = 0; i < 16; i++)
+        printf("%02x", (h[i / 4] >> (8 * (i % 4))) & 0xffu);
+    printf("  %s\n", name);
+    return 0;
+}
+
+int md5sum_main(int argc, char **argv)
+{
+    int i = 1, st = 0;
+    while (i < argc && argv[i][0] == '-' && argv[i][1])
+        i++;
+    if (i >= argc)
+        return md5_file("-");
+    for (; i < argc; i++)
+        st |= md5_file(argv[i]);
+    return st;
+}

@@ -36,7 +36,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
-#include <ctype.h>
 #include "px.h"
 #include "px_isel.h"
 
@@ -195,6 +194,12 @@ static struct px_minsn *E(struct is *s, const char *fmt, int nv, ...)
 
 #include "px_rn.h"
 
+/* (not isalnum: the shim is loaded by programs without the C library's tables) */
+static int alnum(char c)
+{
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+
 /* A sequence as the machine's instructions with its own register names (px_rn.h): R<n> is rv[n], or with
    wide half n & 1 of the 64-bit rv[n / 2] (the whole of it in an instruction on doubles or of 64 bits),
    P<n> is pv[n]; the first register of an instruction is written ("^R": that begins the pair, "~R": the
@@ -233,7 +238,7 @@ static void script(struct is *s, const char *const *ln, int wd, const struct val
                     mark = *p;
                     continue;
                 }
-                if ((*p == 'R' || *p == 'P') && p[1] >= '0' && p[1] <= '9' && !isalnum((unsigned char)prev) && prev != '.' && nv < PX_MAXOPS) {
+                if ((*p == 'R' || *p == 'P') && p[1] >= '0' && p[1] <= '9' && !alnum(prev) && prev != '.' && nv < PX_MAXOPS) {
                     int isr = *p == 'R', x = 0;
                     while (p[1] >= '0' && p[1] <= '9')
                         x = x * 10 + (*++p - '0');
@@ -249,7 +254,7 @@ static void script(struct is *s, const char *const *ln, int wd, const struct val
                     mark = 0;
                     continue;
                 }
-                if (bra && *p == 'L' && !isalnum((unsigned char)prev)) {
+                if (bra && *p == 'L' && !alnum(prev)) {
                     q = p;
                     L = strlen(p);
                     while (n && fmt[n - 1] == ' ')

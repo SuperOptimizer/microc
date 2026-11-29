@@ -3192,9 +3192,27 @@ static int moves_early(const u8 *live, u32 b, u32 s, u32 t)
     /* (a way back: s numbered no later than b and dominating it. The number alone does not tell: a loop's exit block made
        before the unrolled copies is numbered below them, and an early break out of `#pragma unroll` then made its 32 moves
        on the way on as well, every copy: conv1_bwd_fused_k's co loop, 512 moves a voxel step. Dominance alone admitted
-       later-numbered heads too, and f8s / fwd_s2_f4 lost 6-8 % (R11e 11-26). MCC_LATCHNUM=1: the number test only) */
-    if (s > b || t == s || !sb->phis || (!getenv("MCC_LATCHNUM") && !opt_dominates(s, b)))
+       later-numbered heads too, and f8s / fwd_s2_f4 lost 6-8 % (R11e 11-26). Even "s <= b and dominates" changed 1318
+       kernels and gave f4r / f8s / fwd_s2_f4 300-370 more MOVs (ptxas does better with those forward exits' moves early):
+       so only a join of many breaks (at least MCC_MVJOIN ways in, default 8; conv1's has 17) is held to the real test.
+       MCC_LATCHNUM=1: the number test only) */
+    static int mvjoin = -1, mvphi = -1;
+    if (mvjoin < 0) {
+        mvjoin = getenv("MCC_LATCHNUM") ? 1 << 30 : getenv("MCC_MVJOIN") ? atoi(getenv("MCC_MVJOIN")) : 8;
+        mvphi = getenv("MCC_MVPHI") ? atoi(getenv("MCC_MVPHI")) : 0;
+    }
+    if (s > b || t == s || !sb->phis)
         return 0;
+    if (sb->npreds >= (u32)mvjoin && !opt_dominates(s, b)) {
+        /* MCC_MVPHI=N (opt-in; default 0: every such join, as before): only a wide one, at least N used phis (16 for
+           conv1's 32 sums), so that k_entropy's 17-way join of a few values keeps its early moves. Untimed: with 16 it
+           changes 21 of ufsm's 132 units' PTX (lp_mx_conv1, the f4 / f8 wgrad family, lp_s2, nn_vwt_fast ...) */
+        u32 np = 0, q;
+        for (q = sb->phis; q; q = f->ins[q].next)
+            np += used[q] != 0;
+        if (np >= (u32)mvphi)
+            return 0;
+    }
     for (k = 0; k < sb->npreds; k++)
         if (sb->preds[k] == b)
             pi = k;

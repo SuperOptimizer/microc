@@ -328,6 +328,7 @@ void ss_stat_write(struct ss_stat *s, FILE *o, int nfiles, long ninsn)
     int *full = (int *)calloc((size_t)s->nkey + 1, sizeof(int));
     double *tot = (double *)calloc(((size_t)s->nkey + 1) * 4, sizeof(double)); /* by key and register of the result */
     int *nwell = (int *)calloc(((size_t)s->nkey + 1) * 4, sizeof(int));
+    int *isp = (int *)calloc((size_t)s->nkey + 1, sizeof(int)), *grp = (int *)calloc((size_t)s->nkey + 1, sizeof(int));
     qsort(s->pair, (size_t)s->npair, sizeof *s->pair, cmp_pair);
     free(s->ph); /* (the order is gone: no more counting) */
     s->ph = 0;
@@ -353,16 +354,45 @@ void ss_stat_write(struct ss_stat *s, FILE *o, int nfiles, long ninsn)
     fprintf(o, "/* schedtab.c - what ptxas does between a producer and a reader, by instruction.\n"
                " * Written by `sasstool lat` from %d cubins of ptxas (%ld instructions); see sched.h. */\n"
                "#include \"sched.h\"\n\nconst struct ss_tkey ss_tab_keys[] = {\n", nfiles, ninsn);
+    /* counted: it writes a register, has a barrier at most one time in 20 (ptxas gives arithmetic a
+       barrier now and then, a read barrier mostly; the gaps are only taken from the instances without
+       one), is no control flow or tensor operation, and its full latency is known */
     for (a = 0; a < s->nkey; a++) {
         const struct ss_key *k = &s->key[a];
-        /* counted: it writes a register, never has a barrier, is no control flow or tensor operation */
-        int pure = k->n >= 20 && k->nbar == 0 && k->ndef == k->n && k->nctl == 0 && !strstr(k->name, "MMA") && full[a] > 0 && full[a] <= 15;
+        isp[a] = k->n >= 20 && k->nbar * 20 <= k->n && k->ndef == k->n && k->nctl == 0 && !strstr(k->name, "MMA") && full[a] > 0 && full[a] <= 15;
+    }
+    /* A shape of operands seen too seldom for that is counted like the slowest counted shape of the same
+       class and mnemonic, if no shape of them ever has a barrier: an FFMA.FTZ with |R| for an operand is
+       taken to be no slower than every other FFMA.FTZ of its class.  (Its pairs are mostly not in the
+       table, so it gets the full latency and the allowance on both sides.) */
+    for (a = 0; a < s->nkey; a++) {
+        const struct ss_key *k = &s->key[a];
+        const char *sp = strchr(k->name, ' '), *sp2 = sp ? strchr(sp + 1, ' ') : 0;
+        size_t gl = sp2 ? (size_t)(sp2 - k->name) : strlen(k->name);
+        int b2, any = 0, ok = 1, gf = 0;
+        grp[a] = 0;
+        if (isp[a] || k->nbar || k->ndef != k->n || k->nctl || strstr(k->name, "MMA")) continue;
+        for (b2 = 0; b2 < s->nkey; b2++) {
+            const struct ss_key *o2 = &s->key[b2];
+            if (strncmp(o2->name, k->name, gl) || (o2->name[gl] != ' ' && o2->name[gl] != 0)) continue;
+            if (o2->nbar || o2->ndef != o2->n || o2->nctl) ok = 0;
+            if (isp[b2]) {
+                any = 1;
+                if (full[b2] > gf) gf = full[b2];
+            }
+        }
+        if (ok && any) grp[a] = gf;
+    }
+    for (a = 0; a < s->nkey; a++) {
+        const struct ss_key *k = &s->key[a];
+        int pure = isp[a] || grp[a] > 0;
+        const char *mn = strchr(k->name, ' ') + 1;
         /* barred: ptxas gives it a write barrier (and never a read barrier) at least every second time; it
            writes a register and no memory */
-        const char *mn = strchr(k->name, ' ') + 1;
         int bar = k->nwb >= 20 && k->nwb * 2 >= k->n && k->nbar == k->nwb && k->ndef == k->n && k->nctl == 0 &&
                   strncmp(mn, "ATOM", 4) && strncmp(mn, "RED", 3) && strncmp(mn, "ST", 2) && strncmp(mn, "TEX", 3) &&
                   strncmp(mn, "TLD", 3) && !strstr(mn, "MMA");
+        if (!isp[a] && grp[a] > 0) full[a] = grp[a];
         fprintf(o, "    {\"%s\", %d, %d, %d},\n", k->name, pure, full[a] > 255 ? 255 : full[a], bar);
     }
     fprintf(o, "};\nconst int ss_tab_nkeys = %d;\nconst struct ss_pair ss_tab_pairs[] = {\n", s->nkey);
@@ -378,6 +408,8 @@ void ss_stat_write(struct ss_stat *s, FILE *o, int nfiles, long ninsn)
     free(full);
     free(tot);
     free(nwell);
+    free(isp);
+    free(grp);
 }
 
 /* ---- the table ---- */

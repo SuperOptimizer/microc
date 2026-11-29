@@ -74,7 +74,6 @@ E P6 |, P6|, P5|, P4|, P3|, P2|, P1|, P0|, !PT|, !P6|, !P5|, !P4|, !P3|, !P2|, !
 E PF1RZ .PF1 [RZ]|.PF2 [RZ]|.WB [RZ]|.IV [RZ]|.IVALL|.RS [RZ]|.IVALLP|.WBALL
 E POPC .POPC|.AND|.OR|<bad>
 E R0 R0+|R1+|R2+|R3+|R4+|R5+|R6+|R7+|R8+|R9+|R10+|R11+|R12+|R13+|R14+|R15+|R16+|R17+|R18+|R19+|R20+|R21+|R22+|R23+|R24+|R25+|R26+|R27+|R28+|R29+|R30+|R31+|R32+|R33+|R34+|R35+|R36+|R37+|R38+|R39+|R40+|R41+|R42+|R43+|R44+|R45+|R46+|R47+|R48+|R49+|R50+|R51+|R52+|R53+|R54+|R55+|R56+|R57+|R58+|R59+|R60+|R61+|R62+|R63+|R64+|R65+|R66+|R67+|R68+|R69+|R70+|R71+|R72+|R73+|R74+|R75+|R76+|R77+|R78+|R79+|R80+|R81+|R82+|R83+|R84+|R85+|R86+|R87+|R88+|R89+|R90+|R91+|R92+|R93+|R94+|R95+|R96+|R97+|R98+|R99+|R100+|R101+|R102+|R103+|R104+|R105+|R106+|R107+|R108+|R109+|R110+|R111+|R112+|R113+|R114+|R115+|R116+|R117+|R118+|R119+|R120+|R121+|R122+|R123+|R124+|R125+|R126+|R127+|R128+|R129+|R130+|R131+|R132+|R133+|R134+|R135+|R136+|R137+|R138+|R139+|R140+|R141+|R142+|R143+|R144+|R145+|R146+|R147+|R148+|R149+|R150+|R151+|R152+|R153+|R154+|R155+|R156+|R157+|R158+|R159+|R160+|R161+|R162+|R163+|R164+|R165+|R166+|R167+|R168+|R169+|R170+|R171+|R172+|R173+|R174+|R175+|R176+|R177+|R178+|R179+|R180+|R181+|R182+|R183+|R184+|R185+|R186+|R187+|R188+|R189+|R190+|R191+|R192+|R193+|R194+|R195+|R196+|R197+|R198+|R199+|R200+|R201+|R202+|R203+|R204+|R205+|R206+|R207+|R208+|R209+|R210+|R211+|R212+|R213+|R214+|R215+|R216+|R217+|R218+|R219+|R220+|R221+|R222+|R223+|R224+|R225+|R226+|R227+|R228+|R229+|R230+|R231+|R232+|R233+|R234+|R235+|R236+|R237+|R238+|R239+|R240+|R241+|R242+|R243+|R244+|R245+|R246+|R247+|R248+|R249+|R250+|R251+|R252+|R253+|R254+||R0.X4+|R1.X4+|R2.X4+|R3.X4+|R4.X4+|R5.X4+|R6.X4+|R7.X4+|R8.X4+|R9.X4+|R10.X4+|R11.X4+|R12.X4+|R13.X4+|R14.X4+|R15.X4+|R16.X4+|R17.X4+|R18.X4+|R19.X4+|R20.X4+|R21.X4+|R22.X4+|R23.X4+|R24.X4+|R25.X4+|R26.X4+|R27.X4+|R28.X4+|R29.X4+|R30.X4+|R31.X4+|R32.X4+|R33.X4+|R34.X4+|R35.X4+|R36.X4+|R37.X4+|R38.X4+|R39.X4+|R40.X4+|R41.X4+|R42.X4+|R43.X4+|R44.X4+|R45.X4+|R46.X4+|R47.X4+|R48.X4+|R49.X4+|R50.X4+|R51.X4+|R52.X4+|R53.X4+|R54.X4+|R55.X4+|R56.X4+|R57.X4+|R58.X4+|R59.X4+|R60.X4+|R61.X4+|R62.X4+|R63.X4+|R64.X4+|R65.X4+|R66.X4+|R67.X4+|R68.X4+|R69.X4+|R70.X4+|R71.X4+|R72.X4+|R73.X4+|R74.X4+|R75.X4+|R76.X4+|R77.X4+|R78.X4+|R79.X4+|R80.X4+|R81.X4+|R82.X4+|R83.X4+|R84.X4+|R85.X4+|R86.X4+|R87.X4+|R88.X4+|R89.X4+|R90.X4+|R91.X4+|R92.X4+|R93.X4+|R94.X4+|R95.X4+|R96.X4+|R97.X4+|R98.X4+|R99.X4+|R100.X4+|R101.X4+|R102.X4+|R103.X4+|R104.X4+|R105.X4+|R106.X4+|R107.X4+|R108.X4+|R109.X4+|R110.X4+|R111.X4+|R112.X4+|R113.X4+|R114.X4+|R115.X4+|R116.X4+|R117.X4+|R118.X4+|R119.X4+|R120.X4+|R121.X4+|R122.X4+|R123.X4+|R124.X4+|R125.X4+|R126.X4+|R127.X4+|R128.X4+|R129.X4+|R130.X4+|R131.X4+|R132.X4+|R133.X4+|R134.X4+|R135.X4+|R136.X4+|R137.X4+|R138.X4+|R139.X4+|R140.X4+|R141.X4+|R142.X4+|R143.X4+|R144.X4+|R145.X4+|R146.X4+|R147.X4+|R148.X4+|R149.X4+|R150.X4+|R151.X4+|R152.X4+|R153.X4+|R154.X4+|R155.X4+|R156.X4+|R157.X4+|R158.X4+|R159.X4+|R160.X4+|R161.X4+|R162.X4+|R163.X4+|R164.X4+|R165.X4+|R166.X4+|R167.X4+|R168.X4+|R169.X4+|R170.X4+|R171.X4+|R172.X4+|R173.X4+|R174.X4+|R175.X4+|R176.X4+|R177.X4+|R178.X4+|R179.X4+|R180.X4+|R181.X4+|R182.X4+|R183.X4+|R184.X4+|R185.X4+|R186.X4+|R187.X4+|R188.X4+|R189.X4+|R190.X4+|R191.X4+|R192.X4+|R193.X4+|R194.X4+|R195.X4+|R196.X4+|R197.X4+|R198.X4+|R199.X4+|R200.X4+|R201.X4+|R202.X4+|R203.X4+|R204.X4+|R205.X4+|R206.X4+|R207.X4+|R208.X4+|R209.X4+|R210.X4+|R211.X4+|R212.X4+|R213.X4+|R214.X4+|R215.X4+|R216.X4+|R217.X4+|R218.X4+|R219.X4+|R220.X4+|R221.X4+|R222.X4+|R223.X4+|R224.X4+|R225.X4+|R226.X4+|R227.X4+|R228.X4+|R229.X4+|R230.X4+|R231.X4+|R232.X4+|R233.X4+|R234.X4+|R235.X4+|R236.X4+|R237.X4+|R238.X4+|R239.X4+|R240.X4+|R241.X4+|R242.X4+|R243.X4+|R244.X4+|R245.X4+|R246.X4+|R247.X4+|R248.X4+|R249.X4+|R250.X4+|R251.X4+|R252.X4+|R253.X4+|R254.X4+|RZ.X4+|R0.X8+|R1.X8+|R2.X8+|R3.X8+|R4.X8+|R5.X8+|R6.X8+|R7.X8+|R8.X8+|R9.X8+|R10.X8+|R11.X8+|R12.X8+|R13.X8+|R14.X8+|R15.X8+|R16.X8+|R17.X8+|R18.X8+|R19.X8+|R20.X8+|R21.X8+|R22.X8+|R23.X8+|R24.X8+|R25.X8+|R26.X8+|R27.X8+|R28.X8+|R29.X8+|R30.X8+|R31.X8+|R32.X8+|R33.X8+|R34.X8+|R35.X8+|R36.X8+|R37.X8+|R38.X8+|R39.X8+|R40.X8+|R41.X8+|R42.X8+|R43.X8+|R44.X8+|R45.X8+|R46.X8+|R47.X8+|R48.X8+|R49.X8+|R50.X8+|R51.X8+|R52.X8+|R53.X8+|R54.X8+|R55.X8+|R56.X8+|R57.X8+|R58.X8+|R59.X8+|R60.X8+|R61.X8+|R62.X8+|R63.X8+|R64.X8+|R65.X8+|R66.X8+|R67.X8+|R68.X8+|R69.X8+|R70.X8+|R71.X8+|R72.X8+|R73.X8+|R74.X8+|R75.X8+|R76.X8+|R77.X8+|R78.X8+|R79.X8+|R80.X8+|R81.X8+|R82.X8+|R83.X8+|R84.X8+|R85.X8+|R86.X8+|R87.X8+|R88.X8+|R89.X8+|R90.X8+|R91.X8+|R92.X8+|R93.X8+|R94.X8+|R95.X8+|R96.X8+|R97.X8+|R98.X8+|R99.X8+|R100.X8+|R101.X8+|R102.X8+|R103.X8+|R104.X8+|R105.X8+|R106.X8+|R107.X8+|R108.X8+|R109.X8+|R110.X8+|R111.X8+|R112.X8+|R113.X8+|R114.X8+|R115.X8+|R116.X8+|R117.X8+|R118.X8+|R119.X8+|R120.X8+|R121.X8+|R122.X8+|R123.X8+|R124.X8+|R125.X8+|R126.X8+|R127.X8+|R128.X8+|R129.X8+|R130.X8+|R131.X8+|R132.X8+|R133.X8+|R134.X8+|R135.X8+|R136.X8+|R137.X8+|R138.X8+|R139.X8+|R140.X8+|R141.X8+|R142.X8+|R143.X8+|R144.X8+|R145.X8+|R146.X8+|R147.X8+|R148.X8+|R149.X8+|R150.X8+|R151.X8+|R152.X8+|R153.X8+|R154.X8+|R155.X8+|R156.X8+|R157.X8+|R158.X8+|R159.X8+|R160.X8+|R161.X8+|R162.X8+|R163.X8+|R164.X8+|R165.X8+|R166.X8+|R167.X8+|R168.X8+|R169.X8+|R170.X8+|R171.X8+|R172.X8+|R173.X8+|R174.X8+|R175.X8+|R176.X8+|R177.X8+|R178.X8+|R179.X8+|R180.X8+|R181.X8+|R182.X8+|R183.X8+|R184.X8+|R185.X8+|R186.X8+|R187.X8+|R188.X8+|R189.X8+|R190.X8+|R191.X8+|R192.X8+|R193.X8+|R194.X8+|R195.X8+|R196.X8+|R197.X8+|R198.X8+|R199.X8+|R200.X8+|R201.X8+|R202.X8+|R203.X8+|R204.X8+|R205.X8+|R206.X8+|R207.X8+|R208.X8+|R209.X8+|R210.X8+|R211.X8+|R212.X8+|R213.X8+|R214.X8+|R215.X8+|R216.X8+|R217.X8+|R218.X8+|R219.X8+|R220.X8+|R221.X8+|R222.X8+|R223.X8+|R224.X8+|R225.X8+|R226.X8+|R227.X8+|R228.X8+|R229.X8+|R230.X8+|R231.X8+|R232.X8+|R233.X8+|R234.X8+|R235.X8+|R236.X8+|R237.X8+|R238.X8+|R239.X8+|R240.X8+|R241.X8+|R242.X8+|R243.X8+|R244.X8+|R245.X8+|R246.X8+|R247.X8+|R248.X8+|R249.X8+|R250.X8+|R251.X8+|R252.X8+|R253.X8+|R254.X8+|RZ.X8+|R0.X16+|R1.X16+|R2.X16+|R3.X16+|R4.X16+|R5.X16+|R6.X16+|R7.X16+|R8.X16+|R9.X16+|R10.X16+|R11.X16+|R12.X16+|R13.X16+|R14.X16+|R15.X16+|R16.X16+|R17.X16+|R18.X16+|R19.X16+|R20.X16+|R21.X16+|R22.X16+|R23.X16+|R24.X16+|R25.X16+|R26.X16+|R27.X16+|R28.X16+|R29.X16+|R30.X16+|R31.X16+|R32.X16+|R33.X16+|R34.X16+|R35.X16+|R36.X16+|R37.X16+|R38.X16+|R39.X16+|R40.X16+|R41.X16+|R42.X16+|R43.X16+|R44.X16+|R45.X16+|R46.X16+|R47.X16+|R48.X16+|R49.X16+|R50.X16+|R51.X16+|R52.X16+|R53.X16+|R54.X16+|R55.X16+|R56.X16+|R57.X16+|R58.X16+|R59.X16+|R60.X16+|R61.X16+|R62.X16+|R63.X16+|R64.X16+|R65.X16+|R66.X16+|R67.X16+|R68.X16+|R69.X16+|R70.X16+|R71.X16+|R72.X16+|R73.X16+|R74.X16+|R75.X16+|R76.X16+|R77.X16+|R78.X16+|R79.X16+|R80.X16+|R81.X16+|R82.X16+|R83.X16+|R84.X16+|R85.X16+|R86.X16+|R87.X16+|R88.X16+|R89.X16+|R90.X16+|R91.X16+|R92.X16+|R93.X16+|R94.X16+|R95.X16+|R96.X16+|R97.X16+|R98.X16+|R99.X16+|R100.X16+|R101.X16+|R102.X16+|R103.X16+|R104.X16+|R105.X16+|R106.X16+|R107.X16+|R108.X16+|R109.X16+|R110.X16+|R111.X16+|R112.X16+|R113.X16+|R114.X16+|R115.X16+|R116.X16+|R117.X16+|R118.X16+|R119.X16+|R120.X16+|R121.X16+|R122.X16+|R123.X16+|R124.X16+|R125.X16+|R126.X16+|R127.X16+|R128.X16+|R129.X16+|R130.X16+|R131.X16+|R132.X16+|R133.X16+|R134.X16+|R135.X16+|R136.X16+|R137.X16+|R138.X16+|R139.X16+|R140.X16+|R141.X16+|R142.X16+|R143.X16+|R144.X16+|R145.X16+|R146.X16+|R147.X16+|R148.X16+|R149.X16+|R150.X16+|R151.X16+|R152.X16+|R153.X16+|R154.X16+|R155.X16+|R156.X16+|R157.X16+|R158.X16+|R159.X16+|R160.X16+|R161.X16+|R162.X16+|R163.X16+|R164.X16+|R165.X16+|R166.X16+|R167.X16+|R168.X16+|R169.X16+|R170.X16+|R171.X16+|R172.X16+|R173.X16+|R174.X16+|R175.X16+|R176.X16+|R177.X16+|R178.X16+|R179.X16+|R180.X16+|R181.X16+|R182.X16+|R183.X16+|R184.X16+|R185.X16+|R186.X16+|R187.X16+|R188.X16+|R189.X16+|R190.X16+|R191.X16+|R192.X16+|R193.X16+|R194.X16+|R195.X16+|R196.X16+|R197.X16+|R198.X16+|R199.X16+|R200.X16+|R201.X16+|R202.X16+|R203.X16+|R204.X16+|R205.X16+|R206.X16+|R207.X16+|R208.X16+|R209.X16+|R210.X16+|R211.X16+|R212.X16+|R213.X16+|R214.X16+|R215.X16+|R216.X16+|R217.X16+|R218.X16+|R219.X16+|R220.X16+|R221.X16+|R222.X16+|R223.X16+|R224.X16+|R225.X16+|R226.X16+|R227.X16+|R228.X16+|R229.X16+|R230.X16+|R231.X16+|R232.X16+|R233.X16+|R234.X16+|R235.X16+|R236.X16+|R237.X16+|R238.X16+|R239.X16+|R240.X16+|R241.X16+|R242.X16+|R243.X16+|R244.X16+|R245.X16+|R246.X16+|R247.X16+|R248.X16+|R249.X16+|R250.X16+|R251.X16+|R252.X16+|R253.X16+|R254.X16+|RZ.X16+
-E RELIABLE |.RELIABLE|.RECONVERGENT|<bad>
 E RM |.RM|.RP|.RZ
 E RP |<bad>|.RP|.RZ|<bad>|<bad>|<bad>|<bad>
 E RZ |<bad>|<bad>|.RZ|<bad>|<bad>|<bad>|<bad>
@@ -203,7 +202,7 @@ F f8 FLAG 75+1
 T IADD3 {f3}, {f4}, {f5}, {f7?-}{f0}{r0?.reuse}, {f6?-}{f1}{r1?.reuse}, {f8?-}{f2}{r2?.reuse}
 
 C IADD3_210_1 0x210 74=1
-# base 000fe200017e240b000000ffff0b7210  IADD3.X R11, PT, PT, RZ, RZ, R11, P2, P1
+# base 000fe200017e2403000000ffff037210  IADD3.X R3, PT, PT, RZ, RZ, R3, P2, P1
 F f0 R 24+8
 F f1 R 32+8
 F f2 R 64+8
@@ -269,7 +268,7 @@ T LEA.HI {f3}, {f7}{f6?-}{f4}{r0?.reuse}, {f5?-}{f0}{r1?.reuse}, {f1}{r2?.reuse}
 # bit 89: always 1, no visible effect
 # bit 90: always 1, no visible effect
 C LEA_211_101 0x211 64=1 65=1 66=1 67=1 68=1 69=1 70=1 71=1 73=1 74=0 80=1 87=1 88=1 89=1 90=1
-# base 000fe200078ffaff0000000605077211  LEA.HI.SX32 R7, R5, R6, 0x1f
+# base 000fe200078ffaff0000000307097211  LEA.HI.SX32 R9, R7, R3, 0x1f
 F f0 R 32+8
 F f1 X 75+5
 F f2 R 16+8
@@ -279,9 +278,9 @@ F f5 FLAG 72+1
 F f6 E:P0_2 81+3
 T LEA.HI.SX32 {f2}, {f6}{f5?-}{f3}{r0?.reuse}, {f4?-}{f0}{r1?.reuse}, {f1}
 
-# bits [63, 72, 73, 80, 81, 82, 83] pinned: constant in the corpus, flipping gives another operand form (.HI.X R63, R58, R55, R59)
+# bits [63, 72, 73, 80, 81, 82, 83] pinned: constant in the corpus, flipping gives another operand form (.HI.X R13, R8, R7, R9)
 C LEA_211_1 0x211 63=0 72=0 73=0 74=1 80=1 81=1 82=1 83=1
-# base 000fe200020f143b000000373a3f7211  LEA.HI.X R63, R58, R55, R59, 0x2, P4
+# base 000fe200000f0c0900000007080d7211  LEA.HI.X R13, R8, R7, R9, 0x1, P0
 F f0 R 32+8
 F f1 R 64+8
 F f2 X 75+5
@@ -374,7 +373,7 @@ F f10 E:D8 84+3
 T FMUL{f7}{f10}{f9}{f8?.SAT} {f0}, {f5?-}{f6?|}{f1}{f6?|}{r0?.reuse}, {f4?-}{f3?|}{f2}{f3?|}{r1?.reuse}
 
 C FADD_221 0x221 81=0
-# base 000fe200000040008000000d00157221  FADD.RM R21, R0, -R13
+# base 000fe200000102004000005757627221  FADD.FTZ R98, |R87|, |R87|
 F f0 R 32+8
 F f1 R 16+8
 F f2 R 24+8
@@ -447,7 +446,7 @@ T IMAD{f4=0?.U32} {f1}, {f2}{r0?.reuse}, {f3}{r1?.reuse}, -{f0}{r2?.reuse}
 # bit 89: always 1, no visible effect
 # bit 90: always 1, no visible effect
 C IMAD_225_0 0x225 74=0 87=1 88=1 89=1 90=1
-# base 000fe200078000140000001912147225  IMAD.WIDE.U32 R20, P0, R18, R25, R20
+# base 000fe2000780000a00000003080a7225  IMAD.WIDE.U32 R10, P0, R8, R3, R10
 F f0 R 24+8
 F f1 R 32+8
 F f2 R 64+8
@@ -484,9 +483,9 @@ T IDP{f4}{f5?.S8}{f5=0?.U8} {f2}, {f3}{r0?.reuse}, {f0}{r1?.reuse}, {f6?-}{f1}{r
 # bit 88: always 1, no visible effect
 # bit 89: always 1, no visible effect
 # bit 90: always 1, no visible effect
-# bits [74, 75] pinned: constant in the corpus, flipping gives another operand form ( R12, P1, R15, R11, R12)
+# bits [74, 75] pinned: constant in the corpus, flipping gives another operand form ( R12, P2, R3, R9, R12)
 C IMAD_227 0x227 74=0 75=0 87=1 88=1 89=1 90=1
-# base 000fe2000782000c0000000b0f0c7227  IMAD.HI.U32 R12, P1, R15, R11, R12
+# base 000fe2000784000c00000009030c7227  IMAD.HI.U32 R12, P2, R3, R9, R12
 F f0 R 24+8
 F f1 R 32+8
 F f2 R 64+8
@@ -496,7 +495,7 @@ F f5 FLAG 73+1
 T IMAD.HI{f5=0?.U32} {f3}, {f4!=7?{f4}, }{f0}{r0?.reuse}, {f1}{r1?.reuse}, {f2}{r2?.reuse}
 
 C DMUL_228 0x228
-# base 000e2200000002000000001608107228  DMUL R16, |R8|, R22
+# base 000f2200000002000000000a200c7228  DMUL R12, |R32|, R10
 F f0 R 32+8
 F f1 R 16+8
 F f2 R 24+8
@@ -520,7 +519,7 @@ F f7 E:RM 78+2
 T DADD{f7} {f1}, {f3?-}{f4?|}{f2}{f4?|}, {f6?-}{f5?|}{f0}{f5?|}
 
 C DSETP_22a 0x22a
-# base 000fe20003f28200400000101000722a  DSETP.NAN.AND P1, PT, |R16|, |R16|, PT
+# base 000fe20003f4d200400000222200722a  DSETP.NEU.AND P2, PT, |R34|, |R34|, PT
 F f0 R 24+8
 F f1 R 32+8
 F f3 P 81+3
@@ -535,7 +534,7 @@ F f11 E:P0 87+4
 T DSETP{f10}{f9} {f3}, {f4}, {f7?-}{f8?|}{f0}{f8?|}, {f6?-}{f5?|}{f1}{f5?|}, {f11}
 
 C DFMA_22b 0x22b
-# base 001e220000000408800000101012722b  DFMA R18, R16, -R16, |R8|
+# base 010f2200000004208000000c0c30722b  DFMA R48, R12, -R12, |R32|
 F f0 R 64+8
 F f1 R 16+8
 F f2 R 24+8
@@ -842,7 +841,7 @@ T I2FP.F32{f2}{f4} {f0}, {f1}{r1?.reuse}{f3}
 # bit 85: always 1, no visible effect
 # bit 86: always 1, no visible effect
 C VIMNMX_248 0x248 81=1 82=1 83=1 84=1 85=1 86=1
-# base 000fe20007fe0100000000181a027248  VIMNMX.S32 R2, R26, R24, !PT
+# base 000fe20007fe01000000000403067248  VIMNMX.S32 R6, R3, R4, !PT
 F f1 R 16+8
 F f2 R 24+8
 F f3 R 32+8
@@ -925,13 +924,13 @@ F f5 E:P0_2 81+3
 T FLO{f3=0?.U32}{f4?.SH} {f0}, {f5}{f2?~}{f1}
 
 C BREV_301 0x301
-# base 000ea2000000000000000000001d7301  BREV R29, R0
+# base 000fe200000000000000000300007301  BREV R0, R3
 F f0 R 16+8
 F f1 R 32+8
 T BREV {f0}, {f1}
 
 C FCHK_302 0x302
-# base 000ea200000000000000000300007302  FCHK P0, R0, R3
+# base 000ee200000000000000002928007302  FCHK P0, R40, R41
 F f0 P 81+3
 F f1 R 24+8
 F f2 R 32+8
@@ -962,7 +961,7 @@ F f5 FLAG 80+1
 T F2F{f5?.FTZ}.F16.F32{f4} {f0}, {f3?-}{f2?|}{f1}{f2?|}
 
 C F2I_305 0x305 84=0 85=1 86=0
-# base 000e62000020f0004000000000067305  F2I.U32.TRUNC.NTZ R6, |R0|
+# base 000e22000020f0004000002800067305  F2I.U32.TRUNC.NTZ R6, |R40|
 F f0 R 16+8
 F f1 R 32+8
 F f2 FLAG 62+1
@@ -1059,7 +1058,7 @@ F f4 FLAG 80+1
 T F2F{f4?.FTZ}.F64.F16{f3} {f0}, {f2?-}{f1}
 
 C F2I_311 0x311 86=0
-# base 000e22000030d8004000001000047311  F2I.U64.F64.TRUNC R4, |R16|
+# base 000e62000030d8004000002200067311  F2I.U64.F64.TRUNC R6, |R34|
 F f0 R 16+8
 F f1 R 32+8
 F f2 FLAG 62+1
@@ -1081,7 +1080,7 @@ F f4 E:RM 78+2
 T I2F{f3}{f2}{f4} {f0}, {f1}
 
 C FRND_313 0x313
-# base 000e22000030d8000000001000027313  FRND.F64.TRUNC R2, R16
+# base 000e6200003058000000002200067313  FRND.F64.FLOOR R6, R34
 F f0 R 16+8
 F f1 R 32+8
 F f2 FLAG 62+1
@@ -1105,9 +1104,9 @@ F f0 R 16+8
 F f1 P 81+3
 T B2R.RESULT {f0}{f1!=7?, {f1}}
 
-# bits [78, 83] pinned: constant in the corpus, flipping gives another operand form (.RESULT R5)
+# bits [78, 83] pinned: constant in the corpus, flipping gives another operand form (.RESULT R3)
 C B2R_31c_11 0x31c 78=1 79=0 81=1 82=1 83=1
-# base 000fe200000e4000000000000005731c  B2R.RESULT R5
+# base 000e2200000e4000000000000003731c  B2R.RESULT R3
 F f0 R 16+8
 T B2R.RESULT {f0}
 
@@ -1137,6 +1136,18 @@ C WARPSYNC_348_1 0x348 85=1 86=0
 F f0 R 24+8
 F f1 E:P0_3 87+4
 T WARPSYNC.EXCLUSIVE {f1}{f0}
+
+C RPCMOV_352 0x352
+# base 000fe200000000000000000200007352  RPCMOV.32 Rpc.LO, R2
+F f0 R 32+8
+F f1 FLAG 31+1
+T RPCMOV.32 Rpc{f1?.HI}{f1=0?.LO}, {f0}{r1?.reuse}
+
+C RPCMOV_353 0x353
+# base 000fe200000000000000000000027353  RPCMOV.32 R2, Rpc.LO
+F f0 R 16+8
+F f1 FLAG 31+1
+T RPCMOV.32 {f0}, Rpc{f1?.HI}{f1=0?.LO}
 
 C BMOV_355 0x355
 # base 001e2200001000000000000006027355  BMOV.32.CLEAR R2, B6
@@ -1227,7 +1238,7 @@ T MATCH.ALL{f3?.U64} {f1}, {f2}, {f0}
 # bit 82: always 1, no visible effect
 # bit 83: always 1, no visible effect
 C MATCH_3a1_1 0x3a1 79=1 81=1 82=1 83=1
-# base 000f2200000e8000000000000a1973a1  MATCH.ANY R25, R10
+# base 002e2200000e800000000000040773a1  MATCH.ANY R7, R4
 F f0 R 16+8
 F f1 R 24+8
 F f2 FLAG 73+1
@@ -1258,7 +1269,7 @@ F f5 E:G 73+2
 T QSPC{f4?.E}{f5} {f2}, {f3}, [{f0!=255?{f0}}{f0=255?{f1=0?RZ}{f1!=0?{f1#s}}}{f0!=255?{f1}}]
 
 C REDUX_3c4 0x3c4
-# base 000fe2000001420000000000060673c4  REDUX.MAX.S32 UR6, R6
+# base 000ea2000001420000000000040673c4  REDUX.MAX.S32 UR6, R4
 F f0 U 16+8
 F f1 R 24+8
 F f2 FLAG 73+1
@@ -1292,7 +1303,7 @@ F f7 FLAG 80+1
 T SHF{f6?.R}{f6=0?.L}{f5?.W}{f4}{f7?.HI} {f2}, {f3}{r0?.reuse}, {f0}{r1?.reuse}, {f1}
 
 C FADD_421 0x421
-# base 004fe200000002003c23d70a06057421  FADD R5, |R6|, 0.0099999997764825820923
+# base 000fe200000102004000000047687421  FADD.FTZ R104, |R71|, 2
 F f0 R 16+8
 F f1 R 24+8
 F f2 F32 32+32
@@ -1304,7 +1315,7 @@ F f7 FLAG 80+1
 T FADD{f7?.FTZ}{f6}{f5?.SAT} {f0}, {f3?-}{f4?|}{f1}{f4?|}{r0?.reuse}, {f2}
 
 C FFMA_423 0x423
-# base 000fe200000002023e80000003027423  FFMA R2, |R3|, R2, 0.25
+# base 000fe20000010250408000006b5c7423  FFMA.FTZ R92, |R107|, R80, 4
 F f0 R 64+8
 F f1 R 16+8
 F f2 R 24+8
@@ -1361,7 +1372,7 @@ F f9 E:P0 87+4
 T DSETP{f8}{f7} {f2}, {f3}, {f5?-}{f6?|}{f0}{f6?|}, {f4}, {f9}
 
 C DFMA_42b 0x42b
-# base 001e220000000a123ff000000812742b  DFMA R18, |R8|, -R18, 1
+# base 008ee20000000a083ff000002008742b  DFMA R8, |R32|, -R8, 1
 F f0 R 64+8
 F f1 R 16+8
 F f2 R 24+8
@@ -1568,9 +1579,21 @@ F f5 U 60+3,73+5
 F f6 R 16+8
 T OMMA.SF.16864.F32.E2M1.E2M1.E8 {f6}, {f0}, {f1}{r1?.reuse}, {f2}, {f3}, {f4}, {f5}
 
-# bits [63, 72, 80, 83, 87, 88, 89, 90] pinned: constant in the corpus, flipping gives another operand form (.16864.F32.E2M1.E2M1.E8 R4, R12, R2, RZ, R25, R0.reuse, URZ)
-C OMMA_47f_10 0x47f 51=1 63=0 72=0 78=0 79=0 80=0 82=0 83=1 87=0 88=0 89=0 90=0
-# base 000fe20000083eff700819020c04747f  OMMA.SF.16864.F32.E2M1.E2M1.E8 R4, R12, R2, RZ, R25, R0.reuse, URZ
+# bits [63, 72, 80, 87, 88, 89, 90] pinned: constant in the corpus, flipping gives another operand form (.16864.F32.E2M1.E2M1.E8.4X R40, R24, R30, R40, R52, R39.reuse, URZ)
+C OMMA_47f_100 0x47f 51=1 63=0 72=0 78=0 79=0 80=0 82=0 83=0 87=0 88=0 89=0 90=0
+# base 000fe20000003e287278341e1828747f  OMMA.SF.16864.F32.E2M1.E2M1.E8.4X R40, R24, R30, R40, R52, R39.reuse, URZ
+F f0 R 24+8
+F f1 R 32+8
+F f2 R 64+8
+F f3 R 40+8
+F f4 R 52+8
+F f5 U 60+3,73+5
+F f6 R 16+8
+T OMMA.SF.16864.F32.E2M1.E2M1.E8.4X {f6}, {f0}, {f1}{r1?.reuse}, {f2}, {f3}, {f4}.reuse, {f5}
+
+# bits [63, 72, 80, 87, 88, 89, 90] pinned: constant in the corpus, flipping gives another operand form (.16864.F32.E2M1.E2M1.E8 R72, R88, R86, R72, R6, R5.reuse, UR17)
+C OMMA_47f_101 0x47f 51=1 63=0 72=0 78=0 79=0 80=0 82=0 83=1 87=0 88=0 89=0 90=0
+# base 000fe20000080448105806565848747f  OMMA.SF.16864.F32.E2M1.E2M1.E8 R72, R88, R86, R72, R6, R5.reuse, UR17
 F f0 R 24+8
 F f1 R 32+8
 F f2 R 64+8
@@ -1676,7 +1699,7 @@ F f4 E:P0 87+4
 T VOTE{f3} {f1!=255?{f1}, }{f2}, {f4}
 
 C SEL_807 0x807
-# base 000fe20004800000634000000c0b7807  SEL R11, R12, 0x63400000, !P1
+# base 000fe2000580000063400000030b7807  SEL R11, R3, 0x63400000, !P3
 F f1 R 16+8
 F f2 R 24+8
 F f3 X 32+32
@@ -1695,7 +1718,7 @@ F f7 E:P0 87+4
 T FSEL{f6?.FTZ} {f1}, {f4?-}{f5?|}{f2}{f5?|}{r0?.reuse}, {f3}, {f7}
 
 C FMNMX_809 0x809
-# base 000fe200038002004120000002007809  FMNMX R0, |R2|, 10, PT
+# base 000fe2000381020040c000004e567809  FMNMX.FTZ R86, |R78|, 6, PT
 F f1 R 16+8
 F f2 R 24+8
 F f3 F32 32+32
@@ -1709,7 +1732,7 @@ F f10 E:P0 87+4
 T FMNMX{f7?.FTZ}{f8?.NAN}{f9?.XORSIGN}{f4?.IS_A} {f1}{f4?, P0}, {f5?-}{f6?|}{f2}{f6?|}{r0?.reuse}, {f3}, {f10}
 
 C FSETP_80b 0x80b
-# base 000fe20003f7d2007f8000000000780b  FSETP.NEU.FTZ.AND P3, PT, |R0|, +INF , PT
+# base 000fe20003f5d2007f8000000400780b  FSETP.NEU.FTZ.AND P2, PT, |R4|, +INF , PT
 F f0 R 24+8
 F f2 P 81+3
 F f3 P 84+3
@@ -1907,7 +1930,7 @@ F f8 E:D8 84+3
 T FMUL{f5}{f8}{f7}{f6?.SAT} {f0}, {f3?-}{f4?|}{f1}{f4?|}{r0?.reuse}, {f2}
 
 C FFMA_823 0x823
-# base 000fe200000108284000000027187823  FFMA.FTZ R24, R39, 2, -R40
+# base 000fe20000010838400000005f707823  FFMA.FTZ R112, R95, 2, -R56
 F f0 R 64+8
 F f1 R 16+8
 F f2 R 24+8
@@ -1959,7 +1982,7 @@ T IMAD{f5=0?.U32}.X {f2}, {f3}{r0?.reuse}, {f4}, {f6?~}{f0}{r2?.reuse}, {f7}
 # bit 89: always 1, no visible effect
 # bit 90: always 1, no visible effect
 C IMAD_825_0 0x825 74=0 87=1 88=1 89=1 90=1
-# base 000fe20007800002431bdc4f1a047825  IMAD.WIDE.U32 R4, P0, R26, 0x431bdc4f, R2
+# base 000fe20007800006431bdc4f0a087825  IMAD.WIDE.U32 R8, P0, R10, 0x431bdc4f, R6
 F f0 R 24+8
 F f1 S 32+32
 F f2 R 64+8
@@ -1970,7 +1993,7 @@ F f6 FLAG 75+1
 T IMAD.WIDE{f5=0?.U32} {f3}, {f4!=7?{f4}, }{f0}{r0?.reuse}, {f1}, {f6?-}{f2}{r2?.reuse}
 
 C IMAD_825_1 0x825 74=1
-# base 000fe200020e044897b425ed15487825  IMAD.WIDE.U32.X R72, R21, -0x684bda13, R72, P4
+# base 000fe200008e045a2aaaaaaa4b3a7825  IMAD.WIDE.U32.X R58, R75, 0x2aaaaaaa, R90, P1
 F f0 S 32+32
 F f1 R 64+8
 F f3 R 16+8
@@ -1985,9 +2008,9 @@ T IMAD.WIDE{f5=0?.U32}.X {f3}, {f7}{f4}{r0?.reuse}, {f0}, {f6?~}{f1}{r2?.reuse},
 # bit 88: always 1, no visible effect
 # bit 89: always 1, no visible effect
 # bit 90: always 1, no visible effect
-# bits [74, 75, 81, 82, 83] pinned: constant in the corpus, flipping gives another operand form ( R0, R7, -0x6db6db6d, R6)
+# bits [74, 75, 81, 82, 83] pinned: constant in the corpus, flipping gives another operand form ( R6, R3, -0x49f49f49, R2)
 C IMAD_827 0x827 74=0 75=0 81=1 82=1 83=1 87=1 88=1 89=1 90=1
-# base 000fe200078e02069249249307007827  IMAD.HI R0, R7, -0x6db6db6d, R6
+# base 000fe200078e0202b60b60b703067827  IMAD.HI R6, R3, -0x49f49f49, R2
 F f0 R 64+8
 F f1 R 16+8
 F f2 R 24+8
@@ -1996,7 +2019,7 @@ F f4 FLAG 73+1
 T IMAD.HI{f4=0?.U32} {f1}, {f2}{r0?.reuse}, {f3}, {f0}{r2?.reuse}
 
 C DMUL_828 0x828
-# base 000e2200000000007fe0000006027828  DMUL R2, R6, 8.98846567431157953865e+307
+# base 000e2200000000007fe0000006047828  DMUL R4, R6, 8.98846567431157953865e+307
 F f0 R 16+8
 F f1 R 24+8
 F f2 F64 32+32
@@ -2006,7 +2029,7 @@ F f5 E:RM 78+2
 T DMUL{f5} {f0}, {f3?-}{f4?|}{f1}{f4?|}, {f2}
 
 C DFMA_82b 0x82b
-# base 000e620000000816400000000a0a782b  DFMA R10, R10, 2, -R22
+# base 000e62000000080a400000000c0c782b  DFMA R12, R12, 2, -R10
 F f0 R 64+8
 F f1 R 16+8
 F f2 R 24+8
@@ -2055,7 +2078,7 @@ T HMUL2{f9}{f7}{f8?.SAT} {f0}, {f4?-}{f5?|}{f1}{f5?|}{r0?.reuse}{f6}, {f2}, {f3}
 # bit 89: always 1, no visible effect
 # bit 90: always 1, no visible effect
 C IADD_835_0 0x835 74=0 87=1 88=1 89=1 90=1
-# base 000fe200078000001cac083104077835  IADD R7, P0, R4, 0x1cac0831
+# base 000fe200078000001cac083108077835  IADD R7, P0, R8, 0x1cac0831
 F f0 S 32+32
 F f1 R 16+8
 F f2 P 81+3
@@ -2187,9 +2210,9 @@ F f3 FLAG 72+1
 F f4 FLAG 73+1
 T FCHK {f0}, {f3?-}{f4?|}{f1}{f4?|}, {f2}
 
-# bits [72, 73] pinned: constant in the corpus, flipping gives another operand form ( R0, -QNAN)
+# bits [72, 73] pinned: constant in the corpus, flipping gives another operand form ( R4, -QNAN)
 C MUFU_908_0 0x908 72=0 73=0 75=0
-# base 000e220000001400ffc0000000007908  MUFU.RSQ R0, -QNAN
+# base 000e220000001400ffc0000000047908  MUFU.RSQ R4, -QNAN
 F f0 R 16+8
 F f1 BF16 48+16
 F f2 E:COS_2 74+1,76+2
@@ -2230,12 +2253,18 @@ C ENDCOLLECTIVE_91b 0x91b
 F f0 E:P0_5 87+4
 T ENDCOLLECTIVE{f0}
 
-C BSYNC_941 0x941
-# base 000fe200038000000000000000007941  BSYNC B0
+C BSYNC_941_0 0x941 72=0
+# base 000fe200038002000000000000017941  BSYNC.RECONVERGENT B1
 F f0 B 16+6
-F f1 E:RELIABLE 72+2
+F f1 FLAG 73+1
 F f2 E:P0_3 87+4
-T BSYNC{f1} {f2}{f0}
+T BSYNC{f1?.RECONVERGENT} {f2}{f0}
+
+C BSYNC_941_1 0x941 72=1 73=0
+# base 001fe200038001000000000000017941  BSYNC.RELIABLE B1
+F f0 B 16+6
+F f1 E:P0_3 87+4
+T BSYNC.RELIABLE {f1}{f0}
 
 C BREAK_942 0x942 73=0
 # base 000fe200038001000000000000017942  BREAK.RELIABLE B1
@@ -2245,7 +2274,7 @@ F f2 E:P0_3 87+4
 T BREAK{f1?.RELIABLE} {f2}{f0}
 
 C CALL_943 0x943
-# base 001fe20003c000000000000000007943  CALL.ABS.NOINC 0x0
+# base 003fe20003c000000000000000007943  CALL.ABS.NOINC 0x0
 F f0 SC:2 16+8,34+47
 F f1 FLAG 86+1
 F f2 E:P0_3 87+4
@@ -2258,13 +2287,20 @@ F f1 FLAG 86+1
 F f2 E:P0_3 87+4
 T CALL.REL{f1?.NOINC} {f2}{f0}
 
-C BSSY_945 0x945
-# base 000fe200038000000000006000007945  BSSY B0, 0x70
+C BSSY_945_0 0x945 72=0
+# base 000fe200038002000000020000027945  BSSY.RECONVERGENT B2, 0x210
 F f0 B 16+6
 F f1 REL:2 34+30
-F f2 E:RELIABLE 72+2
+F f2 FLAG 73+1
 F f3 E:P0_3 87+4
-T BSSY{f2} {f3}{f0}, {f1}
+T BSSY{f2?.RECONVERGENT} {f3}{f0}, {f1}
+
+C BSSY_945_1 0x945 72=1 73=0
+# base 000fe200038001000000011000027945  BSSY.RELIABLE B2, 0x120
+F f0 B 16+6
+F f1 REL:2 34+30
+F f2 E:P0_3 87+4
+T BSSY.RELIABLE {f2}{f0}, {f1}
 
 C YIELD_946 0x946
 # base 000fe200038000000000000000007946  YIELD
@@ -2308,7 +2344,7 @@ F f3 E:P0_3 87+4
 T RET.REL{f2?.NODEC} {f3}{f0} {f1}
 
 C RET_950_1 0x950 85=1
-# base 001fe20003e000000000000014007950  RET.ABS.NODEC R20 0x0
+# base 000fe20003e000000000000014007950  RET.ABS.NODEC R20 0x0
 F f0 R 24+8
 F f1 S:2 16+8,34+48
 F f2 FLAG 86+1
@@ -2508,7 +2544,7 @@ F f5 E:RM 78+2
 T UI2F{f4}{f3}{f5} {f0}, {f1}{f2}
 
 C UI2F_125a_1 0x125a 84=0 85=1 UG
-# base 000fe20008209000000000050006725a  UI2F.U32.RP UR6, UR5
+# base 001fe200082090000000000a0004725a  UI2F.U32.RP UR4, UR10
 F f0 U 16+8
 F f1 U 32+8
 F f2 FLAG 74+1
@@ -2529,7 +2565,7 @@ F f7 FLAG 80+1
 T UF2I{f7?.FTZ}{f4}{f6}{f5?.NTZ} {f0}, {f3?-}{f2?|}{f1}{f2?|}
 
 C UI2FP_125e 0x125e  UG
-# base 000fe20008201400000000040005725e  UI2FP.F32.S32 UR5, UR4
+# base 000fe20008201400000000040004725e  UI2FP.F32.S32 UR4, UR4
 F f0 U 16+8
 F f1 U 32+8
 F f2 E:U32_2 74+1,84+2
@@ -2609,49 +2645,32 @@ T UIADD3.X {f5}, {f6}, {f7}, {f9?~}{f0}, {f8?~}{f1}, {f10?~}{f2}, {f11}, {f12}
 # bit 88: always 1, no visible effect
 # bit 89: always 1, no visible effect
 # bit 90: always 1, no visible effect
-# bits [72, 74, 81, 82, 83] pinned: constant in the corpus, flipping gives another operand form ( UR4, UR5, UR4, 0x18)
-C ULEA_1291_00 0x1291 63=0 64=1 65=1 66=1 67=1 68=1 69=1 70=1 71=1 72=0 73=0 74=0 80=0 81=1 82=1 83=1 87=1 88=1 89=1 90=1 UG
-# base 001fe2000f8ec0ff0000000405047291  ULEA UR4, UR5, UR4, 0x18
-F f0 X 75+5
-F f1 U 16+8
-F f2 U 24+8
-F f3 U 32+8
-T ULEA {f1}, {f2}, {f3}, {f0}
-
-# bit 64: always 1, no visible effect
-# bit 65: always 1, no visible effect
-# bit 66: always 1, no visible effect
-# bit 67: always 1, no visible effect
-# bit 68: always 1, no visible effect
-# bit 69: always 1, no visible effect
-# bit 70: always 1, no visible effect
-# bit 71: always 1, no visible effect
-# bit 87: always 1, no visible effect
-# bit 88: always 1, no visible effect
-# bit 89: always 1, no visible effect
-# bit 90: always 1, no visible effect
-# bits [72, 74, 81, 82, 83] pinned: constant in the corpus, flipping gives another operand form ( UR4, UR4, -UR4, 0x4)
-C ULEA_1291_10 0x1291 63=1 64=1 65=1 66=1 67=1 68=1 69=1 70=1 71=1 72=0 73=0 74=0 80=0 81=1 82=1 83=1 87=1 88=1 89=1 90=1 UG
-# base 000fe2000f8e20ff8000000404047291  ULEA UR4, UR4, -UR4, 0x4
-F f0 X 75+5
-F f1 U 16+8
-F f2 U 24+8
-F f3 U 32+8
-T ULEA {f1}, {f2}, -{f3}, {f0}
+C ULEA_1291_000 0x1291 64=1 65=1 66=1 67=1 68=1 69=1 70=1 71=1 73=0 74=0 80=0 87=1 88=1 89=1 90=1 UG
+# base 010fe2000f8a18ff0000002c262a7291  ULEA UR42, UP5, UR38, UR44, 0x3
+F f0 U 32+8
+F f1 X 75+5
+F f2 U 16+8
+F f3 UP 81+3
+F f4 U 24+8
+F f5 FLAG 63+1
+F f6 FLAG 72+1
+T ULEA {f2}, {f3!=7?{f3}, }{f6?-}{f4}, {f5?-}{f0}, {f1}
 
 # bit 87: always 1, no visible effect
 # bit 88: always 1, no visible effect
 # bit 89: always 1, no visible effect
 # bit 90: always 1, no visible effect
-# bits [63, 72, 74, 81, 82, 83] pinned: constant in the corpus, flipping gives another operand form ( UR5, UR5, UR4, URZ, 0x3)
-C ULEA_1291_01 0x1291 63=0 72=0 73=0 74=0 80=1 81=1 82=1 83=1 87=1 88=1 89=1 90=1 UG
+C ULEA_1291_001 0x1291 73=0 74=0 80=1 87=1 88=1 89=1 90=1 UG
 # base 000fe2000f8f18ff0000000405057291  ULEA.HI UR5, UR5, UR4, URZ, 0x3
 F f0 U 64+8
 F f1 X 75+5
 F f2 U 16+8
 F f3 U 24+8
 F f4 U 32+8
-T ULEA.HI {f2}, {f3}, {f4}, {f0}, {f1}
+F f5 FLAG 63+1
+F f6 FLAG 72+1
+F f7 E:UP0_2 81+3
+T ULEA.HI {f2}, {f7}{f6?-}{f3}, {f5?-}{f4}, {f0}, {f1}
 
 # bit 64: always 1, no visible effect
 # bit 65: always 1, no visible effect
@@ -2665,14 +2684,27 @@ T ULEA.HI {f2}, {f3}, {f4}, {f0}, {f1}
 # bit 88: always 1, no visible effect
 # bit 89: always 1, no visible effect
 # bit 90: always 1, no visible effect
-# bits [63, 72, 74, 81, 82, 83] pinned: constant in the corpus, flipping gives another operand form (.SX32 UR5, UR7, UR5, 0x1f)
-C ULEA_1291_11 0x1291 63=0 64=1 65=1 66=1 67=1 68=1 69=1 70=1 71=1 72=0 73=1 74=0 80=1 81=1 82=1 83=1 87=1 88=1 89=1 90=1 UG
+C ULEA_1291_10 0x1291 64=1 65=1 66=1 67=1 68=1 69=1 70=1 71=1 73=1 74=0 80=1 87=1 88=1 89=1 90=1 UG
 # base 000fe2000f8ffaff0000000507057291  ULEA.HI.SX32 UR5, UR7, UR5, 0x1f
 F f0 U 32+8
 F f1 X 75+5
 F f2 U 16+8
 F f3 U 24+8
-T ULEA.HI.SX32 {f2}, {f3}, {f0}, {f1}
+F f4 FLAG 63+1
+F f5 FLAG 72+1
+F f6 E:UP0_2 81+3
+T ULEA.HI.SX32 {f2}, {f6}{f5?-}{f3}, {f4?-}{f0}, {f1}
+
+# bits [63, 72, 73, 80, 81, 82, 83] pinned: constant in the corpus, flipping gives another operand form (.HI.X UR43, UR38, UR45, UR39)
+C ULEA_1291_1 0x1291 63=0 72=0 73=0 74=1 80=1 81=1 82=1 83=1 UG
+# base 000fe2000a8f1c270000002d262b7291  ULEA.HI.X UR43, UR38, UR45, UR39, 0x3, UP5
+F f0 U 32+8
+F f1 U 64+8
+F f2 X 75+5
+F f4 U 16+8
+F f5 U 24+8
+F f6 E:UP0 87+4
+T ULEA.HI.X {f4}, {f5}, {f0}, {f1}, {f2}, {f6}
 
 C ULOP3_1292 0x1292  UG
 # base 000fe2000f80a018000000ff2e3a7292  ULOP3.LUT UP0, UR58, UR46, URZ, UR24, 0xa0, !UPT
@@ -3165,15 +3197,32 @@ T USGXT{f4?.W}{f3=0?.U32} {f0}, {f1}, {f2}
 # bit 88: always 1, no visible effect
 # bit 89: always 1, no visible effect
 # bit 90: always 1, no visible effect
-# bits [74, 75] pinned: constant in the corpus, flipping gives another operand form ( UR5, UR4, -0x40000000, UR5)
-C UIMAD_18a4 0x18a4 74=0 75=0 81=1 82=1 83=1 87=1 88=1 89=1 90=1 UG
+C UIMAD_18a4_0 0x18a4 75=0 81=1 82=1 83=1 87=1 88=1 89=1 90=1 UG
 # base 020fe2000f8e0205c0000000040578a4  UIMAD UR5, UR4, -0x40000000, UR5
 F f0 U 64+8
 F f1 U 16+8
 F f2 U 24+8
 F f3 S 32+32
 F f4 FLAG 73+1
-T UIMAD{f4=0?.U32} {f1}, {f2}, {f3}, {f0}
+F f5 FLAG 74+1
+T UIMAD{f4=0?.U32}{f5?.X} {f1}, {f2}, {f3}, {f0}{f5?, !UPT}
+
+# bit 81: always 1, no visible effect
+# bit 82: always 1, no visible effect
+# bit 83: always 1, no visible effect
+# bit 87: always 1, no visible effect
+# bit 88: always 1, no visible effect
+# bit 89: always 1, no visible effect
+# bit 90: always 1, no visible effect
+# bits [74] pinned: constant in the corpus, flipping gives another operand form ( UR52, UR6, 0x10, -UR47)
+C UIMAD_18a4_1 0x18a4 74=0 75=1 81=1 82=1 83=1 87=1 88=1 89=1 90=1 UG
+# base 000fe2000f8e0a2f00000010063478a4  UIMAD UR52, UR6, 0x10, -UR47
+F f0 U 64+8
+F f1 U 16+8
+F f2 U 24+8
+F f3 S 32+32
+F f4 FLAG 73+1
+T UIMAD{f4=0?.U32} {f1}, {f2}, {f3}, -{f0}
 
 # bit 87: always 1, no visible effect
 # bit 88: always 1, no visible effect
@@ -3227,7 +3276,7 @@ F f5 E:P0_3 87+4
 T BRA{f4}{f2} {f5}{f3?~}{f0}, {f1}
 
 C BRXU_1958 0x1958
-# base 000fe2000b83fffffffffff804d47958  BRXU UR4 -0x4b0
+# base 000fe2000b83fffffffffff804b47958  BRXU UR4 -0x530
 F f0 U 24+8
 F f1 S:2 16+8,34+48
 F f2 E:U 32+2
@@ -3441,20 +3490,20 @@ F f8 E:EF 84+3
 F f9 E:ADD_3 88+2
 T REDG.E{f9}{f8}{f5}.RN{f6} desc[{f0}][{f1}.64{f2}], {f3}
 
-# bits [76] pinned: constant in the corpus, flipping gives another operand form (desc[UR6][R4.64)
+# bits [76] pinned: constant in the corpus, flipping gives another operand form (desc[UR66][R10.64)
 C ATOMG_19a8 0x19a8 63=1 72=1 76=1
-# base 000ea200089ef3068000001b040d79a8  ATOMG.E.MIN.S32.STRONG.GPU PT, R13, desc[UR6][R4.64], R27
-F f0 MO 40+23
-F f1 R 16+8
-F f2 U 64+8
-F f3 R 24+8
+# base 000ea200081ef542800018060a0279a8  ATOMG.E.ADD.64.STRONG.GPU PT, R2, desc[UR66][R10.64+0x18], R6
+F f0 R 16+8
+F f1 U 64+8
+F f2 R 24+8
+F f3 MO 40+23
 F f4 R 32+8
 F f5 P 81+3
 F f7 E:S32_2 73+3
 F f9 E:CONSTANTPR 77+4
 F f10 E:EF 84+3
 F f11 E:ADD_4 87+4
-T ATOMG.E{f11}{f10}{f7}{f9} {f5}, {f1}, desc[{f2}][{f3}.64{f0}], {f4}
+T ATOMG.E{f11}{f10}{f7}{f9} {f5}, {f0}, desc[{f1}][{f2}.64{f3}], {f4}
 
 C MOV_1c02 0x1c02
 # base 000fe20008000f000000000500007c02  MOV R0, UR5
@@ -3576,7 +3625,7 @@ T LEA.HI {f2}, {f7}{f6?-}{f3}{r0?.reuse}, {f5?-}{f4}, {f0}{r2?.reuse}, {f1}
 # bit 89: always 1, no visible effect
 # bit 90: always 1, no visible effect
 C LEA_1c11_10 0x1c11 64=1 65=1 66=1 67=1 68=1 69=1 70=1 71=1 73=1 74=0 80=1 87=1 88=1 89=1 90=1
-# base 000fe2000f8ff2ff0000000400027c11  LEA.HI.SX32 R2, R0, UR4, 0x1e
+# base 000fe2000f8fc2ff0000001c1a1b7c11  LEA.HI.SX32 R27, R26, UR28, 0x18
 F f0 U 32+8
 F f1 X 75+5
 F f2 R 16+8
@@ -3616,7 +3665,7 @@ F f1 U 32+8
 T IABS {f0}, {f1}
 
 C SHF_1c19 0x1c19
-# base 000fe200080102230000001222237c19  SHF.L.U64.HI R35, R34, UR18, R35
+# base 000fe200080102430000000642437c19  SHF.L.U64.HI R67, R66, UR6, R67
 F f0 U 32+8
 F f1 R 64+8
 F f2 R 16+8
@@ -3801,6 +3850,14 @@ F f1 U 32+8
 F f2 FLAG 80+1
 T UMOV{f2?.64} {f0}, {f1}
 
+C USEL_1c87 0x1c87  UG
+# base 004fe200088000000000002438227c87  USEL.64 UR34, UR56, UR36, UP1
+F f1 U 16+8
+F f2 U 24+8
+F f3 U 32+8
+F f4 E:UP0 87+4
+T USEL.64 {f1}, {f2}, {f3}, {f4}
+
 C FLO_1d00 0x1d00
 # base 000fe200080e00000000000400067d00  FLO.U32 R6, UR4
 F f0 R 16+8
@@ -3840,7 +3897,7 @@ F f2 FLAG 63+1
 T POPC {f0}, {f2?~}{f1}
 
 C F2F_1d10_0 0x1d10 75=0 76=1 77=0 84=1 85=1 86=0
-# base 002e6200083010000000000400077d10  F2F.F32.F64 R7, UR4
+# base 002e6200083010000000000400057d10  F2F.F32.F64 R5, UR4
 F f0 R 16+8
 F f1 U 32+8
 F f2 FLAG 62+1
@@ -3914,15 +3971,32 @@ T FFMA{f10}{f12}{f11?.SAT} {f1}, {f6?-}{f7?|}{f2}{f7?|}{r0?.reuse}, {f9?-}{f8?|}
 # bit 88: always 1, no visible effect
 # bit 89: always 1, no visible effect
 # bit 90: always 1, no visible effect
-# bits [63, 74] pinned: constant in the corpus, flipping gives another operand form ( R3, R8, R3, UR13)
-C IMAD_1e24 0x1e24 63=0 74=0 81=1 82=1 83=1 87=1 88=1 89=1 90=1
+C IMAD_1e24_0 0x1e24 63=0 81=1 82=1 83=1 87=1 88=1 89=1 90=1
 # base 000fe2000f8e02030000000d08037e24  IMAD R3, R8, R3, UR13
 F f0 U 32+8
 F f1 R 16+8
 F f2 R 24+8
 F f3 R 64+8
 F f4 FLAG 73+1
-T IMAD{f4=0?.U32} {f1}, {f2}{r0?.reuse}, {f3}{r1?.reuse}, {f0}
+F f5 FLAG 74+1
+T IMAD{f4=0?.U32}{f5?.X} {f1}, {f2}{r0?.reuse}, {f3}{r1?.reuse}, {f0}{f5?, !PT}
+
+# bit 81: always 1, no visible effect
+# bit 82: always 1, no visible effect
+# bit 83: always 1, no visible effect
+# bit 87: always 1, no visible effect
+# bit 88: always 1, no visible effect
+# bit 89: always 1, no visible effect
+# bit 90: always 1, no visible effect
+# bits [74] pinned: constant in the corpus, flipping gives another operand form ( R8, R5, R0, -UR10)
+C IMAD_1e24_1 0x1e24 63=1 74=0 81=1 82=1 83=1 87=1 88=1 89=1 90=1
+# base 000fe2000f8e02008000000a05087e24  IMAD R8, R5, R0, -UR10
+F f0 U 32+8
+F f1 R 16+8
+F f2 R 24+8
+F f3 R 64+8
+F f4 FLAG 73+1
+T IMAD{f4=0?.U32} {f1}, {f2}{r0?.reuse}, {f3}{r1?.reuse}, -{f0}
 
 # bit 87: always 1, no visible effect
 # bit 88: always 1, no visible effect
@@ -3965,7 +4039,7 @@ F f7 E:RM 78+2
 T DADD{f7} {f0}, {f5?-}{f6?|}{f1}{f6?|}, {f4?-}{f3?|}{f2}{f3?|}
 
 C DFMA_1e2b 0x1e2b
-# base 002e62000800000e00000008140e7e2b  DFMA R14, R20, R14, UR8
+# base 001e22000800000a000000040c0a7e2b  DFMA R10, R12, R10, UR4
 F f0 U 32+8
 F f1 R 16+8
 F f2 R 24+8

@@ -57,7 +57,7 @@ int main(void)
     /* parts of rows: a 6 x 10 host array into a 6 x 16 device one and back */
     for (int i = 0; i < 60; i++) rows[i / 10][i % 10] = i * i;
     /* (the fill on s1 too: s1 is non-blocking, so a cudaMemset on the legacy stream could land after the copy, as it did on an
-       RTX 3090, 11-28) */
+       RTX 5060 Ti, 11-28) */
     OK(cudaMemsetAsync(d3, 0xff, 6 * 16 * sizeof(int), s1));
     OK(cudaMemcpy2DAsync(d3 + 2, 16 * sizeof(int), rows, 10 * sizeof(int), 10 * sizeof(int), 6, cudaMemcpyHostToDevice, s1));
     scale<<<1, 96, 0, s1>>>(d3, 96, 1);

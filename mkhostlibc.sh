@@ -3,6 +3,11 @@
 # and install it under DIR/host. Its headers are the neutral ones of the Linux library plus Darwin's layouts.
 set -e
 MCC=$1; D=$2/host; T=$D/obj
+# On x86-64 Linux `mcc --hosted` is the x86-64 Linux library (linux-x64, mklxlibc.sh MCC DIR x86_64): built here if it is not yet
+if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && [ -z "$MCC_HOSTED_DARWIN" ]; then
+    [ -f $2/linux-x64/lib/libc.a ] || sh mklxlibc.sh $MCC $2 x86_64
+    exit 0
+fi
 mkdir -p $D/lib $T
 rm -rf $D/include && mkdir -p $D/include/sys
 for h in alloca assert ctype float getopt inttypes libgen limits locale malloc math fenv regex fnmatch stdarg stdbool \

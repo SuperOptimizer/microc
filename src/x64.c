@@ -8303,7 +8303,20 @@ void x64_gen(Func *fn, Obj *o)
         capmoff = mf.n + 1;
         moff = (u32 *)xrealloc(moff, capmoff * sizeof(u32));
     }
-    if (mf.cs_n)
+    /* by instruction, the saves of one instruction in the order they were noted: a stable sort (qsort orders the equal keys as
+       the C library's qsort happens to, so mcc on glibc and mcc on its own library spilled round a call in other orders, 11-28) */
+    if (mf.cs_n && !getenv("MCC_CSQSORT")) {
+        u32 n = mf.cs_n / 3, a, b, t0, t1, t2;
+        for (a = 1; a < n; a++) {
+            t0 = mf.cs_list[3 * a], t1 = mf.cs_list[3 * a + 1], t2 = mf.cs_list[3 * a + 2];
+            for (b = a; b > 0 && mf.cs_list[3 * (b - 1)] > t0; b--) {
+                mf.cs_list[3 * b] = mf.cs_list[3 * (b - 1)];
+                mf.cs_list[3 * b + 1] = mf.cs_list[3 * (b - 1) + 1];
+                mf.cs_list[3 * b + 2] = mf.cs_list[3 * (b - 1) + 2];
+            }
+            mf.cs_list[3 * b] = t0, mf.cs_list[3 * b + 1] = t1, mf.cs_list[3 * b + 2] = t2;
+        }
+    } else if (mf.cs_n)
         qsort(mf.cs_list, mf.cs_n / 3, 3 * sizeof(u32), cs_cmp);
     jt_plan();
     for (k = 0; k < mf.nblk; k++) {

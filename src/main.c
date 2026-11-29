@@ -604,6 +604,10 @@ static int cc_main(const char *argv0, int argc, char **argv)
             sysroot = "", sysroot_said = 1;
         else if (strcmp(argv[i], "-mno-glibc") == 0)
             sysroot = 0, sysroot_said = 1;
+#if defined(__linux__) && defined(__x86_64__)
+        else if (strcmp(argv[i], "--hosted") == 0 && !getenv("MCC_HOSTED_DARWIN"))
+            sysroot = 0, sysroot_said = 1; /* (the machine's own programs: x86-64 Linux, our C library, static; below) */
+#endif
     }
     for (i = 0; i < argc; i++) {
         const char *a = argv[i];
@@ -776,6 +780,13 @@ static int cc_main(const char *argv0, int argc, char **argv)
         else if (strcmp(a, "-mno-glibc") == 0)
             sysroot = 0;
         else if (strcmp(a, "--hosted") == 0) {
+#if defined(__linux__) && defined(__x86_64__)
+            /* on x86-64 Linux this machine's programs are x86-64 Linux ones against our Linux C library (linux-x64,
+               mklxlibc.sh x86_64), as mkhostfs.sh builds them: the tools of `make tools` / `make hostfs` on a Linux
+               host (11-28). MCC_HOSTED_DARWIN=1: the Darwin flavour as before */
+            if (!getenv("MCC_HOSTED_DARWIN"))
+                continue;
+#endif
             /* programs for this machine against the POSIX flavour of the library */
             sys_include = home_path(argv0, "host/include");
             libc = home_path(argv0, "host/lib/libc.a");

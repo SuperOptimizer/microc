@@ -291,10 +291,12 @@ static int field(struct st *s, int idx, int raw, const struct seg *q, const char
         int i;
         /* (the longer names first: one name may begin another) */
         size_t best;
-        unsigned char done[512];
+        unsigned char small[512], *done = small;
+        int r = 0;
+        /* (one enumeration has 4096 names: BAR.RED's count) */
         if (e->n > 512)
-            return 0;
-        memset(done, 0, sizeof done);
+            done = (unsigned char *)malloc((size_t)e->n);
+        memset(done, 0, (size_t)e->n);
         for (;;) {
             int bi = -1;
             best = 0;
@@ -304,11 +306,16 @@ static int field(struct st *s, int idx, int raw, const struct seg *q, const char
                     best = strlen(e->val[i]);
                 }
             if (bi < 0)
-                return 0;
+                break;
             done[bi] = 1;
-            if (with(s, idx, (sass_u64)bi, q, t + best))
-                return 1;
+            if (with(s, idx, (sass_u64)bi, q, t + best)) {
+                r = 1;
+                break;
+            }
         }
+        if (done != small)
+            free(done);
+        return r;
     }
     case SASS_K_BITSET: {
         const char *p = t;

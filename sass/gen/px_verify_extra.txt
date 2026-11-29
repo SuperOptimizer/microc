@@ -51,3 +51,5 @@
        1 rsqrt.approx.ftz.f32 f32,f32	rsqrt.approx.ftz.f32 %f8, %f7;
        1 sin.approx.ftz.f32 f32,f32	sin.approx.ftz.f32 %f8, %f7;
        1 cos.approx.ftz.f32 f32,f32	cos.approx.ftz.f32 %f8, %f7;
+       1 cvt.rzi.ftz.s32.f32 r32,f32	cvt.rzi.ftz.s32.f32 %r8, %f7;
+       1 abs.s32 r32,r32	abs.s32 %r8, %r7;

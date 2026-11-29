@@ -484,8 +484,13 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
             }
             if (starts(line, "REDUX") || starts(line, "VOTEU"))
                 ww[nww++] = (unsigned)j * 16;
-            if (starts(line, "BAR"))
-                bar = 1;
+            if (starts(line, "BAR")) {
+                /* (the number of barriers: one more than the highest that is named) */
+                const char *sp = strstr(line, " 0x");
+                int id = sp ? (int)strtol(sp + 1, 0, 16) : 0;
+                if (id + 1 > bar)
+                    bar = id + 1;
+            }
         }
         if (!px_asm("NOP", 0, &nop, &err)) {
             sprintf(why, "%.200s", err);
@@ -529,7 +534,7 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
         attr_val(b, 3, 0x50, 0);
         attr_val(b, 3, 0x1b, 0xff);
         if (bar)
-            attr_val(b, 2, 0x4c, 1);
+            attr_val(b, 2, 0x4c, (unsigned)bar);
         attr_val(b, 3, 0x5f, 0x101);
         if (nww)
             attr_words(b, 0x31, ww, nww);

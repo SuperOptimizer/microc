@@ -1966,6 +1966,53 @@ static void sel(struct is *s, const struct px_stmt *st)
         E(s, "B2R.RESULT RZ, @0", 1, V(s, st, 0));
         return;
     }
+    if (!strcmp(st->name, "bar.sync") && na == 2 && isimm(s, st, 0) && isimm(s, st, 1)) {
+        /* (a barrier for a given number of threads) */
+        sprintf(fmt, "BAR.SYNC.DEFER_BLOCKING 0x%lx, 0x%lx", (unsigned long)V(s, st, 0).imm, (unsigned long)V(s, st, 1).imm);
+        E(s, "WARPSYNC.ALL", 0);
+        E(s, fmt, 0);
+        return;
+    }
+    if (na == 3 && (!strcmp(st->name, "atom.shared.exch.b32") || !strcmp(st->name, "atom.shared.exch.u32"))) {
+        const struct px_opnd *a = arg(s, st, 1);
+        if (a && a->kind == PX_O_MEM && a->reg >= 0) {
+            char offs[40];
+            offs[0] = 0;
+            if (a->off)
+                sprintf(offs, a->off < 0 ? "-0x%lx" : "+0x%lx", a->off < 0 ? -a->off : a->off);
+            sprintf(fmt, "ATOMS.EXCH @0, [$1%s], $2", offs);
+            E(s, fmt, 3, V(s, st, 0), R(s->rb + a->reg), VR(s, st, 2, PX_R_B32));
+            return;
+        }
+    }
+    if (na == 3 && (!strcmp(st->name, "atom.global.add.u32") || !strcmp(st->name, "atom.global.add.s32"))) {
+        const struct px_opnd *a = arg(s, st, 1);
+        if (a && a->kind == PX_O_MEM && a->reg >= 0) {
+            char offs[40];
+            offs[0] = 0;
+            if (a->off)
+                sprintf(offs, a->off < 0 ? "-0x%lx" : "+0x%lx", a->off < 0 ? -a->off : a->off);
+            s->o->uses_desc = 1;
+            sprintf(fmt, "ATOMG.E.ADD%s.STRONG.GPU PT, @0, desc[UR4][$1.64%s], $2", st->name[16] == 's' ? ".S32" : "", offs);
+            E(s, fmt, 3, V(s, st, 0), R(s->rb + a->reg), VR(s, st, 2, PX_R_B32));
+            return;
+        }
+    }
+    if (na == 2 && !strcmp(st->name, "not.b64")) {
+        struct val a = VR(s, st, 1, PX_R_B64), d = V(s, st, 0), tt = R(newv(s, PX_R_B64));
+        E(s, "LOP3.LUT ^0, RZ, $1, RZ, 0x33, !PT", 2, tt, a);
+        E(s, "LOP3.LUT @0h, RZ, $1h, RZ, 0x33, !PT", 2, tt, a);
+        E(s, "MOV.64 @0, $1", 2, d, tt);
+        return;
+    }
+    if (na == 2 && !strcmp(st->name, "brev.b32")) {
+        E(s, "BREV @0, $1", 2, V(s, st, 0), VR(s, st, 1, PX_R_B32));
+        return;
+    }
+    if (na == 2 && !strcmp(st->name, "bfind.shiftamt.u32")) {
+        E(s, "FLO.U32.SH @0, $1", 2, V(s, st, 0), VR(s, st, 1, PX_R_B32));
+        return;
+    }
     if (!strcmp(st->name, "bar.sync") && na == 1 && isimm(s, st, 0)) {
         E(s, "WARPSYNC.ALL", 0);
         E(s, "BAR.SYNC.DEFER_BLOCKING $0", 1, V(s, st, 0));

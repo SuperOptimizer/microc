@@ -57,6 +57,8 @@ struct is {
     } bind[96]; /* .param variables and the function's own parameters: their places in the frame */
     int nbind;
     const struct px_func *stack[12];
+    int *fuse; /* of each statement of f: -1 a product that goes into the sums that use it, n + 1 a sum that
+                  takes the product of statement n, 0 neither (fusion) */
 };
 
 static void body(struct is *s);
@@ -588,6 +590,205 @@ static void mulhi64(struct is *s, struct val d, struct val a, struct val b)
     E(s, "IADD.64 @0, $0, $1", 2, d, x);
 }
 
+/* Products that become part of the sums that use them. ptxas makes one instruction (FFMA, DFMA) of a mul and an
+ * add or sub of its result when neither names a rounding mode and both flush alike, if every use of the
+ * product is such a sum (the product itself then goes); of two products added, the first operand's. The
+ * results differ from a rounded product's in the last bit, so the same is done here. Only where it is plain
+ * that the values are the same: the product and what it multiplies are registers written once in the
+ * function, none of it under a guard. (ptxas also follows values through registers written more than once;
+ * there the two compilers can still differ.) PX_NOFUSE: no fusion. */
+static const char *fuse_kind(const char *name, int *sub)
+{
+    static const char *const k[][4] = {{"mul.f32", "add.f32", "sub.f32", "f32"}, {"mul.ftz.f32", "add.ftz.f32", "sub.ftz.f32", "ftz"},
+                                       {"mul.f64", "add.f64", "sub.f64", "f64"}};
+    int i;
+    for (i = 0; i < 3; i++) {
+        if (!strcmp(name, k[i][0])) {
+            *sub = -1;
+            return k[i][3];
+        }
+        if (!strcmp(name, k[i][1]) || !strcmp(name, k[i][2])) {
+            *sub = !strcmp(name, k[i][2]);
+            return k[i][3];
+        }
+    }
+    return 0;
+}
+
+/* what a statement does with a register: 1 writes it, 2 reads it */
+static int st_occ(const struct px_func *f, const struct px_stmt *st, int reg)
+{
+    int j, defs = 0, r = 0, nodef;
+    if (st->kind != PX_S_INSN)
+        return 0;
+    nodef = !strncmp(st->name, "st", 2) || !strncmp(st->name, "br", 2) || !strncmp(st->name, "bar", 3) || !strncmp(st->name, "red", 3) ||
+            !strncmp(st->name, "cp.", 3) || !strncmp(st->name, "prefetch", 8) || !strncmp(st->name, "ret", 3) || !strncmp(st->name, "trap", 4);
+    if (st->guard && st->greg == reg)
+        r |= 2;
+    /* (the first operand is what is written: a register, or the members of a vector or a list) */
+    for (j = st->op0; j < st->op0 + st->nop; j++) {
+        const struct px_opnd *q = &f->op[j];
+        int isdef = !nodef && (j == st->op0 || defs > 0);
+        if (q->kind == PX_O_VEC || q->kind == PX_O_LIST) {
+            if (j == st->op0 && !nodef)
+                defs = q->n + 1;
+        } else if (q->kind == PX_O_REG) {
+            if (q->reg == reg)
+                r |= isdef ? 1 : 2;
+            if (q->reg2 == reg)
+                r |= 1;
+        } else if (q->kind == PX_O_MEM && q->reg == reg)
+            r |= 2;
+        if (defs > 0)
+            defs--;
+    }
+    return r;
+}
+
+static int fuse_edge(const struct px_stmt *st)
+{
+    return st->kind == PX_S_LABEL || (st->kind == PX_S_INSN && (!strncmp(st->name, "br", 2) || !strncmp(st->name, "call", 4)));
+}
+
+/* the statement whose value register reg holds at statement a: the nearest one before it in its straight
+   line that writes it, else the only one of the function that does; -1: not known */
+static int fuse_reach(const struct px_func *f, int a, int reg, const int *ndef, const int *defst)
+{
+    int k;
+    for (k = a - 1; k >= 0 && !fuse_edge(&f->st[k]); k--)
+        if (st_occ(f, &f->st[k], reg) & 1)
+            return f->st[k].guard ? -1 : k;
+    return ndef[reg] == 1 ? defst[reg] : -1;
+}
+
+/* are the registers product m multiplies still what they were at statement a? */
+static int fuse_srcok(const struct px_func *f, int m, int a, const int *ndef)
+{
+    const struct px_opnd *q = &f->op[f->st[m].op0];
+    int j, k;
+    for (j = 1; j < 3; j++) {
+        if (q[j].kind != PX_O_REG || ndef[q[j].reg] == 1)
+            continue;
+        if (m >= a)
+            return 0;
+        for (k = m + 1; k < a; k++)
+            if (fuse_edge(&f->st[k]) || (st_occ(f, &f->st[k], q[j].reg) & 1))
+                return 0;
+    }
+    return 1;
+}
+
+static int *fusion(const struct px_func *f)
+{
+    int *fz, *ndef, *nuse, *defst, *valid, *need, *nf, i, j, again;
+    if (getenv("PX_NOFUSE") || !f->nreg)
+        return 0;
+    fz = (int *)calloc((size_t)f->nst + 1, sizeof(int));
+    ndef = (int *)calloc((size_t)f->nreg * 3 + (size_t)f->nst * 3 + 8, sizeof(int));
+    nuse = ndef + f->nreg, defst = nuse + f->nreg, valid = defst + f->nreg, need = valid + f->nst, nf = need + f->nst;
+    for (i = 0; i < f->nst; i++) {
+        const struct px_stmt *st = &f->st[i];
+        int defs = 0, nodef;
+        if (st->kind != PX_S_INSN)
+            continue;
+        nodef = !strncmp(st->name, "st", 2) || !strncmp(st->name, "br", 2) || !strncmp(st->name, "bar", 3) || !strncmp(st->name, "red", 3) ||
+                !strncmp(st->name, "cp.", 3) || !strncmp(st->name, "prefetch", 8) || !strncmp(st->name, "ret", 3) || !strncmp(st->name, "trap", 4);
+        if (st->guard && st->greg >= 0 && st->greg < f->nreg)
+            nuse[st->greg]++;
+        for (j = st->op0; j < st->op0 + st->nop; j++) {
+            const struct px_opnd *q = &f->op[j];
+            int isdef = !nodef && (j == st->op0 || defs > 0);
+            if (q->kind == PX_O_VEC || q->kind == PX_O_LIST) {
+                if (j == st->op0 && !nodef)
+                    defs = q->n + 1;
+            } else if (q->kind == PX_O_REG && q->reg >= 0 && q->reg < f->nreg) {
+                if (isdef) {
+                    ndef[q->reg]++;
+                    defst[q->reg] = i;
+                } else
+                    nuse[q->reg]++;
+                if (q->reg2 >= 0 && q->reg2 < f->nreg)
+                    ndef[q->reg2] += 2; /* (a pair: left alone) */
+            } else if (q->kind == PX_O_MEM && q->reg >= 0 && q->reg < f->nreg)
+                nuse[q->reg]++;
+            if (defs > 0)
+                defs--;
+        }
+    }
+    /* the products that may go, and how many uses each has */
+    for (i = 0; i < f->nst; i++) {
+        const struct px_stmt *st = &f->st[i];
+        const struct px_opnd *q = &f->op[st->op0];
+        int sub, d, k, n = 0, ended = 0;
+        if (st->kind != PX_S_INSN || st->guard || st->nop != 3 || !fuse_kind(st->name, &sub) || sub >= 0)
+            continue;
+        if (q[0].kind != PX_O_REG || q[0].reg2 >= 0)
+            continue;
+        d = q[0].reg;
+        for (j = 1; j < 3; j++)
+            if (!(q[j].kind == PX_O_FIMM || (q[j].kind == PX_O_REG && q[j].reg != d)))
+                break;
+        if (j < 3)
+            continue;
+        if (ndef[d] == 1) {
+            valid[i] = 1;
+            need[i] = nuse[d];
+            continue;
+        }
+        /* written elsewhere too: its uses are those up to the next write, which must come in the same straight line */
+        for (k = i + 1; k < f->nst && !fuse_edge(&f->st[k]) && !ended; k++) {
+            int oc = st_occ(f, &f->st[k], d);
+            if (oc & 2)
+                n++;
+            if (oc & 1) {
+                if (f->st[k].guard)
+                    break;
+                ended = 1;
+            }
+        }
+        if (ended) {
+            valid[i] = 1;
+            need[i] = n;
+        }
+    }
+    do {
+        again = 0;
+        for (i = 0; i < f->nst; i++)
+            fz[i] = nf[i] = 0;
+        for (i = 0; i < f->nst; i++) {
+            const struct px_stmt *st = &f->st[i];
+            const struct px_opnd *q = &f->op[st->op0];
+            const char *k, *km;
+            int sub, msub, m[2], x;
+            if (st->kind != PX_S_INSN || st->guard || st->nop != 3 || !(k = fuse_kind(st->name, &sub)) || sub < 0 || q[0].kind != PX_O_REG)
+                continue;
+            for (x = 0; x < 2; x++) {
+                m[x] = q[x + 1].kind == PX_O_REG ? fuse_reach(f, i, q[x + 1].reg, ndef, defst) : -1;
+                if (m[x] >= 0 && !(valid[m[x]] && (km = fuse_kind(f->st[m[x]].name, &msub)) && !strcmp(k, km) && fuse_srcok(f, m[x], i, ndef)))
+                    m[x] = -1;
+            }
+            if (m[0] >= 0 && m[0] == m[1])
+                continue; /* (a product added to itself: not fused) */
+            if (m[0] < 0 && m[1] < 0)
+                continue;
+            x = m[0] >= 0 ? m[0] : m[1];
+            fz[i] = x + 1;
+            nf[x]++;
+        }
+        /* a product with another use stays, and nothing takes it */
+        for (i = 0; i < f->nst; i++)
+            if (valid[i] && nf[i] != need[i]) {
+                valid[i] = 0;
+                again = 1;
+            }
+    } while (again);
+    for (i = 0; i < f->nst; i++)
+        if (valid[i] && nf[i] > 0)
+            fz[i] = -1;
+    free(ndef);
+    return fz;
+}
+
 static void sel(struct is *s, const struct px_stmt *st)
 {
     struct opw o;
@@ -598,6 +799,19 @@ static void sel(struct is *s, const struct px_stmt *st)
     op = o.w[0];
     t = last(&o);
     ftz = has(&o, "ftz");
+    if (s->fuse && s->fuse[st - s->f->st]) {
+        int n = s->fuse[st - s->f->st], sub, d64 = !strcmp(t, "f64"), kind = d64 ? PX_R_B64 : PX_R_F32, own;
+        const struct px_stmt *m;
+        if (n < 0)
+            return; /* (the product: part of the sums that use it) */
+        m = &s->f->st[n - 1];
+        fuse_kind(st->name, &sub);
+        own = arg(s, st, 1)->kind == PX_O_REG && arg(s, st, 1)->reg == arg(s, m, 0)->reg ? 1 : 2;
+        /* a * b + c, a * b - c, c - a * b */
+        sprintf(fmt, "%s%s @0, %s$1, $2, %s$3", d64 ? "DFMA" : "FFMA", ftz ? ".FTZ" : "", sub && own == 2 ? "-" : "", sub && own == 1 ? "-" : "");
+        E(s, fmt, 4, V(s, st, 0), VR(s, m, 1, kind), VR(s, m, 2, kind), VR(s, st, 3 - own, kind));
+        return;
+    }
 
     if (!strcmp(op, "ret")) {
         if (s->depth) {
@@ -2062,7 +2276,8 @@ static void sel(struct is *s, const struct px_stmt *st)
 static void body(struct is *s)
 {
     const struct px_func *f = s->f;
-    int i;
+    int i, *fuse0 = s->fuse;
+    s->fuse = fusion(f);
     for (i = 0; i < f->nst && !s->bad; i++) {
         const struct px_stmt *st = &f->st[i];
         int first = s->o->ni, rb = s->rb;
@@ -2130,6 +2345,8 @@ static void body(struct is *s)
         for (; first < s->o->ni; first++)
             s->o->i[first].stmt = i;
     }
+    free(s->fuse);
+    s->fuse = fuse0;
 }
 
 struct px_mfunc *px_isel(const struct px_module *m, const struct px_func *f, const char **err)

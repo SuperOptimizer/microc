@@ -3327,6 +3327,365 @@ static void body(struct is *s)
     s->pkof = pkof0;
 }
 
+
+/* ---- after selection: copies, repeats and what is not read ----
+ *
+ * The statements are selected one by one, so the instructions carry what a statement's shape asked for and
+ * the function did not: a 64-bit address whose upper half nothing reads, a value moved to a register that
+ * is read once, the same sum twice in a block. Three things are done here, over the virtual registers
+ * (PX_NOOPT: none of them):
+ *   - within a block, a read of a register that a MOV filled from another reads that other one, while
+ *     neither is written again;
+ *   - within a block, an instruction that repeats an earlier one - the same text and the same registers
+ *     read, none of them nor the earlier result written since - becomes a MOV of the earlier result;
+ *   - an instruction all of whose results are read by nobody goes (liveness over the function, of each 32
+ *     bits of a register by itself).
+ * Only instructions that are known to do nothing but compute their results from the registers named, each
+ * name one register of 32 bits, are rewritten or removed (plain()); any other reads the whole of what it
+ * names. */
+
+static int cl_width(int kind)
+{
+    return kind == PX_R_B128 ? 4 : kind == PX_R_B64 || kind == PX_R_F64 ? 2 : 1;
+}
+
+/* An instruction that only computes, and whose every register name is one 32-bit register (or a predicate). */
+static int plain(const struct px_minsn *mi)
+{
+    static const char *const ok[] = {"MOV", "SEL", "LOP3", "IADD", "SHF", "IMAD", "PRMT", "LEA", "ISETP", "FSETP", "FADD", "FMUL", "FFMA",
+                                     "FSEL", "FMNMX", "VIMNMX", "IABS", "POPC", "BREV", "FLO", "PLOP3", "I2FP", 0};
+    char m[40];
+    int k, n = 0;
+    const char *p = mi->text;
+    if (!*p || mi->target >= 0 || mi->nop > 9)
+        return 0;
+    while (*p && *p != ' ' && n < 39)
+        m[n++] = *p++;
+    m[n] = 0;
+    if (strchr(mi->text, '%') || strchr(mi->text, '['))
+        return 0;
+    if (strstr(m, "WIDE") || (strstr(m, "64") && strncmp(m, "SHF.", 4)))
+        return 0;
+    for (k = 0; m[k] && m[k] != '.'; k++)
+        ;
+    m[k] = 0;
+    for (k = 0; ok[k]; k++)
+        if (!strcmp(m, ok[k]))
+            return 1;
+    return 0;
+}
+
+struct cl {
+    struct px_mfunc *o;
+    int *ub;     /* of each virtual register: its first unit (a unit: 32 bits of a register, or a predicate) */
+    int nu, w;
+};
+
+static int cl_unit(const struct cl *c, const struct px_mop *q)
+{
+    int wd = cl_width(c->o->vkind[q->v]);
+    return c->ub[q->v] + (q->half < wd ? q->half : 0);
+}
+
+/* Is register operand k of an instruction read (a use), and is it written: 0 no, 1 written, 2 written and
+   what was there is gone for certain. u0 ... u0 + n - 1: the units. */
+static void cl_op(const struct cl *c, const struct px_minsn *mi, int pl, int k, int *u0, int *n, int *use, int *def)
+{
+    const struct px_mop *q = &mi->op[k];
+    int wd = cl_width(c->o->vkind[q->v]);
+    if (pl) {
+        *u0 = cl_unit(c, q);
+        *n = 1;
+        *use = !q->def;
+        *def = !q->def ? 0 : mi->guard < 0 ? 2 : 1;
+        return;
+    }
+    *u0 = c->ub[q->v];
+    *n = wd;
+    *use = !q->def;
+    *def = !q->def ? 0 : (mi->guard < 0 && q->def != 3 && !q->half && (wd == 1 || strncmp(mi->text, "MOV \1", 5))) ? 2 : 1;
+}
+
+/* Instruction i goes. Where it was the first write of a register written by parts, the next instruction of
+   the block that names the register is the first now, if that is a write. */
+static void cl_begin(struct px_mfunc *o, const int *blk, int i, int ni)
+{
+    int k, j, q;
+    for (k = 0; k < o->i[i].nop; k++)
+        if (o->i[i].op[k].def == 2) {
+            int v = o->i[i].op[k].v, found = 0;
+            for (j = i + 1; j < ni && blk[j] == blk[i] && !found; j++)
+                for (q = 0; q < o->i[j].nop && !found; q++)
+                    if (o->i[j].op[q].v == v) {
+                        int r, reads = o->i[j].guard >= 0;
+                        for (r = 0; r < o->i[j].nop; r++)
+                            if (o->i[j].op[r].v == v && !o->i[j].op[r].def)
+                                reads = 1;
+                        if (!reads && o->i[j].op[q].def)
+                            o->i[j].op[q].def = 2;
+                        found = 1;
+                    }
+        }
+}
+
+static void cleanup(struct px_mfunc *o)
+{
+    struct cl c;
+    int ni = o->ni, nb = 0, i, j, k, b, round, w, ch;
+    int *blk, *first, *last, *lab2blk, *cp, *act, nact = 0;
+    unsigned *in, *out, *live;
+    unsigned char *gone;
+    if (getenv("PX_NOOPT") || ni < 2)
+        return;
+    gone = (unsigned char *)calloc((size_t)ni + 1, 1);
+    c.o = o;
+    c.ub = (int *)malloc((size_t)(o->nv + 1) * sizeof(int));
+    c.nu = 0;
+    for (i = 0; i < o->nv; i++) {
+        c.ub[i] = c.nu;
+        c.nu += cl_width(o->vkind[i]);
+    }
+    c.w = w = (c.nu + 31) / 32 + 1;
+    blk = (int *)malloc((size_t)(ni + 1) * sizeof(int));
+    cp = (int *)malloc((size_t)(2 * c.nu + 2) * sizeof(int));
+    act = cp + c.nu + 1;
+    for (i = 0; i < c.nu; i++)
+        cp[i] = -1;
+    for (i = 0; i < ni; i++) {
+        if (i && (o->i[i].label >= 0 || o->i[i - 1].target >= 0 || !strcmp(o->i[i - 1].text, "EXIT")))
+            nb++;
+        blk[i] = nb;
+    }
+    nb++;
+    /* copies and repeats, block by block */
+    {
+        int av[48], nav = 0; /* (the instructions of the block that may be repeated, the latest ones) */
+        for (i = 0; i < ni; i++) {
+            struct px_minsn *mi = &o->i[i];
+            int pl = plain(mi);
+            if (!i || blk[i] != blk[i - 1]) {
+                for (j = 0; j < nact; j++)
+                    cp[act[j]] = -1;
+                nact = 0;
+                nav = 0;
+            }
+            /* reads: through the copies */
+            if (pl)
+                for (k = 0; k < mi->nop; k++)
+                    if (!mi->op[k].def && o->vkind[mi->op[k].v] != PX_R_PRED) {
+                        int u = cl_unit(&c, &mi->op[k]), src = cp[u];
+                        if (src >= 0) {
+                            int v = 0, lo = 0, hi = o->nv - 1;
+                            while (lo <= hi) { /* (the register a unit is of) */
+                                int mid = (lo + hi) / 2;
+                                if (c.ub[mid] <= src) {
+                                    v = mid;
+                                    lo = mid + 1;
+                                } else
+                                    hi = mid - 1;
+                            }
+                            mi->op[k].v = v;
+                            mi->op[k].half = (unsigned char)(src - c.ub[v]);
+                        }
+                    }
+            /* a repeat of an earlier instruction of the block */
+            if (pl && mi->guard < 0 && mi->nop >= 1 && mi->op[0].def && o->vkind[mi->op[0].v] != PX_R_PRED && strncmp(mi->text, "MOV \1" "0, \1", 9)) {
+                int ok = 1, hit = -1;
+                for (k = 1; k < mi->nop; k++)
+                    if (mi->op[k].def)
+                        ok = 0;
+                for (j = nav; ok && j-- > 0 && hit < 0;) {
+                    const struct px_minsn *a = &o->i[av[j]];
+                    if (a->nop == mi->nop && !strcmp(a->text, mi->text)) {
+                        hit = av[j];
+                        for (k = 1; k < mi->nop; k++)
+                            if (a->op[k].v != mi->op[k].v || a->op[k].half != mi->op[k].half)
+                                hit = -1;
+                    }
+                }
+                if (hit >= 0) {
+                    mi->op[1] = o->i[hit].op[0];
+                    mi->op[1].def = 0;
+                    mi->nop = 2;
+                    strcpy(mi->text, "MOV \1" "0, \1" "1");
+                }
+            }
+            /* writes: the copies and the repeatable instructions that named what is written are no more */
+            for (k = 0; k < mi->nop; k++)
+                if (mi->op[k].def) {
+                    int u0, n, use, def, u, x;
+                    cl_op(&c, mi, pl, k, &u0, &n, &use, &def);
+                    for (u = u0; u < u0 + n; u++) {
+                        for (j = 0; j < nact;) {
+                            if (act[j] == u || cp[act[j]] == u) {
+                                cp[act[j]] = -1;
+                                act[j] = act[--nact];
+                            } else
+                                j++;
+                        }
+                        for (j = 0; j < nav;) {
+                            const struct px_minsn *a = &o->i[av[j]];
+                            int gone = 0;
+                            for (x = 0; x < a->nop; x++)
+                                if (cl_unit(&c, &a->op[x]) == u)
+                                    gone = 1;
+                            if (gone) {
+                                memmove(av + j, av + j + 1, (size_t)(nav - j - 1) * sizeof(int));
+                                nav--;
+                            } else
+                                j++;
+                        }
+                    }
+                }
+            if (pl && mi->guard < 0 && mi->nop == 2 && !strcmp(mi->text, "MOV \1" "0, \1" "1") && mi->op[0].def && !mi->op[1].def &&
+                o->vkind[mi->op[0].v] != PX_R_PRED && o->vkind[mi->op[1].v] != PX_R_PRED) {
+                int d = cl_unit(&c, &mi->op[0]), sr = cl_unit(&c, &mi->op[1]);
+                if (d != sr && nact < c.nu) {
+                    cp[d] = sr;
+                    act[nact++] = d;
+                }
+            } else if (pl && mi->guard < 0 && mi->nop >= 1 && mi->op[0].def && o->vkind[mi->op[0].v] != PX_R_PRED) {
+                /* (repeatable, unless it reads what it writes) */
+                int ok = 1, d = cl_unit(&c, &mi->op[0]);
+                for (k = 1; k < mi->nop; k++)
+                    if (mi->op[k].def || cl_unit(&c, &mi->op[k]) == d)
+                        ok = 0;
+                if (ok) {
+                    if (nav == 48) {
+                        memmove(av, av + 1, 47 * sizeof(int));
+                        nav--;
+                    }
+                    av[nav++] = i;
+                }
+            }
+        }
+    }
+    /* what nobody reads */
+    first = (int *)malloc((size_t)(2 * nb + 2) * sizeof(int));
+    last = first + nb + 1;
+    lab2blk = (int *)malloc((size_t)(o->nlab + 1) * sizeof(int));
+    in = (unsigned *)malloc(((size_t)(2 * nb + 1) * (size_t)w) * sizeof(unsigned));
+    out = in + (size_t)nb * w;
+    live = out + (size_t)nb * w;
+    for (round = 0; round < 4; round++) {
+        int removed = 0;
+        for (i = 0; i < o->nlab; i++)
+            lab2blk[i] = -1;
+        for (i = 0; i < ni; i++) {
+            if (!i || blk[i] != blk[i - 1])
+                first[blk[i]] = i;
+            last[blk[i]] = i;
+            if (o->i[i].label >= 0 && o->i[i].label < o->nlab)
+                lab2blk[o->i[i].label] = blk[i];
+        }
+        memset(in, 0, (size_t)(2 * nb) * (size_t)w * sizeof(unsigned));
+#define CL_STEP(del) \
+    for (i = last[b]; i >= first[b]; i--) { \
+        struct px_minsn *mi = &o->i[i]; \
+        int pl = plain(mi), u0, n, use, def, u, dead = pl && mi->nop > 0, any = 0; \
+        if ((del) == 2) { \
+            /* (a write of one half of a register of two, the other half not read after as it is: the \
+               register's value begins here, nothing of the old one is kept) */ \
+            if (pl && mi->guard < 0) \
+                for (k = 0; k < mi->nop; k++) \
+                    if (mi->op[k].def == 1 && cl_width(o->vkind[mi->op[k].v]) == 2 && mi->op[k].half < 2) { \
+                        int r_ = 0, q_; \
+                        u = c.ub[mi->op[k].v] + !mi->op[k].half; \
+                        for (q_ = 0; q_ < mi->nop; q_++) \
+                            if (mi->op[q_].v == mi->op[k].v && q_ != k) \
+                                r_ = 1; \
+                        if (!r_ && !(live[u >> 5] >> (u & 31) & 1)) \
+                            mi->op[k].def = 2; \
+                    } \
+        } else if (del) { \
+            for (k = 0; k < mi->nop && dead; k++) \
+                if (mi->op[k].def) { \
+                    cl_op(&c, mi, pl, k, &u0, &n, &use, &def); \
+                    any = 1; \
+                    if (live[u0 >> 5] >> (u0 & 31) & 1) \
+                        dead = 0; \
+                } \
+            if (dead && any) { \
+                cl_begin(o, blk, i, ni); \
+                gone[i] = 1; \
+                mi->text[0] = 0; \
+                mi->nop = 0; \
+                mi->guard = -1; \
+                removed++; \
+                continue; \
+            } \
+        } \
+        for (k = 0; k < mi->nop; k++) { \
+            cl_op(&c, mi, pl, k, &u0, &n, &use, &def); \
+            if (def == 2) \
+                for (u = u0; u < u0 + n; u++) \
+                    live[u >> 5] &= ~(1u << (u & 31)); \
+        } \
+        for (k = 0; k < mi->nop; k++) { \
+            cl_op(&c, mi, pl, k, &u0, &n, &use, &def); \
+            if (use) \
+                for (u = u0; u < u0 + n; u++) \
+                    live[u >> 5] |= 1u << (u & 31); \
+        } \
+        if (mi->guard >= 0) { \
+            u = c.ub[mi->guard]; \
+            live[u >> 5] |= 1u << (u & 31); \
+        } \
+    }
+        do {
+            ch = 0;
+            for (b = nb; b-- > 0;) {
+                const struct px_minsn *lm = &o->i[last[b]];
+                int uncond = (lm->target >= 0 || !strcmp(lm->text, "EXIT")) && lm->guard < 0 && !lm->fall;
+                int t = lm->target >= 0 && lm->target < o->nlab ? lab2blk[lm->target] : -1;
+                unsigned *ob = out + (size_t)b * w, *ib = in + (size_t)b * w;
+                if (!uncond && b + 1 < nb)
+                    for (k = 0; k < w; k++)
+                        ob[k] |= in[(size_t)(b + 1) * w + k];
+                if (t >= 0)
+                    for (k = 0; k < w; k++)
+                        ob[k] |= in[(size_t)t * w + k];
+                memcpy(live, ob, (size_t)w * sizeof(unsigned));
+                CL_STEP(0)
+                for (k = 0; k < w; k++)
+                    if (live[k] != ib[k]) {
+                        ib[k] = live[k];
+                        ch = 1;
+                    }
+            }
+        } while (ch);
+        for (b = 0; b < nb; b++) {
+            memcpy(live, out + (size_t)b * w, (size_t)w * sizeof(unsigned));
+            CL_STEP(1)
+        }
+        if (!removed) {
+            for (b = 0; b < nb; b++) {
+                memcpy(live, out + (size_t)b * w, (size_t)w * sizeof(unsigned));
+                CL_STEP(2)
+            }
+            break;
+        }
+    }
+#undef CL_STEP
+    /* the removed ones go, but for the places of labels; where the first write of a register written by parts
+       went, the next write in its block is the first now */
+    for (i = 0, j = 0; i < ni; i++) {
+        if (gone[i] && o->i[i].label < 0)
+            continue;
+        o->i[j] = o->i[i];
+        blk[j] = blk[i];
+        j++;
+    }
+    o->ni = ni = j;
+    free(gone);
+    free(in);
+    free(lab2blk);
+    free(first);
+    free(cp);
+    free(blk);
+    free(c.ub);
+}
+
 struct px_mfunc *px_isel(const struct px_module *m, const struct px_func *f, const char **err)
 {
     static char errbuf[400];
@@ -3363,6 +3722,7 @@ struct px_mfunc *px_isel(const struct px_module *m, const struct px_func *f, con
         px_mfree(s.o);
         return 0;
     }
+    cleanup(s.o);
     return s.o;
 }
 

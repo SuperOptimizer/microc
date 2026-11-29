@@ -1,0 +1,35 @@
+.version 9.1
+.target sm_120a
+.address_size 64
+.const .align 4 .u32 cw[32] = {11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42};
+.const .align 4 .u32 cp[2] = {1000, 2000};
+.const .align 8 .u64 cq[3] = {5, 6, 7};
+.visible .entry k_c2(.param .u64 p_o, .param .u32 p_n)
+{
+	.reg .b32 %r<16>;
+	.reg .b64 %rd<12>;
+	ld.param.u64 %rd1, [p_o];
+	mov.u32 %r1, %tid.x;
+	and.b32 %r2, %r1, 31;
+	cvt.u64.u32 %rd2, %r2;
+	shl.b64 %rd3, %rd2, 2;
+	mov.u64 %rd4, cw;
+	add.u64 %rd5, %rd4, %rd3;
+	ld.const.u32 %r3, [%rd5];
+	and.b32 %r4, %r1, 1;
+	cvt.u64.u32 %rd6, %r4;
+	shl.b64 %rd6, %rd6, 2;
+	mov.u64 %rd7, cp;
+	add.u64 %rd7, %rd7, %rd6;
+	ld.const.u32 %r5, [%rd7];
+	add.u32 %r3, %r3, %r5;
+	mov.u64 %rd8, cq;
+	ld.const.u64 %rd9, [%rd8+16];
+	cvt.u32.u64 %r6, %rd9;
+	mul.lo.u32 %r3, %r3, %r6;
+	cvt.u64.u32 %rd10, %r1;
+	shl.b64 %rd10, %rd10, 2;
+	add.u64 %rd11, %rd1, %rd10;
+	st.global.u32 [%rd11], %r3;
+	ret;
+}

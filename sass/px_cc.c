@@ -283,6 +283,40 @@ static void read_gtab(const struct cubin *c)
     free(sy);
 }
 
+/* the .const variables: the symbols of .nv.constant3 */
+static struct {
+    char name[200];
+    long off;
+} ctab[256];
+static int nctab;
+
+static long cplace(const char *name)
+{
+    int i;
+    for (i = 0; i < nctab; i++)
+        if (!strcmp(ctab[i].name, name))
+            return ctab[i].off;
+    return -1;
+}
+
+static void read_ctab(const struct cubin *c)
+{
+    int k = cubin_find(c, ".nv.constant3"), st = cubin_find(c, ".symtab"), i, ns;
+    struct cu_sym *sy;
+    nctab = 0;
+    if (k < 0 || st < 0)
+        return;
+    ns = (int)(c->sec[st].size / 24);
+    sy = (struct cu_sym *)malloc((size_t)(ns + 1) * sizeof *sy);
+    ns = cubin_syms(c, st, sy, ns);
+    for (i = 0; i < ns && nctab < 256; i++)
+        if (sy[i].shndx == k && (sy[i].info & 15) == 1 && sy[i].name && strlen(sy[i].name) < sizeof ctab[0].name) {
+            strcpy(ctab[nctab].name, sy[i].name);
+            ctab[nctab++].off = (long)sy[i].value;
+        }
+    free(sy);
+}
+
 static struct px_module *prog[64];
 static int nprog;
 
@@ -334,6 +368,8 @@ int px_install_texts(const char *const *text, int ntext, const unsigned char *im
         px_isel_find = prog_find;
     read_gtab(&c);
     px_isel_gslot = gslot;
+    read_ctab(&c);
+    px_isel_cplace = cplace;
     for (i = 1; i < c.nsec && !r; i++) {
         struct cu_sec *s = &c.sec[i];
         const struct px_func *f = 0;
@@ -456,6 +492,7 @@ int px_install_texts(const char *const *text, int ntext, const unsigned char *im
         }
     }
     px_isel_gslot = 0;
+    px_isel_cplace = 0;
     px_isel_find = find0;
     cubin_free(&c);
     while (nprog)

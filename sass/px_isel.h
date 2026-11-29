@@ -44,6 +44,9 @@ struct px_mfunc {
    set to the cubin's own table when the code goes into one (px_cc.c); -1: the variable has no place there.
    0: the variables in the order they are declared. */
 extern long (*px_isel_gslot)(const char *name);
+/* Where a .const variable stands in constant bank 3 when the code goes into a cubin that has placed it (ptxas
+   does not keep the order of the declarations); -1 or unset: in the order they are declared. */
+extern long (*px_isel_cplace)(const char *name);
 /* A function defined in another module of the program (and that module), or 0: asked when a call names one
    that the module itself does not define. */
 extern const struct px_func *(*px_isel_find)(const char *name, const struct px_module **m);

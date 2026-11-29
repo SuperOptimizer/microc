@@ -70,6 +70,7 @@ struct val {
 
 void (*px_isel_survey)(const struct px_func *f, const struct px_stmt *st, const char *why);
 long (*px_isel_gslot)(const char *name);
+long (*px_isel_cplace)(const char *name);
 
 static void fail(struct is *s, const char *why, const struct px_stmt *st)
 {
@@ -863,6 +864,8 @@ static void sel(struct is *s, const struct px_stmt *st)
                     return;
                 }
                 if (isc) {
+                    if (px_isel_cplace && px_isel_cplace(a->sym) >= 0)
+                        coff = px_isel_cplace(a->sym);
                     E(s, "MOV ^0, $1", 2, d, I((px_u64)(coff + a->off)));
                     E(s, "MOV @0h, RZ", 1, d);
                     return;

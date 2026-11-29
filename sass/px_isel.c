@@ -4027,6 +4027,7 @@ static void cl_fold(struct px_mfunc *o)
 {
     int ni = o->ni, nv = o->nv, i, j, k, blkid = 1, nf = 0, nmk = 0;
     int *nuse, *ndef, *defat, *stamp, *mat, *mm;
+    int npa = 0, nopand = getenv("PX_NOPAND") != 0;
     if (getenv("PX_NOFOLD"))
         return;
     nuse = (int *)calloc((size_t)(nv + 1) * 6, sizeof(int));
@@ -4099,6 +4100,46 @@ static void cl_fold(struct px_mfunc *o)
                 }
             }
         }
+        /* a comparison whose predicate is only joined to another by "and" takes that other as its last
+           operand: ISETP p1, a, b; PLOP3 p0 = p0 & p1 -> ISETP p0, a, b, p0 (the first comparison stays for
+           whoever else reads it; PX_NOPAND) */
+        if (mi->guard < 0 && mi->nop == 3 && !strcmp(mi->text, "PLOP3.LUT \1" "0, PT, \1" "1, \1" "2, PT, 0x80, 0x8") && mi->op[0].def == 1 && !mi->op[1].def &&
+            !mi->op[2].def && !nopand) {
+            int p;
+            for (p = 2; p >= 1; p--) {
+                int pb = mi->op[p].v, x, okp = 1;
+                size_t ln;
+                const struct px_minsn *d;
+                struct px_mop dst = mi->op[0], oth = mi->op[3 - p];
+                if (stamp[pb] != blkid || pb == oth.v)
+                    continue;
+                d = &o->i[defat[pb]];
+                ln = strlen(d->text);
+                if (d->guard >= 0 || d->nop < 2 || d->nop > 3 || d->op[0].def != 1 || d->op[0].v != pb || (strncmp(d->text, "ISETP.", 6) && strncmp(d->text, "FSETP.", 6)) ||
+                    !strstr(d->text, ".AND \1" "0, PT, ") || ln < 5 || strcmp(d->text + ln - 4, ", PT") || strstr(d->text, "64"))
+                    continue;
+                for (x = 1; x < d->nop; x++)
+                    if (d->op[x].def || d->op[x].v == dst.v || (stamp[d->op[x].v] == blkid && defat[d->op[x].v] > defat[pb]))
+                        okp = 0;
+                /* (the other predicate must be as it is here when the comparison is made: it is made here) */
+                if (!okp)
+                    continue;
+                {
+                    int n0 = d->nop;
+                    *mi = *d;
+                    mi->label = -1;
+                    mi->op[0] = dst;
+                    mi->op[n0] = oth;
+                    mi->nop = n0 + 1;
+                    sprintf(mi->text + ln - 2, "\1%d", n0);
+                    for (x = 1; x < n0; x++)
+                        nuse[mi->op[x].v]++;
+                    nuse[pb]--;
+                    npa++;
+                }
+                break;
+            }
+        }
         /* masks */
         if (mi->guard < 0 && mi->nop == 2 && mi->op[0].def == 1 && !mi->op[1].def && !mi->op[0].half && !mi->op[1].half &&
             o->vkind[mi->op[0].v] <= PX_R_B32 && o->vkind[mi->op[1].v] <= PX_R_B32 && mi->op[0].v != mi->op[1].v && !getenv("PX_NOMASKS")) {
@@ -4137,7 +4178,7 @@ static void cl_fold(struct px_mfunc *o)
             blkid++;
     }
     if (getenv("PX_FOLDLOG"))
-        fprintf(stderr, "fold: %d, masks of masks %d\n", nf, nmk);
+        fprintf(stderr, "fold: %d, masks of masks %d, comparisons with and %d\n", nf, nmk, npa);
     free(nuse);
 }
 

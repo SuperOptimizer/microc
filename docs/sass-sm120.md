@@ -625,8 +625,8 @@ was one small kernel.
   had been given barrier 3 (ufsm faulted).
 
 **Results on the device.** `resched` passes the 52 GPU tests in all 92
-modules, with and without barriers. Under px with `SASS_PX_SCHED=1` the
-same tests fail as with draining. ufsm `bench_f4conv 256` (cubins of up
+modules, with and without the scoreboard. Our own code through px with
+`PX_SCHED=1` passes the same 52 (82 kernels ours, 10 kept). ufsm `bench_f4conv 256` (cubins of up
 to 700 KB; the GPU was shared while these ran, so the times are rough):
 
 | schedule | output hashes equal to ptxas's | sum of the 82 times |

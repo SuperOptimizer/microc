@@ -1182,6 +1182,18 @@ static void sel(struct is *s, const struct px_stmt *st)
         return;
     }
     /* a shared address made generic: the upper half is the window's */
+    /* a generic address as a shared one: its lower 32 bits; as a global one: itself */
+    if (na == 2 && !strcmp(st->name, "cvta.to.shared.u64")) {
+        struct val tt = R(newv(s, PX_R_B32)), d = V(s, st, 0);
+        E(s, "MOV @0, $1", 2, tt, VR(s, st, 1, PX_R_B64));
+        E(s, "MOV ^0, $1", 2, d, tt);
+        E(s, "MOV @0h, RZ", 1, d);
+        return;
+    }
+    if (na == 2 && (!strcmp(st->name, "cvta.to.global.u64") || !strcmp(st->name, "cvta.global.u64"))) {
+        E(s, "MOV.64 @0, $1", 2, V(s, st, 0), VR(s, st, 1, PX_R_B64));
+        return;
+    }
     if (na == 2 && !strcmp(st->name, "cvta.shared.u64")) {
         struct val hi = R(newv(s, PX_R_B32)), a = VR(s, st, 1, PX_R_B64);
         E(s, "S2R @0, SR_SWINHI", 1, hi);

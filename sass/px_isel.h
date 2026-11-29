@@ -31,6 +31,8 @@ struct px_mfunc {
     unsigned char *vkind; /* of each virtual register: PX_R_... (the first f->nreg are PTX's own) */
     int nv;
     unsigned char uses_desc; /* global memory is read or written: UR4/UR5 must hold c[0x0][0x358] */
+    int *phys;            /* px_ra: the machine register of each virtual one (a 64-bit one: the lower), or -1 */
+    int nregs;            /* px_ra: registers R0 ... R<nregs-1> are used */
 };
 
 /* When set, a statement that is not selected is reported here and selection goes on (for counting what is
@@ -43,5 +45,9 @@ void px_mfree(struct px_mfunc *o);
 /* An instruction as text with virtual register names (V12, V12h, VP3) and "L<statement>" for a branch target;
    b must hold PX_MTEXT + 80 bytes. */
 int px_mprint(const struct px_mfunc *o, const struct px_minsn *mi, char *b);
+
+/* px_ra.c: machine registers for the virtual ones. 0 and *err when there are not enough. */
+int px_ra(struct px_mfunc *o, const char **err);
+int px_mprint_phys(const struct px_mfunc *o, const struct px_minsn *mi, char *b);
 
 #endif

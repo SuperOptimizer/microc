@@ -226,15 +226,22 @@ static int isel_main(int argc, char **argv)
                     printf("%s: %s\n", m->fn[i].name, err);
                 continue;
             }
+            if (!sv && !px_ra(o, &err)) {
+                printf("%s\n", err);
+                px_mfree(o);
+                continue;
+            }
             ok++;
             if (!quiet) {
-                printf("%s:\n", m->fn[i].name);
+                printf("%s: // %d registers\n\tLDC R1, c[0x0][0x37c]\n", m->fn[i].name, o->nregs);
+                if (o->uses_desc)
+                    printf("\tLDCU.64 UR4, c[0x0][0x358]\n");
                 for (j = 0; j < o->ni; j++) {
                     if (o->i[j].label >= 0)
-                        printf("L%d:\n", o->i[j].label);
+                        printf(".L%d:\n", o->i[j].label);
                     if (!o->i[j].text[0])
                         continue;
-                    px_mprint(o, &o->i[j], line);
+                    px_mprint_phys(o, &o->i[j], line);
                     printf("\t%s\n", line);
                 }
             }

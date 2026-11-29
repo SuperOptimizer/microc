@@ -731,6 +731,7 @@ void px_mfree(struct px_mfunc *o)
         return;
     free(o->i);
     free(o->vkind);
+    free(o->phys);
     free(o);
 }
 

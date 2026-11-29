@@ -3443,6 +3443,156 @@ static int cl_conv(const struct px_minsn *mi, int g)
     return 1;
 }
 
+/* The order within a straight line, before the registers are assigned (no machine register is in the way
+   yet): an instruction that only computes is put as long after the ones whose results it reads as the
+   stretch allows, with other chains' instructions in between; loads and stores keep their order among
+   themselves; anything else ends the stretch. Only with PX_SCHEDV=1: on the stem wgrad kernel it takes 13% off
+   the stall counts but 1.5% off the time with the scoreboard, and adds 2% without. */
+static int cl_rokind(const struct px_minsn *mi)
+{
+    static const char *const mem[] = {"LDS", "STS", "LDG", "STG", "LD", "ST", "LDC", 0};
+    char m[40];
+    int k, n = 0;
+    const char *p = mi->text;
+    if (!*p || mi->target >= 0 || mi->label >= 0 || mi->nop > 9 || strchr(mi->text, '%') || strstr(mi->text, "RZ, [RZ]"))
+        return 0;
+    if (plain(mi))
+        return 1;
+    while (*p && *p != ' ' && *p != '.' && n < 39)
+        m[n++] = *p++;
+    m[n] = 0;
+    for (k = 0; mem[k]; k++)
+        if (!strcmp(m, mem[k]))
+            return 2;
+    return 0;
+}
+
+struct cl_ru {
+    int n;
+    int u[40];           /* units */
+    unsigned char d[40]; /* 1 read, 2 written, 3 both */
+};
+
+static int cl_clash(const struct cl_ru *a, const struct cl_ru *b)
+{
+    int i, j;
+    for (i = 0; i < a->n; i++)
+        for (j = 0; j < b->n; j++)
+            if (a->u[i] == b->u[j] && ((a->d[i] | b->d[j]) & 2))
+                return 1;
+    return 0;
+}
+
+static void cl_reorder(struct px_mfunc *o, const struct cl *c)
+{
+    int ni = o->ni, a, b, i, j, k;
+    struct px_minsn *out;
+    struct cl_ru *ru;
+    int *est;
+    unsigned char *kind, *done;
+    if (!getenv("PX_SCHEDV") || ni < 3)
+        return;
+    out = (struct px_minsn *)malloc((size_t)ni * sizeof *out);
+    ru = (struct cl_ru *)calloc((size_t)ni + 1, sizeof *ru);
+    est = (int *)malloc((size_t)(ni + 1) * sizeof(int));
+    kind = (unsigned char *)malloc((size_t)(2 * ni + 2));
+    done = kind + ni + 1;
+    for (i = 0; i < ni; i++) {
+        const struct px_minsn *mi = &o->i[i];
+        int pl;
+        kind[i] = (unsigned char)cl_rokind(mi);
+        pl = kind[i] == 1;
+        for (k = 0; k < mi->nop && kind[i]; k++) {
+            int u0, n, use, def, u;
+            cl_op(c, mi, pl, k, &u0, &n, &use, &def);
+            /* (a register of several: all of it, so that the writes of its parts keep their order - the
+               first one begins the value for the allocator) */
+            if (cl_width(o->vkind[mi->op[k].v]) > 1) {
+                u0 = c->ub[mi->op[k].v];
+                n = cl_width(o->vkind[mi->op[k].v]);
+            }
+            for (u = u0; u < u0 + n; u++) {
+                if (ru[i].n == 40) {
+                    kind[i] = 0;
+                    break;
+                }
+                ru[i].u[ru[i].n] = u;
+                ru[i].d[ru[i].n] = (unsigned char)(use ? 1 : def == 2 ? 2 : 3);
+                ru[i].n++;
+            }
+        }
+        if (kind[i] && mi->guard >= 0) {
+            if (ru[i].n == 40)
+                kind[i] = 0;
+            else {
+                ru[i].u[ru[i].n] = c->ub[mi->guard];
+                ru[i].d[ru[i].n++] = 1;
+            }
+        }
+    }
+    for (a = 0; a < ni; a = b) {
+        int n, t, lo;
+        if (!kind[a]) {
+            out[a] = o->i[a];
+            b = a + 1;
+            continue;
+        }
+        for (b = a; b < ni && kind[b] && b - a < 600; b++)
+            ;
+        n = b - a;
+        for (i = a; i < b; i++) {
+            done[i] = 0;
+            est[i] = 0;
+        }
+        lo = a;
+        for (t = 0; t < n; t++) {
+            int best = -1, mem1 = -1;
+            while (lo < b && done[lo])
+                lo++;
+            for (i = lo; i < b; i++)
+                if (!done[i] && kind[i] == 2) {
+                    mem1 = i;
+                    break;
+                }
+            for (i = lo; i < b && i - lo <= 40; i++) {
+                int ok = 1;
+                if (done[i] || (kind[i] == 2 && i != mem1))
+                    continue;
+                for (j = lo; j < i && ok; j++)
+                    if (!done[j] && cl_clash(&ru[j], &ru[i]))
+                        ok = 0;
+                if (!ok)
+                    continue;
+                if (best < 0 || (est[i] > t ? est[i] : t) < (est[best] > t ? est[best] : t))
+                    best = i;
+            }
+            if (best < 0)
+                best = lo;
+            done[best] = 1;
+            out[a + t] = o->i[best];
+            /* (what reads its result should come 5 places later, 8 after a load) */
+            for (i = lo; i < b && i - lo <= 80; i++)
+                if (!done[i]) {
+                    int x, y, hit = 0;
+                    for (x = 0; x < ru[best].n && !hit; x++)
+                        if (ru[best].d[x] & 2)
+                            for (y = 0; y < ru[i].n; y++)
+                                if (ru[i].u[y] == ru[best].u[x] && (ru[i].d[y] & 1)) {
+                                    hit = 1;
+                                    break;
+                                }
+                    if (hit && t + (kind[best] == 2 ? 8 : 5) > est[i])
+                        est[i] = t + (kind[best] == 2 ? 8 : 5);
+                }
+        }
+    }
+    memcpy(o->i, out, (size_t)ni * sizeof *out);
+    free(out);
+    free(ru);
+    free(est);
+    free(kind);
+}
+
 static void cleanup(struct px_mfunc *o)
 {
     struct cl c;
@@ -3875,6 +4025,7 @@ static void cleanup(struct px_mfunc *o)
         j++;
     }
     o->ni = ni = j;
+    cl_reorder(o, &c);
     free(gone);
     free(refs);
     free(in);

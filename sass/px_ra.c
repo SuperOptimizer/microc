@@ -46,6 +46,26 @@ static int cmp_iv(const void *x, const void *y)
 
 #define NVICT 24
 
+/* How many registers the function may name. A kernel says how many threads a block has at most (.maxntid) and
+   how many blocks must fit a multiprocessor at once (.minnctapersm): the multiprocessor's 65536 registers are
+   shared out among those threads, whole warps of them, and the count the cubin states is two more than are
+   named. .maxnreg is a limit by itself. */
+static int reg_limit(const struct px_func *f)
+{
+    long lim = NREG, thr = 1, k;
+    if (f->maxnreg && (long)f->maxnreg - 2 < lim)
+        lim = (long)f->maxnreg - 2;
+    if (f->maxntid[0]) {
+        for (k = 0; k < 3; k++)
+            if (f->maxntid[k])
+                thr *= (long)f->maxntid[k];
+        thr = (thr + 31) / 32 * 32 * (f->minnctapersm ? (long)f->minnctapersm : 1);
+        if (65536 / thr - 2 < lim)
+            lim = 65536 / thr - 2;
+    }
+    return lim < 16 ? 16 : (int)lim;
+}
+
 /* one try; 0 with *nvict registers to put in memory (none: it cannot be helped) */
 static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nospill, int nns, int *vict, int *nvict)
 {
@@ -55,6 +75,7 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
     unsigned *in, *out, *gen, *kill;
     struct iv *ivs;
     unsigned char usedr[NREG + 1], usedp[NPRED];
+    int nreg = reg_limit(o->f);
     *nvict = 0;
     free(o->phys);
     o->phys = (int *)malloc((size_t)(nv + 1) * sizeof(int));
@@ -183,7 +204,7 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
                 usedp[r] = 1;
         } else if (wide(kind)) {
             int wd = width(kind), q;
-            for (j = wd == 4 ? 4 : 2; j + wd <= NREG && r < 0; j += wd) {
+            for (j = wd == 4 ? 4 : 2; j + wd <= nreg && r < 0; j += wd) {
                 for (q = 0; q < wd && !usedr[j + q]; q++)
                     ;
                 if (q == wd)
@@ -196,7 +217,7 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
                     o->nregs = r + wd;
             }
         } else {
-            for (j = 0; j < NREG && r < 0; j++)
+            for (j = 0; j < nreg && r < 0; j++)
                 if (!usedr[j])
                     r = j;
             if (r >= 0) {

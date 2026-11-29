@@ -25,4 +25,9 @@ void px_code_free(struct px_code *c);
 int px_install(const unsigned char *img, size_t len, const char *ptx, size_t ptxlen, unsigned char **out, size_t *olen,
                FILE *log, char *why);
 
+/* The same for a program of several PTX texts (what the driver links: a module and the libraries it calls):
+   the kernels of every text are taken, and a call finds its function in any of them. */
+int px_install_texts(const char *const *text, int ntext, const unsigned char *img, size_t len, unsigned char **out,
+                     size_t *olen, FILE *log, char *why);
+
 #endif

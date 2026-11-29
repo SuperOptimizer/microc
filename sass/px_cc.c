@@ -282,23 +282,55 @@ static void read_gtab(const struct cubin *c)
     free(sy);
 }
 
+static struct px_module *prog[64];
+static int nprog;
+
+static const struct px_func *prog_find(const char *name, const struct px_module **m)
+{
+    int i, k;
+    for (i = 0; i < nprog; i++)
+        for (k = 0; k < prog[i]->nfn; k++)
+            if (prog[i]->fn[k].defined && !strcmp(prog[i]->fn[k].name, name)) {
+                *m = prog[i];
+                return &prog[i]->fn[k];
+            }
+    return 0;
+}
+
 int px_install(const unsigned char *img, size_t len, const char *ptx, size_t ptxlen, unsigned char **out, size_t *olen,
                FILE *log, char *why)
+{
+    (void)ptxlen;
+    return px_install_texts(&ptx, 1, img, len, out, olen, log, why);
+}
+
+int px_install_texts(const char *const *text, int ntext, const unsigned char *img, size_t len, unsigned char **out,
+                     size_t *olen, FILE *log, char *why)
 {
     struct cubin c;
     struct px_module *m;
     const char *err;
-    int i, k, done = 0, r = 0;
+    const struct px_func *(*find0)(const char *, const struct px_module **) = px_isel_find;
+    int i, k, done = 0, r = 0, t;
     *out = 0;
     *olen = 0;
-    if (!(m = px_parse(ptx, ptxlen, &err))) {
-        sprintf(why, "%.200s", err);
-        return -1;
+    nprog = 0;
+    for (t = 0; t < ntext && t < 64; t++) {
+        if (!(prog[nprog] = px_parse(text[t], strlen(text[t]), &err))) {
+            sprintf(why, "%.200s", err);
+            while (nprog)
+                px_free(prog[--nprog]);
+            return -1;
+        }
+        nprog++;
     }
     if (cubin_read(img, len, &c, why)) {
-        px_free(m);
+        while (nprog)
+            px_free(prog[--nprog]);
         return -1;
     }
+    if (nprog > 1)
+        px_isel_find = prog_find;
     read_gtab(&c);
     px_isel_gslot = gslot;
     for (i = 1; i < c.nsec && !r; i++) {
@@ -311,9 +343,13 @@ int px_install(const unsigned char *img, size_t len, const char *ptx, size_t ptx
             continue;
         if (strncmp(s->name, ".text.", 6))
             continue;
-        for (k = 0; k < m->nfn; k++)
-            if (m->fn[k].defined && m->fn[k].entry && !strcmp(m->fn[k].name, s->name + 6))
-                f = &m->fn[k];
+        m = 0;
+        for (t = 0; t < nprog && !f; t++)
+            for (k = 0; k < prog[t]->nfn; k++)
+                if (prog[t]->fn[k].defined && prog[t]->fn[k].entry && !strcmp(prog[t]->fn[k].name, s->name + 6)) {
+                    f = &prog[t]->fn[k];
+                    m = prog[t];
+                }
         if (!f)
             continue;
         if (!px_compile(m, f, &code, &err)) {
@@ -369,7 +405,7 @@ int px_install(const unsigned char *img, size_t len, const char *ptx, size_t ptx
                 }
             }
         }
-        /* the register count: two more than are named, and what ptxas wrote if that is more */
+        /* the register count: two more than are named, or what ptxas wrote if that is more */
         for (k = 1; k < c.nsec; k++) {
             struct cu_sec *t = &c.sec[k];
             struct cu_attr *a;
@@ -381,8 +417,8 @@ int px_install(const unsigned char *img, size_t len, const char *ptx, size_t ptx
             n = cubin_attrs(t, a, max);
             for (q = 0; q < n; q++)
                 if (a[q].fmt == 4 && a[q].val >= 8 && (int)rd32(a[q].payload) == symidx) {
-                    if (a[q].attr == 0x2f && (int)rd32(a[q].payload + 4) < code.nregs + 3)
-                        wr32(t->data + a[q].off + 8, (unsigned)code.nregs + 3);
+                    if (a[q].attr == 0x2f && (int)rd32(a[q].payload + 4) < code.nregs + 2)
+                        wr32(t->data + a[q].off + 8, (unsigned)code.nregs + 2);
                     /* FRAME_SIZE, MIN_STACK_SIZE: ptxas may have done without the frame */
                     if ((a[q].attr == 0x11 || a[q].attr == 0x12) && (long)rd32(a[q].payload + 4) < code.frame)
                         wr32(t->data + a[q].off + 8, (unsigned)code.frame);
@@ -405,7 +441,9 @@ int px_install(const unsigned char *img, size_t len, const char *ptx, size_t ptx
         }
     }
     px_isel_gslot = 0;
+    px_isel_find = find0;
     cubin_free(&c);
-    px_free(m);
+    while (nprog)
+        px_free(prog[--nprog]);
     return r ? -1 : done;
 }

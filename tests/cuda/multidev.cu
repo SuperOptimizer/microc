@@ -73,6 +73,8 @@ int main(void)
         int p = 0, q = n > 1 ? 1 : 0;
         CK(cudaSetDevice(q));
         CK(cudaMemcpyPeer(buf[1], q, buf[0], p, N * sizeof(int)));
+        /* (s is non-blocking: without this the copy on the legacy stream could land after the one on s, as on one RTX 3090, 11-28) */
+        CK(cudaDeviceSynchronize());
         CK(cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking));
         CK(cudaEventCreateWithFlags(&ev, cudaEventDisableTiming));
         CK(cudaMemcpyPeerAsync(buf[1] + 1, q, buf[0], p, (N - 1) * sizeof(int), s));

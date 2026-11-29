@@ -67,6 +67,24 @@ extern const int ss_tab_anti; /* the gap between a reader and a writer of its re
  * that got a stall count instead of the drain. */
 int ss_schedule(struct sp_func *f, long *nstalled);
 /* The same for n instructions outside a cubin; tgt[i]: the index of the instruction i branches to, or -1. */
+/* For a pass that orders instructions before they are scheduled: how many cycles r should issue behind p
+   because it reads a register p writes; 0 if it reads none.  Only the shapes of the two and which operand
+   of r names which register of p's result matter (the other registers may be any, different ones).
+   *kind (may be 0) says what the number is:
+     SS_K_COUNTED  p's result comes after a fixed time and ss_schedule will put that many cycles of stall
+                   counts between the two: the table's smallest for the pair, or p's longest if the pair
+                   was never seen (15 if r is no arithmetic);
+     SS_K_BARRIER  p's result comes when it comes (a load, MUFU, S2R, a conversion, SHFL, ATOM): r will wait
+                   for a barrier, however far it is.  The number is 20, a guess: no latency of a load
+                   was measured (13 more cycles behind every LDL of one kernel cost nothing, so it is 15
+                   or more there), and ptxas's own distances say only when it chose to wait;
+     SS_K_DRAIN    p drains (control flow, arithmetic of doubles, a shape not known): nothing overlaps
+                   with it, the number is 1. */
+#define SS_K_COUNTED 0
+#define SS_K_BARRIER 1
+#define SS_K_DRAIN 2
+int ss_gap_insn(const struct sass_insn *p, const struct sass_insn *r, int *kind);
+
 /* The scoreboard: -1 (as set here) it is used unless SASS_SCHED_NOBAR is in the environment,
    0 never, 1 always.  For a caller that wants its choice not to depend on the environment. */
 extern int ss_sched_bar;

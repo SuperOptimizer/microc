@@ -771,6 +771,49 @@ static int listed(const char *list, const char *mn)
 
 int ss_sched_bar = -1;
 
+int ss_gap_insn(const struct sass_insn *p, const struct sass_insn *r, int *kind)
+{
+    struct sass_ru pu, ru;
+    int pk, rk, pw, rw, pc, rc, u, k, d, m, g, best = 0, seen = 0, mma, how, rpure;
+    tab_init();
+    if (kind) *kind = SS_K_DRAIN;
+    if (p->cls < 0 || r->cls < 0) return 0;
+    sass_roles(p, &pu);
+    sass_roles(r, &ru);
+    pk = tab_key(p, &pw);
+    rk = tab_key(r, &rw);
+    pc = is_control(p, &pu);
+    rc = is_control(r, &ru);
+    mma = strstr(sass_classes[p->cls].name, "MMA") != 0;
+    rpure = rk >= 0 && ss_tab_keys[rk].pure && !rc;
+    /* (as ss_schedule takes them) */
+    if (pc || is_double(p) || hidden_reg(p)) how = SS_K_DRAIN;
+    else if (mma) how = pk >= 0 && kmax[pk] ? SS_K_COUNTED : SS_K_DRAIN;
+    else if (pk >= 0 && ss_tab_keys[pk].pure) how = SS_K_COUNTED;
+    else if ((pw & 15) == 2 || ((pw & 15) == 1 && (pw & 32))) how = SS_K_BARRIER;
+    else if ((pw & 15) == 1) how = SS_K_COUNTED;
+    else how = SS_K_DRAIN;
+    if (kind) *kind = how;
+    for (d = 0; d < pu.nd; d++)
+        for (m = 0; m < pu.def[d].w; m++)
+            for (u = 0; u < ru.nu; u++)
+                for (k = 0; k < ru.use[u].w; k++) {
+                    if (slot_of(&pu.def[d], m) != slot_of(&ru.use[u], k)) continue;
+                    seen = 1;
+                    g = gap_of(pk, rk, pair_type(SS_T_R, &ru.use[u], k, m));
+                    if (how == SS_K_COUNTED) {
+                        if (g < 0) g = rpure || mma ? any_gap(pk) : GAP_ANY;
+                        else if (!mma) g = cap(g);
+                    } else {
+                        /* (a guess for what comes with a barrier: the table has no counts of ptxas's for these
+                           that mean anything) */
+                        g = how == SS_K_DRAIN ? 1 : 20;
+                    }
+                    if (g > best) best = g;
+                }
+    return seen ? best : 0;
+}
+
 /* What a forward branch owes the code at its target, start: every result on its way must be there when an
    instruction of the straight line there reads it or writes its register again, taking that the branch
    lets sb cycles pass and every instruction after it one at the least.  What nothing in that line touches

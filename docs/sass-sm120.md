@@ -513,10 +513,15 @@ files, but 700 of them are in loops of at most 10 instructions (the retry
 loop of an atomic update, which rarely repeats); 47 are in loops of 11 to
 1,000 instructions, among them the `conv_bwd_w_f8_k` kernels. The edited
 files lift again and `sasstool live` finds no new unwritten read.
-**Not yet run on the device with a kernel it changes**: none of the 52 test
-programs has such a loop, and a synthetic kernel under `-maxrregcount` did
-not produce one (ptxas keeps simple loops free of frame accesses; it also
-refuses a cap below 24).
+On the device it has run on one kernel it changes, `exp/kv.cu` (two
+`volatile` locals read in a 13-instruction loop, 16.8 million threads, 200
+to 215 times round): results identical to ptxas's code in 30 runs of each
+variant, 3.17 ms a launch before, 2.76 ms with the in-loop `MOV`s
+draining, 2.60 ms with them at stall 7, 5, 4, 2 or 1
+(`SASS_PROMOTE_STALL`). None of the 52 test programs has such a loop, and a
+kernel under `-maxrregcount` did not produce one either (ptxas keeps simple
+loops free of frame accesses and refuses a cap below 24), so **on real
+ufsm kernels it is untested**.
 
 What `sasstool spill` shows about the larger problem: of 17,996 innermost
 loops in the ufsm cubins 1,154 touch the frame (13,097 accesses); in 371 of

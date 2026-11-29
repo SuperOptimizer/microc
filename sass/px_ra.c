@@ -1331,6 +1331,7 @@ done:
     free(y.rows);
 }
 
+static void ra_check(const struct px_mfunc *o);
 static int ra_run(struct px_mfunc *o, const char **err, int ncache)
 {
     unsigned char *nospill = 0;
@@ -1396,6 +1397,8 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
                 o->ni = n3;
             }
             o->frame = (top + 15) / 16 * 16;
+            if (getenv("PX_RACHECK"))
+                ra_check(o);
             free(b0);
             free(unif);
             free(nospill);
@@ -1630,6 +1633,102 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
 
 /* (with the registers that keep what was loaded from the frame; where the machine has too few for those too,
    without them) */
+/* PX_RACHECK: after the registers are given, follow which virtual register each machine register holds
+   along every way through the function and report a read that finds another one there (a diagnosis: a read
+   of what no way has written is reported too). */
+static void ra_check(const struct px_mfunc *o)
+{
+    enum { NS = 264 };
+    int ni = o->ni, nb = 0, i, k, b, ch, nbad = 0, pass;
+    int *blk = (int *)malloc((size_t)(ni + 1) * sizeof(int)), *first, *last, *lab2blk, *st, cur[NS];
+    for (i = 0; i < ni; i++) {
+        if (i && (o->i[i].label >= 0 || ends_block(&o->i[i - 1])))
+            nb++;
+        blk[i] = nb;
+    }
+    nb++;
+    first = (int *)malloc((size_t)(2 * nb + 2) * sizeof(int));
+    last = first + nb + 1;
+    lab2blk = (int *)malloc((size_t)(o->nlab + 1) * sizeof(int));
+    st = (int *)malloc((size_t)nb * NS * sizeof(int));
+    for (i = 0; i < o->nlab; i++)
+        lab2blk[i] = -1;
+    for (i = 0; i < ni; i++) {
+        if (!i || blk[i] != blk[i - 1])
+            first[blk[i]] = i;
+        last[blk[i]] = i;
+        if (o->i[i].label >= 0 && o->i[i].label < o->nlab)
+            lab2blk[o->i[i].label] = blk[i];
+    }
+    for (i = 0; i < nb * NS; i++)
+        st[i] = -2;
+    for (k = 0; k < NS; k++)
+        st[k] = -1;
+    for (pass = 0; pass < 2; pass++) {
+        do {
+            ch = 0;
+            for (b = 0; b < nb; b++) {
+                int s2[2], x;
+                const struct px_minsn *lm = &o->i[last[b]];
+                if (st[b * NS] == -2 && b)
+                    continue;
+                memcpy(cur, st + b * NS, sizeof cur);
+                for (i = first[b]; i <= last[b]; i++) {
+                    const struct px_minsn *mi = &o->i[i];
+                    for (k = 0; k < mi->nop; k++)
+                        if (!mi->op[k].def || mi->op[k].def == 3) {
+                            int v = mi->op[k].v, kd = o->vkind[v], p = o->phys[v], w = kd == PX_R_PRED ? 1 : mi->op[k].def == 3 ? 0 : width(kd), q;
+                            if (p < 0)
+                                continue;
+                            if (kd == PX_R_PRED)
+                                p += 256;
+                            else if (mi->op[k].half)
+                                p++, w = 1;
+                            for (q = 0; q < w && p + q < NS; q++)
+                                if (cur[p + q] != v && pass && nbad++ < 4000) {
+                                    char bf[PX_MTEXT + 80];
+                                    px_mprint(o, mi, bf);
+                                    fprintf(stderr, "racheck: %d (statement %d): %s reads V%d in %s%d, which holds %d: %s\n", i, mi->stmt, mi->text[0] ? "it" : "?", v, kd == PX_R_PRED ? "P" : "R", kd == PX_R_PRED ? p - 256 : p + q, cur[p + q], bf);
+                                }
+                        }
+                    if (mi->guard >= 0 && o->phys[mi->guard] >= 0 && cur[256 + o->phys[mi->guard]] != mi->guard && pass && nbad++ < 4000)
+                        fprintf(stderr, "racheck: %d: the guard V%d in P%d, which holds %d\n", i, mi->guard, o->phys[mi->guard], cur[256 + o->phys[mi->guard]]);
+                    for (k = 0; k < mi->nop; k++)
+                        if (mi->op[k].def) {
+                            int v = mi->op[k].v, kd = o->vkind[v], p = o->phys[v], w = kd == PX_R_PRED ? 1 : width(kd), q;
+                            if (p < 0)
+                                continue;
+                            if (kd == PX_R_PRED)
+                                p += 256;
+                            for (q = 0; q < w && p + q < NS; q++)
+                                cur[p + q] = v;
+                        }
+                }
+                s2[0] = !((lm->target >= 0 && lm->guard < 0 && !lm->fall) || !strcmp(lm->text, "EXIT")) && b + 1 < nb ? b + 1 : -1;
+                s2[1] = lm->target >= 0 && lm->target < o->nlab ? lab2blk[lm->target] : -1;
+                for (x = 0; x < 2; x++)
+                    if (s2[x] >= 0) {
+                        int *t = st + s2[x] * NS;
+                        if (t[0] == -2 && s2[x]) {
+                            memcpy(t, cur, sizeof cur);
+                            ch = 1;
+                        } else
+                            for (k = 0; k < NS; k++)
+                                if (t[k] != cur[k] && t[k] != -1) {
+                                    t[k] = -1;
+                                    ch = 1;
+                                }
+                    }
+            }
+        } while (ch && !pass);
+    }
+    fprintf(stderr, "racheck: %d reads of a register that holds something else\n", nbad);
+    free(blk);
+    free(first);
+    free(lab2blk);
+    free(st);
+}
+
 int px_ra(struct px_mfunc *o, const char **err)
 {
     int ncache = getenv("PX_LDCACHE") ? atoi(getenv("PX_LDCACHE")) : getenv("PX_RA0") ? 0 : 8, ni0 = o->ni, nv0 = o->nv;

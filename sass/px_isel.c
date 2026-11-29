@@ -3429,6 +3429,288 @@ static void cl_begin(struct px_mfunc *o, const int *blk, int i, int ni)
         }
 }
 
+/* What a loop computes anew each time round though nothing it reads changes there goes in front of the loop
+   (only with PX_LICM set: the stem kernel gains nothing by it). The loops are the natural ones: a block that every way to the source of a branch back
+   to it passes, with what reaches that source without passing it; of 600 instructions at most (what is
+   taken out stays alive through the loop: not out of the long ones; PX_LICMMAX). Taken out is an instruction
+   that only computes, without a guard, into a register of 32 bits that nothing else writes, from registers
+   that nothing in the loop writes; then the ones that read only such. They go before the loop's first block
+   if the block before it runs into it from outside, else to the function's end with a branch to the loop;
+   a branch to the loop from outside goes to them. */
+static void cl_licm(struct px_mfunc *o)
+{
+    int nv = o->nv, i, j, k, round;
+    int *ndef = (int *)calloc((size_t)nv + 1, sizeof(int)), *inl = (int *)calloc((size_t)nv + 1, sizeof(int));
+    unsigned char *pk = (unsigned char *)calloc((size_t)nv + 1, 1);
+    int lim = getenv("PX_LICMMAX") ? atoi(getenv("PX_LICMMAX")) : 600;
+    if (!getenv("PX_LICM") || o->ni < 4) {
+        free(ndef);
+        free(inl);
+        free(pk);
+        return;
+    }
+    for (i = 0; i < o->npack; i++) {
+        pk[o->pack[i].g] = 1;
+        for (k = 0; k < o->pack[i].n; k++)
+            pk[o->pack[i].v[k]] = 1;
+    }
+    for (i = 0; i < o->ni; i++)
+        for (k = 0; k < o->i[i].nop; k++)
+            if (o->i[i].op[k].def)
+                ndef[o->i[i].op[k].v]++;
+    for (round = 0; round < 4000; round++) {
+        int ni = o->ni, nb = 0, b, e, sp, again, did = 0;
+        int *blk = (int *)malloc((size_t)(ni + 1) * sizeof(int)), *first, *last, *lab2blk, *pc, *pl, *fill, *stk, *mark, *hd;
+        unsigned char *reach, *inloop, *taken = (unsigned char *)calloc((size_t)ni + 1, 1);
+        unsigned long *dm, *td;
+        size_t W;
+        struct px_minsn *tmp = (struct px_minsn *)malloc((size_t)ni * sizeof *tmp);
+        for (i = 0; i < ni; i++) {
+            if (i && (o->i[i].label >= 0 || o->i[i - 1].target >= 0 || !strcmp(o->i[i - 1].text, "EXIT")))
+                nb++;
+            blk[i] = nb;
+        }
+        nb++;
+        W = ((size_t)nb + 63) / 64;
+        first = (int *)malloc((size_t)(8 * nb + 16) * sizeof(int));
+        last = first + nb + 1;
+        pc = last + nb + 1;
+        pl = pc + nb + 2;      /* (2 nb) */
+        fill = pl + 2 * nb + 2;
+        stk = fill + nb + 1;
+        mark = stk + nb + 1;
+        hd = (int *)malloc((size_t)(nb + 1) * sizeof(int));
+        lab2blk = (int *)malloc((size_t)(o->nlab + 1) * sizeof(int));
+        reach = (unsigned char *)calloc((size_t)(2 * nb + 2), 1);
+        inloop = reach + nb + 1;
+        dm = (unsigned long *)malloc(((size_t)nb + 1) * W * sizeof *dm);
+        td = (unsigned long *)malloc((W + 1) * sizeof *td);
+        for (i = 0; i < o->nlab; i++)
+            lab2blk[i] = -1;
+        for (i = 0; i < ni; i++) {
+            if (!i || blk[i] != blk[i - 1])
+                first[blk[i]] = i;
+            last[blk[i]] = i;
+            if (o->i[i].label >= 0 && o->i[i].label < o->nlab)
+                lab2blk[o->i[i].label] = blk[i];
+        }
+#define LI_SUCC(b_, s0, s1) do { const struct px_minsn *m_ = &o->i[last[b_]]; int u_ = (m_->target >= 0 || !strcmp(m_->text, "EXIT")) && m_->guard < 0 && !m_->fall; \
+        s0 = !u_ && (b_) + 1 < nb ? (b_) + 1 : -1; s1 = m_->target >= 0 && m_->target < o->nlab ? lab2blk[m_->target] : -1; } while (0)
+        for (b = 0; b <= nb; b++)
+            pc[b] = 0;
+        for (b = 0; b < nb; b++) {
+            int s0, s1;
+            LI_SUCC(b, s0, s1);
+            if (s0 >= 0)
+                pc[s0 + 1]++;
+            if (s1 >= 0)
+                pc[s1 + 1]++;
+        }
+        for (b = 0; b < nb; b++)
+            pc[b + 1] += pc[b];
+        for (b = 0; b < nb; b++)
+            fill[b] = pc[b];
+        for (b = 0; b < nb; b++) {
+            int s0, s1;
+            LI_SUCC(b, s0, s1);
+            if (s0 >= 0)
+                pl[fill[s0]++] = b;
+            if (s1 >= 0)
+                pl[fill[s1]++] = b;
+        }
+        sp = 0;
+        stk[sp++] = 0;
+        reach[0] = 1;
+        while (sp) {
+            int s0, s1;
+            b = stk[--sp];
+            LI_SUCC(b, s0, s1);
+            if (s0 >= 0 && !reach[s0]) {
+                reach[s0] = 1;
+                stk[sp++] = s0;
+            }
+            if (s1 >= 0 && !reach[s1]) {
+                reach[s1] = 1;
+                stk[sp++] = s1;
+            }
+        }
+        memset(dm, 0xff, (size_t)nb * W * sizeof *dm);
+        memset(dm, 0, W * sizeof *dm);
+        dm[0] = 1;
+        do {
+            again = 0;
+            for (b = 1; b < nb; b++) {
+                size_t x;
+                if (!reach[b])
+                    continue;
+                memset(td, 0xff, W * sizeof *td);
+                for (e = pc[b]; e < pc[b + 1]; e++)
+                    if (reach[pl[e]])
+                        for (x = 0; x < W; x++)
+                            td[x] &= dm[(size_t)pl[e] * W + x];
+                td[(size_t)b / 64] |= 1ul << (b % 64);
+                if (memcmp(td, dm + (size_t)b * W, W * sizeof *td)) {
+                    memcpy(dm + (size_t)b * W, td, W * sizeof *td);
+                    again = 1;
+                }
+            }
+        } while (again);
+        for (b = 0; b < nb; b++)
+            mark[b] = -1;
+        for (b = 1; b < nb && !did; b++) {
+            int size = 0, nh = 0, ch, lab, nbody = 0, x, outfall;
+            if (!reach[b])
+                continue;
+            /* (b as the head of a loop: its body, in stk[nb..]... kept in hd) */
+            sp = 0;
+            for (e = pc[b]; e < pc[b + 1]; e++) {
+                int u = pl[e];
+                if (reach[u] && (dm[(size_t)u * W + (size_t)b / 64] >> (b % 64) & 1) && mark[u] != b) {
+                    mark[u] = b;
+                    stk[sp++] = u;
+                }
+            }
+            if (!sp)
+                continue;
+            mark[b] = b;
+            hd[nbody++] = b;
+            while (sp) {
+                int u = stk[--sp];
+                if (u == b)
+                    continue;
+                hd[nbody++] = u;
+                for (e = pc[u]; e < pc[u + 1]; e++)
+                    if (reach[pl[e]] && mark[pl[e]] != b) {
+                        mark[pl[e]] = b;
+                        stk[sp++] = pl[e];
+                    }
+            }
+            /* (hd may hold b twice: it is its own source) */
+            for (x = 0; x < nbody; x++)
+                inloop[hd[x]] = 1;
+            for (x = 0; x < nb; x++)
+                if (inloop[x])
+                    size += last[x] - first[x] + 1;
+            lab = o->i[first[b]].label;
+            if (size <= lim && lab >= 0) {
+                for (x = 0; x < nb; x++)
+                    if (inloop[x])
+                        for (j = first[x]; j <= last[x]; j++)
+                            for (k = 0; k < o->i[j].nop; k++)
+                                if (o->i[j].op[k].def)
+                                    inl[o->i[j].op[k].v] = b + 1;
+                do {
+                    ch = 0;
+                    for (x = 0; x < nb; x++)
+                        if (inloop[x])
+                            for (j = first[x]; j <= last[x]; j++) {
+                                struct px_minsn *mi = &o->i[j];
+                                int v;
+                                if (taken[j] || !mi->text[0] || !plain(mi) || mi->guard >= 0 || mi->label >= 0 || mi->target >= 0 || mi->nop < 1 || !mi->op[0].def)
+                                    continue;
+                                v = mi->op[0].v;
+                                if (ndef[v] != 1 || pk[v] || mi->op[0].half || (o->vkind[v] != PX_R_B32 && o->vkind[v] != PX_R_F32 && o->vkind[v] != PX_R_PRED))
+                                    continue;
+                                for (k = 1; k < mi->nop; k++)
+                                    if (mi->op[k].def || inl[mi->op[k].v] == b + 1)
+                                        break;
+                                if (k < mi->nop)
+                                    continue;
+                                tmp[nh++] = *mi;
+                                inl[v] = 0;
+                                taken[j] = 1;
+                                ch = 1;
+                            }
+                } while (ch);
+                for (x = 0; x < nb; x++)
+                    if (inloop[x])
+                        for (j = first[x]; j <= last[x]; j++)
+                            for (k = 0; k < o->i[j].nop; k++)
+                                if (o->i[j].op[k].def)
+                                    inl[o->i[j].op[k].v] = 0;
+            }
+            /* (does the block before run into the loop's first block from outside?) */
+            outfall = 0;
+            if (!inloop[b - 1] && reach[b - 1]) {
+                int s0, s1;
+                LI_SUCC(b - 1, s0, s1);
+                (void)s1;
+                outfall = s0 == b;
+            }
+            if (nh >= (outfall ? 1 : 3)) {
+                struct px_minsn *nw = (struct px_minsn *)malloc((size_t)(ni + 3) * sizeof *nw);
+                int n2 = 0, nl = o->nlab++, h = first[b];
+                if (getenv("PX_LICMLOG"))
+
+                if (getenv("PX_LICMLOG") && atoi(getenv("PX_LICMLOG")) > 1) {
+                    char bf[PX_MTEXT + 80];
+                    for (j = 0; j < nh; j++) {
+                        px_mprint(o, &tmp[j], bf);
+                        fprintf(stderr, "   %s\n", bf);
+                    }
+                    if (atoi(getenv("PX_LICMLOG")) > 2)
+                        for (j = h - 6; j < ni && j < h + size + 12; j++) {
+                            px_mprint(o, &o->i[j], bf);
+                            fprintf(stderr, " %c%c %d: L%d %s -> L%d g%d\n", inloop[blk[j]] ? '|' : ' ', taken[j] ? 'T' : ' ', j, o->i[j].label, bf, o->i[j].target, o->i[j].guard);
+                        }
+                    for (x = 0; x < nb; x++)
+                        if (inloop[x])
+                            fprintf(stderr, "  block %d: %d..%d label %d, ends: %.12s -> L%d\n", x, first[x], last[x], o->i[first[x]].label, o->i[last[x]].text, o->i[last[x]].target);
+                }
+                for (j = 0; j < ni; j++)
+                    if (!inloop[blk[j]] && o->i[j].target == lab)
+                        o->i[j].target = nl;
+                for (j = 0; j < (outfall ? h : ni); j++)
+                    if (!taken[j])
+                        nw[n2++] = o->i[j];
+                { /* (the label on a line of its own: what px_ra puts before an instruction must be under it) */
+                    struct px_minsn *lm = &nw[n2++];
+                    memset(lm, 0, sizeof *lm);
+                    lm->guard = lm->target = -1;
+                    lm->label = nl;
+                    lm->stmt = o->i[h].stmt >= 0 ? o->i[h].stmt : 0;
+                }
+                for (j = 0; j < nh; j++)
+                    nw[n2++] = tmp[j];
+                if (outfall) {
+                    for (j = h; j < ni; j++)
+                        if (!taken[j])
+                            nw[n2++] = o->i[j];
+                } else {
+                    struct px_minsn *bm = &nw[n2++];
+                    memset(bm, 0, sizeof *bm);
+                    strcpy(bm->text, "BRA");
+                    bm->guard = bm->label = -1;
+                    bm->target = lab;
+                    bm->stmt = o->i[h].stmt >= 0 ? o->i[h].stmt : 0;
+                }
+                free(o->i);
+                o->i = nw;
+                o->ni = n2;
+                did = 1;
+            } else if (nh) /* (too few for a branch of their own: they stay) */
+                memset(taken, 0, (size_t)ni);
+            for (x = 0; x < nbody; x++)
+                inloop[hd[x]] = 0;
+        }
+#undef LI_SUCC
+        free(blk);
+        free(first);
+        free(hd);
+        free(lab2blk);
+        free(reach);
+        free(dm);
+        free(td);
+        free(tmp);
+        free(taken);
+        if (!did)
+            break;
+    }
+    free(ndef);
+    free(inl);
+    free(pk);
+}
+
 /* May the instruction stand under a guard g in place of a branch over it? */
 static int cl_conv(const struct px_minsn *mi, int g)
 {
@@ -3602,6 +3884,8 @@ static void cleanup(struct px_mfunc *o)
     unsigned char *gone;
     if (getenv("PX_NOOPT") || ni < 2)
         return;
+    cl_licm(o);
+    ni = o->ni;
     /* A branch on a condition over a branch ("if p goto A; goto B; A:") is one branch on the opposite
        condition, and a label no branch names is none: the blocks are longer for what follows. */
     {

@@ -586,6 +586,48 @@ static void names_add(Names *l, char *s)
     l->v[l->n++] = s;
 }
 
+/* .SUFFIXES (GNU make's default list; ".SUFFIXES:" with no prerequisites empties it, with some appends them): a rule whose one
+   target is ".a.b" (both suffixes known) is the pattern rule "%.b: %.a", ".a" alone is "%: %.a" (old-fashioned suffix rules, which
+   bash's and many autoconf makefiles use for every object) */
+static Names suffixes;
+static int suffixes_init;
+static void suffixes_default(void)
+{
+    static const char *d[] = {".out", ".a", ".ln", ".o", ".c", ".cc", ".C", ".cpp", ".p", ".f", ".F", ".m", ".r", ".y", ".l", ".ym",
+                              ".yl", ".s", ".S", ".mod", ".sym", ".def", ".h", ".info", ".dvi", ".tex", ".texinfo", ".texi",
+                              ".txinfo", ".w", ".ch", ".web", ".sh", ".elc", ".el"};
+    size_t i;
+    if (suffixes_init)
+        return;
+    suffixes_init = 1;
+    for (i = 0; i < sizeof d / sizeof d[0]; i++)
+        names_add(&suffixes, save_str(d[i]));
+}
+static int suffix_known(const char *w, size_t n)
+{
+    u32 i;
+    suffixes_default();
+    for (i = 0; i < suffixes.n; i++)
+        if (strlen(suffixes.v[i]) == n && memcmp(suffixes.v[i], w, n) == 0)
+            return 1;
+    return 0;
+}
+/* ".a.b" -> 2 (*from = ".a", *to = ".b"), ".a" -> 1, else 0 */
+static int suffix_rule(const char *w, size_t wl, size_t *split)
+{
+    size_t i;
+    if (wl < 2 || w[0] != '.' || memchr(w, '/', wl) || memchr(w, '%', wl))
+        return 0;
+    for (i = 1; i < wl && w[i] != '.'; i++)
+        ;
+    if (i == wl)
+        return suffix_known(w, wl) ? 1 : 0;
+    if (memchr(w + i + 1, '.', wl - i - 1))
+        return 0;
+    *split = i;
+    return suffix_known(w, i) && suffix_known(w + i, wl - i) ? 2 : 0;
+}
+
 static int cmp_names(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 
 static int glob_one(const char *p, const char *s)
@@ -1761,8 +1803,20 @@ static void do_rule(Reader *r, char *line)
                 opt_silent |= bare;
             else if (strcmp(sp, ".IGNORE") == 0)
                 opt_ignore |= bare;
-            else if (strcmp(sp, ".PRECIOUS") != 0 && strcmp(sp, ".SECONDARY") != 0 && strcmp(sp, ".INTERMEDIATE") != 0 &&
-                     strcmp(sp, ".SUFFIXES") != 0 && strcmp(sp, ".NOTINTERMEDIATE") != 0 && strcmp(sp, ".POSIX") != 0 &&
+            else if (strcmp(sp, ".SUFFIXES") == 0) {
+                suffixes_default();
+                if (bare) {
+                    u32 i;
+                    for (i = 0; i < suffixes.n; i++)
+                        free(suffixes.v[i]);
+                    suffixes.n = 0;
+                } else {
+                    s = deps;
+                    while ((w = next_word(&s, &wl)) != 0)
+                        if (!suffix_known(w, wl))
+                            names_add(&suffixes, save(w, wl));
+                }
+            } else if (strcmp(sp, ".PRECIOUS") != 0 && strcmp(sp, ".SECONDARY") != 0 && strcmp(sp, ".INTERMEDIATE") != 0 && strcmp(sp, ".NOTINTERMEDIATE") != 0 && strcmp(sp, ".POSIX") != 0 &&
                      strcmp(sp, ".ONESHELL") != 0 && strcmp(sp, ".LOW_RESOLUTION_TIME") != 0)
                 known = 0;
             free(sp);
@@ -1777,6 +1831,27 @@ static void do_rule(Reader *r, char *line)
         r->dc = dc;
         s = tg;
         w = next_word(&s, &wl);
+        {   /* an old-fashioned suffix rule: one target ".a.b" / ".a", no prerequisites */
+            const char *s2 = s, *o2 = order;
+            size_t wl2, split = 0;
+            int kind = !tpat && !*strip(deps) && !(o2 && next_word(&o2, &wl2)) && !next_word(&s2, &wl2) ? suffix_rule(w, wl, &split) : 0;
+            if (kind) {
+                Buf tb, db;
+                memset(&tb, 0, sizeof tb);
+                memset(&db, 0, sizeof db);
+                buf_u8(&tb, '%');
+                if (kind == 2)
+                    buf_put(&tb, w + split, wl - split);
+                buf_u8(&db, '%');
+                buf_put(&db, w, kind == 2 ? split : wl);
+                free(tg);
+                tg = finish(&tb);
+                deps = finish(&db);   /* (base still owns the old text and is freed with it) */
+                order = "";
+                s = tg;
+                w = next_word(&s, &wl);
+            }
+        }
         if (memchr(w, '%', wl) && !tpat) {
             /* a pattern rule */
             PatRule *pr = (PatRule *)xmalloc(sizeof(PatRule)), *old;

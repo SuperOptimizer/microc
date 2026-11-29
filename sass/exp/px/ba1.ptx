@@ -17,11 +17,14 @@
 	add.u32 %r3, %r1, 77;
 	st.shared.u32 [%r6], %r3;
 L0:
-	bar.arrive 1, 64;
+	and.b32 %r7, %r1, 0;
+	add.u32 %r7, %r7, 1;
+	bar.arrive %r7, 64;
 	mov.u32 %r4, 0;
 	bra L2;
 L1:
 	bar.sync 1, 64;
+	bar.arrive 2, 32;
 	ld.shared.u32 %r4, [%r6];
 L2:
 	cvt.u64.u32 %rd2, %r2;

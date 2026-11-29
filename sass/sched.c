@@ -462,9 +462,51 @@ static int grp_find(const char *name)
     return -1;
 }
 
+/* The same by the mnemonic without its modifiers, whatever the class: for a shape whose own class and
+   mnemonic were never seen often (FSETP.EQ.FTZ.AND with two registers, FSETP.LT with a constant).  Only
+   "arithmetic" is taken from it, and only if no shape of that mnemonic has a barrier. */
+static struct grp *tb;
+static int ntb;
+
+static const char *base_of(const char *name, size_t *len)
+{
+    const char *sp = strchr(name, ' '), *e;
+    if (!sp) {
+        *len = 0;
+        return name;
+    }
+    for (e = sp + 1; *e && *e != ' ' && *e != '.'; e++)
+        ;
+    *len = (size_t)(e - sp - 1);
+    return sp + 1;
+}
+
+static int base_find(const char *name)
+{
+    size_t l;
+    const char *b = base_of(name, &l);
+    int i;
+    for (i = 0; i < ntb; i++)
+        if (tb[i].len == l && !memcmp(tb[i].name, b, l)) return i;
+    return -1;
+}
+
 static void grp_init(void)
 {
     int i, g;
+    tb = (struct grp *)malloc(((size_t)ss_tab_nkeys + 1) * sizeof *tb);
+    for (i = 0; i < ss_tab_nkeys; i++) {
+        int b = ss_tab_keys[i].bar, what = (b & 36) == 36 ? 2 : (b & 4) ? 1 : 0;
+        g = base_find(ss_tab_keys[i].name);
+        if (g < 0) {
+            g = ntb++;
+            tb[g].name = base_of(ss_tab_keys[i].name, &tb[g].len);
+            tb[g].what = 0;
+            tb[g].pad = 0;
+        }
+        if (ss_tab_keys[i].bar & 32) what = 2; /* (a barrier at all, however seldom the shape) */
+        if (what > tb[g].what) tb[g].what = what;
+    }
     tg = (struct grp *)malloc(((size_t)ss_tab_nkeys + 1) * sizeof *tg);
     for (i = 0; i < ss_tab_nkeys; i++) {
         int b = ss_tab_keys[i].bar, what = (b & 36) == 36 ? 2 : (b & 4) ? 1 : 0;
@@ -525,6 +567,10 @@ static int tab_key(const struct sass_insn *in, int *what)
     key_text(in, kb);
     g = grp_find(kb);
     *what = g < 0 ? 0 : tg[g].what | tg[g].pad << 4;
+    if (!(*what & 15) && !getenv("SASS_SCHED_NOBASE")) {
+        g = base_find(kb);
+        if (g >= 0 && tb[g].what == 1) *what |= 1;
+    }
     h = hash_str(kb) & (unsigned long)(thcap - 1);
     while (th[h] >= 0) {
         if (!strcmp(ss_tab_keys[th[h]].name, kb)) return th[h];

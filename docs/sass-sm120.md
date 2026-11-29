@@ -698,6 +698,10 @@ as ptxas uses them, by these rules:
   waited for behind a branch. Branches backwards, `BSYNC`, `WARPSYNC`
   and `ENDCOLLECTIVE` close everything as above (ptxas has
   `ENDCOLLECTIVE` wait 4,357 times in 4,512).
+- A shape whose class and mnemonic were never seen often is counted
+  like unsampled arithmetic if no shape of its mnemonic without the
+  modifiers has a barrier anywhere (`FSETP.LT` with a constant, which
+  ptxas does not write).
 - Draining remain: the rarer control flow, arithmetic of
   doubles, instructions with a register the roles do not follow
   (`RPCMOV`, `BMOV`), what the tables do not know. `LDGDEPBAR` and

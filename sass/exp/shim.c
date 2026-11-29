@@ -9,7 +9,9 @@
  * cuModuleLoadDataEx of PTX text: linked by the driver (cuLinkCreate /
  * cuLinkAddData / cuLinkComplete) into a cubin, which is then treated the
  * same way.
- *   SASS_PASS   the pass (see ../pass.h); unset or "none": bytes untouched
+ *   SASS_PASS   the pass (see ../pass.h); unset or "none": bytes untouched;
+ *               "px": our own code for the kernels our front end takes (../pxpass.c), from the PTX the
+ *               cubin was linked of (the run time's cache must be off: MCUDA_CACHE=)
  *   SASS_DUMP   a directory: every image before (N.in.o) and after (N.out.o)
  *   SASS_LOG    1: a line per module on stderr */
 #define _GNU_SOURCE
@@ -104,6 +106,127 @@ static size_t elf_size(const unsigned char *b)
     return end;
 }
 
+/* SASS_PASS=px wants the PTX a cubin was made of: the texts of every link (cuLinkAddData_v2) are kept
+ * until the link is destroyed, and the image cuLinkComplete hands out is known by its address. */
+#define MAXLINK 64
+#define MAXTEXT 64
+static struct lk {
+    CUlink link;
+    char *text[MAXTEXT];
+    int ntext;
+    const void *cubin;
+} links[MAXLINK];
+static volatile int lk_lock;
+static void lock(void) { while (__sync_lock_test_and_set(&lk_lock, 1)) ; }
+static void unlock(void) { __sync_lock_release(&lk_lock); }
+
+static struct lk *lk_find(CUlink link, int make)
+{
+    int i;
+    for (i = 0; i < MAXLINK; i++)
+        if (links[i].link == link) return &links[i];
+    if (make)
+        for (i = 0; i < MAXLINK; i++)
+            if (!links[i].link) {
+                links[i].link = link;
+                links[i].ntext = 0;
+                links[i].cubin = 0;
+                return &links[i];
+            }
+    return 0;
+}
+
+static int is_px(void)
+{
+    const char *pass = getenv("SASS_PASS");
+    return pass && !strcmp(pass, "px");
+}
+
+static CUresult load_elf_px(CUmodule *m, const unsigned char *img, const char *const *text, int ntext)
+{
+    size_t len = elf_size(img), olen = 0;
+    unsigned char *out = 0;
+    char why[256];
+    int n = __sync_fetch_and_add(&serial, 1), r, i;
+    CUresult cr;
+    dump("in", n, img, len);
+    {
+        const char *d = getenv("SASS_DUMP");
+        for (i = 0; d && d[0] && strlen(d) < 1000 && i < ntext; i++) {
+            char fn[1200];
+            FILE *f;
+            sprintf(fn, "%s/%d.%d.%d.ptx", d, (int)getpid(), n, i);
+            f = fopen(fn, "wb");
+            if (f) {
+                fwrite(text[i], 1, strlen(text[i]), f);
+                fclose(f);
+            }
+        }
+    }
+    why[0] = 0;
+    r = sp_run_px(text, ntext, img, len, &out, &olen, why);
+    if (r) {
+        fprintf(stderr, "sassshim: module %d: pass px failed: %s\n", n, why);
+        if (getenv("SASS_STRICT")) abort();
+        return real_load(m, img);
+    }
+    dump("out", n, out, olen);
+    cr = real_load(m, out);
+    if (cr) fprintf(stderr, "sassshim: module %d: pass px: the driver refuses the module (%d)\n", n, (int)cr);
+    free(out);
+    return cr;
+}
+
+CUresult cuLinkAddData_v2(CUlink link, int type, void *data, size_t size, const char *name, unsigned nopt, int *opt, void **val)
+{
+    resolve();
+    if (type == 1 && is_px()) {
+        struct lk *l;
+        lock();
+        l = lk_find(link, 1);
+        if (l && l->ntext < MAXTEXT) {
+            char *t = (char *)malloc(size + 1);
+            memcpy(t, data, size);
+            t[size] = 0;
+            l->text[l->ntext++] = t;
+        }
+        unlock();
+    }
+    return real_add(link, type, data, size, name, nopt, opt, val);
+}
+
+CUresult cuLinkComplete(CUlink link, void **cubin, size_t *size)
+{
+    CUresult r;
+    resolve();
+    r = real_complete(link, cubin, size);
+    if (!r && is_px()) {
+        struct lk *l;
+        lock();
+        l = lk_find(link, 0);
+        if (l) l->cubin = *cubin;
+        unlock();
+    }
+    return r;
+}
+
+CUresult cuLinkDestroy(CUlink link)
+{
+    struct lk *l;
+    resolve();
+    lock();
+    l = lk_find(link, 0);
+    if (l) {
+        int i;
+        for (i = 0; i < l->ntext; i++) free(l->text[i]);
+        l->ntext = 0;
+        l->cubin = 0;
+        l->link = 0;
+    }
+    unlock();
+    return real_destroy(link);
+}
+
 static CUresult load_elf(CUmodule *m, const unsigned char *img)
 {
     size_t len = elf_size(img), olen = 0;
@@ -115,6 +238,22 @@ static CUresult load_elf(CUmodule *m, const unsigned char *img)
     dump("in", n, img, len);
     if (!pass || !pass[0] || !strcmp(pass, "none"))
         return real_load(m, img);
+    if (!strcmp(pass, "px")) {
+        /* a cubin of a link that is still there: its texts; any other (the run time's cache): untouched */
+        struct lk *l = 0;
+        const char *text[MAXTEXT];
+        int i, nt = 0;
+        lock();
+        for (i = 0; i < MAXLINK; i++)
+            if (links[i].link && links[i].cubin == (const void *)img) l = &links[i];
+        for (i = 0; l && i < l->ntext; i++) text[nt++] = l->text[i];
+        unlock();
+        if (!l) {
+            fprintf(stderr, "sassshim: module %d: pass px: a cubin without its PTX, untouched\n", n);
+            return real_load(m, img);
+        }
+        return load_elf_px(m, img, text, nt);
+    }
     why[0] = 0;
     r = sp_run(pass, img, len, &out, &olen, why);
     if (getenv("SASS_LOG"))
@@ -154,7 +293,13 @@ CUresult cuModuleLoadDataEx(CUmodule *m, const void *image, unsigned nopt, int *
     if (r) return r;
     r = real_add(link, 1 /* CU_JIT_INPUT_PTX */, (void *)image, strlen((const char *)image) + 1, "sassshim", 0, 0, 0);
     if (!r) r = real_complete(link, &cubin, &size);
-    if (!r) r = load_elf(m, (const unsigned char *)cubin);
+    if (!r && is_px()) {
+        const char *text[1];
+        text[0] = (const char *)image;
+        r = load_elf_px(m, (const unsigned char *)cubin, text, 1);
+    } else if (!r) {
+        r = load_elf(m, (const unsigned char *)cubin);
+    }
     real_destroy(link);
     return r;
 }

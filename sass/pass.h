@@ -26,6 +26,8 @@ struct sp_func {
     int nraw;     /* instructions with no class, carried as they were */
     long nput;    /* instructions a pass put in or replaced */
     long nloops;  /* promote: loads moved in front of a loop */
+    int fresh;    /* the instructions are all new (pxpass.c): the section's attributes and relocations are the
+                     caller's, sp_emit repairs the symbols and the frame description only */
 };
 
 /* Lift code section sec.  0, or 1 with the reason in why (256 bytes). */
@@ -41,6 +43,8 @@ void sp_free(struct sp_func *f);
 int sp_is_nop(const struct sass_insn *in);
 int sp_regcount(const struct sp_func *f); /* EIATTR_REGCOUNT, -1: none */
 int sp_regs(const struct sp_func *f);     /* registers it may name: R0..n-1 */
+int sp_set_regcount(struct sp_func *f, int count); /* 1: the function has no EIATTR_REGCOUNT */
+int sp_rel_field(const struct sass_insn *in);      /* the field that is a pc-relative target, or -1 */
 /* A load from (1) or store to (2) the frame at [R1 + *off], no index; *reg the
  * data register, *width its registers (0: narrower than a word).  0: neither. */
 int sp_frame_access(const struct sass_insn *in, long *off, int *reg, int *width);
@@ -60,5 +64,12 @@ int sp_frame_access(const struct sass_insn *in, long *off, int *reg, int *width)
  *             nothing wants there (the check of roles.c / flow.c); clobd:
  *             the instruction before it drains as well */
 int sp_run(const char *pass, const unsigned char *img, size_t len, unsigned char **out, size_t *olen, char *why);
+
+/* pxpass.c: the cubin the driver made of ntext PTX texts, with the code of every kernel our own front end
+ * (px_parse, px_isel, px_ra, px_asm) takes replaced by ours; ptxas's stays where it refuses.  A line a kernel
+ * on stderr and, appended, in the file SASS_PXLOG names: "px: NAME: ours, N instructions" or
+ * "px: NAME: kept (REASON)".  SASS_PX_ONLY / SASS_PX_SKIP: a comma-separated list of kernels to take / leave. */
+int sp_run_px(const char *const *text, int ntext, const unsigned char *img, size_t len, unsigned char **out,
+              size_t *olen, char *why);
 
 #endif

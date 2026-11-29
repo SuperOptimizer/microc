@@ -9,7 +9,7 @@ names=$(cat "$@" | grep -o '"cu[A-Za-z_0-9]*"' | tr -d '"' | sort -u)
     echo '.text'
     i=0
     for n in $names; do
-        case $n in cuInit|cuModuleLoadData|cuModuleLoadDataEx) ;; *)
+        case $n in cuInit|cuModuleLoadData|cuModuleLoadDataEx|cuLinkAddData_v2|cuLinkComplete|cuLinkDestroy) ;; *)
             printf '.globl %s\n.type %s,@function\n%s: jmp *sassshim_slots+%d(%%rip)\n.size %s,.-%s\n' $n $n $n $((i * 8)) $n $n;;
         esac
         i=$((i + 1))
@@ -23,4 +23,5 @@ names=$(cat "$@" | grep -o '"cu[A-Za-z_0-9]*"' | tr -d '"' | sort -u)
     echo "void *sassshim_slots[$(echo $names | wc -w) + 1];"
 } > $T/names.c
 gcc -O2 -fno-stack-protector -U_FORTIFY_SOURCE -shared -fPIC -Wl,-Bsymbolic -o "$OUT" $H/shim.c $T/fwd.S $T/names.c \
-    ${PASS_C:-$H/../pass.c} -I$H/.. $H/../sass.c $H/../sasstab.c $H/../cubin.c $H/../roles.c $H/../flow.c -ldl
+    ${PASS_C:-$H/../pass.c} -I$H/.. $H/../sass.c $H/../sasstab.c $H/../cubin.c $H/../roles.c $H/../flow.c \
+    $H/../pxpass.c $H/../px_parse.c $H/../px_isel.c $H/../px_ra.c $H/../px_asm.c -ldl

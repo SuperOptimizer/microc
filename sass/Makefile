@@ -13,8 +13,8 @@
 CC ?= cc
 CFLAGS = -std=c89 -pedantic -Wall -Wextra -Werror -O2
 
-SRC = sasstool.c sass.c sasstab.c cubin.c pass.c roles.c flow.c
-sasstool: $(SRC) sass.h cubin.h pass.h roles.h eiattr.h
+SRC = sasstool.c sass.c sasstab.c cubin.c pass.c roles.c flow.c pxpass.c px_parse.c px_isel.c px_ra.c px_asm.c
+sasstool: $(SRC) sass.h cubin.h pass.h roles.h eiattr.h px.h px_isel.h px_asm.h
 	$(CC) $(CFLAGS) -o $@ $(SRC)
 
 tables:

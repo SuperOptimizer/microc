@@ -6,6 +6,7 @@
  *   sasstool dis FILE        disassemble the code sections
  *   sasstool info FILE       sections, segments, symbols, .nv.info records
  *   sasstool pass NAME [-o OUT] FILE...   run an edit pass (pass.h)
+ *   sasstool px OUT CUBIN PTX...          the cubin with our own code for the kernels of the PTX (pxpass.c)
  *   sasstool check DB        DB lines are "hi lo pc count text" (hex words,
  *                            nvdisasm raw-mode text): decode, re-encode and
  *                            print each; report every difference
@@ -667,8 +668,50 @@ static int do_pass(int argc, char **argv)
     return bad != 0;
 }
 
+/* px OUT CUBIN PTX...: the cubin with our own code for the kernels of the PTX texts (pxpass.c) */
+static int do_px(int argc, char **argv)
+{
+    size_t len, olen, tl;
+    cu_u8 *img = slurp(argv[1], &len), *out = 0;
+    const char *text[64];
+    char why[256];
+    int i, nt = 0, r;
+    FILE *f;
+    if (!img) {
+        fprintf(stderr, "%s: cannot read\n", argv[1]);
+        return 1;
+    }
+    for (i = 2; i < argc && nt < 64; i++) {
+        cu_u8 *t = slurp(argv[i], &tl);
+        char *z;
+        if (!t) {
+            fprintf(stderr, "%s: cannot read\n", argv[i]);
+            return 1;
+        }
+        z = (char *)malloc(tl + 1);
+        memcpy(z, t, tl);
+        z[tl] = 0;
+        free(t);
+        text[nt++] = z;
+    }
+    why[0] = 0;
+    r = sp_run_px(text, nt, img, len, &out, &olen, why);
+    if (r) {
+        fprintf(stderr, "%s: %s\n", argv[1], why);
+        return 1;
+    }
+    f = fopen(argv[0], "wb");
+    if (!f || fwrite(out, 1, olen, f) != olen) {
+        fprintf(stderr, "%s: cannot write\n", argv[0]);
+        return 1;
+    }
+    fclose(f);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc >= 5 && strcmp(argv[1], "px") == 0) return do_px(argc - 2, argv + 2);
     if (argc >= 4 && strcmp(argv[1], "pass") == 0) return do_pass(argc - 2, argv + 2);
     if (argc == 3 && strcmp(argv[1], "roles") == 0) return do_roles(argv[2]);
     if (argc >= 3 && strcmp(argv[1], "spill") == 0) return do_spill(argc - 2, argv + 2);

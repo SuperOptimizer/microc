@@ -49,7 +49,7 @@ static void w64(cu_u8 *p, cu_u64 v)
     w32(p + 4, (cu_u32)(v >> 32));
 }
 
-static int rel_field(const struct sass_insn *in)
+int sp_rel_field(const struct sass_insn *in)
 {
     const struct sass_class *c;
     int i;
@@ -161,7 +161,7 @@ int sp_lift(struct cubin *cu, int sec, struct sp_func *f, char *why)
                 return 1;
             }
         }
-        p->relf = rel_field(&p->in);
+        p->relf = sp_rel_field(&p->in);
         if (p->relf < 0 && (name_is(&p->in, "BRX") || name_is(&p->in, "JMX"))) {
             /* the base the table's offsets are added to: a signed immediate, pc-relative like a branch's */
             int q;
@@ -209,7 +209,7 @@ struct sp_ins *sp_insert(struct sp_func *f, int at, const struct sass_insn *in, 
     p->in = *in;
     p->old = -1;
     p->tgt = -1;
-    p->relf = rel_field(in);
+    p->relf = sp_rel_field(in);
     p->id = f->nextid++;
     if (takes_label && at + 1 < f->n) {
         /* the two swap identities: every reference to the old one now finds the new */
@@ -389,12 +389,12 @@ int sp_emit(struct sp_func *f, char *why)
     {
         int has = 0;
         for (i = 0; i < n && !has; i++) has = name_is(&f->v[i].in, "BRX") || name_is(&f->v[i].in, "JMX");
-        if (has) jump_table(cu, f->sec, &m);
+        if (has && !f->fresh) jump_table(cu, f->sec, &m);
     }
     /* the function's attributes */
     for (k = 1; k < cu->nsec; k++) {
         struct cu_sec *t = &cu->sec[k];
-        if (t->type == CU_SHT_CUDA_INFO && (t->flags & CU_SHF_INFO_LINK) && (int)t->info == f->sec && t->data)
+        if (!f->fresh && t->type == CU_SHT_CUDA_INFO && (t->flags & CU_SHF_INFO_LINK) && (int)t->info == f->sec && t->data)
             if (fix_info(t, &m, why)) {
                 free(data); free(m.newoff); free(idpos);
                 return 1;
@@ -429,7 +429,7 @@ int sp_emit(struct sp_func *f, char *why)
             cu_u8 *r = t->data + o;
             cu_u32 sym = r32(r + 12);
             int into = 0;
-            if ((int)t->info == f->sec) w64(r, (cu_u64)map_off(&m, (long)r64(r)));
+            if ((int)t->info == f->sec && !f->fresh) w64(r, (cu_u64)map_off(&m, (long)r64(r)));
             if (symtab->data && (cu_u64)sym * 24 + 24 <= symtab->size) {
                 const cu_u8 *y = symtab->data + (cu_u64)sym * 24;
                 into = (int)(y[6] | y[7] << 8) == f->sec;
@@ -515,6 +515,43 @@ int sp_regcount(const struct sp_func *f)
         }
     }
     return -1;
+}
+
+int sp_set_regcount(struct sp_func *f, int count)
+{
+    struct cubin *cu = f->cu;
+    int k, symsec = -1;
+    long sym = -1;
+    cu_u64 o;
+    for (k = 1; k < cu->nsec && sym < 0; k++) {
+        const struct cu_sec *t = &cu->sec[k];
+        if (t->type != CU_SHT_SYMTAB || !t->data) continue;
+        for (o = 0; o + 24 <= t->size; o += 24) {
+            const cu_u8 *y = t->data + o;
+            if ((int)(y[6] | y[7] << 8) == f->sec && (y[4] & 15) == 2 && r64(y + 8) == 0) {
+                sym = (long)(o / 24);
+                symsec = k;
+                break;
+            }
+        }
+    }
+    if (sym < 0) return 1;
+    for (k = 1; k < cu->nsec; k++) {
+        struct cu_sec *t = &cu->sec[k];
+        if (t->type != CU_SHT_CUDA_INFO || !t->data || (int)t->link != symsec) continue;
+        for (o = 0; o + 4 <= t->size;) {
+            cu_u8 *p = t->data + o;
+            unsigned fmt = p[0], attr = p[1], val = p[2] | p[3] << 8;
+            o += 4;
+            if (fmt != 4) continue;
+            if (attr == 0x2f && val >= 8 && (long)r32(p + 4) == sym) {
+                w32(p + 8, (cu_u32)count);
+                return 0;
+            }
+            o += val;
+        }
+    }
+    return 1;
 }
 
 /* How many registers the function may name: R0 .. n-1.  From

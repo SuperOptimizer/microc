@@ -45,6 +45,78 @@ static int cmp_iv(const void *x, const void *y)
 }
 
 
+
+/* ---- the stretches a register is alive in (px_ra's own way, PX_RAHULL: one stretch from the first to the last) ----
+ * A place is half an instruction: 2 i where instruction i reads, 2 i + 1 where it writes. */
+struct sg {
+    int v, s, e;
+};
+
+static int cmp_sg(const void *x, const void *y)
+{
+    const struct sg *p = (const struct sg *)x, *q = (const struct sg *)y;
+    return p->v != q->v ? (p->v < q->v ? -1 : 1) : (p->s < q->s ? -1 : p->s > q->s);
+}
+
+static int bm_any(const unsigned long *m, int s, int e)
+{
+    for (; s <= e; s++) {
+        if (!(s & 63) && s + 63 <= e) {
+            if (m[s >> 6])
+                return 1;
+            s += 63;
+        } else if (m[s >> 6] >> (s & 63) & 1)
+            return 1;
+    }
+    return 0;
+}
+
+static void bm_put(unsigned long *m, int s, int e, int on)
+{
+    for (; s <= e; s++) {
+        if (!(s & 63) && s + 63 <= e) {
+            m[s >> 6] = on ? ~0ul : 0ul;
+            s += 63;
+        } else if (on)
+            m[s >> 6] |= 1ul << (s & 63);
+        else
+            m[s >> 6] &= ~(1ul << (s & 63));
+    }
+}
+
+static int sg_any(const unsigned long *m, const struct sg *g, int n)
+{
+    int j;
+    for (j = 0; j < n; j++)
+        if (bm_any(m, g[j].s, g[j].e))
+            return 1;
+    return 0;
+}
+
+static int sg_meet(const struct sg *a, int na, const struct sg *b, int nb)
+{
+    int i = 0, j = 0;
+    while (i < na && j < nb) {
+        if (a[i].e < b[j].s)
+            i++;
+        else if (b[j].e < a[i].s)
+            j++;
+        else
+            return 1;
+    }
+    return 0;
+}
+
+struct ord {
+    int v, s;
+};
+
+static int cmp_ord(const void *x, const void *y)
+{
+    const struct ord *p = (const struct ord *)x, *q = (const struct ord *)y;
+    return p->s != q->s ? (p->s < q->s ? -1 : 1) : (p->v < q->v ? -1 : p->v > q->v);
+}
+
 /* How many registers the function may name. A kernel says how many threads a block has at most (.maxntid) and
    how many blocks must fit a multiprocessor at once (.minnctapersm): the multiprocessor's 65536 registers are
    shared out among those threads, whole warps of them, and the count the cubin states is two more than are
@@ -343,6 +415,256 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
             cost[o->i[i].guard] += wt;
         for (k = 0; k < o->i[i].nop; k++)
             cost[o->i[i].op[k].v] += wt;
+    }
+    if (!getenv("PX_RAHULL") && !getenv("PX_RA0")) {
+        /* Each register in the stretches it is alive in, and a machine register taken only for those: two
+           registers whose stretches do not meet may have the same one, though one begins before the other
+           ends. In the order they begin; where none is free, the registers that are in the way at the place
+           cheapest to clear go to memory, or this one if it is cheaper (uses for the length alive). */
+        struct sg *sg = 0, *g2;
+        int nsg = 0, capsg = 0, *end = (int *)malloc((size_t)(3 * nv + 3) * sizeof(int)), *lst = 0, capl = 0, *six = end + nv + 1, *sct = six + nv + 1, nl, npl = 2 * ni + 2;
+        int *map = (int *)malloc((size_t)(nv + 1) * sizeof(int)), nord = 0, x, y, fail = 0;
+        size_t W = ((size_t)npl + 63) / 64;
+        unsigned long *occ = (unsigned long *)calloc((size_t)(nreg + NPRED + 1) * W, sizeof(unsigned long));
+        int **own = (int **)calloc((size_t)nreg + 1, sizeof(int *)), *nown = (int *)calloc((size_t)(2 * nreg + 2), sizeof(int)), *cown = nown + nreg + 1;
+        struct ord *ord = (struct ord *)malloc((size_t)(nv + 1) * sizeof *ord);
+        double *len = (double *)calloc((size_t)nv + 1, sizeof(double));
+#define PUSH(v_, s_, e_) do { if (nsg == capsg) { capsg = capsg ? 2 * capsg : 4096; sg = (struct sg *)realloc(sg, (size_t)capsg * sizeof *sg); } \
+        sg[nsg].v = (v_); sg[nsg].s = (s_); sg[nsg].e = (e_); nsg++; } while (0)
+#define LST(v_) do { if (nl == capl) { capl = capl ? 2 * capl : 1024; lst = (int *)realloc(lst, (size_t)capl * sizeof(int)); } lst[nl++] = (v_); } while (0)
+        for (i = 0; i < nv; i++) {
+            end[i] = -1;
+            map[i] = i;
+            o->phys[i] = -1;
+        }
+        for (i = 0; i < o->npack; i++)
+            for (k = 0; k < o->pack[i].n; k++)
+                map[o->pack[i].v[k]] = o->pack[i].g;
+        for (b = 0; b < nb; b++) {
+            nl = 0;
+            for (k = 0; k < w; k++) {
+                unsigned yb = out[(size_t)b * w + k];
+                int q;
+                for (q = 0; q < 32 && yb >> q; q++)
+                    if (yb >> q & 1) {
+                        end[k * 32 + q] = 2 * last[b] + 1;
+                        LST(k * 32 + q);
+                    }
+            }
+            for (i = last[b]; i >= first[b]; i--) {
+                const struct px_minsn *mi = &o->i[i];
+                int noshare = strstr(mi->text, "MMA") || !strncmp(mi->text, "LDSM", 4) || !strncmp(mi->text, "ATOM", 4);
+#define PARTIAL(k_) (mi->op[k_].def && (mi->guard >= 0 || mi->op[k_].def != 2) && (mi->guard >= 0 || mi->op[k_].def == 3 || \
+                     (wide(o->vkind[mi->op[k_].v]) && (mi->op[k_].half || !strncmp(mi->text, "MOV \1", 5)))))
+                for (k = 0; k < mi->nop; k++)
+                    if (mi->op[k].def && !PARTIAL(k)) {
+                        int v = mi->op[k].v;
+                        PUSH(v, 2 * i + 1, end[v] >= 0 ? end[v] : 2 * i + 1);
+                        end[v] = -1;
+                    }
+                for (k = 0; k < mi->nop; k++)
+                    if (mi->op[k].def && PARTIAL(k)) {
+                        int v = mi->op[k].v;
+                        if (end[v] < 0) {
+                            end[v] = 2 * i + 1;
+                            LST(v);
+                        }
+                    }
+                for (k = 0; k < mi->nop; k++)
+                    if (!mi->op[k].def) {
+                        int v = mi->op[k].v;
+                        if (end[v] < 0) {
+                            end[v] = noshare ? 2 * i + 1 : 2 * i;
+                            LST(v);
+                        }
+                    }
+                if (mi->guard >= 0 && end[mi->guard] < 0) {
+                    end[mi->guard] = 2 * i;
+                    LST(mi->guard);
+                }
+            }
+            for (x = 0; x < nl; x++)
+                if (end[lst[x]] >= 0) {
+                    PUSH(lst[x], 2 * first[b], end[lst[x]]);
+                    end[lst[x]] = -1;
+                }
+        }
+#undef PARTIAL
+        for (i = 0; i < nsg; i++)
+            sg[i].v = map[sg[i].v];
+        qsort(sg, (size_t)nsg, sizeof *sg, cmp_sg);
+        for (i = 0; i < nv; i++)
+            six[i] = sct[i] = 0;
+        for (i = 0, k = 0; i < nsg; i++) {
+            if (k && sg[k - 1].v == sg[i].v && sg[i].s <= sg[k - 1].e + 1) {
+                if (sg[i].e > sg[k - 1].e)
+                    sg[k - 1].e = sg[i].e;
+            } else
+                sg[k++] = sg[i];
+        }
+        nsg = k;
+        for (i = 0; i < nsg; i++) {
+            if (!sct[sg[i].v]) {
+                six[sg[i].v] = i;
+                ord[nord].v = sg[i].v;
+                ord[nord].s = sg[i].s;
+                nord++;
+            }
+            sct[sg[i].v]++;
+            len[sg[i].v] += sg[i].e - sg[i].s + 1;
+        }
+        /* (the cost of a pack: its registers') */
+        for (i = 0; i < nv; i++)
+            if (map[i] != i)
+                cost[map[i]] += cost[i];
+        qsort(ord, (size_t)nord, sizeof *ord, cmp_ord);
+        bm_put(occ + W, 0, npl - 1, 1); /* (R1: the stack pointer) */
+#define OCC(r_) (occ + (size_t)(r_) * W)
+#define DN(v_) (cost[v_] / (len[v_] > 0 ? len[v_] : 1))
+#define CANT(v_) (o->vkind[v_] == PX_R_PRED || o->vkind[v_] == PX_R_B128 || ((v_) < nns && nospill[v_]))
+        for (i = 0; i < nord && !fail; i++) {
+            int v = ord[i].v, kind = o->vkind[v], wd = width(kind), r = -1, j, q;
+            g2 = sg + six[v];
+            if (kind == PX_R_PRED) {
+                for (j = 0; j < NPRED && r < 0; j++)
+                    if (!sg_any(OCC(nreg + j), g2, sct[v]))
+                        r = j;
+                if (r < 0) {
+                    sprintf(errbuf, "%s: more predicates alive at once than the machine has (at instruction %d of %d)", o->f->name, ord[i].s / 2, ni);
+                    *err = errbuf;
+                    fail = 2;
+                    break;
+                }
+                for (j = 0; j < sct[v]; j++)
+                    bm_put(OCC(nreg + r), g2[j].s, g2[j].e, 1);
+                o->phys[v] = r;
+                continue;
+            }
+            {
+                int src = map[v] == v && ord[i].s / 2 < ni ? copy_of(&o->i[ord[i].s / 2], v) : -1, step = wd == 1 ? 1 : wd, from = wd == 4 ? 4 : wd == 2 ? 2 : 0;
+                if (src >= 0 && o->phys[src] >= 0 && width(o->vkind[src]) == wd && o->phys[src] + wd <= nreg) {
+                    for (q = 0; q < wd && !sg_any(OCC(o->phys[src] + q), g2, sct[v]); q++)
+                        ;
+                    if (q == wd)
+                        r = o->phys[src];
+                }
+                for (j = from; j + wd <= nreg && r < 0; j += step) {
+                    for (q = 0; q < wd && !sg_any(OCC(j + q), g2, sct[v]); q++)
+                        ;
+                    if (q == wd)
+                        r = j;
+                }
+                if (r < 0) {
+                    /* the place cheapest to clear */
+                    int bp = -1;
+                    double pd = 0;
+                    for (j = from; j + wd <= nreg; j += step) {
+                        double d = 0;
+                        int bad = j <= 1 && j + wd > 1;
+                        for (q = 0; q < wd && !bad; q++)
+                            for (x = 0; x < nown[j + q] && !bad; x++) {
+                                int u = own[j + q][x];
+                                if (!sg_meet(sg + six[u], sct[u], g2, sct[v]))
+                                    continue;
+                                if (CANT(u))
+                                    bad = 1;
+                                else if (o->phys[u] == j + q || o->phys[u] < j) /* (once for a wider one) */
+                                    d += DN(u);
+                            }
+                        if (!bad && (bp < 0 || d < pd)) {
+                            bp = j;
+                            pd = d;
+                        }
+                    }
+                    if (bp < 0 || (!CANT(v) && pd >= DN(v))) {
+                        if (CANT(v)) {
+                            sprintf(errbuf, "%s: more registers alive at once than the machine has (at instruction %d of %d)", o->f->name, ord[i].s / 2, ni);
+                            *err = errbuf;
+                            fail = 2;
+                            break;
+                        }
+                        if (nvl == capvl) {
+                            capvl = capvl ? 2 * capvl : 64;
+                            vl = (int *)realloc(vl, (size_t)capvl * sizeof *vl);
+                        }
+                        vl[nvl++] = v;
+                        continue;
+                    }
+                    for (q = 0; q < wd; q++)
+                        for (x = 0; x < nown[bp + q];) {
+                            int u = own[bp + q][x], uw, z;
+                            if (!sg_meet(sg + six[u], sct[u], g2, sct[v])) {
+                                x++;
+                                continue;
+                            }
+                            uw = width(o->vkind[u]);
+                            for (z = 0; z < uw; z++) {
+                                int rr = o->phys[u] + z;
+                                for (y = 0; y < sct[u]; y++)
+                                    bm_put(OCC(rr), sg[six[u] + y].s, sg[six[u] + y].e, 0);
+                                for (y = 0; y < nown[rr]; y++)
+                                    if (own[rr][y] == u) {
+                                        own[rr][y] = own[rr][--nown[rr]];
+                                        break;
+                                    }
+                            }
+                            o->phys[u] = -1;
+                            if (nvl == capvl) {
+                                capvl = capvl ? 2 * capvl : 64;
+                                vl = (int *)realloc(vl, (size_t)capvl * sizeof *vl);
+                            }
+                            vl[nvl++] = u;
+                            x = 0;
+                        }
+                    r = bp;
+                }
+                for (q = 0; q < wd; q++) {
+                    for (j = 0; j < sct[v]; j++)
+                        bm_put(OCC(r + q), g2[j].s, g2[j].e, 1);
+                    if (nown[r + q] == cown[r + q]) {
+                        cown[r + q] = cown[r + q] ? 2 * cown[r + q] : 16;
+                        own[r + q] = (int *)realloc(own[r + q], (size_t)cown[r + q] * sizeof(int));
+                    }
+                    own[r + q][nown[r + q]++] = v;
+                }
+                if (r + wd > o->nregs)
+                    o->nregs = r + wd;
+                o->phys[v] = r;
+            }
+        }
+#undef OCC
+#undef DN
+#undef CANT
+#undef PUSH
+#undef LST
+        free(lst);
+        for (i = 0; i < nreg; i++)
+            free(own[i]);
+        free(own);
+        free(nown);
+        free(ord);
+        free(len);
+        free(occ);
+        free(map);
+        free(end);
+        free(sg);
+        free(blk);
+        free(first);
+        free(lab2blk);
+        free(in);
+        free(lo);
+        free(cost);
+        free(labpos);
+        *vict = vl;
+        *nvict = nvl;
+        if (fail == 2) {
+            *nvict = nvl;
+            return 0;
+        }
+        for (i = 0; i < o->npack; i++)
+            for (k = 0; k < o->pack[i].n; k++)
+                o->phys[o->pack[i].v[k]] = o->phys[o->pack[i].g] >= 0 ? o->phys[o->pack[i].g] + k : -1;
+        return nvl == 0;
     }
     /* (a pack is alive while any of its registers is, as the one register that stands for it) */
     for (i = 0; i < o->npack; i++) {

@@ -213,106 +213,6 @@ static struct px_minsn *E(struct is *s, const char *fmt, int nv, ...)
     return mi;
 }
 
-#include "px_rn.h"
-
-/* (not isalnum: the shim is loaded by programs without the C library's tables) */
-static int alnum(char c)
-{
-    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
-}
-
-/* A sequence as the machine's instructions with its own register names (px_rn.h): R<n> is rv[n], or with
-   wide half n & 1 of the 64-bit rv[n / 2] (the whole of it in an instruction on doubles or of 64 bits),
-   P<n> is pv[n]; the first register of an instruction is written ("^R": that begins the pair, "~R": the
-   other half is kept); "@P0 " / "@!P0 " a guard; "BRA [cond,] L<name>" a branch and "L<name>:" its place. */
-static void script(struct is *s, const char *const *ln, int wd, const struct val *rv, const struct val *pv)
-{
-    char labn[48][12], fmt[PX_MTEXT];
-    int lab[48], nl = 0, k;
-    for (; *ln && !s->bad; ln++) {
-        const char *p = *ln, *q;
-        size_t L = strlen(p);
-        struct val v[PX_MAXOPS];
-        struct px_minsn *mi;
-        int guard = -1, gneg = 0, n = 0, nv = 0, bra, whole, first = 1, target = -1;
-        char prev = ' ', mark = 0;
-        memset(v, 0, sizeof v);
-        if (L && p[L - 1] == ':') {
-            q = p;
-            L--;
-        } else {
-            if (*p == '@') {
-                p++;
-                if (*p == '!') {
-                    gneg = 1;
-                    p++;
-                }
-                guard = pv[p[1] - '0'].v;
-                p += 3;
-            }
-            bra = !strncmp(p, "BRA", 3);
-            for (q = p; *q && *q != ' '; q++)
-                ;
-            whole = wd && (*p == 'D' || ((size_t)(q - p) > 3 && !strncmp(q - 3, ".64", 3)));
-            for (; *p; prev = *p++) {
-                if ((*p == '^' || *p == '~') && p[1] == 'R') {
-                    mark = *p;
-                    continue;
-                }
-                if ((*p == 'R' || *p == 'P') && p[1] >= '0' && p[1] <= '9' && !alnum(prev) && prev != '.' && nv < PX_MAXOPS) {
-                    int isr = *p == 'R', x = 0;
-                    while (p[1] >= '0' && p[1] <= '9')
-                        x = x * 10 + (*++p - '0');
-                    v[nv] = !isr ? pv[x] : wd ? rv[x / 2] : rv[x];
-                    fmt[n++] = first && !bra ? (mark ? mark : '@') : '$';
-                    fmt[n++] = (char)('0' + nv++);
-                    if (isr && wd && (x & 1)) {
-                        if (whole)
-                            fail(s, "px_isel: the upper half of a pair where the pair is meant", 0);
-                        fmt[n++] = 'h';
-                    }
-                    first = 0;
-                    mark = 0;
-                    continue;
-                }
-                if (bra && *p == 'L' && !alnum(prev)) {
-                    q = p;
-                    L = strlen(p);
-                    while (n && fmt[n - 1] == ' ')
-                        n--;
-                    break;
-                }
-                fmt[n++] = *p;
-            }
-            fmt[n] = 0;
-            if (!*p)
-                q = 0;
-        }
-        if (q) { /* a label: its place, or a branch to it */
-            for (k = 0; k < nl && (strlen(labn[k]) != L || strncmp(labn[k], q, L)); k++)
-                ;
-            if (k == nl) {
-                if (nl == 48 || L >= sizeof labn[0]) {
-                    fail(s, "px_isel: too many labels in a sequence", 0);
-                    return;
-                }
-                memcpy(labn[nl], q, L);
-                labn[nl][L] = 0;
-                lab[nl++] = s->o->nlab++;
-            }
-            target = lab[k];
-            if (q == *ln) {
-                mi = newi(s);
-                mi->label = target;
-                continue;
-            }
-        }
-        mi = E(s, fmt, nv, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
-        mi->target = target;
-        mi->guard = guard;
-        mi->gneg = (unsigned char)gneg;
-    }
-}
 
 /* ---- operands of a PTX statement ---- */
 
@@ -1962,38 +1862,156 @@ static void sel(struct is *s, const struct px_stmt *st)
         E(s, "MOV @0, $1", 2, V(s, st, 0), d);
         return;
     }
-    /* The quotient, root and reciprocal rounded to the nearest: what ptxas writes, its subroutine for the
-       operands that the short way does not round right put in line. */
-    {
-        static const struct {
-            const char *name;
-            const char *const *sc;
-            int wd, nin, in0, in1, out;
-        } rn[] = {{"div.rn.f32", px_rn_div32, 0, 2, 0, 5, 7},   {"sqrt.rn.f32", px_rn_sqrt32, 0, 1, 0, 0, 5}, {"rcp.rn.f32", px_rn_rcp32, 0, 1, 0, 0, 5},
-                  {"div.rn.f64", px_rn_div64, 1, 2, 6, 4, 2},   {"sqrt.rn.f64", px_rn_sqrt64, 1, 1, 2, 0, 12}, {"rcp.rn.f64", px_rn_rcp64, 1, 1, 2, 0, 6},
-                  {"div.f32", px_rn_div32, 0, 2, 0, 5, 7},      {"sqrt.f32", px_rn_sqrt32, 0, 1, 0, 0, 5},     {"rcp.f32", px_rn_rcp32, 0, 1, 0, 0, 5},
-                  {"div.f64", px_rn_div64, 1, 2, 6, 4, 2},      {"sqrt.f64", px_rn_sqrt64, 1, 1, 2, 0, 12},    {"rcp.f64", px_rn_rcp64, 1, 1, 2, 0, 6}};
-        int k, j;
-        for (k = 0; k < (int)(sizeof rn / sizeof rn[0]); k++)
-            if (!strcmp(st->name, rn[k].name) && na == rn[k].nin + 1 && !st->guard && !getenv("PX_NORN")) {
-                struct val rv[24], pv[4], a, b;
-                int kind = rn[k].wd ? PX_R_B64 : PX_R_B32;
-                const char *mv = rn[k].wd ? "MOV.64 @0, $1" : "MOV @0, $1";
-                a = VR(s, st, 1, kind);
-                b = a;
-                if (rn[k].nin == 2)
-                    b = VR(s, st, 2, kind);
-                for (j = 0; j < 24; j++)
-                    rv[j] = R(newv(s, kind));
-                for (j = 0; j < 4; j++)
-                    pv[j] = R(newv(s, PX_R_PRED));
-                E(s, mv, 2, rv[rn[k].in0 >> rn[k].wd], a);
-                if (rn[k].nin == 2)
-                    E(s, mv, 2, rv[rn[k].in1 >> rn[k].wd], b);
-                script(s, rn[k].sc, rn[k].wd, rv, pv);
-                E(s, mv, 2, V(s, st, 0), rv[rn[k].out >> rn[k].wd]);
-                return;
-            }
+    /* The quotient, root and reciprocal: routines of our own, without a branch. An estimate (MUFU), made better
+       where it is of a double (each step doubles the bits that are right), then one correction with the
+       remainder, which a fused multiply-add gives exactly. The result is within one unit of the last place of
+       the true one, not always the nearest: ptxas's is the nearest (its own routine, with a subroutine for the
+       hard operands, is not copied here). What the correction cannot do - a zero, an infinity, a NaN, a result
+       that is out of range - is seen by the result not being a finite number, and the plain estimate's
+       answer is taken, which is right for those. A divisor or radicand too small or too large for the
+       estimate is scaled first by a power of two. PX_NORN: refused. */
+    if (!st->guard && !getenv("PX_NORN") &&
+        ((na == 3 && (!strcmp(st->name, "div.rn.f32") || !strcmp(st->name, "div.f32"))) || (na == 2 && (!strcmp(st->name, "rcp.rn.f32") || !strcmp(st->name, "rcp.f32"))))) {
+        int rcp = st->name[0] == 'r';
+        struct val a = R(newv(s, PX_R_B32)), b = R(newv(s, PX_R_B32)), sc = R(newv(s, PX_R_B32)), r = R(newv(s, PX_R_B32));
+        struct val q = R(newv(s, PX_R_B32)), e = R(newv(s, PX_R_B32)), q2 = R(newv(s, PX_R_B32)), p = R(newv(s, PX_R_PRED));
+        if (rcp)
+            E(s, "MOV @0, 0x3f800000", 1, a);
+        else
+            E(s, "MOV @0, $1", 2, a, VR(s, st, 1, PX_R_B32));
+        E(s, "MOV @0, $1", 2, b, VR(s, st, rcp ? 1 : 2, PX_R_B32));
+        /* (|b| below 2^-100: both times 2^64; above 2^100: both times 2^-64) */
+        E(s, "MOV @0, 0x3f800000", 1, sc);
+        E(s, "FSETP.LT.AND @0, PT, |$1|, 0x0d800000, PT", 2, p, b);
+        E(s, "SEL @0, $0, 0x5f800000, !$1", 2, sc, p);
+        E(s, "FSETP.GT.AND @0, PT, |$1|, 0x71800000, PT", 2, p, b);
+        E(s, "SEL @0, $0, 0x1f800000, !$1", 2, sc, p);
+        E(s, "FMUL @0, $0, $1", 2, a, sc);
+        E(s, "FMUL @0, $0, $1", 2, b, sc);
+        E(s, "MUFU.RCP @0, $1", 2, r, b);
+        E(s, "FMUL @0, $1, $2", 3, q, a, r);
+        E(s, "FFMA @0, -$1, $2, $3", 4, e, b, q, a);
+        E(s, "FFMA @0, $1, $2, $3", 4, q2, e, r, q);
+        /* (taken if it is a finite number and not a zero: a zero's sign is the plain quotient's) */
+        E(s, "MOV @0, 0x0", 1, e);
+        E(s, "FSETP.LT.AND @0, PT, |$1|, 0x7f800000, PT", 2, p, q2);
+        E(s, "FSETP.NE.AND @0, PT, $1, $2, $0", 3, p, q2, e);
+        E(s, "SEL @0, $1, $2, $3", 4, V(s, st, 0), q2, q, p);
+        return;
+    }
+    if (!st->guard && !getenv("PX_NORN") && na == 2 && (!strcmp(st->name, "sqrt.rn.f32") || !strcmp(st->name, "sqrt.f32"))) {
+        struct val a = R(newv(s, PX_R_B32)), y = R(newv(s, PX_R_B32)), r = R(newv(s, PX_R_B32)), e = R(newv(s, PX_R_B32));
+        struct val r2 = R(newv(s, PX_R_B32)), fb = R(newv(s, PX_R_B32)), p = R(newv(s, PX_R_PRED));
+        struct val sc = R(newv(s, PX_R_B32)), post = R(newv(s, PX_R_B32));
+        E(s, "MOV @0, $1", 2, a, VR(s, st, 1, PX_R_B32));
+        /* (a below 2^-100, the numbers below the normal ones among them, which the estimate takes for zero:
+           times 2^64, and the root times 2^-32) */
+        E(s, "MOV @0, 0x3f800000", 1, sc);
+        E(s, "MOV @0, 0x3f800000", 1, post);
+        E(s, "FSETP.LT.AND @0, PT, |$1|, 0x0d800000, PT", 2, p, a);
+        E(s, "SEL @0, $0, 0x5f800000, !$1", 2, sc, p);
+        E(s, "SEL @0, $0, 0x2f800000, !$1", 2, post, p);
+        E(s, "FMUL @0, $0, $1", 2, a, sc);
+        E(s, "MUFU.RSQ @0, $1", 2, y, a);
+        E(s, "MUFU.SQRT @0, $1", 2, fb, a);
+        E(s, "FMUL @0, $1, $2", 3, r, a, y);
+        E(s, "FMUL @0, $0, 0x3f000000", 1, y);
+        E(s, "FFMA @0, -$1, $1, $2", 3, e, r, a);
+        E(s, "FFMA @0, $1, $2, $3", 4, r2, e, y, r);
+        E(s, "FSETP.GEU.AND @0, PT, |$1|, 0x7f800000, PT", 2, p, r2);
+        E(s, "SEL @0, $1, $2, $3", 4, r2, fb, r2, p);
+        E(s, "FMUL @0, $1, $2", 3, V(s, st, 0), r2, post);
+        return;
+    }
+    if (!st->guard && !getenv("PX_NORN") &&
+        ((na == 3 && (!strcmp(st->name, "div.rn.f64") || !strcmp(st->name, "div.f64"))) || (na == 2 && (!strcmp(st->name, "rcp.rn.f64") || !strcmp(st->name, "rcp.f64"))))) {
+        int rcp = st->name[0] == 'r', it;
+        struct val a = R(newv(s, PX_R_B64)), b = R(newv(s, PX_R_B64)), sc = R(newv(s, PX_R_B64)), r = R(newv(s, PX_R_B64)), one = R(newv(s, PX_R_B64));
+        struct val q = R(newv(s, PX_R_B64)), e = R(newv(s, PX_R_B64)), q2 = R(newv(s, PX_R_B64)), q0 = R(newv(s, PX_R_B64)), lim = R(newv(s, PX_R_B64));
+        struct val p = R(newv(s, PX_R_PRED));
+        E(s, "MOV ^0, 0x0", 1, one);
+        E(s, "MOV @0h, 0x3ff00000", 1, one);
+        if (rcp)
+            E(s, "MOV.64 @0, $1", 2, a, one);
+        else
+            E(s, "MOV.64 @0, $1", 2, a, VR(s, st, 1, PX_R_B64));
+        E(s, "MOV.64 @0, $1", 2, b, VR(s, st, rcp ? 1 : 2, PX_R_B64));
+        /* (|b| below 2^-900: both times 2^512; above 2^900: both times 2^-512) */
+        E(s, "MOV ^0, 0x0", 1, sc);
+        E(s, "MOV @0h, 0x3ff00000", 1, sc);
+        E(s, "MOV ^0, 0x0", 1, lim);
+        E(s, "MOV @0h, 0x07b00000", 1, lim);
+        E(s, "DSETP.LT.AND @0, PT, |$1|, $2, PT", 3, p, b, lim);
+        E(s, "SEL @0h, $0h, 0x5ff00000, !$1", 2, sc, p);
+        E(s, "MOV @0h, 0x78300000", 1, lim);
+        E(s, "DSETP.GT.AND @0, PT, |$1|, $2, PT", 3, p, b, lim);
+        E(s, "SEL @0h, $0h, 0x1ff00000, !$1", 2, sc, p);
+        E(s, "DMUL @0, $0, $1", 2, a, sc);
+        E(s, "DMUL @0, $0, $1", 2, b, sc);
+        E(s, "MOV ^0, 0x0", 1, r);
+        E(s, "MUFU.RCP64H @0h, $1h", 2, r, b);
+        E(s, "DMUL @0, $1, $2", 3, q0, a, r);
+        for (it = 0; it < 3; it++) {
+            E(s, "DFMA @0, -$1, $2, $3", 4, e, b, r, one);
+            E(s, "DFMA @0, $0, $1, $0", 2, r, e);
+        }
+        E(s, "DMUL @0, $1, $2", 3, q, a, r);
+        E(s, "DFMA @0, -$1, $2, $3", 4, e, b, q, a);
+        E(s, "DFMA @0, $1, $2, $3", 4, q2, e, r, q);
+        E(s, "MOV @0h, 0x7ff00000", 1, lim);
+        /* (taken if it is a finite number and not a zero: a zero's sign is the plain quotient's) */
+        E(s, "DSETP.LT.AND @0, PT, |$1|, $2, PT", 3, p, q2, lim);
+        E(s, "MOV @0h, 0x0", 1, lim);
+        E(s, "DSETP.NE.AND @0, PT, $1, $2, $0", 3, p, q2, lim);
+        E(s, "SEL ^0, $1, $2, $3", 4, e, q2, q0, p);
+        E(s, "SEL @0h, $1h, $2h, $3", 4, e, q2, q0, p);
+        E(s, "MOV.64 @0, $1", 2, V(s, st, 0), e);
+        return;
+    }
+    if (!st->guard && !getenv("PX_NORN") && na == 2 && (!strcmp(st->name, "sqrt.rn.f64") || !strcmp(st->name, "sqrt.f64"))) {
+        int it;
+        struct val a0 = R(newv(s, PX_R_B64)), a = R(newv(s, PX_R_B64)), sc = R(newv(s, PX_R_B64)), post = R(newv(s, PX_R_B64)), y = R(newv(s, PX_R_B64));
+        struct val one = R(newv(s, PX_R_B64)), half = R(newv(s, PX_R_B64)), t = R(newv(s, PX_R_B64)), e = R(newv(s, PX_R_B64)), h = R(newv(s, PX_R_B64));
+        struct val r = R(newv(s, PX_R_B64)), r2 = R(newv(s, PX_R_B64)), lim = R(newv(s, PX_R_B64)), fb = R(newv(s, PX_R_B64)), p = R(newv(s, PX_R_PRED));
+        E(s, "MOV.64 @0, $1", 2, a0, VR(s, st, 1, PX_R_B64));
+        E(s, "MOV ^0, 0x0", 1, one);
+        E(s, "MOV @0h, 0x3ff00000", 1, one);
+        E(s, "MOV ^0, 0x0", 1, half);
+        E(s, "MOV @0h, 0x3fe00000", 1, half);
+        /* (a below 2^-900: times 2^600, and the root times 2^-300) */
+        E(s, "MOV.64 @0, $1", 2, sc, one);
+        E(s, "MOV.64 @0, $1", 2, post, one);
+        E(s, "MOV ^0, 0x0", 1, lim);
+        E(s, "MOV @0h, 0x07b00000", 1, lim);
+        E(s, "DSETP.LT.AND @0, PT, |$1|, $2, PT", 3, p, a0, lim);
+        E(s, "SEL @0h, $0h, 0x65700000, !$1", 2, sc, p);
+        E(s, "SEL @0h, $0h, 0x2d300000, !$1", 2, post, p);
+        E(s, "DMUL @0, $1, $2", 3, a, a0, sc);
+        E(s, "MOV ^0, 0x0", 1, y);
+        E(s, "MUFU.RSQ64H @0h, $1h", 2, y, a);
+        for (it = 0; it < 3; it++) {
+            E(s, "DMUL @0, $1, $2", 3, t, a, y);
+            E(s, "DFMA @0, -$1, $2, $3", 4, e, t, y, one);
+            E(s, "DMUL @0, $1, $2", 3, h, y, half);
+            E(s, "DFMA @0, $1, $2, $0", 3, y, h, e);
+        }
+        E(s, "DMUL @0, $1, $2", 3, r, a, y);
+        E(s, "DMUL @0, $1, $2", 3, h, y, half);
+        E(s, "DFMA @0, -$1, $1, $2", 3, e, r, a);
+        E(s, "DFMA @0, $1, $2, $3", 4, r2, e, h, r);
+        E(s, "DMUL @0, $0, $1", 2, r2, post);
+        /* (not a finite root: a itself for a zero, an infinity and a NaN, a NaN for what is below zero) */
+        E(s, "MOV.64 @0, $1", 2, fb, a0);
+        E(s, "MOV ^0, 0x0", 1, t);
+        E(s, "MOV @0h, 0x0", 1, t);
+        E(s, "DSETP.LT.AND @0, PT, $1, $2, PT", 3, p, a0, t);
+        E(s, "SEL @0h, $0h, 0xfff80000, !$1", 2, fb, p);
+        E(s, "MOV @0h, 0x7ff00000", 1, lim);
+        E(s, "DSETP.GEU.AND @0, PT, |$1|, $2, PT", 3, p, r2, lim);
+        E(s, "SEL ^0, $1, $2, $3", 4, e, fb, r2, p);
+        E(s, "SEL @0h, $1h, $2h, $3", 4, e, fb, r2, p);
+        E(s, "MOV.64 @0, $1", 2, V(s, st, 0), e);
+        return;
     }
     /* a / b by the reciprocal; a divisor below the smallest normal number is scaled first, and a with it */
     if (na == 3 && !strcmp(st->name, "div.approx.f32")) {

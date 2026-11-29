@@ -1,0 +1,43 @@
+.version 9.1
+.target sm_120a
+.address_size 64
+.global .align 8 .u64 tab[32] = {0, 9223372036854775808, 1, 4503599627370495, 4503599627370496, 4616189618054758400, 4611686018427387904, 9218868437227405311, 9218868437227405312, 9221120237041090560, 13830554455654793216, 549439154539200512, 553942754166571008, 558446353793941504, 4607182418800017409, 4621256167635550208, 78187493520, 9223372036854775809, 18442240474082181120, 4845873199050653696, 4368491638549381120, 9214364837600034816, 9007199254740992, 4607182418800017407, 4636737291354636288, 4598175219545276416, 4666723172467343360, 2251799813685248, 2301339409586323456, 6913025428013711360, 4609434218613702656, 4613937818241073152};
+.visible .entry k_sq(.param .u64 p_o, .param .u32 p_n)
+{
+	.reg .b32 %r<16>; .reg .b64 %rd<16>; .reg .f64 %fd<12>; .reg .f32 %f<8>;
+	ld.param.u64 %rd1, [p_o];
+	mov.u32 %r1, %tid.x;
+	and.b32 %r2, %r1, 31;
+	shr.u32 %r3, %r1, 5;
+	mul.wide.u32 %rd2, %r2, 8;
+	mov.u64 %rd3, tab;
+	add.u64 %rd3, %rd3, %rd2;
+	ld.global.f64 %fd1, [%rd3];
+	mul.wide.u32 %rd4, %r3, 136;
+	mov.u64 %rd5, tab;
+	add.u64 %rd5, %rd5, %rd4;
+	ld.global.f64 %fd2, [%rd5];
+	/* thread t: a = tab[t & 31], b = tab[17 * (t >> 5)] (0 or 17): the root of a, a / b, 1 / a, and the
+	   same of the values as floats */
+	sqrt.rn.f64 %fd3, %fd1;
+	div.rn.f64 %fd4, %fd1, %fd2;
+	rcp.rn.f64 %fd5, %fd1;
+	div.rn.f64 %fd6, %fd2, %fd1;
+	cvt.rn.f32.f64 %f1, %fd1;
+	cvt.rn.f32.f64 %f2, %fd2;
+	sqrt.rn.f32 %f3, %f1;
+	div.rn.f32 %f4, %f1, %f2;
+	rcp.rn.f32 %f5, %f1;
+	div.rn.f32 %f6, %f2, %f1;
+	mul.wide.u32 %rd6, %r1, 64;
+	add.u64 %rd7, %rd1, %rd6;
+	st.global.f64 [%rd7], %fd3;
+	st.global.f64 [%rd7+8], %fd4;
+	st.global.f64 [%rd7+16], %fd5;
+	st.global.f64 [%rd7+24], %fd6;
+	st.global.f32 [%rd7+32], %f3;
+	st.global.f32 [%rd7+36], %f4;
+	st.global.f32 [%rd7+40], %f5;
+	st.global.f32 [%rd7+44], %f6;
+	ret;
+}

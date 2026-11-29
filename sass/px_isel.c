@@ -2263,7 +2263,7 @@ static void sel(struct is *s, const struct px_stmt *st)
         else if (!strcmp(ro, "max") || !strcmp(ro, "min"))
             sf = !strcmp(t, "u32") ? "" : !strcmp(t, "s32") ? ".S32" : !strcmp(t, "u64") ? ".64" : !strcmp(t, "s64") ? ".S64" : 0;
         else if (!strcmp(ro, "and") || !strcmp(ro, "or") || !strcmp(ro, "xor"))
-            sf = !strcmp(t, "b32") ? "" : 0;
+            sf = !strcmp(t, "b32") ? "" : !strcmp(t, "b64") ? ".64" : 0;
         if (!sf || !a || a->kind != PX_O_MEM || a->reg < 0) {
             fail(s, "a reduction into memory of a kind not selected yet", st);
             return;
@@ -2372,11 +2372,13 @@ static void sel(struct is *s, const struct px_stmt *st)
         mi->label = lend;
         return;
     }
-    if (!strcmp(st->name, "bar.red.or.pred") && na == 3 && isimm(s, st, 1)) {
-        /* (the barrier, and whether any thread of the block had the predicate set) */
-        sprintf(fmt, "BAR.RED.OR.DEFER_BLOCKING 0x%lx, $0", (unsigned long)V(s, st, 1).imm);
-        E(s, fmt, 1, V(s, st, 2));
-        E(s, "B2R.RESULT RZ, @0", 1, V(s, st, 0));
+    if ((!strcmp(st->name, "bar.red.or.pred") || !strcmp(st->name, "bar.red.and.pred") || !strcmp(st->name, "bar.red.popc.u32")) && na == 3 && isimm(s, st, 1) &&
+        arg(s, st, 2) && arg(s, st, 2)->kind == PX_O_REG) {
+        /* (the barrier, and whether any thread of the block had the predicate set, or all, or how many) */
+        int popc = st->name[8] == 'p';
+        sprintf(fmt, "BAR.RED.%s.DEFER_BLOCKING 0x%lx, %s$0", popc ? "POPC" : st->name[8] == 'a' ? "AND" : "OR", (unsigned long)V(s, st, 1).imm, arg(s, st, 2)->neg ? "!" : "");
+        E(s, fmt, 1, R(s->rb + arg(s, st, 2)->reg));
+        E(s, popc ? "B2R.RESULT @0" : "B2R.RESULT RZ, @0", 1, V(s, st, 0));
         return;
     }
     if (!strcmp(st->name, "bar.sync") && na == 2 && isimm(s, st, 0) && isimm(s, st, 1)) {

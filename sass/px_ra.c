@@ -733,7 +733,7 @@ done:
     free(y.rows);
 }
 
-int px_ra(struct px_mfunc *o, const char **err)
+static int ra_run(struct px_mfunc *o, const char **err, int ncache)
 {
     unsigned char *nospill = 0;
     int nns = 0, *vict = 0, nvict, round, capv = 0;
@@ -744,6 +744,9 @@ int px_ra(struct px_mfunc *o, const char **err)
     for (round = 0; round < 40000; round++) {
         struct px_minsn *ni;
         int i, k, n = 0, x, nv0 = o->nv;
+        /* Of the values in the frame, the last few that this straight line loaded or stored and the
+           registers they are in: read again from there (cv the value, ct its register; the oldest goes). */
+        int cv[16], ct[16], nc = 0;
         free(vict);
         if (ra_try(o, err, nospill, nns, &vict, &nvict)) {
             /* copies of a register to itself go */
@@ -753,6 +756,11 @@ int px_ra(struct px_mfunc *o, const char **err)
                 int src = mi->nop == 2 ? copy_of(mi, mi->op[0].v) : -1;
                 if (src >= 0 && o->phys[src] >= 0 && o->phys[src] == o->phys[mi->op[0].v] && width(o->vkind[src]) == width(o->vkind[mi->op[0].v]) &&
                     o->vkind[src] != PX_R_PRED && mi->label < 0 && mi->target < 0)
+                    continue;
+                /* (and of 32 bits to themselves, halves of wider registers too) */
+                if (mi->nop == 2 && !strcmp(mi->text, "MOV \1" "0, \1" "1") && mi->guard < 0 && mi->label < 0 && mi->target < 0 && mi->op[0].def &&
+                    !mi->op[1].def && o->vkind[mi->op[0].v] != PX_R_PRED && o->vkind[mi->op[1].v] != PX_R_PRED &&
+                    o->phys[mi->op[0].v] >= 0 && o->phys[mi->op[0].v] + mi->op[0].half == o->phys[mi->op[1].v] + mi->op[1].half)
                     continue;
                 o->i[n2++] = *mi;
             }
@@ -791,10 +799,13 @@ int px_ra(struct px_mfunc *o, const char **err)
             }
         /* every instruction that names one: a register of its own, loaded before and stored after */
         ni = (struct px_minsn *)malloc(((size_t)o->ni * 3 + 16) * sizeof *ni);
+        nc = 0;
         for (i = 0; i < o->ni; i++) {
             struct px_minsn cur = o->i[i];
             int nafter = 0, done[PX_MAXOPS], nd = 0;
             struct px_minsn post[PX_MAXOPS];
+            if (cur.label >= 0)
+                nc = 0;
             /* (a MOV to or from one of them, a half of it too, is the store or the load itself: of the 32 bits
                it moves, at their place in the slot) */
             if (!getenv("PX_RA0") && cur.guard < 0 && cur.label < 0 && cur.target < 0 && cur.nop >= 1 && cur.nop <= 2 && cur.op[0].def &&
@@ -802,14 +813,22 @@ int px_ra(struct px_mfunc *o, const char **err)
                 (!strncmp(cur.text, "MOV \1" "0, ", 8) || !strcmp(cur.text, "MOV.64 \1" "0, \1" "1")) &&
                 (cur.nop == 1 ? !strchr(cur.text + 6, '\1') : !strcmp(strchr(cur.text, ',') + 2, "\1" "1") && !cur.op[1].def && o->vkind[cur.op[1].v] != PX_R_PRED)) {
                 int all = cur.text[3] == '.', d = cur.op[0].v, sv = cur.nop == 2 ? cur.op[1].v : -1;
-                int dv = d < nv0 && slot[d] >= 0, ss = sv >= 0 && sv < nv0 && slot[sv] >= 0;
+                int dv = d < nv0 && slot[d] >= 0, ss = sv >= 0 && sv < nv0 && slot[sv] >= 0, cs = -1;
                 const char *w6 = all ? ".64" : "";
+                for (k = 0; ss && k < nc; k++)
+                    if (cv[k] == sv)
+                        cs = k;
+                if (cs >= 0 && !dv)
+                    ss = 0; /* (it is in a register: the copy stays, from there) */
                 if ((dv || ss) && (!all || (width(o->vkind[d]) == 2 && width(o->vkind[sv]) == 2 && !cur.op[0].half && !cur.op[1].half))) {
                     struct px_mop src;
                     struct px_minsn *m;
                     long at;
                     memset(&src, 0, sizeof src);
-                    if (ss) { /* the load: into the copy's own register, or one for the store */
+                    if (ss && cs >= 0) {
+                        src = cur.op[1];
+                        src.v = ct[cs];
+                    } else if (ss) { /* the load: into the copy's own register, or one for the store */
                         at = slot[sv] + 4 * cur.op[1].half;
                         m = &ni[n++];
                         memset(m, 0, sizeof *m);
@@ -853,6 +872,12 @@ int px_ra(struct px_mfunc *o, const char **err)
                         m->nop = 1;
                         m->guard = m->label = m->target = -1;
                         m->stmt = cur.stmt;
+                        for (k = 0; k < nc; k++)
+                            if (cv[k] == d) {
+                                cv[k] = cv[nc - 1];
+                                ct[k] = ct[--nc];
+                                break;
+                            }
                     }
                     continue;
                 }
@@ -876,7 +901,31 @@ int px_ra(struct px_mfunc *o, const char **err)
                         } else
                             rd = 1;
                     }
-                t = newvreg(o, o->vkind[v], &capv);
+                {
+                    int ci = -1;
+                    for (q = 0; q < nc; q++)
+                        if (cv[q] == v)
+                            ci = q;
+                    if (rd && ci >= 0) {
+                        t = ct[ci];
+                        rd = 0;
+                    } else
+                        t = newvreg(o, o->vkind[v], &capv);
+                    if (ci >= 0) {
+                        memmove(cv + ci, cv + ci + 1, (size_t)(nc - ci - 1) * sizeof *cv);
+                        memmove(ct + ci, ct + ci + 1, (size_t)(nc - ci - 1) * sizeof *ct);
+                        nc--;
+                    }
+                    if (ncache > 0) {
+                        if (nc == ncache) {
+                            memmove(cv, cv + 1, (size_t)(nc - 1) * sizeof *cv);
+                            memmove(ct, ct + 1, (size_t)(nc - 1) * sizeof *ct);
+                            nc--;
+                        }
+                        cv[nc] = v;
+                        ct[nc++] = t;
+                    }
+                }
                 for (q = 0; q < cur.nop; q++)
                     if (cur.op[q].v == v)
                         cur.op[q].v = t;
@@ -907,6 +956,8 @@ int px_ra(struct px_mfunc *o, const char **err)
             ni[n++] = cur;
             for (k = 0; k < nafter; k++)
                 ni[n++] = post[k];
+            if (cur.target >= 0)
+                nc = 0;
         }
         free(o->i);
         o->i = ni;
@@ -921,6 +972,40 @@ int px_ra(struct px_mfunc *o, const char **err)
     free(slot);
     free(vict);
     return 0;
+}
+
+/* (with the registers that keep what was loaded from the frame; where the machine has too few for those too,
+   without them) */
+int px_ra(struct px_mfunc *o, const char **err)
+{
+    int ncache = getenv("PX_LDCACHE") ? atoi(getenv("PX_LDCACHE")) : getenv("PX_RA0") ? 0 : 8, ni0 = o->ni, nv0 = o->nv;
+    long frame0 = o->frame;
+    struct px_minsn *i0;
+    unsigned char *k0;
+    if (ncache > 16)
+        ncache = 16;
+    if (ncache <= 0)
+        return ra_run(o, err, 0);
+    i0 = (struct px_minsn *)malloc(((size_t)ni0 + 1) * sizeof *i0);
+    k0 = (unsigned char *)malloc((size_t)nv0 + 1);
+    memcpy(i0, o->i, (size_t)ni0 * sizeof *i0);
+    memcpy(k0, o->vkind, (size_t)nv0);
+    if (ra_run(o, err, ncache)) {
+        free(i0);
+        free(k0);
+        return 1;
+    }
+    free(o->i);
+    free(o->phys);
+    o->phys = 0;
+    o->i = i0;
+    o->ni = ni0;
+    o->vkind = (unsigned char *)realloc(o->vkind, (size_t)nv0 + 1);
+    memcpy(o->vkind, k0, (size_t)nv0);
+    o->nv = nv0;
+    o->frame = frame0;
+    free(k0);
+    return ra_run(o, err, 0);
 }
 
 /* An instruction as text with the machine's registers; a branch's target as ".L<n>". */

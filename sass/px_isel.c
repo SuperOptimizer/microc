@@ -1283,13 +1283,41 @@ static void sel(struct is *s, const struct px_stmt *st)
     if (na == 3 && (!strcmp(op, "add") || !strcmp(op, "sub") || !strcmp(op, "mul")) && !strcmp(t, "f32")) {
         /* (a rounding other than to the nearest is part of the instruction) */
         const char *rnd = has(&o, "rz") ? ".RZ" : has(&o, "rm") ? ".RM" : has(&o, "rp") ? ".RP" : "";
-        sprintf(fmt, "%s%s%s @0, $1, %s$2", op[0] == 'm' ? "FMUL" : "FADD", ftz ? ".FTZ" : "", rnd, op[0] == 's' ? "-" : "");
-        E(s, fmt, 3, V(s, st, 0), VR(s, st, 1, PX_R_F32), VR(s, st, 2, PX_R_F32));
+        /* (a constant is the second operand itself, as ptxas has it: the first of a sum or a product
+           changes places, what is taken away is the constant with the other sign) */
+        int ka = 1, kb = 2, imm = !getenv("PX_NOFIMM");
+        struct val b;
+        if (imm && op[0] != 's' && isimm(s, st, 1) && !isimm(s, st, 2))
+            ka = 2, kb = 1;
+        if (imm && isimm(s, st, kb) && V(s, st, kb).imm) {
+            b = V(s, st, kb);
+            if (op[0] == 's')
+                b.imm ^= 0x80000000UL;
+            sprintf(fmt, "%s%s%s @0, $1, $2", op[0] == 'm' ? "FMUL" : "FADD", ftz ? ".FTZ" : "", rnd);
+        } else {
+            b = VR(s, st, kb, PX_R_F32);
+            sprintf(fmt, "%s%s%s @0, $1, %s$2", op[0] == 'm' ? "FMUL" : "FADD", ftz ? ".FTZ" : "", rnd, op[0] == 's' ? "-" : "");
+        }
+        E(s, fmt, 3, V(s, st, 0), VR(s, st, ka, PX_R_F32), b);
         return;
     }
     if (na == 4 && !strcmp(op, "fma") && !strcmp(t, "f32")) {
         sprintf(fmt, "FFMA%s%s @0, $1, $2, $3", ftz ? ".FTZ" : "", has(&o, "rz") ? ".RZ" : has(&o, "rm") ? ".RM" : has(&o, "rp") ? ".RP" : "");
-        E(s, fmt, 4, V(s, st, 0), VR(s, st, 1, PX_R_F32), VR(s, st, 2, PX_R_F32), VR(s, st, 3, PX_R_F32));
+        {
+            /* (a constant that is added, or else one factor, is an operand itself) */
+            int ka = 1, kb = 2, imm = !getenv("PX_NOFIMM");
+            struct val b, c;
+            if (isimm(s, st, 1) && !isimm(s, st, 2))
+                ka = 2, kb = 1;
+            if (imm && isimm(s, st, 3) && V(s, st, 3).imm) {
+                c = V(s, st, 3);
+                b = VR(s, st, kb, PX_R_F32);
+            } else {
+                c = VR(s, st, 3, PX_R_F32);
+                b = imm && isimm(s, st, kb) && V(s, st, kb).imm ? V(s, st, kb) : VR(s, st, kb, PX_R_F32);
+            }
+            E(s, fmt, 4, V(s, st, 0), VR(s, st, ka, PX_R_F32), b, c);
+        }
         return;
     }
     if (na == 3 && (!strcmp(op, "min") || !strcmp(op, "max")) && !strcmp(t, "f32")) {
@@ -1341,6 +1369,13 @@ static void sel(struct is *s, const struct px_stmt *st)
             }
     }
     if (na == 4 && !strcmp(op, "selp") && (!strcmp(t, "b32") || !strcmp(t, "u32") || !strcmp(t, "s32") || !strcmp(t, "f32"))) {
+        if (isimm(s, st, 1) && V(s, st, 1).imm && (!isimm(s, st, 2) || !V(s, st, 2).imm) && !getenv("PX_NOFIMM")) {
+            /* (a constant chosen when the predicate holds: the other way round on the predicate's opposite,
+               zero for the other being the zero register) */
+            sprintf(fmt, "%s @0, %s, $2, !$3", !strcmp(t, "f32") ? "FSEL" : "SEL", isimm(s, st, 2) ? "RZ" : "$1");
+            E(s, fmt, 4, V(s, st, 0), V(s, st, 2), V(s, st, 1), V(s, st, 3));
+            return;
+        }
         sprintf(fmt, "%s @0, $1, $2, $3", !strcmp(t, "f32") ? "FSEL" : "SEL");
         E(s, fmt, 4, V(s, st, 0), VR(s, st, 1, PX_R_B32), V(s, st, 2), V(s, st, 3));
         return;
@@ -1434,8 +1469,9 @@ static void sel(struct is *s, const struct px_stmt *st)
                 E(s, "SHF.R.U64 @0, $1, $2, $1h", 3, tmp, a, c);
                 E(s, "SHF.R.U32.HI @0h, RZ, $2, $1h", 3, tmp, a, c);
             } else {
+                /* (the lower half first: a write of it begins the pair) */
+                E(s, "SHF.L.U32 ^0, $1, $2, RZ", 3, tmp, a, c);
                 E(s, "SHF.L.U64.HI @0h, $1, $2, $1h", 3, tmp, a, c);
-                E(s, "SHF.L.U32 @0, $1, $2, RZ", 3, tmp, a, c);
             }
             E(s, "MOV.64 @0, $1", 2, d, tmp);
             return;
@@ -1450,8 +1486,8 @@ static void sel(struct is *s, const struct px_stmt *st)
             }
         } else {
             if (k < 32) {
+                E(s, "SHF.L.U32 ^0, $1, $2, RZ", 3, tmp, a, I(k));
                 E(s, "SHF.L.U64.HI @0h, $1, $2, $1h", 3, tmp, a, I(k));
-                E(s, "SHF.L.U32 @0, $1, $2, RZ", 3, tmp, a, I(k));
             } else {
                 E(s, "SHF.L.U32 @0h, $1, $2, RZ", 3, tmp, a, I(k - 32));
                 E(s, "MOV @0, RZ", 1, tmp);
@@ -1482,7 +1518,8 @@ static void sel(struct is *s, const struct px_stmt *st)
             cc[k] = (char)(o.w[1][k] - 'a' + 'A');
         cc[k] = 0;
         sprintf(fmt, "FSETP.%s%s.AND @0, PT, $1, $2, PT", cc, ftz ? ".FTZ" : "");
-        E(s, fmt, 3, V(s, st, 0), VR(s, st, 1, PX_R_F32), VR(s, st, 2, PX_R_F32));
+        E(s, fmt, 3, V(s, st, 0), VR(s, st, 1, PX_R_F32),
+          !getenv("PX_NOFIMM") && isimm(s, st, 2) && V(s, st, 2).imm ? V(s, st, 2) : VR(s, st, 2, PX_R_F32));
         return;
     }
     if (na == 4 && !strcmp(op, "selp") && is64(t) && strcmp(t, "f64")) {

@@ -706,6 +706,15 @@ as ptxas uses them, by these rules:
   doubles, instructions with a register the roles do not follow
   (`RPCMOV`, `BMOV`), what the tables do not know. `LDGDEPBAR` and
   `DEPBAR` keep SB0, which nothing else gets.
+- What drains and reads a register (`BAR.SYNC` / `BAR.ARV` with the
+  barrier in a register) holds a read barrier like a store, for the
+  next writer of the register: the register is read late. On the
+  device this is right (20 ufsm kernels of our own with it, 330 to
+  112 ms on their bench, the sums equal). `SYNCS.PHASECHK` gets a
+  write barrier for its predicate, `FENCE.VIEW.ASYNC` and `SYNCS.EXCH`
+  one for no register that the next uncounted instruction waits for, as
+  ptxas has them; these three were not run (no kernel of ours with
+  them is scheduled here).
 
 **What the device taught about barriers** (each a failing test or a
 wrong hash of `bench_f4conv`, bisected by module, by instruction range
@@ -896,7 +905,7 @@ nothing together but `bar.sync`. Not tested: `SHFL`, `REDUX`, `VOTE`,
 ## 4d. A cubin of our own: `px_elf.c`, and what the front end does on the way
 
 This section is written from the header comments of `px_elf.c`,
-`px_ra.c`, `px_isel.c` and `gen/px_rn.py`; those files are the
+`px_ra.c` and `px_isel.c`; those files are the
 authority where it and they differ.
 
 **The container.** `px_cubin(text, ntext, &out, &olen, log, why)`
@@ -972,16 +981,10 @@ other members as operands after those of its text, which is why
 `px_isel_nopack`, which `px_compile` sets for a second try when the
 registers do not suffice) turns it off.
 
-**The rn scripts** (`gen/px_rn.py`). The correctly rounded division,
-square root and reciprocal (`div.rn`, `sqrt.rn`, `rcp.rn` of f32 and
-f64) are not derived here: `px_rn.py` reads sasstool's listing of two
-probes that ptxas -O3 assembled (`exp/px/rn8.ptx`, `rn9.ptx`) and
-writes the sequences as scripts for `script()` in `px_isel.c`:
-instructions with the machine's register names, branches to labels,
-the subroutine put in line. They are ptxas's instruction sequences
-replayed, which is a different kind of thing from the measured tables
-of this document; whether that is wanted in the tree is for the merge
-to decide.
+**Division and roots.** The correctly rounded division, square root
+and reciprocal (`div.rn`, `sqrt.rn`, `rcp.rn`) are routines of the
+front end's own now; the scripts replayed from ptxas's code
+(`gen/px_rn.py`, `px_rn.h`) that an earlier state had are gone.
 
 ## 5. External sources: what they give
 

@@ -62,6 +62,8 @@ int df_main(int argc, char **argv);
 int ps_main(int argc, char **argv);
 int pgrep_main(int argc, char **argv);
 int md5sum_main(int argc, char **argv);
+int setsid_main(int argc, char **argv);
+int nohup_main(int argc, char **argv);
 
 static const struct {
     const char *name;
@@ -140,5 +142,7 @@ static const struct {
     { "ps", ps_main },
     { "pgrep", pgrep_main },
     { "md5sum", md5sum_main },
+    { "setsid", setsid_main },
+    { "nohup", nohup_main },
     { 0, 0 }
 };

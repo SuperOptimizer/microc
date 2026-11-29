@@ -281,6 +281,87 @@ int nice_main(int argc, char **argv)
     box_exec(argv + i, environ);
     return 127;
 }
+
+/* setsid [-f] [-w] CMD...: CMD in a new session, away from the terminal and the caller's process group (a group leader
+   forks first, as util-linux does; -f always forks; -w waits and returns CMD's status) */
+int setsid_main(int argc, char **argv)
+{
+    int i = 1, fork_always = 0, wait_it = 0, st;
+    pid_t pid;
+    for (; i < argc && argv[i][0] == '-' && argv[i][1]; i++) {
+        if (!strcmp(argv[i], "--")) {
+            i++;
+            break;
+        }
+        if (!strcmp(argv[i], "-f") || !strcmp(argv[i], "--fork"))
+            fork_always = 1;
+        else if (!strcmp(argv[i], "-w") || !strcmp(argv[i], "--wait"))
+            wait_it = 1;
+        else if (!strcmp(argv[i], "-c") || !strcmp(argv[i], "--ctty"))
+            ;
+        else
+            die("invalid option '%s'", argv[i]);
+    }
+    if (i >= argc)
+        die("usage: setsid [-f] [-w] CMD...");
+    if (fork_always || getpgrp() == getpid()) {
+        fflush(stdout);
+        pid = fork();
+        if (pid < 0)
+            die("fork: %s", strerror(errno));
+        if (pid > 0) {
+            if (!wait_it)
+                return 0;
+            while (waitpid(pid, &st, 0) < 0)
+                if (errno != EINTR)
+                    return 127;
+            return WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
+        }
+    }
+    if (setsid() < 0)
+        die("setsid: %s", strerror(errno));
+    box_exec(argv + i, environ);
+    return 127;
+}
+
+/* nohup CMD...: CMD with SIGHUP ignored; output that would go to a terminal goes to nohup.out (or $HOME/nohup.out) */
+int nohup_main(int argc, char **argv)
+{
+    int i = 1, fd;
+    if (i < argc && !strcmp(argv[i], "--"))
+        i++;
+    if (i >= argc)
+        die("usage: nohup CMD...");
+    signal(SIGHUP, SIG_IGN);
+    if (isatty(0)) {
+        fd = open("/dev/null", O_RDONLY);
+        if (fd >= 0 && fd != 0) {
+            dup2(fd, 0);
+            close(fd);
+        }
+    }
+    if (isatty(1)) {
+        fd = open("nohup.out", O_WRONLY | O_CREAT | O_APPEND, 0600);
+        if (fd < 0 && getenv("HOME")) {
+            Buf b = {0};
+            bputs(&b, getenv("HOME"));
+            bputs(&b, "/nohup.out");
+            fd = open(bstr(&b), O_WRONLY | O_CREAT | O_APPEND, 0600);
+            if (fd >= 0)
+                fprintf(stderr, "nohup: appending output to %s\n", b.s);
+            free(b.s);
+        } else if (fd >= 0)
+            fprintf(stderr, "nohup: appending output to nohup.out\n");
+        if (fd < 0)
+            die("cannot open nohup.out: %s", strerror(errno));
+        dup2(fd, 1);
+        close(fd);
+    }
+    if (isatty(2))
+        dup2(1, 2);
+    box_exec(argv + i, environ);
+    return 127;
+}
 #else
 static int not_here(const char *name)
 {
@@ -289,6 +370,8 @@ static int not_here(const char *name)
 }
 int flock_main(int argc, char **argv) { (void)argc; (void)argv; return not_here("flock"); }
 int nice_main(int argc, char **argv) { (void)argc; (void)argv; return not_here("nice"); }
+int setsid_main(int argc, char **argv) { (void)argc; (void)argv; return not_here("setsid"); }
+int nohup_main(int argc, char **argv) { (void)argc; (void)argv; return not_here("nohup"); }
 #endif
 
 /* sizes: -h powers of 1024 with one decimal below 10 (as coreutils), else in units of `unit` bytes, rounded up */

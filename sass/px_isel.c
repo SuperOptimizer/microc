@@ -4287,6 +4287,258 @@ static void cl_layout(struct px_mfunc *o)
     free(placed);
 }
 
+/* Registers that only hand a value on to each other by MOV become one register, and those MOVs go, when
+   neither is written while the other is still to be read (a write that is the MOV between the two does not
+   count: both hold the same then). That is what the front end's copies at the ends of loops and branches
+   are: the sum a loop carries in one register through all of them. Only with PX_COAL set: the fp4 wgrad
+   kernel has half the frame operations by it (728 to 376) and 5% fewer instructions, the stem kernel more of
+   both (a register made of several cannot give way in part), and neither is faster or slower. Only
+   registers of 32 bits, read and written whole; one of a vector's four may take single ones in, not another
+   of a vector. */
+static void cl_coalesce(struct px_mfunc *o)
+{
+    int ni = o->ni, nv = o->nv, nb = 0, nc = 0, i, k, b, ch, nm = 0;
+    int *cid, *blk, *first, *last, *lab2blk, *rep_, *vof;
+    unsigned char *bad, *pk;
+    unsigned long *in, *out, *live, *row, *mem;
+    size_t W;
+    if (!getenv("PX_COAL") || ni < 3)
+        return;
+    cid = (int *)malloc((size_t)(nv + 1) * sizeof(int));
+    bad = (unsigned char *)calloc((size_t)2 * nv + 2, 1);
+    pk = bad + nv + 1;
+    for (i = 0; i < o->npack; i++) {
+        bad[o->pack[i].g] = 1;
+        for (k = 0; k < o->pack[i].n; k++)
+            pk[o->pack[i].v[k]] = 1;
+    }
+    for (i = 0; i < nv; i++) {
+        cid[i] = -1;
+        if (o->vkind[i] > PX_R_B32 && o->vkind[i] != PX_R_F32)
+            bad[i] = 1;
+    }
+    for (i = 0; i < ni; i++)
+        for (k = 0; k < o->i[i].nop; k++)
+            if (o->i[i].op[k].half || o->i[i].op[k].def == 2 || o->i[i].op[k].def == 3)
+                bad[o->i[i].op[k].v] = 1;
+#define CO_COPY(mi) ((mi)->guard < 0 && (mi)->nop == 2 && (mi)->op[0].def == 1 && !(mi)->op[1].def && !strcmp((mi)->text, "MOV \1" "0, \1" "1") && \
+                     !bad[(mi)->op[0].v] && !bad[(mi)->op[1].v] && (mi)->op[0].v != (mi)->op[1].v)
+    for (i = 0; i < ni; i++) {
+        const struct px_minsn *mi = &o->i[i];
+        if (CO_COPY(mi))
+            for (k = 0; k < 2; k++)
+                if (cid[mi->op[k].v] < 0)
+                    cid[mi->op[k].v] = nc++;
+    }
+    if (nc < 2) {
+        free(cid);
+        free(bad);
+        return;
+    }
+    W = ((size_t)nc + 63) / 64;
+    vof = (int *)malloc((size_t)nc * 2 * sizeof(int));
+    rep_ = vof + nc;
+    for (i = 0; i < nv; i++)
+        if (cid[i] >= 0)
+            vof[cid[i]] = i;
+    blk = (int *)malloc((size_t)(ni + 1) * sizeof(int));
+    for (i = 0; i < ni; i++) {
+        if (i && (o->i[i].label >= 0 || o->i[i - 1].target >= 0 || !strcmp(o->i[i - 1].text, "EXIT")))
+            nb++;
+        blk[i] = nb;
+    }
+    nb++;
+    first = (int *)malloc((size_t)(2 * nb + 2) * sizeof(int));
+    last = first + nb + 1;
+    lab2blk = (int *)malloc((size_t)(o->nlab + 1) * sizeof(int));
+    for (i = 0; i < o->nlab; i++)
+        lab2blk[i] = -1;
+    for (i = 0; i < ni; i++) {
+        if (!i || blk[i] != blk[i - 1])
+            first[blk[i]] = i;
+        last[blk[i]] = i;
+        if (o->i[i].label >= 0 && o->i[i].label < o->nlab)
+            lab2blk[o->i[i].label] = blk[i];
+    }
+    in = (unsigned long *)calloc(((size_t)2 * nb + 1 + 2 * (size_t)nc) * W, sizeof *in);
+    out = in + (size_t)nb * W, live = out + (size_t)nb * W, row = live + W, mem = row + (size_t)nc * W;
+#define CO_BIT(p, x) ((p)[(x) >> 6] >> ((x) & 63) & 1ul)
+#define CO_SET(p, x) ((p)[(x) >> 6] |= 1ul << ((x) & 63))
+#define CO_CLR(p, x) ((p)[(x) >> 6] &= ~(1ul << ((x) & 63)))
+    /* (one step back over an instruction: what it writes whole and without a guard is not wanted before it,
+       what it reads is; with pass set, every write is set against what is wanted behind it) */
+#define CO_BACK(pass) do { \
+        const struct px_minsn *mi_ = &o->i[i]; \
+        int k_; \
+        for (k_ = 0; k_ < mi_->nop; k_++) \
+            if (mi_->op[k_].def && cid[mi_->op[k_].v] >= 0) { \
+                int d_ = cid[mi_->op[k_].v]; \
+                if (pass) { \
+                    size_t y_; \
+                    for (y_ = 0; y_ < W; y_++) \
+                        row[(size_t)d_ * W + y_] |= live[y_]; \
+                } \
+                if (mi_->guard < 0 || mi_->op[k_].def == 4) \
+                    CO_CLR(live, d_); \
+            } \
+        if (mi_->guard >= 0 && cid[mi_->guard] >= 0) \
+            CO_SET(live, cid[mi_->guard]); \
+        for (k_ = 0; k_ < mi_->nop; k_++) \
+            if (!mi_->op[k_].def && cid[mi_->op[k_].v] >= 0) \
+                CO_SET(live, cid[mi_->op[k_].v]); \
+    } while (0)
+    {
+        do {
+            ch = 0;
+            for (b = nb - 1; b >= 0; b--) {
+                const struct px_minsn *l = &o->i[last[b]];
+                int unc = l->guard < 0 && !l->fall && (l->target >= 0 || !strcmp(l->text, "EXIT"));
+                size_t y;
+                memset(live, 0, W * sizeof *live);
+                if (!unc && b + 1 < nb)
+                    for (y = 0; y < W; y++)
+                        live[y] |= in[(size_t)(b + 1) * W + y];
+                if (l->target >= 0 && l->target < o->nlab && lab2blk[l->target] >= 0)
+                    for (y = 0; y < W; y++)
+                        live[y] |= in[(size_t)lab2blk[l->target] * W + y];
+                memcpy(out + (size_t)b * W, live, W * sizeof *live);
+                for (i = last[b]; i >= first[b]; i--)
+                    CO_BACK(0);
+                if (memcmp(live, in + (size_t)b * W, W * sizeof *live)) {
+                    memcpy(in + (size_t)b * W, live, W * sizeof *live);
+                    ch = 1;
+                }
+            }
+        } while (ch);
+        /* against each other: a write of d while s is wanted behind it - but not by MOV d, s */
+        for (b = 0; b < nb; b++) {
+            memcpy(live, out + (size_t)b * W, W * sizeof *live);
+            for (i = last[b]; i >= first[b]; i--) {
+                const struct px_minsn *mi = &o->i[i];
+                if (CO_COPY(mi)) {
+                    /* (the copy: d against all wanted behind it but s) */
+                    int d = cid[mi->op[0].v], sv = cid[mi->op[1].v];
+                    size_t y;
+                    int was = (int)CO_BIT(live, sv);
+                    CO_CLR(live, sv);
+                    for (y = 0; y < W; y++)
+                        row[(size_t)d * W + y] |= live[y];
+                    if (was)
+                        CO_SET(live, sv);
+                    CO_CLR(live, d);
+                    CO_SET(live, sv);
+                } else
+                    CO_BACK(1);
+            }
+        }
+    }
+    /* (both ways) */
+    for (i = 0; i < nc; i++)
+        for (k = 0; k < nc; k++)
+            if (CO_BIT(row + (size_t)i * W, k))
+                CO_SET(row + (size_t)k * W, i);
+    for (i = 0; i < nc; i++) {
+        rep_[i] = i;
+        CO_SET(mem + (size_t)i * W, i);
+        CO_CLR(row + (size_t)i * W, i);
+    }
+    for (i = 0; i < ni; i++) {
+        const struct px_minsn *mi = &o->i[i];
+        int a, c;
+        size_t y;
+        if (!CO_COPY(mi))
+            continue;
+        a = cid[mi->op[0].v], c = cid[mi->op[1].v];
+        while (rep_[a] != a)
+            a = rep_[a];
+        while (rep_[c] != c)
+            c = rep_[c];
+        if (a == c)
+            continue;
+        for (y = 0; y < W; y++)
+            if (row[(size_t)a * W + y] & mem[(size_t)c * W + y])
+                break;
+        if (y < W)
+            continue;
+        /* (the one of a vector keeps its name; two of vectors stay two) */
+        {
+            int pa = 0, pc = 0, x;
+            for (x = 0; x < nc; x++) {
+                if (CO_BIT(mem + (size_t)a * W, x) && pk[vof[x]])
+                    pa = 1;
+                if (CO_BIT(mem + (size_t)c * W, x) && pk[vof[x]])
+                    pc = 1;
+            }
+            if (pa && pc)
+                continue;
+            if (pc) {
+                x = a, a = c, c = x;
+            }
+        }
+        rep_[c] = a;
+        for (y = 0; y < W; y++) {
+            row[(size_t)a * W + y] |= row[(size_t)c * W + y];
+            mem[(size_t)a * W + y] |= mem[(size_t)c * W + y];
+        }
+        /* (who was against c is against a) */
+        {
+            int x;
+            for (x = 0; x < nc; x++)
+                if (CO_BIT(row + (size_t)a * W, x))
+                    CO_SET(row + (size_t)x * W, a);
+        }
+        nm++;
+    }
+    if (nm) {
+        /* the names: of a set, the one of a vector if it has one, else its first */
+        int *name = (int *)malloc((size_t)nc * sizeof(int));
+        for (i = 0; i < nc; i++)
+            name[i] = -1;
+        for (i = 0; i < nc; i++) {
+            int r = i;
+            while (rep_[r] != r)
+                r = rep_[r];
+            if (name[r] < 0 || pk[vof[i]])
+                name[r] = vof[i];
+        }
+        for (i = 0; i < ni; i++) {
+            struct px_minsn *mi = &o->i[i];
+            for (k = 0; k < mi->nop; k++)
+                if (cid[mi->op[k].v] >= 0) {
+                    int r = cid[mi->op[k].v];
+                    while (rep_[r] != r)
+                        r = rep_[r];
+                    mi->op[k].v = name[r];
+                }
+            if (mi->guard < 0 && mi->nop == 2 && mi->op[0].def == 1 && !mi->op[1].def && mi->op[0].v == mi->op[1].v && !mi->op[0].half && !mi->op[1].half &&
+                !strcmp(mi->text, "MOV \1" "0, \1" "1")) {
+                mi->text[0] = 0;
+                mi->nop = 0;
+            }
+        }
+        free(name);
+        /* (the places of labels stay; the rest of the emptied ones goes) */
+        for (i = 0, k = 0; i < ni; i++)
+            if (o->i[i].text[0] || o->i[i].label >= 0)
+                o->i[k++] = o->i[i];
+        o->ni = k;
+    }
+    if (getenv("PX_COALLOG"))
+        fprintf(stderr, "coalesce: %d registers in copies, %d made one with another\n", nc, nm);
+#undef CO_COPY
+#undef CO_BIT
+#undef CO_SET
+#undef CO_CLR
+#undef CO_BACK
+    free(cid);
+    free(bad);
+    free(vof);
+    free(blk);
+    free(first);
+    free(lab2blk);
+    free(in);
+}
+
 #define CL_NAV 1024
 static void cleanup(struct px_mfunc *o)
 {
@@ -4740,6 +4992,7 @@ static void cleanup(struct px_mfunc *o)
     free(blk);
     free(c.ub);
     cl_layout(o); /* (again: for what the steps between have left) */
+    cl_coalesce(o);
 }
 
 struct px_mfunc *px_isel(const struct px_module *m, const struct px_func *f, const char **err)

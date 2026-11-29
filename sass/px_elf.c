@@ -462,7 +462,8 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
         const struct px_func *f = k[i].f;
         struct buf *b = &e.s[k[i].info].d, *tx = &e.s[k[i].text].d;
         unsigned w[3], *ex, *s2, *co, *on, *ww;
-        int nex = 0, ns2 = 0, nco = 0, nww = 0, bar = 0, arv = -1;
+        int nex = 0, ns2 = 0, nco = 0, nww = 0, bar = 0, arv = -1, nsy = 0, async = 0;
+        unsigned *sy = (unsigned *)malloc(((size_t)k[i].code.n + 1) * 4 * sizeof *sy);
         long po = 0;
         char line[320];
         struct sass_insn nop;
@@ -482,6 +483,18 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
                 co[nco] = (unsigned)j * 16;
                 on[nco++] = 0xffffffffu;
             }
+            /* (the mbarrier instructions but the arrival that expects bytes: a record each, with the kind and
+               the register of the address, a uniform one or not) */
+            if (starts(line, "SYNCS.") && !(starts(line, "SYNCS.ARRIVE.TRANS64 "))) {
+                const char *ur = strstr(line, "[UR"), *rr = strstr(line, "[R");
+                sy[nsy * 4] = (unsigned)j * 16;
+                sy[nsy * 4 + 1] = rr ? (unsigned)atoi(rr + 2) : 0xff;
+                sy[nsy * 4 + 2] = 0;
+                sy[nsy * 4 + 3] = (starts(line, "SYNCS.EXCH") ? 0u : starts(line, "SYNCS.PHASECHK") ? 0xau : 1u) | 0x100u | (ur ? (unsigned)atoi(ur + 3) : 0xffu) << 16;
+                nsy++;
+            }
+            if (starts(line, "STAS") || starts(line, "FENCE.VIEW"))
+                async = 1;
             /* (arriving at a cluster's barrier: the NOP that the branch after it goes over) */
             if (starts(line, "UCGABAR_ARV"))
                 arv = j + 2;
@@ -563,6 +576,11 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
             attr_words(b, 0x28, co, nco);
         }
         attr_val(b, 2, 0x4a, 0);
+        if (nsy) {
+            attr_words(b, 0x39, sy, nsy * 4);
+            attr_val(b, 3, 0x38, async ? 2 : 1);
+        }
+        free(sy);
         if (ns2)
             attr_words(b, 0x1d, s2, ns2);
         attr_words(b, 0x1c, ex, nex);

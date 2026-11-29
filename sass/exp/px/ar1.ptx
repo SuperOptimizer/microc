@@ -1,0 +1,39 @@
+.version 9.1
+.target sm_120a
+.address_size 64
+.shared .align 16 .b8 mb[8];
+.visible .entry k_ar(.param .u64 p_o)
+.maxntid 128, 1, 1
+.reqnctapercluster 1, 1, 6
+{
+	.reg .b32 %r<32>; .reg .b64 %rd<12>; .reg .pred %p<4>;
+	ld.param.u64 %rd1, [p_o];
+	mov.u32 %r1, %tid.x;
+	mov.u32 %r2, mb;
+	mov.u32 %r8, %cluster_ctarank;
+	mov.u32 %r9, %ctaid.z;
+	setp.eq.u32 %p0, %r1, 0;
+	@!%p0 bra L3;
+	mbarrier.init.shared::cta.b64 [%r2], 6;
+	fence.mbarrier_init.release.cluster;
+L3:
+	barrier.cluster.arrive.release.aligned;
+	barrier.cluster.wait.acquire.aligned;
+	setp.lo.u32 %p2, %r1, 6;
+	@!%p2 bra L5;
+	mov.u32 %r11, %r1;
+	mapa.shared::cluster.u32 %r15, %r2, %r11;
+	mbarrier.arrive.release.cluster.shared::cluster.b64 _, [%r15];
+L5:
+	barrier.cluster.arrive.release.aligned;
+	barrier.cluster.wait.acquire.aligned;
+	@!%p0 bra L4;
+	mbarrier.try_wait.parity.acquire.cluster.shared::cta.b64 %p1, [%r2], 0;
+	selp.u32 %r26, 1, 2, %p1;
+	shl.b32 %r10, %r9, 2;
+	cvt.u64.u32 %rd2, %r10;
+	add.u64 %rd3, %rd1, %rd2;
+	st.global.u32 [%rd3], %r26;
+L4:
+	ret;
+}

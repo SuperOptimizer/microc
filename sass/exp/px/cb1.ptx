@@ -1,0 +1,45 @@
+.version 9.1
+.target sm_120a
+.address_size 64
+.shared .align 16 .b8 dat[512];
+.visible .entry k_cb(.param .u64 p_o)
+.maxntid 128, 1, 1
+.reqnctapercluster 1, 1, 6
+{
+	.reg .b32 %r<32>; .reg .b64 %rd<12>; .reg .pred %p<4>;
+	ld.param.u64 %rd1, [p_o];
+	mov.u32 %r1, %tid.x;
+	mov.u32 %r8, %cluster_ctarank;
+	mov.u32 %r9, %ctaid.z;
+	shl.b32 %r12, %r1, 2;
+	mov.u32 %r13, dat;
+	add.u32 %r13, %r13, %r12;
+	mov.u32 %r17, 0;
+	st.shared.u32 [%r13], %r17;
+	barrier.cluster.arrive.release.aligned;
+	barrier.cluster.wait.acquire.aligned;
+	/* a block spins the longer the higher its rank, then stores into the next block's dat */
+	mul.lo.u32 %r18, %r8, 200000;
+	add.u32 %r18, %r18, 1;
+	mov.u32 %r19, 0;
+LP:
+	add.u32 %r19, %r19, 1;
+	setp.lt.u32 %p1, %r19, %r18;
+	@%p1 bra LP;
+	add.u32 %r11, %r8, 1;
+	rem.u32 %r11, %r11, 6;
+	mapa.shared::cluster.u32 %r14, %r13, %r11;
+	add.u32 %r16, %r1, 1000;
+	st.shared::cluster.u32 [%r14], %r16;
+	fence.acq_rel.cluster;
+	barrier.cluster.arrive.release.aligned;
+	barrier.cluster.wait.acquire.aligned;
+	ld.shared.u32 %r24, [%r13];
+	shl.b32 %r10, %r9, 7;
+	add.u32 %r10, %r10, %r1;
+	shl.b32 %r10, %r10, 2;
+	cvt.u64.u32 %rd2, %r10;
+	add.u64 %rd3, %rd1, %rd2;
+	st.global.u32 [%rd3], %r24;
+	ret;
+}

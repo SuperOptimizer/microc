@@ -439,13 +439,34 @@ static int is64(const char *t)
     return !strcmp(t, "s64") || !strcmp(t, "u64") || !strcmp(t, "b64") || !strcmp(t, "f64");
 }
 
-static int label_of(struct is *s, const char *name)
+/* The label a branch at statement from means: a name may be given again in another { } block (mcc writes "W:"
+   in each loop of its own), and the one counts whose block the branch is in, the innermost such. */
+static int label_of(struct is *s, const char *name, int from)
 {
-    int i;
+    const struct px_stmt *st = s->f->st;
+    int i, best = -1, besto = -2, first = -1;
     for (i = 0; i < s->f->nst; i++)
-        if (s->f->st[i].kind == PX_S_LABEL && !strcmp(s->f->st[i].name, name))
-            return s->lb + i;
-    return -1;
+        if (st[i].kind == PX_S_LABEL && !strcmp(st[i].name, name)) {
+            int o, c, d;
+            if (first < 0)
+                first = i;
+            /* (the block the label is in: from its { at o to its } at c) */
+            for (o = i - 1, d = 0; o >= 0; o--)
+                if (st[o].kind == PX_S_CLOSE)
+                    d++;
+                else if (st[o].kind == PX_S_OPEN && d-- == 0)
+                    break;
+            for (c = i + 1, d = 0; c < s->f->nst; c++)
+                if (st[c].kind == PX_S_OPEN)
+                    d++;
+                else if (st[c].kind == PX_S_CLOSE && d-- == 0)
+                    break;
+            if ((o < 0 || (from > o && from < c)) && o > besto)
+                best = i, besto = o;
+        }
+    if (best < 0)
+        best = first;
+    return best < 0 ? -1 : s->lb + best;
 }
 
 static long bound(struct is *s, const char *name)
@@ -1187,7 +1208,7 @@ static void sel(struct is *s, const struct px_stmt *st)
     if (!strcmp(op, "bra")) {
         const struct px_opnd *a = arg(s, st, 0);
         struct px_minsn *mi;
-        int l = a && a->kind == PX_O_SYM ? label_of(s, a->sym) : -1;
+        int l = a && a->kind == PX_O_SYM ? label_of(s, a->sym, (int)(st - s->f->st)) : -1;
         if (l < 0) {
             fail(s, "a branch to something that is not a label of the function", st);
             return;
@@ -2586,6 +2607,8 @@ static void sel(struct is *s, const struct px_stmt *st)
         mi = E(s, "BRA", 0), mi->target = l1, mi->guard = p.v, mi->gneg = 1;
         if (st->name[16] == 'a') {
             if (strstr(st->name, "release")) {
+                /* (ptxas has the first of these only in kernels with mbarriers) */
+                E(s, "MEMBAR.ALL.CTA", 0);
                 E(s, "MEMBAR.ALL.GPU", 0);
                 E(s, "ERRBAR", 0);
                 E(s, "CGAERRBAR", 0);
@@ -2639,6 +2662,81 @@ static void sel(struct is *s, const struct px_stmt *st)
             E(s, fmt, 2, ld ? V(s, st, 0) : VR(s, st, 1, PX_R_B32), ad);
             return;
         }
+    }
+    /* The barriers that count arrivals and bytes (mbarrier): 8 bytes of shared memory, their address in a
+       register (it may be another block's, and differ from thread to thread), for the one that sets it in UR8. Each of these instructions is named in the kernel's attributes (px_elf.c). */
+    if (!strncmp(st->name, "mbarrier.", 9) && !st->guard && na >= 2) {
+        int k, am = -1;
+        const struct px_opnd *a;
+        struct px_minsn *mi;
+        for (k = 0; k < na; k++)
+            if (arg(s, st, k) && arg(s, st, k)->kind == PX_O_MEM)
+                am = k;
+        a = am >= 0 ? arg(s, st, am) : 0;
+        if (a && a->reg >= 0 && !a->off) {
+            struct val ad = R(s->rb + a->reg);
+            if (!strcmp(st->name, "mbarrier.init.shared::cta.b64") && na == 2 && am == 0) {
+                /* (the count as the barrier keeps it: 0x100000 less it, in bits 1 and up and in bits 43 and up) */
+                struct val v = R(newv(s, PX_R_B32)), lo = R(newv(s, PX_R_B32)), hi = R(newv(s, PX_R_B32));
+                int i2, async = 0;
+                for (i2 = 0; i2 < s->f->nst; i2++)
+                    async |= s->f->st[i2].kind == PX_S_INSN && !strncmp(s->f->st[i2].name, "st.async", 8);
+                E(s, "MOV @0, $1", 2, v, V(s, st, 1));
+                E(s, "IADD @0, -$0, 0x100000", 1, v);
+                E(s, "SHF.L.U32 @0, $1, 0x1, RZ", 2, lo, v);
+                E(s, "SHF.L.U32 @0, $1, 0xb, RZ", 2, hi, v);
+                E(s, "R2UR UR8, $0", 1, ad);
+                E(s, "R2UR UR10, $0", 1, lo);
+                E(s, "R2UR UR11, $0", 1, hi);
+                /* (the scoreboard as ptxas sets it: these are late, and draining does not wait for them) */
+                if (async)
+                    E(s, "FENCE.VIEW.ASYNC.S %w2", 0);
+                E(s, "SYNCS.EXCH.64 URZ, [UR8], UR10 %b2 %w3 %r4", 0);
+                E(s, "NOP %b3 %b4", 0);
+                return;
+            }
+            if (!strcmp(st->name, "mbarrier.arrive.expect_tx.shared::cta.b64") && na == 3 && am == 1) {
+                E(s, "SYNCS.ARRIVE.TRANS64 RZ, [$0+URZ], $1 %r1", 2, ad, VR(s, st, 2, PX_R_B32));
+                E(s, "NOP %b1", 0);
+                return;
+            }
+            if (!strcmp(st->name, "mbarrier.arrive.release.cluster.shared::cluster.b64") && na == 2 && am == 1) {
+                E(s, "MEMBAR.ALL.CTA", 0);
+                E(s, "MEMBAR.ALL.GPU", 0);
+                E(s, "ERRBAR", 0);
+                E(s, "CGAERRBAR", 0);
+                E(s, "SYNCS.ARRIVE.TRANS64.RED.A1T0 RZ, [$0+URZ], RZ %r1", 1, ad);
+                E(s, "NOP %b1", 0);
+                return;
+            }
+            if ((!strcmp(st->name, "mbarrier.try_wait.parity.acquire.cluster.shared::cta.b64") || !strcmp(st->name, "mbarrier.try_wait.parity.shared::cta.b64")) &&
+                na == 3 && am == 1 && arg(s, st, 0)->kind == PX_O_REG) {
+                struct val par = R(newv(s, PX_R_B32)), p = R(s->rb + arg(s, st, 0)->reg);
+                E(s, "MOV @0, $1", 2, par, V(s, st, 2));
+                E(s, "SHF.L.U32 @0, $0, 0x1f, RZ", 1, par);
+                /* (its predicate comes late, and an instruction that drains does not wait for it: a scoreboard
+                   counter, and a NOP that waits for that) */
+                E(s, "SYNCS.PHASECHK.TRANS64.TRYWAIT @0, [$2+URZ], $1 %w0", 3, p, par, ad);
+                E(s, "NOP %b0", 0);
+                if (strstr(st->name, "acquire")) {
+                    mi = E(s, "CCTL.IVALL", 0);
+                    mi->guard = p.v;
+                }
+                return;
+            }
+        }
+    }
+    if (na == 0 && !st->guard && !strcmp(st->name, "fence.mbarrier_init.release.cluster"))
+        return; /* (nothing of its own: ptxas has none either) */
+    if (na == 3 && !st->guard && !strcmp(st->name, "st.async.shared::cluster.mbarrier::complete_tx::bytes.u32") && arg(s, st, 0)->kind == PX_O_MEM &&
+        arg(s, st, 2)->kind == PX_O_MEM && arg(s, st, 0)->reg >= 0 && arg(s, st, 2)->reg >= 0 && !arg(s, st, 0)->off && !arg(s, st, 2)->off) {
+        /* (a store that the barrier counts when it is done: the two addresses as one pair of registers) */
+        struct val pr = R(newv(s, PX_R_B64));
+        E(s, "MOV ^0, $1", 2, pr, R(s->rb + arg(s, st, 0)->reg));
+        E(s, "MOV @0h, $1", 2, pr, R(s->rb + arg(s, st, 2)->reg));
+        E(s, "STAS [$0.64], $1 %r0", 2, pr, VR(s, st, 1, PX_R_B32));
+        E(s, "NOP %b0", 0);
+        return;
     }
     if (na == 2 && !strcmp(st->name, "bfind.u32")) {
         E(s, "FLO.U32 @0, $1", 2, V(s, st, 0), VR(s, st, 1, PX_R_B32));

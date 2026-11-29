@@ -467,7 +467,7 @@ int px_asm(const char *line, sass_u64 pc, struct sass_insn *out, const char **er
     char text[320];
     const char *t = line, *body;
     size_t n;
-    int ci, guard = 0, gnot = 0, gu = 0;
+    int ci, guard = 0, gnot = 0, gu = 0, swb = -1, srb = -1, sbm = 0;
     unsigned pg = 7;
     while (*t == ' ' || *t == '\t')
         t++;
@@ -480,6 +480,19 @@ int px_asm(const char *line, sass_u64 pc, struct sass_insn *out, const char **er
     }
     memcpy(text, t, n);
     text[n] = 0;
+    /* (" %wN" at the end: the result holds scoreboard counter N until it is written; " %rN": N is held until the
+       sources are read; " %bN": not issued before counter N is zero. For what is late and what draining does
+       not wait for: the mbarrier instructions, SYNCS.PHASECHK's predicate above all.) */
+    while (n > 4 && text[n - 4] == ' ' && text[n - 3] == '%' && (text[n - 2] == 'w' || text[n - 2] == 'b' || text[n - 2] == 'r') && text[n - 1] >= '0' && text[n - 1] <= '5') {
+        if (text[n - 2] == 'w')
+            swb = text[n - 1] - '0';
+        else if (text[n - 2] == 'r')
+            srb = text[n - 1] - '0';
+        else
+            sbm |= 1 << (text[n - 1] - '0');
+        n -= 4;
+        text[n] = 0;
+    }
     body = text;
     if (text[0] == '@') {
         const char *p = text + 1;
@@ -571,8 +584,10 @@ int px_asm(const char *line, sass_u64 pc, struct sass_insn *out, const char **er
             in.pg = guard ? pg : 7;
             in.pg_not = (unsigned)(guard && gnot);
         }
-        in.wbar = 7;
-        in.rbar = 7;
+        in.wbar = swb >= 0 ? (unsigned)swb : 7;
+        in.rbar = srb >= 0 ? (unsigned)srb : 7;
+        if (sbm)
+            in.wait = (unsigned)sbm;
         if (s.ex) {
             in.noyield = 1;
             in.ex = s.ex;

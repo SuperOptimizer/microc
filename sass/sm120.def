@@ -105,7 +105,7 @@ E U_2 |.U|.C|.I
 E X4 |.X4|.X8|.X16
 
 C MOV_202 0x202
-# base 000fe20000000f000000002c000e7202  MOV R14, R44
+# base 000fe20000000f000000000100007202  MOV R0, R1
 F f0 R 16+8
 F f1 R 32+8
 F f2 E:0X0 72+4
@@ -113,7 +113,7 @@ F f3 FLAG 80+1
 T MOV{f3?.64} {f0}, {f1}{r1?.reuse}{f3=0?{f2}}
 
 C SEL_207 0x207
-# base 000fe2000700000000000013160a7207  SEL R10, R22, R19, !P6
+# base 000fe20004800000000000040d047207  SEL R4, R13, R4, !P1
 F f1 R 16+8
 F f2 R 24+8
 F f3 R 32+8
@@ -121,7 +121,7 @@ F f4 E:P0 87+4
 T SEL {f1}, {f2}{r0?.reuse}, {f3}{r1?.reuse}, {f4}
 
 C FSEL_208 0x208
-# base 000fe200010002004000000702037208  FSEL R3, |R2|, |R7|, P2
+# base 001fe200040002004000001b02187208  FSEL R24, |R2|, |R27|, !P0
 F f0 R 32+8
 F f2 R 16+8
 F f3 R 24+8
@@ -169,7 +169,7 @@ T FSETP{f10}{f11?.FTZ}{f9} {f3}, {f4}, {f7?-}{f8?|}{f0}{f8?|}{r0?.reuse}, {f6?-}
 # bit 69: always 1, no visible effect
 # bit 70: always 1, no visible effect
 C ISETP_20c 0x20c 68=1 69=1 70=1
-# base 000fe20001746470000000070200720c  ISETP.GE.U32.OR P2, PT, R2, R7, P2
+# base 000fe20003f06070000000270200720c  ISETP.GE.U32.AND P0, PT, R2, R39, PT
 F f0 R 24+8
 F f1 R 32+8
 F f3 P 81+3
@@ -179,7 +179,7 @@ F f6 E:U32 73+1,80+1
 F f7 E:AND 74+2
 F f8 E:F_2 76+3
 F f9 E:P0 87+4
-T ISETP{f8}{f6}{f7}{f5?.EX} {f3}, {f4}, {f0}{r0?.reuse}, {f1}{r1?.reuse}, {f9}{f5?, PT}
+T ISETP{f8}{f6}{f7}{f5?.EX} {f3}, {f4}, {f0}{r0?.reuse}, {f1}{f5?, PT}{r1?.reuse}, {f9}
 
 # bit 77: always 1, no visible effect
 # bit 78: always 1, no visible effect
@@ -203,7 +203,7 @@ F f8 FLAG 75+1
 T IADD3 {f3}, {f4}, {f5}, {f7?-}{f0}{r0?.reuse}, {f6?-}{f1}{r1?.reuse}, {f8?-}{f2}{r2?.reuse}
 
 C IADD3_210_1 0x210 74=1
-# base 000fe20001fe4415000000ffff197210  IADD3.X R25, PT, PT, RZ, RZ, R21, P3, P2
+# base 000fe200017e240b000000ffff0b7210  IADD3.X R11, PT, PT, RZ, RZ, R11, P2, P1
 F f0 R 24+8
 F f1 R 32+8
 F f2 R 64+8
@@ -279,9 +279,9 @@ F f5 FLAG 72+1
 F f6 E:P0_2 81+3
 T LEA.HI.SX32 {f2}, {f6}{f5?-}{f3}{r0?.reuse}, {f4?-}{f0}{r1?.reuse}, {f1}
 
-# bits [63, 72, 73, 80, 81, 82, 83] pinned: constant in the corpus, flipping gives another operand form (.HI.X R3, R8, R15, R3)
+# bits [63, 72, 73, 80, 81, 82, 83] pinned: constant in the corpus, flipping gives another operand form (.HI.X R63, R58, R55, R59)
 C LEA_211_1 0x211 63=0 72=0 73=0 74=1 80=1 81=1 82=1 83=1
-# base 000fe200008f14030000000f08037211  LEA.HI.X R3, R8, R15, R3, 0x2, P1
+# base 000fe200020f143b000000373a3f7211  LEA.HI.X R63, R58, R55, R59, 0x2, P4
 F f0 R 32+8
 F f1 R 64+8
 F f2 X 75+5
@@ -291,7 +291,7 @@ F f6 E:P0 87+4
 T LEA.HI.X {f4}, {f5}{r0?.reuse}, {f0}{r1?.reuse}, {f1}{r2?.reuse}, {f2}, {f6}
 
 C LOP3_212 0x212
-# base 000fe200078efe0500000000131d7212  LOP3.LUT R29, R19, R0, R5, 0xfe, !PT
+# base 001fe200078e96040000000b0a047212  LOP3.LUT R4, R10, R11, R4, 0x96, !PT
 F f0 R 64+8
 F f1 X 72+8
 F f3 R 16+8
@@ -303,7 +303,7 @@ F f8 E:P0 87+4
 T LOP3.LUT{f6?.PAND} {f7}{f3}, {f4}{r0?.reuse}, {f5}{r1?.reuse}, {f0}{r2?.reuse}, {f1}, {f8}
 
 C IABS_213 0x213
-# base 000fe200000000000000000300027213  IABS R2, R3
+# base 000fe200000000000000000c00177213  IABS R23, R12
 F f0 R 16+8
 F f1 R 32+8
 T IABS {f0}, {f1}{r1?.reuse}
@@ -413,22 +413,41 @@ T FFMA{f10}{f12}{f11?.SAT} {f1}, {f6?-}{f7?|}{f2}{f7?|}{r0?.reuse}, {f5?-}{f4?|}
 # bit 90: always 1, no visible effect
 # field f2 at its zero value: ' R7, R19' becomes '.MOV R7, RZ'
 # field f3 at its zero value: ' R7, R19, R0' becomes '.MOV R7, R19, RZ'
-# bits [74, 75] pinned: constant in the corpus, flipping gives another operand form ( R7, R19, R0, R5)
-C IMAD_224 0x224 74=0 75=0 81=1 82=1 83=1 87=1 88=1 89=1 90=1
+C IMAD_224_0 0x224 75=0 81=1 82=1 83=1 87=1 88=1 89=1 90=1
 # base 000fe200078e02050000000013077224  IMAD R7, R19, R0, R5
 F f0 R 64+8
 F f1 R 16+8
 F f2 R 24+8
 F f3 R 32+8
 F f4 FLAG 73+1
-T IMAD{f2=255?.MOV}{f2!=255?{f3=255?.MOV}}{f4=0?.U32} {f1}, {f2}{r0?.reuse}, {f3}{r1?.reuse}, {f0}{r2?.reuse}
+F f5 FLAG 74+1
+T IMAD{f4=0?.U32}{f5?.X} {f1}, {f2}{r0?.reuse}, {f3}{r1?.reuse}, {f0}{f5?, !PT}{r2?.reuse}
+
+# bit 81: always 1, no visible effect
+# bit 82: always 1, no visible effect
+# bit 83: always 1, no visible effect
+# bit 87: always 1, no visible effect
+# bit 88: always 1, no visible effect
+# bit 89: always 1, no visible effect
+# bit 90: always 1, no visible effect
+# field f2 at its zero value: ' R13, R2' becomes '.MOV R13, RZ'
+# field f3 at its zero value: ' R13, R2, R9' becomes '.MOV R13, R2, RZ'
+# bits [74] pinned: constant in the corpus, flipping gives another operand form ( R13, R2, R9, -R6)
+C IMAD_224_1 0x224 74=0 75=1 81=1 82=1 83=1 87=1 88=1 89=1 90=1
+# base 000fe200078e0a0600000009020d7224  IMAD R13, R2, R9, -R6
+F f0 R 64+8
+F f1 R 16+8
+F f2 R 24+8
+F f3 R 32+8
+F f4 FLAG 73+1
+T IMAD{f4=0?.U32} {f1}, {f2}{r0?.reuse}, {f3}{r1?.reuse}, -{f0}{r2?.reuse}
 
 # bit 87: always 1, no visible effect
 # bit 88: always 1, no visible effect
 # bit 89: always 1, no visible effect
 # bit 90: always 1, no visible effect
 C IMAD_225_0 0x225 74=0 87=1 88=1 89=1 90=1
-# base 000fe200078000080000000418087225  IMAD.WIDE.U32 R8, P0, R24, R4, R8
+# base 000fe200078000140000001912147225  IMAD.WIDE.U32 R20, P0, R18, R25, R20
 F f0 R 24+8
 F f1 R 32+8
 F f2 R 64+8
@@ -465,9 +484,9 @@ T IDP{f4}{f5?.S8}{f5=0?.U8} {f2}, {f3}{r0?.reuse}, {f0}{r1?.reuse}, {f6?-}{f1}{r
 # bit 88: always 1, no visible effect
 # bit 89: always 1, no visible effect
 # bit 90: always 1, no visible effect
-# bits [74, 75] pinned: constant in the corpus, flipping gives another operand form ( R6, P1, R3, R6, R22)
+# bits [74, 75] pinned: constant in the corpus, flipping gives another operand form ( R12, P1, R15, R11, R12)
 C IMAD_227 0x227 74=0 75=0 87=1 88=1 89=1 90=1
-# base 000fe200078200160000000603067227  IMAD.HI.U32 R6, P1, R3, R6, R22
+# base 000fe2000782000c0000000b0f0c7227  IMAD.HI.U32 R12, P1, R15, R11, R12
 F f0 R 24+8
 F f1 R 32+8
 F f2 R 64+8
@@ -579,15 +598,15 @@ T HMUL2{f11}{f9}{f10?.SAT} {f0}, {f6?-}{f7?|}{f1}{f7?|}{r0?.reuse}{f8}, {f5?-}{f
 # bit 89: always 1, no visible effect
 # bit 90: always 1, no visible effect
 C IADD_235_0 0x235 74=0 87=1 88=1 89=1 90=1
-# base 000fe2000780000080000000000d7235  IADD R13, P0, R0, -R0
-F f0 R 32+8
-F f1 R 16+8
-F f2 P 81+3
-F f3 R 24+8
-F f4 FLAG 63+1
-F f5 FLAG 72+1
-F f6 FLAG 73+1
-T IADD{f6?.64} {f1}, {f2!=7?{f2}, }{f5?-}{f3}{r0?.reuse}, {f4?-}{f0}{r1?.reuse}
+# base 000fe200078e02000000000402027235  IADD.64 R2, R2, R4
+F f0 R 16+8
+F f1 R 24+8
+F f2 R 32+8
+F f3 FLAG 63+1
+F f4 FLAG 72+1
+F f5 FLAG 73+1
+F f6 E:P0_2 81+3
+T IADD{f5?.64} {f0}, {f6}{f4?-}{f1}{r0?.reuse}, {f3?-}{f2}{r1?.reuse}
 
 C IADD_235_1 0x235 74=1
 # base 000fe2000000050000000009000b7235  IADD.X R11, P0, ~R0, R9, P0
@@ -665,18 +684,18 @@ F f2 R 16+8
 F f3 R 24+8
 T HMMA.16816.F16 {f2}, {f3}, {f0}{r1?.reuse}, {f1}
 
-# bits [63, 72, 73, 78, 83, 87, 88, 89, 90] pinned: constant in the corpus, flipping gives another operand form (.16816.F32 R16, R12, R10, R16)
+# bits [63, 72, 73, 78, 83, 87, 88, 89, 90] pinned: constant in the corpus, flipping gives another operand form (.16816.F32 R12, R4, R2, R12)
 C HMMA_23c_110 0x23c 63=0 72=0 73=0 75=1 76=1 78=0 82=0 83=0 87=0 88=0 89=0 90=0
-# base 004fe200000018100000000a0c10723c  HMMA.16816.F32 R16, R12, R10, R16
+# base 000fe2000000180c00000002040c723c  HMMA.16816.F32 R12, R4, R2, R12
 F f0 R 32+8
 F f1 R 64+8
 F f2 R 16+8
 F f3 R 24+8
 T HMMA.16816.F32 {f2}, {f3}, {f0}{r1?.reuse}, {f1}
 
-# bits [63, 72, 73, 78, 83, 87, 88, 89, 90] pinned: constant in the corpus, flipping gives another operand form (.16816.F32.BF16 R8, R8, R6, R12)
+# bits [63, 72, 73, 78, 83, 87, 88, 89, 90] pinned: constant in the corpus, flipping gives another operand form (.16816.F32.BF16 R12, R12, R16, R20)
 C HMMA_23c_111 0x23c 63=0 72=0 73=0 75=1 76=1 78=0 82=1 83=0 87=0 88=0 89=0 90=0
-# base 008fe2000004180c000000060808723c  HMMA.16816.F32.BF16 R8, R8, R6, R12
+# base 004fe20000041814000000100c0c723c  HMMA.16816.F32.BF16 R12, R12, R16, R20
 F f0 R 32+8
 F f1 R 64+8
 F f2 R 16+8
@@ -692,7 +711,7 @@ T HMMA.16816.F32.BF16 {f2}, {f3}, {f0}{r1?.reuse}, {f1}
 # bit 70: always 1, no visible effect
 # bit 71: always 1, no visible effect
 C F2FP_23e_000 0x23e 64=1 65=1 66=1 67=1 68=1 69=1 70=1 71=1 73=0 74=0 78=0 82=0 83=0 85=0 86=0 87=0 89=0 90=0
-# base 000fe200000000ff0000000e130e723e  F2FP.F16.F32.PACK_AB R14, R19, R14
+# base 000fe200000000ff000000000909723e  F2FP.F16.F32.PACK_AB R9, R9, R0
 F f0 R 32+8
 F f1 R 16+8
 F f2 R 24+8
@@ -823,7 +842,7 @@ T I2FP.F32{f2}{f4} {f0}, {f1}{r1?.reuse}{f3}
 # bit 85: always 1, no visible effect
 # bit 86: always 1, no visible effect
 C VIMNMX_248 0x248 81=1 82=1 83=1 84=1 85=1 86=1
-# base 000fe20007fe010000000000130d7248  VIMNMX.S32 R13, R19, R0, !PT
+# base 000fe20007fe0100000000181a027248  VIMNMX.S32 R2, R26, R24, !PT
 F f1 R 16+8
 F f2 R 24+8
 F f3 R 32+8
@@ -888,7 +907,7 @@ F f4 E:F16E3M2E4M 77+1,79+1,84+2
 T QMMA.16832{f4} {f2}, {f3}, {f0}{r1?.reuse}, {f1}
 
 C R2UR_2ca 0x2ca
-# base 000fe200000e000000000000060c72ca  R2UR UR12, R6
+# base 004fe200000e0000000000001e0d72ca  R2UR UR13, R30
 F f0 U 16+8
 F f1 R 24+8
 F f2 E:P0_2 81+3
@@ -896,7 +915,7 @@ F f3 E:ORPT 84+1,86+2
 T R2UR{f3} {f2}{f0}, {f1}{r0?.reuse}
 
 C FLO_300 0x300
-# base 000ee200000e04008000000700137300  FLO.U32.SH R19, ~R7
+# base 000f6200000e04008000000000007300  FLO.U32.SH R0, ~R0
 F f0 R 16+8
 F f1 R 32+8
 F f2 FLAG 63+1
@@ -906,13 +925,13 @@ F f5 E:P0_2 81+3
 T FLO{f3=0?.U32}{f4?.SH} {f0}, {f5}{f2?~}{f1}
 
 C BREV_301 0x301
-# base 000e6200000000000000000800087301  BREV R8, R8
+# base 000ea2000000000000000000001d7301  BREV R29, R0
 F f0 R 16+8
 F f1 R 32+8
 T BREV {f0}, {f1}
 
 C FCHK_302 0x302
-# base 000ee200000000000000000d00007302  FCHK P0, R0, R13
+# base 000ea200000000000000000300007302  FCHK P0, R0, R3
 F f0 P 81+3
 F f1 R 24+8
 F f2 R 32+8
@@ -923,7 +942,7 @@ F f6 FLAG 73+1
 T FCHK {f0}, {f5?-}{f6?|}{f1}{f6?|}, {f4?-}{f3?|}{f2}{f3?|}
 
 C F2F_304_0 0x304 75=0 76=0 77=1 84=0 85=1 86=0
-# base 0004e2000020200000000019001e7304  F2F.BF16.F32 R30, R25
+# base 000e2200002020000000000000107304  F2F.BF16.F32 R16, R0
 F f0 R 16+8
 F f1 R 32+8
 F f2 FLAG 62+1
@@ -955,7 +974,7 @@ F f7 FLAG 80+1
 T F2I{f7?.FTZ}{f4}{f6}{f5?.NTZ} {f0}, {f3?-}{f2?|}{f1}{f2?|}
 
 C I2F_306_0 0x306 85=0
-# base 000e2200001010000000000b00057306  I2F.U16 R5, R11
+# base 004fe200001014000000000400047306  I2F.S16 R4, R4
 F f0 R 16+8
 F f1 R 32+8
 F f2 E:H1 60+2
@@ -965,7 +984,7 @@ F f5 E:RM 78+2
 T I2F{f4}{f3}{f5} {f0}, {f1}{f2}
 
 C I2F_306_1 0x306 84=0 85=1
-# base 000e6200002090000000001300127306  I2F.U32.RP R18, R19
+# base 000e2200002090000000000d000e7306  I2F.U32.RP R14, R13
 F f0 R 16+8
 F f1 R 32+8
 F f2 FLAG 74+1
@@ -974,7 +993,7 @@ F f4 E:RM 78+2
 T I2F{f3}{f2=0?.U32}{f4} {f0}, {f1}
 
 C FRND_307 0x307 75=0 76=1 77=0 84=0 85=1 86=0
-# base 000ea200002150000000001100047307  FRND.FTZ.FLOOR R4, R17
+# base 000e6200002150000000005b005d7307  FRND.FTZ.FLOOR R93, R91
 F f0 R 16+8
 F f1 R 32+8
 F f2 FLAG 62+1
@@ -993,7 +1012,7 @@ F f4 E:COS 72+6
 T MUFU{f4} {f0}, {f3?-}{f2?|}{f1}{f2?|}
 
 C POPC_309 0x309
-# base 000e6200000000000000000f00087309  POPC R8, R15
+# base 000e2200000000000000000500047309  POPC R4, R5
 F f0 R 16+8
 F f1 R 32+8
 F f2 FLAG 63+1
@@ -1020,7 +1039,7 @@ F f5 FLAG 80+1
 T F2F{f5?.FTZ}.F16.F64{f4} {f0}, {f3?-}{f2?|}{f1}{f2?|}
 
 C F2F_310_110 0x310 75=1 76=1 77=0 84=0 85=1 86=0
-# base 001e2200002018000000001900047310  F2F.F64.F32 R4, R25
+# base 000e2200002018000000000000047310  F2F.F64.F32 R4, R0
 F f0 R 16+8
 F f1 R 32+8
 F f2 FLAG 62+1
@@ -1062,7 +1081,7 @@ F f4 E:RM 78+2
 T I2F{f3}{f2}{f4} {f0}, {f1}
 
 C FRND_313 0x313
-# base 002e62000030d8000000002800267313  FRND.F64.TRUNC R38, R40
+# base 000e22000030d8000000001000027313  FRND.F64.TRUNC R2, R16
 F f0 R 16+8
 F f1 R 32+8
 F f2 FLAG 62+1
@@ -1074,7 +1093,7 @@ T FRND{f6?.FTZ}.F64{f5} {f0}, {f3?-}{f2?|}{f1}{f2?|}{f4}
 
 # bits [78] pinned: constant in the corpus, flipping gives another operand form (.RESULT RZ, P0)
 C B2R_31c_0 0x31c 78=1 79=0
-# base 000e2200000040000000000000ff731c  B2R.RESULT RZ, P0
+# base 000ee200000040000000000000ff731c  B2R.RESULT RZ, P0
 F f0 R 16+8
 F f1 P 81+3
 T B2R.RESULT {f0}{f1!=7?, {f1}}
@@ -1107,7 +1126,7 @@ F f1 E:P0_3 87+4
 T WARPSYNC {f1}{f0}
 
 C WARPSYNC_348_01 0x348 85=0 86=1
-# base 000fe20003c00000000000000a087348  WARPSYNC.COLLECTIVE R10, 0x30
+# base 002fe20003c000000000000006087348  WARPSYNC.COLLECTIVE R6, 0x30
 F f0 R 24+8
 F f1 REL:2 16+8,34+48
 F f2 E:P0_3 87+4
@@ -1143,7 +1162,7 @@ F f4 E:P0_3 87+4
 T NANOSLEEP{f3?.RAND}{f2?.WARP}{f1?.SYNCS} {f4}{f0}
 
 C STL_387 0x387
-# base 000fe20000100a000001a80601007387  STL.64 [R1+0x1a8], R6
+# base 0003e20000100a000000380a01007387  STL.64 [R1+0x38], R10
 F f0 R 24+8
 F f1 MO 40+24
 F f2 R 32+8
@@ -1152,7 +1171,7 @@ F f4 E:EF 84+3
 T STL{f4}{f3} [{f0!=255?{f0}}{f0=255?{f1=0?RZ}{f1!=0?{f1#s}}}{f0!=255?{f1}}], {f2}
 
 C STS_388 0x388
-# base 0003e200000000000000030b0a007388  STS.U8 [R10+0x3], R11
+# base 0003e200000000000043900504007388  STS.U8 [R4+0x4390], R5
 F f0 R 24+8
 F f1 MO 40+24
 F f2 R 32+8
@@ -1171,7 +1190,7 @@ F f5 E:IDX 58+2
 T SHFL{f5} {f2}, {f3}, {f4}, {f0}, {f1}
 
 C ATOM_38b 0x38b
-# base 000ea200019e010b0043a00a060b738b  ATOM.E.CAST.SPIN PT, R11, [R6+0x43a0], R10, R11
+# base 000ea200019e010b00006c0a080b738b  ATOM.E.CAST.SPIN PT, R11, [R8+0x6c], R10, R11
 F f0 R 24+8
 F f1 MO 40+24
 F f2 R 32+8
@@ -1229,7 +1248,7 @@ F f9 E:EF 84+3
 T ATOMG{f6?.E}.CAS{f9}{f7}{f8} {f5}, {f1}, [{f2}{f0}], {f3}, {f4}
 
 C QSPC_3aa 0x3aa
-# base 000ea200000005000043a00006ff73aa  QSPC.E.S P0, RZ, [R6+0x43a0]
+# base 000e62000002050000006c0008ff73aa  QSPC.E.S P1, RZ, [R8+0x6c]
 F f0 R 24+8
 F f1 MO 40+24
 F f2 P 81+3
@@ -1239,7 +1258,7 @@ F f5 E:G 73+2
 T QSPC{f4?.E}{f5} {f2}, {f3}, [{f0!=255?{f0}}{f0=255?{f1=0?RZ}{f1!=0?{f1#s}}}{f0!=255?{f1}}]
 
 C REDUX_3c4 0x3c4
-# base 020e22000001420000000000020773c4  REDUX.MAX.S32 UR7, R2
+# base 000fe2000001420000000000060673c4  REDUX.MAX.S32 UR6, R6
 F f0 U 16+8
 F f1 R 24+8
 F f2 FLAG 73+1
@@ -1247,13 +1266,13 @@ F f3 E:OR 78+3
 T REDUX{f3}{f2?.S32} {f0}, {f1}
 
 C MOV_402 0x402
-# base 000fe200000000000000000005147402  MOV.64 R20, 0x5
+# base 000fe20000ffffffffffffffff307402  MOV.64 R48, 0xffffffffffffffff
 F f0 R 16+8
 F f1 X 24+64
 T MOV.64 {f0}, {f1}
 
 C SEL_407 0x407
-# base 000fe20004000000000000080a0a7407  SEL.64 R10, R10, 0x8, !P0
+# base 000fe200050000007fc0000002027407  SEL.64 R2, R2, 0x7fc00000, !P2
 F f1 R 16+8
 F f2 R 24+8
 F f3 S 32+33
@@ -1285,10 +1304,10 @@ F f7 FLAG 80+1
 T FADD{f7?.FTZ}{f6}{f5?.SAT} {f0}, {f3?-}{f4?|}{f1}{f4?|}{r0?.reuse}, {f2}
 
 C FFMA_423 0x423
-# base 008fe2000000011d3f80000002007423  FFMA R0, -R2, R29, 1
-F f0 R 16+8
-F f1 R 24+8
-F f2 R 64+8
+# base 000fe200000002023e80000003027423  FFMA R2, |R3|, R2, 0.25
+F f0 R 64+8
+F f1 R 16+8
+F f2 R 24+8
 F f3 F32 32+32
 F f4 FLAG 72+1
 F f5 FLAG 73+1
@@ -1297,7 +1316,7 @@ F f7 FLAG 75+1
 F f8 E:FMZ 76+1,80+1
 F f9 FLAG 77+1
 F f10 E:RM 78+2
-T FFMA{f8}{f10}{f9?.SAT} {f0}, {f4?-}{f5?|}{f1}{f5?|}{r0?.reuse}, {f7?-}{f6?|}{f2}{f6?|}{r1?.reuse}, {f3}
+T FFMA{f8}{f10}{f9?.SAT} {f1}, {f4?-}{f5?|}{f2}{f5?|}{r0?.reuse}, {f7?-}{f6?|}{f0}{f6?|}{r1?.reuse}, {f3}
 
 # bit 81: always 1, no visible effect
 # bit 82: always 1, no visible effect
@@ -1319,7 +1338,7 @@ F f5 FLAG 74+1
 T IMAD{f5=0?{f2=255?.MOV}{f2!=255?{f3=255?.MOV}}}{f4=0?.U32}{f5?.X} {f1}, {f2}{r0?.reuse}, {f3}{r1?.reuse}, {f0}{f5?, !PT}
 
 C DADD_429 0x429
-# base 002e620000000000c338000016147429  DADD R20, R22, -6.75539944105574400000e+15
+# base 008ea200000001004330000004067429  DADD R6, -R4, 4.50359962737049600000e+15
 F f0 R 16+8
 F f1 R 24+8
 F f2 F64 32+32
@@ -1354,8 +1373,8 @@ F f7 FLAG 75+1
 F f8 E:RM 78+2
 T DFMA{f8} {f1}, {f4?-}{f5?|}{f2}{f5?|}, {f7?-}{f6?|}{f0}{f6?|}, {f3}
 
-# bits [72, 73, 74, 77, 78, 80] pinned: constant in the corpus, flipping gives another operand form ( R5, R5, 1)
-C HADD2_430_00 0x430 72=0 73=0 74=0 75=0 77=0 78=0 80=0 85=0
+# bits [72, 73, 77, 78, 80] pinned: constant in the corpus, flipping gives another operand form ( R5, R5, 1)
+C HADD2_430_000 0x430 72=0 73=0 74=0 75=0 77=0 78=0 80=0 85=0
 # base 000fe200000000003c003c0005057430  HADD2 R5, R5, 1, 1
 F f0 R 16+8
 F f1 R 24+8
@@ -1363,8 +1382,8 @@ F f2 F16 48+16
 F f3 F16 32+16
 T HADD2 {f0}, {f1}{r0?.reuse}, {f2}, {f3}
 
-# bits [72, 73, 74, 77, 78, 80] pinned: constant in the corpus, flipping gives another operand form ( R4, R0.H0_H0, 2)
-C HADD2_430_10 0x430 72=0 73=0 74=0 75=1 77=0 78=0 80=0 85=0
+# bits [72, 73, 77, 78, 80] pinned: constant in the corpus, flipping gives another operand form ( R4, R0.H0_H0, 2)
+C HADD2_430_010 0x430 72=0 73=0 74=0 75=1 77=0 78=0 80=0 85=0
 # base 000fe200000008004000400000047430  HADD2 R4, R0.H0_H0, 2, 2
 F f0 R 16+8
 F f1 R 24+8
@@ -1372,7 +1391,7 @@ F f2 F16 48+16
 F f3 F16 32+16
 T HADD2 {f0}, {f1}{r0?.reuse}.H0_H0, {f2}, {f3}
 
-C HADD2_430_1 0x430 78=0 85=1
+C HADD2_430_01 0x430 74=0 78=0 85=1
 # base 000fe20000200800c000c000000a7430  HADD2.BF16_V2 R10, R0.H0_H0, -2, -2
 F f0 R 16+8
 F f1 R 24+8
@@ -1380,13 +1399,34 @@ F f2 BF16 48+16
 F f3 BF16 32+16
 F f4 FLAG 72+1
 F f5 FLAG 73+1
-F f6 E:H0H0 74+2
+F f6 FLAG 75+1
 F f7 FLAG 77+1
 F f8 FLAG 80+1
-T HADD2.BF16_V2{f8?.FTZ}{f7?.SAT} {f0}, {f4?-}{f5?|}{f1}{f5?|}{r0?.reuse}{f6}, {f2}, {f3}
+T HADD2.BF16_V2{f8?.FTZ}{f7?.SAT} {f0}, {f4?-}{f5?|}{f1}{f5?|}{r0?.reuse}{f6?.H0_H0}, {f2}, {f3}
 
-# bits [73, 74, 75, 76, 77, 78, 79, 80, 82, 83, 84, 85, 86] pinned: constant in the corpus, flipping gives another operand form ( R7, R7, R4.H0_H0, 1, 1)
-C HFMA2_431_00 0x431 72=0 73=0 74=0 75=0 76=0 77=0 78=0 79=0 80=0 81=0 82=1 83=0 84=0 85=0 86=0
+# bits [72, 73, 75, 77, 78, 80] pinned: constant in the corpus, flipping gives another operand form ( R2, R0.H1_H1, 2)
+C HADD2_430_10 0x430 72=0 73=0 74=1 75=1 77=0 78=0 80=0 85=0
+# base 000fe20000000c004000400000027430  HADD2 R2, R0.H1_H1, 2, 2
+F f0 R 16+8
+F f1 R 24+8
+F f2 F16 48+16
+F f3 F16 32+16
+T HADD2 {f0}, {f1}{r0?.reuse}.H1_H1, {f2}, {f3}
+
+C HADD2_430_11 0x430 74=1 75=1 78=0 85=1
+# base 000fe20000200c00c000c00000047430  HADD2.BF16_V2 R4, R0.H1_H1, -2, -2
+F f0 R 16+8
+F f1 R 24+8
+F f2 BF16 48+16
+F f3 BF16 32+16
+F f4 FLAG 72+1
+F f5 FLAG 73+1
+F f7 FLAG 77+1
+F f8 FLAG 80+1
+T HADD2.BF16_V2{f8?.FTZ}{f7?.SAT} {f0}, {f4?-}{f5?|}{f1}{f5?|}{r0?.reuse}.H1_H1, {f2}, {f3}
+
+# bits [73, 75, 76, 77, 78, 79, 80, 82, 83, 84, 85, 86] pinned: constant in the corpus, flipping gives another operand form ( R7, R7, R4.H0_H0, 1, 1)
+C HFMA2_431_000 0x431 72=0 73=0 74=0 75=0 76=0 77=0 78=0 79=0 80=0 81=0 82=1 83=0 84=0 85=0 86=0
 # base 000fe200000400043c003c0007077431  HFMA2 R7, R7, R4.H0_H0, 1, 1
 F f0 R 16+8
 F f1 R 24+8
@@ -1395,9 +1435,9 @@ F f3 F16 48+16
 F f4 F16 32+16
 T HFMA2 {f0}, {f1}{r0?.reuse}, {f2}{r1?.reuse}.H0_H0, {f3}, {f4}
 
-# bits [73, 74, 75, 77, 79, 82, 83, 84, 86] pinned: constant in the corpus, flipping gives another operand form ( R2, -RZ, RZ, 0, 0)
-C HFMA2_431_10 0x431 72=1 73=0 74=0 75=0 77=0 79=0 81=0 82=0 83=0 84=0 86=0
-# base 000fe200000001ff00000000ff027431  HFMA2 R2, -RZ, RZ, 0, 0
+# bits [73, 75, 77, 79, 82, 83, 84, 86] pinned: constant in the corpus, flipping gives another operand form ( R21, -RZ, RZ, 0, 0)
+C HFMA2_431_100 0x431 72=1 73=0 74=0 75=0 77=0 79=0 81=0 82=0 83=0 84=0 86=0
+# base 000fe200000001ff00000000ff157431  HFMA2 R21, -RZ, RZ, 0, 0
 F f0 R 16+8
 F f1 R 24+8
 F f2 R 64+8
@@ -1407,8 +1447,8 @@ F f5 E:FMZ_2 76+1,80+1
 F f6 E:F32 78+1,85+1
 T HFMA2{f6}{f5} {f0}, -{f1}{r0?.reuse}, {f2}{r1?.reuse}, {f3}, {f4}
 
-# bits [72, 73, 74, 75, 76, 77, 78, 79, 80, 82, 83, 84, 85, 86] pinned: a 14-bit modifier group, constant in the corpus
-C HFMA2_431_1 0x431 72=0 73=0 74=0 75=1 76=0 77=0 78=0 79=0 80=0 81=1 82=1 83=0 84=0 85=0 86=0
+# bits [72, 73, 75, 76, 77, 78, 79, 80, 82, 83, 84, 85, 86] pinned: constant in the corpus, flipping gives another operand form ( R8, R0.H0_H0, R0.H1_H1, 1, 1)
+C HFMA2_431_01 0x431 72=0 73=0 74=0 75=1 76=0 77=0 78=0 79=0 80=0 81=1 82=1 83=0 84=0 85=0 86=0
 # base 000fe200000608003c003c0000087431  HFMA2 R8, R0.H0_H0, R0.H1_H1, 1, 1
 F f0 R 16+8
 F f1 R 24+8
@@ -1417,8 +1457,18 @@ F f3 F16 48+16
 F f4 F16 32+16
 T HFMA2 {f0}, {f1}{r0?.reuse}.H0_H0, {f2}{r1?.reuse}.H1_H1, {f3}, {f4}
 
+# bits [72, 73, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86] pinned: a 14-bit modifier group, constant in the corpus
+C HFMA2_431_1 0x431 72=0 73=0 74=1 75=1 76=0 77=0 78=0 79=0 80=0 81=0 82=1 83=0 84=0 85=0 86=0
+# base 000fe20000040c003c003c0000047431  HFMA2 R4, R0.H1_H1, R0.H0_H0, 1, 1
+F f0 R 16+8
+F f1 R 24+8
+F f2 R 64+8
+F f3 F16 48+16
+F f4 F16 32+16
+T HFMA2 {f0}, {f1}{r0?.reuse}.H1_H1, {f2}{r1?.reuse}.H0_H0, {f3}, {f4}
+
 C HSETP2_434 0x434
-# base 000fe20003f018004000400000007434  HSETP2.LT.AND P0, PT, R0.H0_H0, 2, 2, PT
+# base 000fe20003f01c004000400000007434  HSETP2.LT.AND P0, PT, R0.H1_H1, 2, 2, PT
 F f0 R 24+8
 F f2 P 81+3
 F f3 P 84+3
@@ -1530,9 +1580,9 @@ F f5 U 60+3,73+5
 F f6 R 16+8
 T OMMA.SF.16864.F32.E2M1.E2M1.E8 {f6}, {f0}, {f1}{r1?.reuse}, {f2}, {f3}, {f4}.reuse, {f5}
 
-# bits [63, 72, 80, 83, 87, 88, 89, 90] pinned: constant in the corpus, flipping gives another operand form (.16864.F32.E2M1.E2M1.UE4M3.4X R12, R12, R10, R16, R0, R0, URZ)
+# bits [63, 72, 80, 83, 87, 88, 89, 90] pinned: constant in the corpus, flipping gives another operand form (.16864.F32.E2M1.E2M1.UE4M3.4X R12, R4, R2, R12, R8, R8, URZ)
 C OMMA_47f_01 0x47f 51=0 63=0 72=0 78=0 79=0 80=0 82=1 83=0 87=0 88=0 89=0 90=0
-# base 004fe20000043e107000000a0c0c747f  OMMA.SF.16864.F32.E2M1.E2M1.UE4M3.4X R12, R12, R10, R16, R0, R0, URZ
+# base 000fe20000043e0c70800802040c747f  OMMA.SF.16864.F32.E2M1.E2M1.UE4M3.4X R12, R4, R2, R12, R8, R8, URZ
 F f0 R 24+8
 F f1 R 32+8
 F f2 R 64+8
@@ -1555,7 +1605,7 @@ F f6 R 16+8
 T OMMA.SF.16864.F32.E2M1.E2M1.UE4M3.4X {f6}, {f0}, {f1}{r1?.reuse}, {f2}, {f3}, {f4}.reuse, {f5}
 
 C SHFL_589 0x589
-# base 004e2200000e000000001f060f097589  SHFL.IDX PT, R9, R15, R6, 0x1f
+# base 00862200000e000000001f430a0a7589  SHFL.IDX PT, R10, R10, R67, 0x1f
 F f0 R 32+8
 F f1 X 40+13
 F f2 P 81+3
@@ -1565,7 +1615,7 @@ F f5 E:IDX 58+2
 T SHFL{f5} {f2}, {f3}, {f4}, {f0}, {f1}
 
 C ATOMS_58d 0x58d 87=1
-# base 000ea2000180000b0043a00a0200758d  ATOMS.CAST.SPIN P0, [R2+0x43a0], R10, R11
+# base 000e6200018000070043a0060400758d  ATOMS.CAST.SPIN P0, [R4+0x43a0], R6, R7
 F f0 R 32+8
 F f1 R 64+8
 F f2 P 81+3
@@ -1589,14 +1639,14 @@ F f4 E:P0 87+4
 T SEL.64 {f1}, {f2}{r0?.reuse}, {f3}{r1?.reuse}, {f4}
 
 C MOV_802 0x802
-# base 000fe20000000f000000040000037802  MOV R3, 0x400
+# base 000fe20000000f000000007000047802  MOV R4, 0x70
 F f0 R 16+8
 F f1 X 32+32
 F f2 E:0X0 72+4
 T MOV {f0}, {f1}{f2}
 
 C P2R_803 0x803
-# base 000fe2000000000000000001ff127803  P2R R18, PR, RZ, 0x1
+# base 002fe2000000000000000004ff047803  P2R R4, PR, RZ, 0x4
 F f0 X 32+32
 F f1 R 16+8
 F f2 R 24+8
@@ -1604,7 +1654,7 @@ F f3 E:B1 76+2
 T P2R{f3} {f1}, PR, {f2}{r0?.reuse}, {f0}
 
 C R2P_804 0x804
-# base 000fe200000000000000000303007804  R2P PR, R3, 0x3
+# base 000fe200000000000000007f10007804  R2P PR, R16, 0x7f
 F f0 R 24+8
 F f1 X 32+32
 F f2 E:B1 76+2
@@ -1618,7 +1668,7 @@ F f2 FLAG 80+1
 T CS2R{f2=0?.32} {f0}, {f1}
 
 C VOTE_806 0x806
-# base 001fe200040e010000000000000b7806  VOTE.ANY R11, PT, !P0
+# base 000fe200040e01000000000000067806  VOTE.ANY R6, PT, !P0
 F f1 R 16+8
 F f2 P 81+3
 F f3 E:ALL 72+2
@@ -1626,7 +1676,7 @@ F f4 E:P0 87+4
 T VOTE{f3} {f1!=255?{f1}, }{f2}, {f4}
 
 C SEL_807 0x807
-# base 001fe200048000007fffffff0a0b7807  SEL R11, R10, 0x7fffffff, !P1
+# base 000fe20004800000634000000c0b7807  SEL R11, R12, 0x63400000, !P1
 F f1 R 16+8
 F f2 R 24+8
 F f3 X 32+32
@@ -1644,8 +1694,22 @@ F f6 FLAG 80+1
 F f7 E:P0 87+4
 T FSEL{f6?.FTZ} {f1}, {f4?-}{f5?|}{f2}{f5?|}{r0?.reuse}, {f3}, {f7}
 
+C FMNMX_809 0x809
+# base 000fe200038002004120000002007809  FMNMX R0, |R2|, 10, PT
+F f1 R 16+8
+F f2 R 24+8
+F f3 F32 32+32
+F f4 FLAG 65+1
+F f5 FLAG 72+1
+F f6 FLAG 73+1
+F f7 FLAG 80+1
+F f8 FLAG 81+1
+F f9 FLAG 82+1
+F f10 E:P0 87+4
+T FMNMX{f7?.FTZ}{f8?.NAN}{f9?.XORSIGN}{f4?.IS_A} {f1}{f4?, P0}, {f5?-}{f6?|}{f2}{f6?|}{r0?.reuse}, {f3}, {f10}
+
 C FSETP_80b 0x80b
-# base 000fe20003f1d2007f8000000000780b  FSETP.NEU.FTZ.AND P0, PT, |R0|, +INF , PT
+# base 000fe20003f7d2007f8000000000780b  FSETP.NEU.FTZ.AND P3, PT, |R0|, +INF , PT
 F f0 R 24+8
 F f2 P 81+3
 F f3 P 84+3
@@ -1662,7 +1726,7 @@ T FSETP{f8}{f9?.FTZ}{f7} {f2}, {f3}, {f5?-}{f6?|}{f0}{f6?|}{r0?.reuse}, {f4}, {f
 # bit 69: always 1, no visible effect
 # bit 70: always 1, no visible effect
 C ISETP_80c 0x80c 68=1 69=1 70=1
-# base 000fe20004704470000000b30a00780c  ISETP.GT.U32.OR P0, PT, R10, 0xb3, !P0
+# base 000fe20004704470000000ff0000780c  ISETP.GT.U32.OR P0, PT, R0, 0xff, !P0
 F f0 R 24+8
 F f1 S 32+32
 F f3 P 81+3
@@ -1720,9 +1784,9 @@ T IADD3.X {f5}, {f6}, {f7}, {f8?~}{f0}{r0?.reuse}, {f1}, {f9?~}{f2}{r2?.reuse}, 
 # bit 88: always 1, no visible effect
 # bit 89: always 1, no visible effect
 # bit 90: always 1, no visible effect
-# bits [72, 74, 81, 82, 83] pinned: constant in the corpus, flipping gives another operand form ( R4, R6, 0xffffffff, 0x1)
+# bits [72, 74, 81, 82, 83] pinned: constant in the corpus, flipping gives another operand form ( R22, R5, 0xffffffff, 0x1)
 C LEA_811_0 0x811 64=1 65=1 66=1 67=1 68=1 69=1 70=1 71=1 72=0 73=0 74=0 80=0 81=1 82=1 83=1 87=1 88=1 89=1 90=1
-# base 000fe200078e08ffffffffff06047811  LEA R4, R6, 0xffffffff, 0x1
+# base 000fe200078e08ffffffffff05167811  LEA R22, R5, 0xffffffff, 0x1
 F f0 X 75+5
 F f1 R 16+8
 F f2 R 24+8
@@ -1733,9 +1797,9 @@ T LEA {f1}, {f2}{r0?.reuse}, {f3}, {f0}
 # bit 88: always 1, no visible effect
 # bit 89: always 1, no visible effect
 # bit 90: always 1, no visible effect
-# bits [72, 74, 81, 82, 83] pinned: constant in the corpus, flipping gives another operand form ( R4, R15, 0x10, RZ, 0x1b)
+# bits [72, 74, 81, 82, 83] pinned: constant in the corpus, flipping gives another operand form ( R6, R4, 0x1, RZ, 0x1b)
 C LEA_811_01 0x811 72=0 73=0 74=0 80=1 81=1 82=1 83=1 87=1 88=1 89=1 90=1
-# base 002fe200078fd8ff000000100f047811  LEA.HI R4, R15, 0x10, RZ, 0x1b
+# base 000fe200078fd8ff0000000104067811  LEA.HI R6, R4, 0x1, RZ, 0x1b
 F f0 R 64+8
 F f1 X 75+5
 F f2 R 16+8
@@ -1755,9 +1819,9 @@ T LEA.HI {f2}, {f3}{r0?.reuse}, {f4}, {f0}{r2?.reuse}, {f1}
 # bit 88: always 1, no visible effect
 # bit 89: always 1, no visible effect
 # bit 90: always 1, no visible effect
-# bits [72, 74, 81, 82, 83] pinned: constant in the corpus, flipping gives another operand form (.SX32 R57, R65, 0x20, 0x1e)
+# bits [72, 74, 81, 82, 83] pinned: constant in the corpus, flipping gives another operand form (.SX32 R66, R57, 0x8, 0x1e)
 C LEA_811_11 0x811 64=1 65=1 66=1 67=1 68=1 69=1 70=1 71=1 72=0 73=1 74=0 80=1 81=1 82=1 83=1 87=1 88=1 89=1 90=1
-# base 000fe200078ff2ff0000002041397811  LEA.HI.SX32 R57, R65, 0x20, 0x1e
+# base 000fe200078ff2ff0000000839427811  LEA.HI.SX32 R66, R57, 0x8, 0x1e
 F f0 X 32+32
 F f1 X 75+5
 F f2 R 16+8
@@ -1765,7 +1829,7 @@ F f3 R 24+8
 T LEA.HI.SX32 {f2}, {f3}{r0?.reuse}, {f0}, {f1}
 
 C LOP3_812 0x812
-# base 000fe200078eb8438000000032437812  LOP3.LUT R67, R50, 0x80000000, R67, 0xb8, !PT
+# base 001fe200078eec0d8000000006067812  LOP3.LUT R6, R6, 0x80000000, R13, 0xec, !PT
 F f0 R 64+8
 F f1 X 72+8
 F f3 R 16+8
@@ -1784,6 +1848,18 @@ F f2 R 24+8
 F f3 X 32+32
 F f4 E:F4E 72+3
 T PRMT{f4} {f1}, {f2}{r0?.reuse}, {f3}, {f0}{r2?.reuse}
+
+C IMNMX_817 0x817
+# base 004fe20007ffe600fffffbc80a087817  IMNMX.S64 PT, PT, R8, R10, -0x438, !PT, !PT
+F f0 R 24+8
+F f1 S 32+32
+F f4 P 81+3
+F f5 P 84+3
+F f6 R 16+8
+F f7 E:U32 73+2
+F f8 E:P0 87+4
+F f9 E:P0 77+4
+T IMNMX{f7} {f4}, {f5}, {f6}, {f0}{r0?.reuse}, {f1}, {f8}, {f9}
 
 C SHF_819 0x819
 # base 000fe20000010e080000000207097819  SHF.L.W.U32.HI R9, R7, 0x2, R8
@@ -1807,7 +1883,7 @@ F f4 FLAG 75+1
 T SGXT{f4?.W}{f3=0?.U32} {f0}, {f1}{r0?.reuse}, {f2}
 
 C PLOP3_81c 0x81c
-# base 000fe200007231770000000000f8781c  PLOP3.LUT P1, PT, P0, P1, PT, 0x8f, 0xf8
+# base 000fe20000f01f7000000000008f781c  PLOP3.LUT P0, PT, P1, P0, PT, 0xf8, 0x8f
 F f2 X 64+3,72+5
 F f3 X 16+8
 F f4 P 81+3
@@ -1831,7 +1907,7 @@ F f8 E:D8 84+3
 T FMUL{f5}{f8}{f7}{f6?.SAT} {f0}, {f3?-}{f4?|}{f1}{f4?|}{r0?.reuse}, {f2}
 
 C FFMA_823 0x823
-# base 000fe2000001083540000000341d7823  FFMA.FTZ R29, R52, 2, -R53
+# base 000fe200000108284000000027187823  FFMA.FTZ R24, R39, 2, -R40
 F f0 R 64+8
 F f1 R 16+8
 F f2 R 24+8
@@ -1852,43 +1928,38 @@ T FFMA{f8}{f10}{f9?.SAT} {f1}, {f4?-}{f5?|}{f2}{f5?|}{r0?.reuse}, {f3}, {f7?-}{f
 # bit 88: always 1, no visible effect
 # bit 89: always 1, no visible effect
 # bit 90: always 1, no visible effect
-# field f0 at its zero value: ' R3, R51, 0x400, R9' becomes '.SHL R3, R51, 0x400, RZ'
-# field f2 at its zero value: ' R3, R51' becomes '.MOV R3, RZ'
-C IMAD_824_0 0x824 75=0 81=1 82=1 83=1 87=1 88=1 89=1 90=1
-# base 008fe200078e02090000040033037824  IMAD R3, R51, 0x400, R9
+# field f0 at its zero value: ' R7, R8, 0x4, R4' becomes '.SHL R7, R8, 0x4, RZ'
+# field f2 at its zero value: ' R7, R8' becomes '.MOV R7, RZ'
+C IMAD_824_0 0x824 74=0 81=1 82=1 83=1 87=1 88=1 89=1 90=1
+# base 002fe200078e02040000000408077824  IMAD R7, R8, 0x4, R4
 F f0 R 64+8
 F f1 R 16+8
 F f2 R 24+8
 F f3 S 32+32
 F f4 FLAG 73+1
-F f5 FLAG 74+1
-T IMAD{f5=0?{f2=255?.MOV}{f2!=255?{f3=0?.MOV}{f3=1?{f0=255?.MOV}{f0!=255?.IADD}}{f0=255?{f3^?{f3!=1?{f3!=65536?{f3!=2147483648?.SHL}}}}}}}{f4=0?.U32}{f5?.X} {f1}, {f2}{r0?.reuse}, {f3}, {f0}{r2?.reuse}{f5?, !PT}
+F f5 FLAG 75+1
+T IMAD{f2=255?.MOV}{f2!=255?{f3=0?.MOV}{f3=1?{f0=255?.MOV}{f0!=255?.IADD}}{f0=255?{f3^?{f3!=1?{f3!=65536?{f3!=2147483648?.SHL}}}}}}{f4=0?.U32} {f1}, {f2}{r0?.reuse}, {f3}, {f5?-}{f0}{r2?.reuse}
 
 # bit 81: always 1, no visible effect
 # bit 82: always 1, no visible effect
 # bit 83: always 1, no visible effect
-# bit 87: always 1, no visible effect
-# bit 88: always 1, no visible effect
-# bit 89: always 1, no visible effect
-# bit 90: always 1, no visible effect
-# field f0 at its zero value: ' R61, R16, 0x10, -R16' becomes '.SHL R61, R16, 0x10, -RZ'
-# field f2 at its zero value: ' R61, R16' becomes '.MOV R61, RZ'
-# bits [74] pinned: constant in the corpus, flipping gives another operand form ( R61, R16, 0x10, -R16)
-C IMAD_824_1 0x824 74=0 75=1 81=1 82=1 83=1 87=1 88=1 89=1 90=1
-# base 000fe200078e0a1000000010103d7824  IMAD R61, R16, 0x10, -R16
+C IMAD_824_1 0x824 74=1 81=1 82=1 83=1
+# base 000fe200000e060d19999999ff087824  IMAD.X R8, RZ, 0x19999999, R13, P0
 F f0 R 64+8
-F f1 R 16+8
-F f2 R 24+8
-F f3 S 32+32
-F f4 FLAG 73+1
-T IMAD{f2=255?.MOV}{f2!=255?{f3=0?.MOV}{f3=1?{f0=255?.MOV}{f0!=255?.IADD}}{f0=255?{f3^?{f3!=1?{f3!=65536?{f3!=2147483648?.SHL}}}}}}{f4=0?.U32} {f1}, {f2}{r0?.reuse}, {f3}, -{f0}{r2?.reuse}
+F f2 R 16+8
+F f3 R 24+8
+F f4 S 32+32
+F f5 FLAG 73+1
+F f6 FLAG 75+1
+F f7 E:P0 87+4
+T IMAD{f5=0?.U32}.X {f2}, {f3}{r0?.reuse}, {f4}, {f6?~}{f0}{r2?.reuse}, {f7}
 
 # bit 87: always 1, no visible effect
 # bit 88: always 1, no visible effect
 # bit 89: always 1, no visible effect
 # bit 90: always 1, no visible effect
 C IMAD_825_0 0x825 74=0 87=1 88=1 89=1 90=1
-# base 000fe20007800006800000000e067825  IMAD.WIDE.U32 R6, P0, R14, -0x80000000, R6
+# base 000fe20007800002431bdc4f1a047825  IMAD.WIDE.U32 R4, P0, R26, 0x431bdc4f, R2
 F f0 R 24+8
 F f1 S 32+32
 F f2 R 64+8
@@ -1899,7 +1970,7 @@ F f6 FLAG 75+1
 T IMAD.WIDE{f5=0?.U32} {f3}, {f4!=7?{f4}, }{f0}{r0?.reuse}, {f1}, {f6?-}{f2}{r2?.reuse}
 
 C IMAD_825_1 0x825 74=1
-# base 000fe200008e04148000000009147825  IMAD.WIDE.U32.X R20, R9, -0x80000000, R20, P1
+# base 000fe200020e044897b425ed15487825  IMAD.WIDE.U32.X R72, R21, -0x684bda13, R72, P4
 F f0 S 32+32
 F f1 R 64+8
 F f3 R 16+8
@@ -1925,7 +1996,7 @@ F f4 FLAG 73+1
 T IMAD.HI{f4=0?.U32} {f1}, {f2}{r0?.reuse}, {f3}, {f0}{r2?.reuse}
 
 C DMUL_828 0x828
-# base 000e2200000000007fe000001a187828  DMUL R24, R26, 8.98846567431157953865e+307
+# base 000e2200000000007fe0000006027828  DMUL R2, R6, 8.98846567431157953865e+307
 F f0 R 16+8
 F f1 R 24+8
 F f2 F64 32+32
@@ -1935,7 +2006,7 @@ F f5 E:RM 78+2
 T DMUL{f5} {f0}, {f3?-}{f4?|}{f1}{f4?|}, {f2}
 
 C DFMA_82b 0x82b
-# base 0000620000000806400000001616782b  DFMA R22, R22, 2, -R6
+# base 000e620000000816400000000a0a782b  DFMA R10, R10, 2, -R22
 F f0 R 64+8
 F f1 R 16+8
 F f2 R 24+8
@@ -1954,6 +2025,16 @@ T PREEXIT
 C ACQBULK_82e 0x82e
 # base 000fe20000000000000000000000782e  ACQBULK
 T ACQBULK
+
+# bits [72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85] pinned: a 14-bit modifier group, constant in the corpus
+C HFMA2_831 0x831 72=0 73=0 74=0 75=0 76=0 77=0 78=0 79=0 80=0 81=0 82=0 83=0 84=1 85=0
+# base 000fe200001000063c003c00030a7831  HFMA2 R10, R3, 1, 1, -R6
+F f0 R 64+8
+F f1 R 16+8
+F f2 R 24+8
+F f3 F16 48+16
+F f4 F16 32+16
+T HFMA2 {f1}, {f2}{r0?.reuse}, {f3}, {f4}, -{f0}{r2?.reuse}
 
 C HMUL2_832 0x832
 # base 000fe200000008004000400000067832  HMUL2 R6, R0.H0_H0, 2, 2
@@ -1974,7 +2055,7 @@ T HMUL2{f9}{f7}{f8?.SAT} {f0}, {f4?-}{f5?|}{f1}{f5?|}{r0?.reuse}{f6}, {f2}, {f3}
 # bit 89: always 1, no visible effect
 # bit 90: always 1, no visible effect
 C IADD_835_0 0x835 74=0 87=1 88=1 89=1 90=1
-# base 000fe20007800000b1a531cb05047835  IADD R4, P0, R5, -0x4e5ace35
+# base 000fe200078000001cac083104077835  IADD R7, P0, R4, 0x1cac0831
 F f0 S 32+32
 F f1 R 16+8
 F f2 P 81+3
@@ -2056,7 +2137,7 @@ T STSM{f4?.8}{f4=0?.16}{f5}{f3} [{f1}{f0}], {f2}
 # bit 85: always 1, no visible effect
 # bit 86: always 1, no visible effect
 C VIMNMX_848 0x848 81=1 82=1 83=1 84=1 85=1 86=1
-# base 000fe20007fe0100ffffff8213137848  VIMNMX.S32 R19, R19, -0x7e, !PT
+# base 01ffe20007fe0100000000e00c057848  VIMNMX.S32 R5, R12, 0xe0, !PT
 F f1 R 16+8
 F f2 R 24+8
 F f3 S 32+32
@@ -2066,7 +2147,7 @@ F f6 E:P0 87+4
 T VIMNMX{f4}{f5?.RELU} {f1}, {f2}{r0?.reuse}, {f3}, {f6}
 
 C UMOV_882 0x882  UG
-# base 000fe200000000000000040000067882  UMOV UR6, 0x400
+# base 000fe2000000000000000ef000057882  UMOV UR5, 0xef0
 F f0 U 16+8
 F f1 X 32+32
 T UMOV {f0}, {f1}
@@ -2097,9 +2178,18 @@ F f1 E:SRLANEID 72+8
 F f2 FLAG 80+1
 T CS2UR{f2=0?.32} {f0}, {f1}
 
-# bits [72, 73] pinned: constant in the corpus, flipping gives another operand form ( R7, -QNAN)
+C FCHK_902 0x902
+# base 000f2200000000004000000003007902  FCHK P0, R3, 2
+F f0 P 81+3
+F f1 R 24+8
+F f2 F32 32+32
+F f3 FLAG 72+1
+F f4 FLAG 73+1
+T FCHK {f0}, {f3?-}{f4?|}{f1}{f4?|}, {f2}
+
+# bits [72, 73] pinned: constant in the corpus, flipping gives another operand form ( R0, -QNAN)
 C MUFU_908_0 0x908 72=0 73=0 75=0
-# base 000e220000001400ffc0000000077908  MUFU.RSQ R7, -QNAN
+# base 000e220000001400ffc0000000007908  MUFU.RSQ R0, -QNAN
 F f0 R 16+8
 F f1 BF16 48+16
 F f2 E:COS_2 74+1,76+2
@@ -2124,7 +2214,7 @@ C NOP_918 0x918
 T NOP
 
 C S2R_919 0x919
-# base 000e6200000021000000000000087919  S2R R8, SR_TID.X
+# base 000e22000000210000000000000b7919  S2R R11, SR_TID.X
 F f0 R 16+8
 F f1 E:SRLANEID 72+8
 T S2R {f0}, {f1}
@@ -2136,7 +2226,7 @@ F f0 X 38+6
 T DEPBAR.LE SB0, {f0}
 
 C ENDCOLLECTIVE_91b 0x91b
-# base 003fe20003800000000000000000791b  ENDCOLLECTIVE
+# base 002fe20003800000000000000000791b  ENDCOLLECTIVE
 F f0 E:P0_5 87+4
 T ENDCOLLECTIVE{f0}
 
@@ -2148,21 +2238,28 @@ F f2 E:P0_3 87+4
 T BSYNC{f1} {f2}{f0}
 
 C BREAK_942 0x942 73=0
-# base 000fe200038001000000000000027942  BREAK.RELIABLE B2
+# base 000fe200038001000000000000017942  BREAK.RELIABLE B1
 F f0 B 16+6
 F f1 FLAG 72+1
 F f2 E:P0_3 87+4
 T BREAK{f1?.RELIABLE} {f2}{f0}
 
+C CALL_943 0x943
+# base 001fe20003c000000000000000007943  CALL.ABS.NOINC 0x0
+F f0 SC:2 16+8,34+47
+F f1 FLAG 86+1
+F f2 E:P0_3 87+4
+T CALL.ABS{f1?.NOINC} {f2}{f0}
+
 C CALL_944 0x944
-# base 008fe20003c000000000011400747944  CALL.REL.NOINC 0x115e0
+# base 005fe20003c000000000000000e47944  CALL.REL.NOINC 0x3a0
 F f0 REL:2 16+8,34+48
 F f1 FLAG 86+1
 F f2 E:P0_3 87+4
 T CALL.REL{f1?.NOINC} {f2}{f0}
 
 C BSSY_945 0x945
-# base 000fe200038000000000396000007945  BSSY B0, 0x3970
+# base 000fe200038000000000006000007945  BSSY B0, 0x70
 F f0 B 16+6
 F f1 REL:2 34+30
 F f2 E:RELIABLE 72+2
@@ -2175,7 +2272,7 @@ F f0 E:P0_5 87+4
 T YIELD{f0}
 
 C BRA_947 0x947
-# base 000fe200040000000000000000047947  BRA !P0, 0x20
+# base 000fe2000000000000000000000c7947  BRA P0, 0x40
 F f1 REL:2 16+8,34+48
 F f2 E:U 32+2
 F f3 E:INC 85+2
@@ -2188,7 +2285,7 @@ F f0 E:ALLP0 86+5
 T WARPSYNC{f0}
 
 C BRX_949 0x949
-# base 000fe2000383fffffffffffc06bc7949  BRX R6 -0x110
+# base 000fe2000383ffffffffff700ae87949  BRX R10 -0x8c60
 F f0 R 24+8
 F f1 S:2 16+8,34+48
 F f2 E:INC 85+2
@@ -2202,12 +2299,21 @@ F f1 FLAG 86+1
 F f2 E:P0_5 87+4
 T EXIT{f0}{f1?.NO_ATEXIT}{f2}
 
-# bits [85, 86, 87, 88, 89, 90] pinned: constant in the corpus, flipping gives another operand form (.REL.NODEC R4 -0x13d20)
-C RET_950 0x950 85=0 86=1 87=1 88=1 89=1 90=0
-# base 000fe20003c3fffffffffec004b47950  RET.REL.NODEC R4 -0x13d20
+C RET_950_0 0x950 85=0
+# base 000fe20003c3fffffffffff804f47950  RET.REL.NODEC R4 -0x420
 F f0 R 24+8
 F f1 REL:2 16+8,34+48
-T RET.REL.NODEC {f0} {f1}
+F f2 FLAG 86+1
+F f3 E:P0_3 87+4
+T RET.REL{f2?.NODEC} {f3}{f0} {f1}
+
+C RET_950_1 0x950 85=1
+# base 001fe20003e000000000000014007950  RET.ABS.NODEC R20 0x0
+F f0 R 24+8
+F f1 S:2 16+8,34+48
+F f2 FLAG 86+1
+F f3 E:P0_3 87+4
+T RET.ABS{f2?.NODEC} {f3}{f0} {f1}
 
 C BPT_95c 0x95c 84=1 85=1 86=0
 # base 000fe20000300000000000040000795c  BPT.TRAP 0x1
@@ -2221,7 +2327,7 @@ F f0 X 32+32
 T NANOSLEEP {f0}
 
 C LD_980 0x980
-# base 000ea20000100900000043a0060a7980  LD.E R10, [R6+0x43a0]
+# base 000ea200001009000000006c080a7980  LD.E R10, [R8+0x6c]
 F f0 R 16+8
 F f1 R 24+8
 F f2 MO 32+32
@@ -2243,7 +2349,7 @@ F f4 E:EF 84+3
 T LDL{f4}{f3} {f0}, [{f1!=255?{f1}}{f1=255?{f2=0?RZ}{f2!=0?{f2#s}}}{f1!=255?{f2}}]
 
 C LDS_984 0x984
-# base 000e22000000060000d59e005c037984  LDS.S16 R3, [R92+0xd59e]
+# base 000e62000000060000443e000b057984  LDS.S16 R5, [R11+0x443e]
 F f0 R 16+8
 F f1 R 24+8
 F f2 MO 40+24
@@ -2281,7 +2387,7 @@ C LDGDEPBAR_9af 0x9af
 T LDGDEPBAR
 
 C S2UR_9c3 0x9c3  UG
-# base 000e62000000260000000000001379c3  S2UR UR19, SR_CTAID.Y
+# base 000ee2000000260000000000000d79c3  S2UR UR13, SR_CTAID.Y
 F f0 U 16+8
 F f1 E:SRLANEID 72+8
 T S2UR {f0}, {f1}
@@ -2336,7 +2442,7 @@ T SHFL{f5} {f2}, {f3}, {f4}, {f0}, {f1}
 # bit 85: always 1, no visible effect
 # bit 86: always 1, no visible effect
 C UVIMNMX_124a 0x124a 81=1 82=1 83=1 84=1 85=1 86=1 UG
-# base 000fe2000bfe0100000000103710724a  UVIMNMX.S32 UR16, UR55, UR16, UPT
+# base 000fe2000bfe0100000000162916724a  UVIMNMX.S32 UR22, UR41, UR22, UPT
 F f1 U 16+8
 F f2 U 24+8
 F f3 U 32+8
@@ -2392,7 +2498,7 @@ F f10 E:D8 84+3
 T UFMUL{f7}{f10}{f9}{f8?.SAT} {f0}, {f5?-}{f6?|}{f1}{f6?|}, {f4?-}{f3?|}{f2}{f3?|}
 
 C UI2F_125a_0 0x125a 85=0 UG
-# base 000fe20008101000000000090004725a  UI2F.U16 UR4, UR9
+# base 000fe200081010000000000a0004725a  UI2F.U16 UR4, UR10
 F f0 U 16+8
 F f1 U 32+8
 F f2 E:H1 60+2
@@ -2411,7 +2517,7 @@ F f4 E:RM 78+2
 T UI2F{f3}{f2=0?.U32}{f4} {f0}, {f1}
 
 C UF2I_125c 0x125c 84=0 85=1 86=0 UG
-# base 000fe2000821f0000000000d0009725c  UF2I.FTZ.U32.TRUNC.NTZ UR9, UR13
+# base 000fe2000821f000000000090007725c  UF2I.FTZ.U32.TRUNC.NTZ UR7, UR9
 F f0 U 16+8
 F f1 U 32+8
 F f2 FLAG 62+1
@@ -2423,7 +2529,7 @@ F f7 FLAG 80+1
 T UF2I{f7?.FTZ}{f4}{f6}{f5?.NTZ} {f0}, {f3?-}{f2?|}{f1}{f2?|}
 
 C UI2FP_125e 0x125e  UG
-# base 000fe20008201000000000040009725e  UI2FP.F32.U32 UR9, UR4
+# base 000fe20008201400000000040005725e  UI2FP.F32.S32 UR5, UR4
 F f0 U 16+8
 F f1 U 32+8
 F f2 E:U32_2 74+1,84+2
@@ -2432,7 +2538,7 @@ F f4 E:RZ_2 78+2
 T UI2FP.F32{f2}{f4} {f0}, {f1}{f3}
 
 C USEL_1287 0x1287  UG
-# base 000fe2000c000000000000050c1a7287  USEL UR26, UR12, UR5, !UP0
+# base 004fe2000d8000000000001514157287  USEL UR21, UR20, UR21, !UP3
 F f1 U 16+8
 F f2 U 24+8
 F f3 U 32+8
@@ -2443,7 +2549,7 @@ T USEL {f1}, {f2}, {f3}, {f4}
 # bit 69: always 1, no visible effect
 # bit 70: always 1, no visible effect
 C UISETP_128c 0x128c 68=1 69=1 70=1 UG
-# base 000fe2000bf04070000000081700728c  UISETP.GT.U32.AND UP0, UPT, UR23, UR8, UPT
+# base 000fe2000bf24070000000061300728c  UISETP.GT.U32.AND UP1, UPT, UR19, UR6, UPT
 F f0 U 24+8
 F f1 U 32+8
 F f3 UP 81+3
@@ -2464,7 +2570,7 @@ T UISETP{f8}{f6}{f7}{f5?.EX} {f3}, {f4}, {f0}, {f1}{f5?, UPT}, {f9}
 # bit 89: always 1, no visible effect
 # bit 90: always 1, no visible effect
 C UIADD3_1290_0 0x1290 74=0 77=1 78=1 79=1 80=1 87=1 88=1 89=1 90=1 UG
-# base 000fe2000fffe8040000001110067290  UIADD3 UR6, UPT, UPT, UR16, UR17, -UR4
+# base 000fe2000fffe8130000001211047290  UIADD3 UR4, UPT, UPT, UR17, UR18, -UR19
 F f0 U 24+8
 F f1 U 32+8
 F f2 U 64+8
@@ -2477,7 +2583,7 @@ F f8 FLAG 75+1
 T UIADD3 {f3}, {f4}, {f5}, {f7?-}{f0}, {f6?-}{f1}, {f8?-}{f2}
 
 C UIADD3_1290_1 0x1290 74=1 UG
-# base 002fe2000bffe4ff0000000b180b7290  UIADD3.X UR11, UPT, UPT, UR24, UR11, URZ, UPT, !UPT
+# base 010fe2000bffe4ff0000002720277290  UIADD3.X UR39, UPT, UPT, UR32, UR39, URZ, UPT, !UPT
 F f0 U 24+8
 F f1 U 32+8
 F f2 U 64+8
@@ -2503,9 +2609,9 @@ T UIADD3.X {f5}, {f6}, {f7}, {f9?~}{f0}, {f8?~}{f1}, {f10?~}{f2}, {f11}, {f12}
 # bit 88: always 1, no visible effect
 # bit 89: always 1, no visible effect
 # bit 90: always 1, no visible effect
-# bits [72, 74, 81, 82, 83] pinned: constant in the corpus, flipping gives another operand form ( UR6, UR7, UR6, 0x18)
+# bits [72, 74, 81, 82, 83] pinned: constant in the corpus, flipping gives another operand form ( UR4, UR5, UR4, 0x18)
 C ULEA_1291_00 0x1291 63=0 64=1 65=1 66=1 67=1 68=1 69=1 70=1 71=1 72=0 73=0 74=0 80=0 81=1 82=1 83=1 87=1 88=1 89=1 90=1 UG
-# base 002fe2000f8ec0ff0000000607067291  ULEA UR6, UR7, UR6, 0x18
+# base 001fe2000f8ec0ff0000000405047291  ULEA UR4, UR5, UR4, 0x18
 F f0 X 75+5
 F f1 U 16+8
 F f2 U 24+8
@@ -2537,9 +2643,9 @@ T ULEA {f1}, {f2}, -{f3}, {f0}
 # bit 88: always 1, no visible effect
 # bit 89: always 1, no visible effect
 # bit 90: always 1, no visible effect
-# bits [63, 72, 73, 74, 81, 82, 83] pinned: constant in the corpus, flipping gives another operand form ( UR5, UR5, UR10, URZ, 0x4)
-C ULEA_1291_1 0x1291 63=0 72=0 73=0 74=0 80=1 81=1 82=1 83=1 87=1 88=1 89=1 90=1 UG
-# base 000fe2000f8f20ff0000000a05057291  ULEA.HI UR5, UR5, UR10, URZ, 0x4
+# bits [63, 72, 74, 81, 82, 83] pinned: constant in the corpus, flipping gives another operand form ( UR5, UR5, UR4, URZ, 0x3)
+C ULEA_1291_01 0x1291 63=0 72=0 73=0 74=0 80=1 81=1 82=1 83=1 87=1 88=1 89=1 90=1 UG
+# base 000fe2000f8f18ff0000000405057291  ULEA.HI UR5, UR5, UR4, URZ, 0x3
 F f0 U 64+8
 F f1 X 75+5
 F f2 U 16+8
@@ -2547,8 +2653,29 @@ F f3 U 24+8
 F f4 U 32+8
 T ULEA.HI {f2}, {f3}, {f4}, {f0}, {f1}
 
+# bit 64: always 1, no visible effect
+# bit 65: always 1, no visible effect
+# bit 66: always 1, no visible effect
+# bit 67: always 1, no visible effect
+# bit 68: always 1, no visible effect
+# bit 69: always 1, no visible effect
+# bit 70: always 1, no visible effect
+# bit 71: always 1, no visible effect
+# bit 87: always 1, no visible effect
+# bit 88: always 1, no visible effect
+# bit 89: always 1, no visible effect
+# bit 90: always 1, no visible effect
+# bits [63, 72, 74, 81, 82, 83] pinned: constant in the corpus, flipping gives another operand form (.SX32 UR5, UR7, UR5, 0x1f)
+C ULEA_1291_11 0x1291 63=0 64=1 65=1 66=1 67=1 68=1 69=1 70=1 71=1 72=0 73=1 74=0 80=1 81=1 82=1 83=1 87=1 88=1 89=1 90=1 UG
+# base 000fe2000f8ffaff0000000507057291  ULEA.HI.SX32 UR5, UR7, UR5, 0x1f
+F f0 U 32+8
+F f1 X 75+5
+F f2 U 16+8
+F f3 U 24+8
+T ULEA.HI.SX32 {f2}, {f3}, {f0}, {f1}
+
 C ULOP3_1292 0x1292  UG
-# base 000fe2000f82a008000000ff1d0a7292  ULOP3.LUT UP1, UR10, UR29, URZ, UR8, 0xa0, !UPT
+# base 000fe2000f80a018000000ff2e3a7292  ULOP3.LUT UP0, UR58, UR46, URZ, UR24, 0xa0, !UPT
 F f0 U 32+8
 F f1 U 64+8
 F f2 X 72+8
@@ -2567,9 +2694,9 @@ T ULOP3.LUT{f7?.PAND} {f4!=7?{f4}, }{f5}, {f6}, {f0}, {f1}, {f2}, {f8}
 # bit 88: always 1, no visible effect
 # bit 89: always 1, no visible effect
 # bit 90: always 1, no visible effect
-# bits [63, 72, 74, 75] pinned: constant in the corpus, flipping gives another operand form ( UR26, UPT, UPT, UR26, UR22, URZ)
+# bits [63, 72, 74, 75] pinned: constant in the corpus, flipping gives another operand form ( UR4, UPT, UPT, UR4, UR12, URZ)
 C UIADD3_1297 0x1297 63=0 72=0 74=0 75=0 77=1 78=1 79=1 80=1 87=1 88=1 89=1 90=1 UG
-# base 000fe2000fffe0ff000000161a1a7297  UIADD3.64 UR26, UPT, UPT, UR26, UR22, URZ
+# base 004fe2000fffe0ff0000000c04047297  UIADD3.64 UR4, UPT, UPT, UR4, UR12, URZ
 F f0 U 24+8
 F f1 U 32+8
 F f2 U 64+8
@@ -2605,9 +2732,9 @@ T UBMSK{f3?.W} {f0}, {f1}, {f2}
 # bit 88: always 1, no visible effect
 # bit 89: always 1, no visible effect
 # bit 90: always 1, no visible effect
-# bits [74, 75] pinned: constant in the corpus, flipping gives another operand form ( UR8, UR23, UR8, UR20)
+# bits [74, 75] pinned: constant in the corpus, flipping gives another operand form ( UR6, UR19, UR6, UR13)
 C UIMAD_12a4 0x12a4 74=0 75=0 81=1 82=1 83=1 87=1 88=1 89=1 90=1 UG
-# base 000fe2000f8e021400000008170872a4  UIMAD UR8, UR23, UR8, UR20
+# base 000fe2000f8e020d00000006130672a4  UIMAD UR6, UR19, UR6, UR13
 F f0 U 64+8
 F f1 U 16+8
 F f2 U 24+8
@@ -2619,9 +2746,9 @@ T UIMAD{f4=0?.U32} {f1}, {f2}, {f3}, {f0}
 # bit 88: always 1, no visible effect
 # bit 89: always 1, no visible effect
 # bit 90: always 1, no visible effect
-# bits [74, 75, 81, 82, 83] pinned: constant in the corpus, flipping gives another operand form ( UR6, UR19, UR24, UR6)
+# bits [74, 75, 81, 82, 83] pinned: constant in the corpus, flipping gives another operand form ( UR4, UR24, UR18, UR4)
 C UIMAD_12a5 0x12a5 74=0 75=0 81=1 82=1 83=1 87=1 88=1 89=1 90=1 UG
-# base 008fe2000f8e000600000018130672a5  UIMAD.WIDE.U32 UR6, UR19, UR24, UR6
+# base 008fe2000f8e000400000012180472a5  UIMAD.WIDE.U32 UR4, UR24, UR18, UR4
 F f0 U 32+8
 F f1 U 64+8
 F f2 U 16+8
@@ -2633,9 +2760,9 @@ T UIMAD.WIDE{f4=0?.U32} {f2}, {f3}, {f0}, {f1}
 # bit 88: always 1, no visible effect
 # bit 89: always 1, no visible effect
 # bit 90: always 1, no visible effect
-# bits [74, 75, 81, 82, 83] pinned: constant in the corpus, flipping gives another operand form ( UR8, UR9, UR5, UR8)
+# bits [74, 75, 81, 82, 83] pinned: constant in the corpus, flipping gives another operand form ( UR6, UR7, UR12, UR6)
 C UIMAD_12a6 0x12a6 74=0 75=0 81=1 82=1 83=1 87=1 88=1 89=1 90=1 UG
-# base 000fe2000f8e000800000005090872a6  UIMAD.HI.U32 UR8, UR9, UR5, UR8
+# base 000fe2000f8e00060000000c070672a6  UIMAD.HI.U32 UR6, UR7, UR12, UR6
 F f0 U 32+8
 F f1 U 64+8
 F f2 U 16+8
@@ -2644,7 +2771,7 @@ F f4 FLAG 73+1
 T UIMAD.HI{f4=0?.U32} {f2}, {f3}, {f0}, {f1}
 
 C UFLO_12bd 0x12bd  UG
-# base 000fe200080e000000000004000472bd  UFLO.U32 UR4, UR4
+# base 000fe200080e000000000004000572bd  UFLO.U32 UR5, UR4
 F f0 U 16+8
 F f1 U 32+8
 F f2 FLAG 63+1
@@ -2661,7 +2788,7 @@ F f2 FLAG 63+1
 T UPOPC {f0}, {f2?~}{f1}
 
 C UFFMA_1455 0x1455  UG
-# base 000fe200080000057f80000004047455  UFFMA UR4, UR4, UR5, +INF
+# base 000fe200080008063f80000007067455  UFFMA UR6, UR7, -UR6, 1
 F f0 U 16+8
 F f1 U 24+8
 F f2 U 64+8
@@ -2676,7 +2803,7 @@ F f10 E:RM 78+2
 T UFFMA{f8}{f10}{f9?.SAT} {f0}, {f4?-}{f5?|}{f1}{f5?|}, {f7?-}{f6?|}{f2}{f6?|}, {f3}
 
 C UMOV_1482 0x1482  UG
-# base 000fe200080000000000000005087482  UMOV.64 UR8, 0x5
+# base 000fe2000800000000000000050a7482  UMOV.64 UR10, 0x5
 F f0 U 16+8
 F f1 X 24+64
 T UMOV.64 {f0}, {f1}
@@ -2719,7 +2846,7 @@ F f5 FLAG 74+1
 T UIMAD{f4=0?.U32}{f5?.X} {f1}, {f2}, {f3}, {f0}{f5?, !UPT}
 
 C BRA_1547 0x1547
-# base 000fe2000b80000000000001094c7547  BRA.U !UP1, 0x140
+# base 03efe2000b80000000000001096c7547  BRA.U !UP1, 0x1c0
 F f1 REL:2 16+8,34+48
 F f2 E:E_4 32+2
 F f3 FLAG 84+1
@@ -2728,28 +2855,18 @@ F f5 E:P0_3 87+4
 F f6 E:UP0 24+4
 T BRA{f4}.U{f3?.ANY} {f5}{f6}, {f1}{f2}
 
-C LDCU_17ac_0 0x17ac  UG
-# base 000e62000800080000007000060577ac  LDCU UR5, c[0x0][UR6+0x380]
+C LDCU_17ac 0x17ac  UG
+# base 000e620008000a0000007400040a77ac  LDCU.64 UR10, c[0x0][UR4+0x3a0]
 F f0 U 24+8
 F f1 MO 37+17
 F f2 U 16+8
 F f3 X 54+5
 F f4 E:U8_5 73+3
 F f5 E:TEXUNPACK 80+2
-T LDCU{f4}{f5} {f2}, c[{f3}][{f0!=255?{f0}}{f0=255?{f1=0?RZ}{f1!=0?{f1#s}}}{f0!=255?{f1}}]
-
-# bits [25, 26, 27, 28, 29, 30, 31] pinned: constant in the corpus, flipping gives another operand form (0x358)
-C LDCU_17ac_1 0x17ac 24=1 25=1 26=1 27=1 28=1 29=1 30=1 31=1 UG
-# base 000ea20008000a0000006b00ff1c77ac  LDCU.64 UR28, c[0x0][0x358]
-F f0 S 37+17
-F f1 U 16+8
-F f2 X 54+5
-F f3 E:U8_5 73+3
-F f4 E:TEXUNPACK 80+2
-T LDCU{f3}{f4} {f1}, c[{f2}][{f0=0?URZ}{f0!=0?{f0}}]
+T LDCU{f4}{f5} {f2}, c[{f3}][{f0!=255?{f0}}{f0=255?{f1=0?URZ}{f1!=0?{f1#s}}}{f0!=255?{f1}}]
 
 C LDSM_183b 0x183b 75=0 76=0 77=0
-# base 000ee20008000200002080043828783b  LDSM.16.M88.4 R40, [R56+UR4+0x2080]
+# base 000ee20008000200002080043a2c783b  LDSM.16.M88.4 R44, [R58+UR4+0x2080]
 F f0 U 32+8
 F f1 MO 40+24
 F f2 R 16+8
@@ -2765,7 +2882,7 @@ T LDSM.16{f5}{f4} {f2}, [{f3!=255?{f3}+}{f0}{f1}]
 # bit 85: always 1, no visible effect
 # bit 86: always 1, no visible effect
 C UVIMNMX_184a 0x184a 81=1 82=1 83=1 84=1 85=1 86=1 UG
-# base 000fe2000ffe0100ffffff824343784a  UVIMNMX.S32 UR67, UR67, -0x7e, !UPT
+# base 000fe2000ffe0100fffffffe0404784a  UVIMNMX.S32 UR4, UR4, -0x2, !UPT
 F f1 U 16+8
 F f2 U 24+8
 F f3 S 32+32
@@ -2775,7 +2892,7 @@ F f6 E:UP0 87+4
 T UVIMNMX{f4}{f5?.RELU} {f1}, {f2}, {f3}, {f6}
 
 C UFSEL_1851 0x1851  UG
-# base 000fe2000c8000003e80000005057851  UFSEL UR5, UR5, 0.25, !UP1
+# base 000fe2000c0000003e80000005057851  UFSEL UR5, UR5, 0.25, !UP0
 F f1 U 16+8
 F f2 U 24+8
 F f3 F32 32+32
@@ -2786,7 +2903,7 @@ F f7 E:UP0 87+4
 T UFSEL{f6?.FTZ} {f1}, {f4?-}{f5?|}{f2}{f5?|}, {f3}, {f7}
 
 C UFSETP_1853 0x1853  UG
-# base 000fe2000bf4e2000080000004007853  UFSETP.GEU.AND UP2, UPT, |UR4|, 1.175494350822287508e-38, UPT
+# base 000fe2000bf2e2000080000004007853  UFSETP.GEU.AND UP1, UPT, |UR4|, 1.175494350822287508e-38, UPT
 F f0 U 24+8
 F f2 UP 81+3
 F f3 UP 84+3
@@ -2798,6 +2915,21 @@ F f8 E:F 76+4
 F f9 FLAG 80+1
 F f10 E:UP0 87+4
 T UFSETP{f8}{f9?.FTZ}{f7} {f2}, {f3}, {f5?-}{f6?|}{f0}{f6?|}, {f4}, {f10}
+
+C UFFMA_1855 0x1855  UG
+# base 000fe2000800000432a57060ff047855  UFFMA UR4, URZ, 1.925963033500011079e-08, UR4
+F f0 U 64+8
+F f1 U 16+8
+F f2 U 24+8
+F f3 F32 32+32
+F f4 FLAG 72+1
+F f5 FLAG 73+1
+F f6 FLAG 74+1
+F f7 FLAG 75+1
+F f8 E:FMZ 76+1,80+1
+F f9 FLAG 77+1
+F f10 E:RM 78+2
+T UFFMA{f8}{f10}{f9?.SAT} {f1}, {f4?-}{f5?|}{f2}{f5?|}, {f3}, {f7?-}{f6?|}{f0}{f6?|}
 
 C UFMUL_1856 0x1856  UG
 # base 000fe200084100003b12492546467856  UFMUL.FTZ UR70, UR70, 0.0022321429569274187088
@@ -2822,7 +2954,7 @@ F f4 E:RM 78+2
 T UI2F{f3}{f2=0?.U32}{f4} {f0}, {f1}
 
 C UP2UR_1883 0x1883  UG
-# base 000fe2000800000000000001ff047883  UP2UR UR4, UPR, URZ, 0x1
+# base 000fe2000800000000000001ff327883  UP2UR UR50, UPR, URZ, 0x1
 F f0 X 32+32
 F f1 U 16+8
 F f2 U 24+8
@@ -2830,7 +2962,7 @@ F f3 E:B1 76+2
 T UP2UR{f3} {f1}, UPR, {f2}, {f0}
 
 C USEL_1887 0x1887  UG
-# base 000fe2000c000000000000200a0a7887  USEL UR10, UR10, 0x20, !UP0
+# base 000fe2000c000000000000200b0b7887  USEL UR11, UR11, 0x20, !UP0
 F f1 U 16+8
 F f2 U 24+8
 F f3 X 32+32
@@ -2841,7 +2973,7 @@ T USEL {f1}, {f2}, {f3}, {f4}
 # bit 69: always 1, no visible effect
 # bit 70: always 1, no visible effect
 C UISETP_188c 0x188c 68=1 69=1 70=1 UG
-# base 000fe2000d744270ffffffff2000788c  UISETP.GT.AND UP2, UPT, UR32, -0x1, !UP2
+# base 000fe2000cf24270ffffffff0800788c  UISETP.GT.AND UP1, UPT, UR8, -0x1, !UP1
 F f0 U 24+8
 F f1 S 32+32
 F f3 UP 81+3
@@ -2862,7 +2994,7 @@ T UISETP{f8}{f6}{f7}{f5?.EX} {f3}, {f4}, {f0}, {f1}, {f9}{f5?, UPT}
 # bit 89: always 1, no visible effect
 # bit 90: always 1, no visible effect
 C UIADD3_1890_00 0x1890 72=0 75=0 77=1 78=1 79=1 80=1 87=1 88=1 89=1 90=1 UG
-# base 000fe2000fffe031ffffffff0a317890  UIADD3 UR49, UPT, UPT, UR10, -0x1, UR49
+# base 000fe2000fffe010ffffffff0c107890  UIADD3 UR16, UPT, UPT, UR12, -0x1, UR16
 F f0 U 24+8
 F f1 S 32+32
 F f2 U 64+8
@@ -2880,9 +3012,9 @@ T UIADD3{f6?.X} {f3}, {f4}, {f5}, {f0}, {f1}, {f2}{f6?, !UPT, !UPT}
 # bit 88: always 1, no visible effect
 # bit 89: always 1, no visible effect
 # bit 90: always 1, no visible effect
-# bits [74] pinned: constant in the corpus, flipping gives another operand form ( UR4, UPT, UPT, -UR6, 0x4420, UR6)
+# bits [74] pinned: constant in the corpus, flipping gives another operand form ( UR4, UPT, UPT, -UR8, 0x4420, UR8)
 C UIADD3_1890_10 0x1890 72=1 74=0 75=0 77=1 78=1 79=1 80=1 87=1 88=1 89=1 90=1 UG
-# base 000fe2000fffe1060000442006047890  UIADD3 UR4, UPT, UPT, -UR6, 0x4420, UR6
+# base 000fe2000fffe1080000442008047890  UIADD3 UR4, UPT, UPT, -UR8, 0x4420, UR8
 F f0 U 24+8
 F f1 S 32+32
 F f2 U 64+8
@@ -2899,9 +3031,9 @@ T UIADD3 {f3}, {f4}, {f5}, -{f0}, {f1}, {f2}
 # bit 88: always 1, no visible effect
 # bit 89: always 1, no visible effect
 # bit 90: always 1, no visible effect
-# bits [72, 74] pinned: constant in the corpus, flipping gives another operand form ( UR4, UPT, UPT, UR15, 0x1, -UR11)
+# bits [72, 74] pinned: constant in the corpus, flipping gives another operand form ( UR4, UPT, UPT, UR4, 0x7, -UR5)
 C UIADD3_1890_1 0x1890 72=0 74=0 75=1 77=1 78=1 79=1 80=1 87=1 88=1 89=1 90=1 UG
-# base 000fe2000fffe80b000000010f047890  UIADD3 UR4, UPT, UPT, UR15, 0x1, -UR11
+# base 001fe2000fffe8050000000704047890  UIADD3 UR4, UPT, UPT, UR4, 0x7, -UR5
 F f0 U 24+8
 F f1 S 32+32
 F f2 U 64+8
@@ -2922,9 +3054,9 @@ T UIADD3 {f3}, {f4}, {f5}, {f0}, {f1}, -{f2}
 # bit 88: always 1, no visible effect
 # bit 89: always 1, no visible effect
 # bit 90: always 1, no visible effect
-# bits [72, 74, 81, 82, 83] pinned: constant in the corpus, flipping gives another operand form ( UR53, UR11, 0xffffffff, 0x1)
+# bits [72, 74, 81, 82, 83] pinned: constant in the corpus, flipping gives another operand form ( UR55, UR12, 0xffffffff, 0x1)
 C ULEA_1891_0 0x1891 64=1 65=1 66=1 67=1 68=1 69=1 70=1 71=1 72=0 73=0 74=0 80=0 81=1 82=1 83=1 87=1 88=1 89=1 90=1 UG
-# base 000fe2000f8e08ffffffffff0b357891  ULEA UR53, UR11, 0xffffffff, 0x1
+# base 000fe2000f8e08ffffffffff0c377891  ULEA UR55, UR12, 0xffffffff, 0x1
 F f0 X 75+5
 F f1 U 16+8
 F f2 U 24+8
@@ -2967,7 +3099,7 @@ F f3 U 24+8
 T ULEA.HI.SX32 {f2}, {f3}, {f0}, {f1}
 
 C ULOP3_1892 0x1892  UG
-# base 000fe2000f8ec8050000000304047892  ULOP3.LUT UR4, UR4, 0x3, UR5, 0xc8, !UPT
+# base 000fe2000f8ee2170000004014147892  ULOP3.LUT UR20, UR20, 0x40, UR23, 0xe2, !UPT
 F f0 U 64+8
 F f1 X 72+8
 F f3 U 16+8
@@ -2994,9 +3126,9 @@ T UPRMT {f1}, {f2}, {f3}, {f0}
 # bit 88: always 1, no visible effect
 # bit 89: always 1, no visible effect
 # bit 90: always 1, no visible effect
-# bits [72, 74, 75] pinned: constant in the corpus, flipping gives another operand form ( UR22, UPT, UPT, UR18, 0x1, URZ)
+# bits [72, 74, 75] pinned: constant in the corpus, flipping gives another operand form ( UR28, UPT, UPT, UR26, 0x1, URZ)
 C UIADD3_1897 0x1897 72=0 74=0 75=0 77=1 78=1 79=1 80=1 87=1 88=1 89=1 90=1 UG
-# base 000fe2000fffe0ff0000000112167897  UIADD3.64 UR22, UPT, UPT, UR18, 0x1, URZ
+# base 000fe2000fffe0ff000000011a1c7897  UIADD3.64 UR28, UPT, UPT, UR26, 0x1, URZ
 F f0 U 24+8
 F f1 S 32+32
 F f2 U 64+8
@@ -3033,9 +3165,9 @@ T USGXT{f4?.W}{f3=0?.U32} {f0}, {f1}, {f2}
 # bit 88: always 1, no visible effect
 # bit 89: always 1, no visible effect
 # bit 90: always 1, no visible effect
-# bits [74, 75] pinned: constant in the corpus, flipping gives another operand form ( UR19, UR21, -0x3, UR19)
+# bits [74, 75] pinned: constant in the corpus, flipping gives another operand form ( UR5, UR4, -0x40000000, UR5)
 C UIMAD_18a4 0x18a4 74=0 75=0 81=1 82=1 83=1 87=1 88=1 89=1 90=1 UG
-# base 000fe2000f8e0213fffffffd151378a4  UIMAD UR19, UR21, -0x3, UR19
+# base 020fe2000f8e0205c0000000040578a4  UIMAD UR5, UR4, -0x40000000, UR5
 F f0 U 64+8
 F f1 U 16+8
 F f2 U 24+8
@@ -3074,9 +3206,9 @@ T UIMAD.WIDE{f5=0?.U32}.X {f3}, {f7}{f4}, {f0}, {f6?~}{f1}, {f8}
 # bit 88: always 1, no visible effect
 # bit 89: always 1, no visible effect
 # bit 90: always 1, no visible effect
-# bits [74, 75, 81, 82, 83] pinned: constant in the corpus, flipping gives another operand form ( UR10, UR5, 0x55555556, UR10)
+# bits [74, 75, 81, 82, 83] pinned: constant in the corpus, flipping gives another operand form ( UR4, UR23, 0x55555556, UR4)
 C UIMAD_18a6 0x18a6 74=0 75=0 81=1 82=1 83=1 87=1 88=1 89=1 90=1 UG
-# base 000fe2000f8e020a55555556050a78a6  UIMAD.HI UR10, UR5, 0x55555556, UR10
+# base 000fe2000f8e020455555556170478a6  UIMAD.HI UR4, UR23, 0x55555556, UR4
 F f0 U 64+8
 F f1 U 16+8
 F f2 U 24+8
@@ -3085,7 +3217,7 @@ F f4 FLAG 73+1
 T UIMAD.HI{f4=0?.U32} {f1}, {f2}, {f3}, {f0}
 
 C BRA_1947 0x1947
-# base 000fe2000b80000000000322072c7947  BRA.DIV UR7, 0x320c0
+# base 000fe2000b80000000000036050c7947  BRA.DIV UR5, 0x3440
 F f0 U 24+8
 F f1 REL:2 16+8,34+48
 F f2 E:DIV 32+2
@@ -3160,9 +3292,9 @@ F f10 E:P0_2 81+3
 F f11 E:EF 84+3
 T LDG.E{f11}{f5}{f7}{f9} {f10}{f3}, desc[{f0}][{f1}.64{f2}]{f4}
 
-# bits [76] pinned: constant in the corpus, flipping gives another operand form ([R37+UR7)
+# bits [76] pinned: constant in the corpus, flipping gives another operand form ([R11+UR7)
 C LDL_1983 0x1983 76=0
-# base 0002a200081008000000000725187983  LDL R24, [R37+UR7]
+# base 000ea20008100800000000070b087983  LDL R8, [R11+UR7]
 F f0 MO 40+24
 F f1 R 16+8
 F f2 R 24+8
@@ -3172,7 +3304,7 @@ F f6 E:EF 84+3
 T LDL{f6}{f4} {f1}, [{f2!=255?{f2}+}{f3}{f0}]
 
 C LDS_1984 0x1984
-# base 000e62000800060000001e06050a7984  LDS.S16 R10, [R5+UR6+0x1e]
+# base 0102e20008000a00004280040c087984  LDS.64 R8, [R12+UR4+0x4280]
 F f0 MO 40+24
 F f1 R 16+8
 F f2 R 24+8
@@ -3193,9 +3325,9 @@ F f7 E:CONSTANTPR 77+4
 F f8 E:EF 84+3
 T ST.E{f8}{f5}{f7} desc[{f3}][{f0}.64{f1}], {f2}
 
-# bits [76] pinned: constant in the corpus, flipping gives another operand form (desc[UR4][R2.64)
+# bits [76] pinned: constant in the corpus, flipping gives another operand form (desc[UR36][R18.64)
 C STG_1986 0x1986 72=1 76=1 90=1
-# base 0001e2000c101b040000980a02007986  STG.E.64 desc[UR4][R2.64+0x98], R10
+# base 0001e2000c101b240000080412007986  STG.E.64 desc[UR36][R18.64+0x8], R4
 F f0 MO 40+24
 F f1 R 32+8
 F f2 U 64+8
@@ -3205,18 +3337,19 @@ F f7 E:CONSTANTPR_3 77+4
 F f8 E:EF 84+3
 T STG.E{f8}{f5}{f7} desc[{f2}][{f3}.64{f0}], {f1}
 
-# bits [24, 25, 26, 27, 28, 29, 30, 31, 76] pinned: constant in the corpus, flipping gives another operand form ([UR8)
-C STL_1987 0x1987 24=1 25=1 26=1 27=1 28=1 29=1 30=1 31=1 76=0
-# base 0005e20008100808fffffc07ff007987  STL [UR8+-0x4], R7
-F f0 U 64+8
-F f1 MO 40+24
-F f2 R 32+8
-F f3 E:U8_5 73+3
-F f4 E:EF 84+3
-T STL{f4}{f3} [{f0}{f1}], {f2}
+# bits [76] pinned: constant in the corpus, flipping gives another operand form ([R13+UR6)
+C STL_1987 0x1987 76=0
+# base 0001e200081008060000000a0d007987  STL [R13+UR6], R10
+F f0 MO 40+24
+F f1 R 24+8
+F f2 U 64+8
+F f3 R 32+8
+F f4 E:U8_5 73+3
+F f6 E:EF 84+3
+T STL{f6}{f4} [{f1!=255?{f1}+}{f2}{f0}], {f3}
 
 C STS_1988 0x1988
-# base 000fe2000800000f0043900b08007988  STS.U8 [R8+UR15+0x4390], R11
+# base 0003e200080000040043800516007988  STS.U8 [R22+UR4+0x4380], R5
 F f0 R 32+8
 F f1 R 24+8
 F f2 U 64+8
@@ -3252,9 +3385,9 @@ F f6 E:X4 78+2
 F f7 E:ADD 87+4
 T ATOMS{f7}{f5} {f2}, [{f3!=255?{f3}{f6}+}{f4}{f0}], {f1}
 
-# bits [81] pinned: constant in the corpus, flipping gives another operand form (desc[UR8][R4.64)
+# bits [81] pinned: constant in the corpus, flipping gives another operand form (desc[UR6][R8.64)
 C REDG_198e 0x198e 72=1 81=1 90=1
-# base 000fe2000c12e508000004020400798e  REDG.E.ADD.64.STRONG.GPU desc[UR8][R4.64+0x4], R2
+# base 0003e2000c12e50600001c0a0800798e  REDG.E.ADD.64.STRONG.GPU desc[UR6][R8.64+0x1c], R10
 F f0 R 24+8
 F f1 MO 40+24
 F f2 R 32+8
@@ -3265,9 +3398,9 @@ F f8 E:EF 84+3
 F f9 E:ADD_2 87+3
 T REDG.E{f9}{f8}{f5}{f6} desc[{f3}][{f0}.64{f1}], {f2}
 
-# bits [90] pinned: constant in the corpus, flipping gives another operand form (desc[UR22][R6.64)
+# bits [90] pinned: constant in the corpus, flipping gives another operand form (desc[UR48][R8.64)
 C ATOM_19a2 0x19a2 63=1 72=1 90=1
-# base 0005e2000c10f3168043a04106ff79a2  ATOM.E.ADD.F32.FTZ.RN.STRONG.GPU P0, RZ, desc[UR22][R6.64+0x43a0], R65
+# base 0003e2000c12f33080006c3108ff79a2  ATOM.E.ADD.F32.FTZ.RN.STRONG.GPU P1, RZ, desc[UR48][R8.64+0x6c], R49
 F f0 R 16+8
 F f1 U 64+8
 F f2 R 24+8
@@ -3295,9 +3428,9 @@ F f9 E:EF 84+3
 F f10 E:ADD_3 88+2
 T ATOMG.E{f10}{f9}{f7}.RN{f8} {f5}, {f1}, desc[{f2}][{f3}.64{f0}], {f4}
 
-# bits [81] pinned: constant in the corpus, flipping gives another operand form (desc[UR28][R8.64)
+# bits [81] pinned: constant in the corpus, flipping gives another operand form (desc[UR24][R6.64)
 C REDG_19a6 0x19a6 72=1 81=1 90=1
-# base 0005e2000c12f31c00006c2d080079a6  REDG.E.ADD.F32.FTZ.RN.STRONG.GPU desc[UR28][R8.64+0x6c], R45
+# base 0005e2000c12f31800006c11060079a6  REDG.E.ADD.F32.FTZ.RN.STRONG.GPU desc[UR24][R6.64+0x6c], R17
 F f0 U 64+8
 F f1 R 24+8
 F f2 MO 40+24
@@ -3324,7 +3457,7 @@ F f11 E:ADD_4 87+4
 T ATOMG.E{f11}{f10}{f7}{f9} {f5}, {f1}, desc[{f2}][{f3}.64{f0}], {f4}
 
 C MOV_1c02 0x1c02
-# base 004fe20008000f000000000400007c02  MOV R0, UR4
+# base 000fe20008000f000000000500007c02  MOV R0, UR5
 F f0 R 16+8
 F f1 U 32+8
 F f2 E:0X0 72+4
@@ -3364,7 +3497,7 @@ T ISETP{f8}{f6}{f7}{f5?.EX} {f3}, {f4}, {f0}{r0?.reuse}, {f1}, {f9}{f5?, PT}
 # bit 89: always 1, no visible effect
 # bit 90: always 1, no visible effect
 C IADD3_1c10_0 0x1c10 74=0 77=1 78=1 79=1 80=1 87=1 88=1 89=1 90=1
-# base 000fe2000fffe00b0000000d080b7c10  IADD3 R11, PT, PT, R8, UR13, R11
+# base 000fe2000fffe0090000000d2e2f7c10  IADD3 R47, PT, PT, R46, UR13, R9
 F f0 R 24+8
 F f1 U 32+8
 F f2 R 64+8
@@ -3419,7 +3552,7 @@ T LEA {f2}, {f3!=7?{f3}, }{f6?-}{f4}{r0?.reuse}, {f5?-}{f0}, {f1}
 # bit 89: always 1, no visible effect
 # bit 90: always 1, no visible effect
 C LEA_1c11_001 0x1c11 73=0 74=0 80=1 87=1 88=1 89=1 90=1
-# base 000fe2000f8ff8ff00000005070d7c11  LEA.HI R13, R7, UR5, RZ, 0x1f
+# base 000fe2000f8ff0ff0000002815057c11  LEA.HI R5, R21, UR40, RZ, 0x1e
 F f0 R 64+8
 F f1 X 75+5
 F f2 R 16+8
@@ -3453,9 +3586,9 @@ F f5 FLAG 72+1
 F f6 E:P0_2 81+3
 T LEA.HI.SX32 {f2}, {f6}{f5?-}{f3}{r0?.reuse}, {f4?-}{f0}, {f1}
 
-# bits [63, 72, 73, 80, 81, 82, 83] pinned: constant in the corpus, flipping gives another operand form (.HI.X R9, R10, UR5, R9)
+# bits [63, 72, 73, 80, 81, 82, 83] pinned: constant in the corpus, flipping gives another operand form (.HI.X R3, R4, UR11, R5)
 C LEA_1c11_1 0x1c11 63=0 72=0 73=0 74=1 80=1 81=1 82=1 83=1
-# base 000fe200098f1409000000050a097c11  LEA.HI.X R9, R10, UR5, R9, 0x2, P3
+# base 000fe200088f14050000000b04037c11  LEA.HI.X R3, R4, UR11, R5, 0x2, P1
 F f0 U 32+8
 F f1 R 64+8
 F f2 X 75+5
@@ -3465,7 +3598,7 @@ F f6 E:P0 87+4
 T LEA.HI.X {f4}, {f5}{r0?.reuse}, {f0}, {f1}{r2?.reuse}, {f2}, {f6}
 
 C LOP3_1c12 0x1c12
-# base 000fe2000f8ef802000000040d027c12  LOP3.LUT R2, R13, UR4, R2, 0xf8, !PT
+# base 000fe2000f8ef80a000000042d0a7c12  LOP3.LUT R10, R45, UR4, R10, 0xf8, !PT
 F f0 R 64+8
 F f1 X 72+8
 F f3 R 16+8
@@ -3477,7 +3610,7 @@ F f8 E:P0 87+4
 T LOP3.LUT{f6?.PAND} {f7}{f3}, {f4}{r0?.reuse}, {f5}, {f0}{r2?.reuse}, {f1}, {f8}
 
 C IABS_1c13 0x1c13
-# base 000fe200080000000000000a00037c13  IABS R3, UR10
+# base 000fe200080000000000000b00037c13  IABS R3, UR11
 F f0 R 16+8
 F f1 U 32+8
 T IABS {f0}, {f1}
@@ -3533,9 +3666,9 @@ T FFMA{f10}{f12}{f11?.SAT} {f2}, {f6?-}{f7?|}{f3}{f7?|}{r0?.reuse}, {f5?-}{f4?|}
 # bit 88: always 1, no visible effect
 # bit 89: always 1, no visible effect
 # bit 90: always 1, no visible effect
-# bits [74, 75] pinned: constant in the corpus, flipping gives another operand form ( R15, R10, UR4, R15)
+# bits [74, 75] pinned: constant in the corpus, flipping gives another operand form ( R21, R18, UR11, R15)
 C IMAD_1c24 0x1c24 74=0 75=0 81=1 82=1 83=1 87=1 88=1 89=1 90=1
-# base 000fe2000f8e020f000000040a0f7c24  IMAD R15, R10, UR4, R15
+# base 000fe2000f8e020f0000000b12157c24  IMAD R21, R18, UR11, R15
 F f0 R 64+8
 F f1 R 16+8
 F f2 R 24+8
@@ -3547,9 +3680,9 @@ T IMAD{f4=0?.U32} {f1}, {f2}{r0?.reuse}, {f3}, {f0}{r2?.reuse}
 # bit 88: always 1, no visible effect
 # bit 89: always 1, no visible effect
 # bit 90: always 1, no visible effect
-# bits [74, 75, 81, 82, 83] pinned: constant in the corpus, flipping gives another operand form ( R18, R16, UR4, R18)
+# bits [74, 75, 81, 82, 83] pinned: constant in the corpus, flipping gives another operand form ( R56, R58, UR4, R56)
 C IMAD_1c25 0x1c25 74=0 75=0 81=1 82=1 83=1 87=1 88=1 89=1 90=1
-# base 000fe2000f8e00120000000410127c25  IMAD.WIDE.U32 R18, R16, UR4, R18
+# base 000fe2000f8e0038000000043a387c25  IMAD.WIDE.U32 R56, R58, UR4, R56
 F f0 U 32+8
 F f1 R 64+8
 F f2 R 16+8
@@ -3558,7 +3691,7 @@ F f4 FLAG 73+1
 T IMAD.WIDE{f4=0?.U32} {f2}, {f3}{r0?.reuse}, {f0}, {f1}{r2?.reuse}
 
 C IDP_1c26 0x1c26
-# base 000fe200080012000000000503037c26  IDP.2A.LO.S16.U8 R3, R3, UR5, R0
+# base 000fe200080012060000000405057c26  IDP.2A.LO.S16.U8 R5, R5, UR4, R6
 F f0 U 32+8
 F f1 R 64+8
 F f2 R 16+8
@@ -3572,9 +3705,9 @@ T IDP{f4}{f5?.S8}{f5=0?.U8} {f2}, {f3}{r0?.reuse}, {f0}, {f6?-}{f1}{r2?.reuse}
 # bit 88: always 1, no visible effect
 # bit 89: always 1, no visible effect
 # bit 90: always 1, no visible effect
-# bits [74, 75, 81, 82, 83] pinned: constant in the corpus, flipping gives another operand form ( R3, R3, UR5, RZ)
+# bits [74, 75, 81, 82, 83] pinned: constant in the corpus, flipping gives another operand form ( R18, R11, UR21, RZ)
 C IMAD_1c27 0x1c27 74=0 75=0 81=1 82=1 83=1 87=1 88=1 89=1 90=1
-# base 000fe2000f8e00ff0000000503037c27  IMAD.HI.U32 R3, R3, UR5, RZ
+# base 000fe2000f8e00ff000000150b127c27  IMAD.HI.U32 R18, R11, UR21, RZ
 F f0 U 32+8
 F f1 R 64+8
 F f2 R 16+8
@@ -3595,7 +3728,7 @@ F f7 E:RM 78+2
 T DMUL{f7} {f0}, {f5?-}{f6?|}{f1}{f6?|}, {f4?-}{f3?|}{f2}{f3?|}
 
 C DFMA_1c2b 0x1c2b
-# base 002e62000800001880000004140e7c2b  DFMA R14, R20, -UR4, R24
+# base 000fe2000800082a800000040c2a7c2b  DFMA R42, R12, -UR4, -R42
 F f0 R 64+8
 F f1 R 16+8
 F f2 R 24+8
@@ -3625,7 +3758,7 @@ F f6 E:P0_2 81+3
 T IADD{f5?.64} {f0}, {f6}{f4?-}{f1}{r0?.reuse}, {f3?-}{f2}
 
 C IADD_1c35_1 0x1c35 74=1
-# base 002fe2000b8e04000000000417177c35  IADD.X R23, R23, UR4, PT
+# base 020fe2000b8e04000000000431317c35  IADD.X R49, R49, UR4, PT
 F f1 R 16+8
 F f2 R 24+8
 F f3 U 32+8
@@ -3652,7 +3785,7 @@ T I2FP.F32{f2}{f4} {f0}, {f1}{f3}
 # bit 85: always 1, no visible effect
 # bit 86: always 1, no visible effect
 C VIMNMX_1c48 0x1c48 81=1 82=1 83=1 84=1 85=1 86=1
-# base 010fe2000bfe01000000004011127c48  VIMNMX.S32 R18, R17, UR64, PT
+# base 000fe2000bfe01000000000422037c48  VIMNMX.S32 R3, R34, UR4, PT
 F f1 R 16+8
 F f2 R 24+8
 F f3 U 32+8
@@ -3662,7 +3795,7 @@ F f6 E:P0 87+4
 T VIMNMX{f4}{f5?.RELU} {f1}, {f2}{r0?.reuse}, {f3}, {f6}
 
 C UMOV_1c82 0x1c82  UG
-# base 000fe200080000000000000700057c82  UMOV UR5, UR7
+# base 01ffe200080000000000000800097c82  UMOV UR9, UR8
 F f0 U 16+8
 F f1 U 32+8
 F f2 FLAG 80+1
@@ -3691,7 +3824,7 @@ F f7 FLAG 80+1
 T F2I{f7?.FTZ}{f4}{f6}{f5?.NTZ} {f0}, {f3?-}{f2?|}{f1}{f2?|}
 
 C MUFU_1d08 0x1d08
-# base 000ee200080010000000000800067d08  MUFU.RCP R6, UR8
+# base 000ee200080010000000000600087d08  MUFU.RCP R8, UR6
 F f0 R 16+8
 F f1 U 32+8
 F f2 FLAG 62+1
@@ -3700,13 +3833,13 @@ F f4 E:COS 72+6
 T MUFU{f4} {f0}, {f3?-}{f2?|}{f1}{f2?|}
 
 C POPC_1d09 0x1d09
-# base 03ee6200080000000000000500097d09  POPC R9, UR5
+# base 000e6200080000000000000400057d09  POPC R5, UR4
 F f0 R 16+8
 F f1 U 32+8
 F f2 FLAG 63+1
 T POPC {f0}, {f2?~}{f1}
 
-C F2F_1d10 0x1d10 75=0 76=1 77=0 84=1 85=1 86=0
+C F2F_1d10_0 0x1d10 75=0 76=1 77=0 84=1 85=1 86=0
 # base 002e6200083010000000000400077d10  F2F.F32.F64 R7, UR4
 F f0 R 16+8
 F f1 U 32+8
@@ -3715,6 +3848,16 @@ F f3 FLAG 63+1
 F f4 E:RM 78+2
 F f5 FLAG 80+1
 T F2F{f5?.FTZ}.F32.F64{f4} {f0}, {f3?-}{f2?|}{f1}{f2?|}
+
+C F2F_1d10_1 0x1d10 75=1 76=1 77=0 84=0 85=1 86=0
+# base 004ea200082018000000000700027d10  F2F.F64.F32 R2, UR7
+F f0 R 16+8
+F f1 U 32+8
+F f2 FLAG 62+1
+F f3 FLAG 63+1
+F f4 E:RM 78+2
+F f5 FLAG 80+1
+T F2F{f5?.FTZ}.F64.F32{f4} {f0}, {f3?-}{f2?|}{f1}{f2?|}
 
 C I2F_1d12 0x1d12 76=1 77=0 84=1 85=1
 # base 001e2200083090000000000400057d12  I2F.U64.RP R5, UR4
@@ -3726,7 +3869,7 @@ F f4 E:RM 78+2
 T I2F{f3?.F64}{f2?.S64}{f2=0?.U64}{f4} {f0}, {f1}
 
 C SEL_1e07 0x1e07
-# base 001fe2000c8000000000000e14087e07  SEL.64 R8, R20, UR14, !P1
+# base 020fe2000c0000000000001a1a0c7e07  SEL.64 R12, R26, UR26, !P0
 F f1 R 16+8
 F f2 R 24+8
 F f3 U 32+8
@@ -3748,7 +3891,7 @@ F f9 FLAG 80+1
 T FADD{f9?.FTZ}{f8}{f7?.SAT} {f0}, {f5?-}{f6?|}{f1}{f6?|}{r0?.reuse}, {f4?-}{f3?|}{f2}{f3?|}
 
 C FFMA_1e23 0x1e23 81=0
-# base 000fe2000801000e0000002d15157e23  FFMA.FTZ R21, R21, R14, UR45
+# base 000fe200080100030000002626267e23  FFMA.FTZ R38, R38, R3, UR38
 F f0 U 32+8
 F f1 R 16+8
 F f2 R 24+8
@@ -3845,9 +3988,9 @@ F f3 E:R0 24+8,78+2
 F f4 E:ARRIVE64 73+3,87+1
 T ATOMS{f4} {f1}, [{f3}{f2}{f0}]
 
-# bits [76] pinned: constant in the corpus, flipping gives another operand form (desc[UR20][R2.64)
+# bits [76] pinned: constant in the corpus, flipping gives another operand form (desc[UR24][R10.64)
 C LDGSTS_1fae 0x1fae 76=1 83=1
-# base 0003e200081e1814045a0000020b7fae  LDGSTS.E.128.ZFILL [R11+0x45a0], desc[UR20][R2.64], P0
+# base 0003e200081e1818045a00000a297fae  LDGSTS.E.128.ZFILL [R41+0x45a0], desc[UR24][R10.64], P0
 F f0 MO 32+12
 F f1 U 64+8
 F f2 R 24+8

@@ -1,5 +1,6 @@
     {0x05, "EIATTR_MAX_THREADS"}, /* fmt 4 */
     {0x0a, "EIATTR_PARAM_CBANK"}, /* fmt 4 */
+    {0x0f, "EIATTR_EXTERNS"}, /* fmt 4 */
     {0x11, "EIATTR_FRAME_SIZE"}, /* fmt 4 */
     {0x12, "EIATTR_MIN_STACK_SIZE"}, /* fmt 4 */
     {0x17, "EIATTR_KPARAM_INFO"}, /* fmt 4 */

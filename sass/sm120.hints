@@ -18,3 +18,5 @@ sub IMAD_824* #{@74?, !PT}{r2?.reuse}#{r2?.reuse}{@74?, !PT}#
 sub MOV_202 #{@72}#{@80=0?{@72}}#
 sub MOV_1c02 #{@72}#{@80=0?{@72}}#
 sub LDCU_17ac* #c[{@54}][{@37}]#c[{@54}][{@37=0?URZ}{@37!=0?{@37}}]#
+# the same class when the corpus has LDCU with an index register
+sub LDCU_17ac* #{@37=0?RZ}#{@37=0?URZ}#

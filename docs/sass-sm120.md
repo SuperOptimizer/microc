@@ -21,11 +21,13 @@ scheduling fields are understood, and section 4 keeps the two apart.
 |---|---|
 | `cubin.h`, `cubin.c` | ELF64 cubin reader, layout engine, writer; symbol, rela and `.nv.info` record access |
 | `sass.h`, `sass.c` | table-driven decode, encode, print of one 128-bit instruction |
-| `sm120.def` | the instruction classes, as data (317 classes, 103 enumerations) |
+| `sm120.def` | the instruction classes, as data (329 classes) |
 | `sasstab.c` | C tables generated from `sm120.def` by `gen/mktab.py` |
 | `sm120.hints` | the hand-written input of the class deriver (value-dependent aliases) |
 | `eiattr.h` | `.nv.info` attribute codes seen, with nvdisasm's names |
-| `sasstool.c` | CLI: `rt` (round trip), `dis`, `info`, `check` |
+| `sasstool.c` | CLI: `rt` (round trip), `dis`, `info`, `check`, `pass`, `live`, `roles` |
+| `pass.c`, `roles.c`, `flow.c` | editing a function; registers read and written; data flow (section 4a) |
+| `exp/` | device experiments and the libcuda stand-in |
 | `corpus.py` | the corpus runner |
 | `gen/draft.py` | derives `sm120.def` by probing nvdisasm |
 | `gen/nvdoracle.py` | cached, bisecting wrapper around `nvdisasm -b SM120a` |
@@ -67,6 +69,13 @@ sass-king sample sources; 345 distinct files.
 | instructions with bits outside the class's fields | 0 |
 | re-encode differences | 0 |
 | text differences against `nvdisasm -b SM120a` | 0 |
+
+Since then the derivation set has grown by the `-O1` cubins and by 94
+cubins from the driver's own compiler and linker (what mcudahw loads for
+the repo's GPU tests): 485 files, 10,056,864 instructions, 1,361,242
+distinct words, 259 opcodes, 329 classes, still 0 opaque, 0 stray, 0
+re-encode and 0 text differences. The numbers in this section are the
+earlier state, kept because the held-out measurements refer to it.
 
 The tables were derived from this corpus, so the numbers above measure
 fidelity, not generalisation. Two measures of the latter:
@@ -395,6 +404,88 @@ counts in section 4's encoding notes are over the 345-file corpus.
 
 These are observations of ptxas's output. They bound what ptxas considers
 safe; they do not say what the hardware needs.
+
+## 4a. Stage 2: editing ptxas output
+
+`sass/pass.c` lifts a code section into a list of instructions whose
+pc-relative operands are references to other instructions, lets a pass
+insert, delete or change instructions, and writes the section back,
+repairing every code offset in the file. `sass/exp/shim.c` is a stand-in
+for `libcuda.so.1` (`MCUDA_LIBCUDA=`) that runs a pass over every module
+mcudahw loads, so the repo's GPU tests (`tests/x64cuda.sh` with `GPU=1`,
+52 programs with expected output) check each pass on the device. All
+results below are on the RTX PRO 4000 Blackwell.
+
+What has to be repaired when a function changes length (**confirmed**: the
+`id` pass gives back 480 of 485 cubins byte for byte, the other 5 are
+refused, and the passes below run):
+
+- pc-relative fields (`BRA`, `BSSY`, `CALL.REL`, `WARPSYNC`);
+- `.nv.info.<fn>`: `EXIT_INSTR_OFFSETS`, `COOP_GROUP_INSTR_OFFSETS`,
+  `INT_WARP_WIDE_INSTR_OFFSETS` (lists of offsets), `ANNOTATIONS`
+  ((1, offset) pairs), `UNUSED_LOAD_BYTE_OFFSET` (offset, mask),
+  `INDIRECT_BRANCH_TARGETS` (branch, 0, count, targets);
+- symbol values and sizes; `r_offset` of relocations into the section,
+  addends of relocations that point into it; the address range in
+  `.debug_frame`;
+- the padding: every code section ends in 8 to 15 `NOP`s (8, then up to a
+  multiple of 128 bytes), in all 1,676 sections of the corpus.
+
+Two kinds of offset are kept apart: an offset that names an instruction
+(an `EXIT`) moves with that instruction; an offset that is a label (a
+symbol, a branch target) goes to whatever was inserted in front of it as
+part of its block.
+
+Refused, with the reason said: functions with `BRX` (the jump table in the
+constants is not rewritten yet: 4 files), an attribute not in the list
+above, a control instruction with no class.
+
+The driver's own linker output (what `cuLinkComplete` returns, which is
+what mcudahw loads) differs from ptxas's files: no Mercury sections, a
+`.nv.rel.action` section, constants before code, constants and code in one
+segment. The layout engine now records which sections each segment covers
+instead of assuming ptxas's arrangement; both kinds round-trip.
+
+| pass | what it does | GPU tests |
+|---|---|---|
+| `id` | lift, emit | 52 pass, 91 modules edited, 1 refused (`BRX`) |
+| `drain` | `usched` 0 and no reuse flags on every instruction | 52 pass |
+| `nop1` | a `NOP` (stall 1) before every instruction | 52 pass |
+| `nopk1` | the same, reuse flags of the instruction before left set | 52 pass |
+| `clob` | a `MOV` of junk into a dead register before every instruction, stall 1 | 13 fail |
+| `clobd` | the same, the `MOV` and the instruction before it draining | 52 pass (11,684 `MOV`s in the earlier run of 74 modules) |
+
+`clob` against `clobd` shows the write-after-write hazard on the device: a
+new write followed one cycle later by ptxas's own write to the same
+register can land after it. An inserted instruction therefore drains
+(`usched` 0), and so does the one before it, unless latencies are known.
+That is the rule the passes use; it costs time and is always correct in
+these tests.
+
+### Roles and data flow
+
+`sass/roles.c` gives, for a decoded instruction, the registers it reads and
+writes (R, UR, P, UP) with widths. Roles follow the position of a field in
+the word (16: destination; 24, 32, 64: sources; 81, 84: destination
+predicates), widths follow the mnemonic's modifiers. `sass/flow.c` builds
+successors, live registers and registers written on every path.
+
+Evidence:
+
+- `sasstool live` over the corpus (10.0 million instructions, 1,532
+  kernels): 1,576 reads of a register that some path has not written
+  (0.016%; the ones looked at are a definition and a use under the same
+  condition, or `PRMT` filling half a register), 2,308 writes nothing
+  reads. Tensor operations, `CALL`, `RET`, `R2P`, `P2R`, `CS2R` and
+  instructions with no class are marked unsure (76,648) and treated as
+  reading everything.
+- `clobd` on the device, above: it depends on the live sets being right, and
+  it found one error the static check had not (the addend of `IMAD.HI` is a
+  64-bit pair).
+
+Confirmed by these: `WARPSYNC.COLLECTIVE mask, label` falls through, the
+region up to `ENDCOLLECTIVE` always runs; `BSSY`'s target is reached from
+the `BSYNC`; uniform registers go beyond UR63 (UR79 occurs).
 
 ## 5. External sources: what they give
 

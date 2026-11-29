@@ -242,7 +242,7 @@ static int fix_info(struct cu_sec *s, const struct map *m, char *why)
                 for (j = 0; j < cnt && k + 4 <= val; j++, k += 4) w32(q + k, (cu_u32)map_lab(m, (long)r32(q + k)));
             }
             break;
-        case 0x05: case 0x0a: case 0x11: case 0x12: case 0x17: case 0x19: case 0x1b: case 0x1e: case 0x29:
+        case 0x05: case 0x0a: case 0x0f: case 0x11: case 0x12: case 0x17: case 0x19: case 0x1b: case 0x1e: case 0x29:
         case 0x2f: case 0x36: case 0x37: case 0x4a: case 0x4c: case 0x50: case 0x5f: case 0x66: case 0x6b:
             break; /* no code offsets */
         default:

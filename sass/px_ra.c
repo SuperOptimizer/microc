@@ -43,7 +43,7 @@ static int cmp_iv(const void *x, const void *y)
 int px_ra(struct px_mfunc *o, const char **err)
 {
     static char errbuf[200];
-    int ni = o->ni, nv = o->nv, nb = 0, i, k, b, w = (nv + 31) / 32, ch, nstmt = o->f->nst;
+    int ni = o->ni, nv = o->nv, nb = 0, i, k, b, w = (nv + 31) / 32, ch, nstmt = o->nlab;
     int *blk = (int *)malloc((size_t)(ni + 1) * sizeof(int)), *first, *last, *lab2blk, *lo, *hi, *act, nact = 0, niv = 0;
     unsigned *in, *out, *gen, *kill;
     struct iv *ivs;
@@ -95,7 +95,7 @@ int px_ra(struct px_mfunc *o, const char **err)
         ch = 0;
         for (b = nb; b-- > 0;) {
             const struct px_minsn *mi = &o->i[last[b]];
-            int uncond = (mi->target >= 0 || !strcmp(mi->text, "EXIT")) && mi->guard < 0, t = mi->target >= 0 ? lab2blk[mi->target] : -1;
+            int uncond = (mi->target >= 0 || !strcmp(mi->text, "EXIT")) && mi->guard < 0 && !mi->fall, t = mi->target >= 0 ? lab2blk[mi->target] : -1;
             if (!uncond && b + 1 < nb)
                 for (k = 0; k < w; k++)
                     out[(size_t)b * w + k] |= in[(size_t)(b + 1) * w + k];

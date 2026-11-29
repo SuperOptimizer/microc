@@ -878,6 +878,68 @@ static void sel(struct is *s, const struct px_stmt *st)
         E(s, "DEPBAR.LE SB0, 0x0", 0);
         return;
     }
+    /* What all the threads of a warp do together. The threads named by a mask take part and the others go
+       on after it: MOV Rm, mask; WARPSYNC.COLLECTIVE Rm, L; the operation; ENDCOLLECTIVE; L: (as ptxas -O0
+       writes it, and cubit's ptx_lower.rs; -O3 leaves the wrap out where it knows the mask is the whole
+       warp, which is not tried here). */
+    if (!strcmp(op, "shfl") || !strcmp(op, "redux") || !strcmp(op, "match") || !strcmp(st->name, "bar.warp.sync")) {
+        int nm = !strcmp(op, "shfl") ? 4 : op[0] == 'b' ? 0 : 2, lend = s->o->nlab++;
+        struct val m = VR(s, st, nm, PX_R_B32);
+        struct px_minsn *mi;
+        if (st->guard || na != nm + 1) {
+            fail(s, "a collective under a guard, or of a form not selected yet", st);
+            return;
+        }
+        if (m.kind != 0) {
+            m = R(newv(s, PX_R_B32));
+            E(s, "MOV @0, RZ", 1, m);
+        }
+        mi = E(s, "WARPSYNC.COLLECTIVE $0,", 1, m);
+        mi->target = lend;
+        mi->fall = 1;
+        if (!strcmp(op, "shfl")) {
+            const struct px_opnd *d = arg(s, st, 0);
+            const char *mode = o.n > 2 ? o.w[2] : "";
+            const char *mn = !strcmp(mode, "bfly") ? "BFLY" : !strcmp(mode, "down") ? "DOWN" : !strcmp(mode, "up") ? "UP" : !strcmp(mode, "idx") ? "IDX" : 0;
+            if (!mn || strcmp(t, "b32") || !d || d->kind != PX_O_REG) {
+                fail(s, "a shuffle of a kind not selected yet", st);
+                return;
+            }
+            if (d->reg2 >= 0) {
+                sprintf(fmt, "SHFL.%s @0, @1, $2, $3, $4", mn);
+                E(s, fmt, 5, R(d->reg2), R(d->reg), VR(s, st, 1, PX_R_B32), V(s, st, 2), V(s, st, 3));
+            } else {
+                sprintf(fmt, "SHFL.%s PT, @0, $1, $2, $3", mn);
+                E(s, fmt, 4, R(d->reg), VR(s, st, 1, PX_R_B32), V(s, st, 2), V(s, st, 3));
+            }
+        } else if (!strcmp(op, "redux")) {
+            const char *ro = o.n > 2 ? o.w[2] : "", *form = 0;
+            if (!strcmp(ro, "max"))
+                form = !strcmp(t, "u32") ? "REDUX.MAX" : !strcmp(t, "s32") ? "REDUX.MAX.S32" : 0;
+            if (!form) {
+                fail(s, "a warp reduction of a kind not selected yet", st);
+                return;
+            }
+            sprintf(fmt, "%s UR79, $0", form);
+            E(s, fmt, 1, VR(s, st, 1, PX_R_B32));
+            E(s, "MOV @0, UR79", 1, V(s, st, 0));
+        } else if (!strcmp(op, "match")) {
+            if (strcmp(st->name, "match.any.sync.b32")) {
+                fail(s, "a match of a kind not selected yet", st);
+                return;
+            }
+            E(s, "MATCH.ANY @0, $1", 2, V(s, st, 0), VR(s, st, 1, PX_R_B32));
+        }
+        E(s, "ENDCOLLECTIVE", 0);
+        mi = newi(s);
+        mi->label = lend;
+        return;
+    }
+    if (!strcmp(st->name, "bar.sync") && na == 1 && isimm(s, st, 0)) {
+        E(s, "WARPSYNC.ALL", 0);
+        E(s, "BAR.SYNC.DEFER_BLOCKING $0", 1, V(s, st, 0));
+        return;
+    }
     /* vectors: loads into, and stores from, registers that follow each other */
     if ((!strcmp(op, "ld") || !strcmp(op, "st") || !strcmp(op, "ldmatrix")) && (has(&o, "v2") || has(&o, "v4") || op[2] == 'm') && na == 2) {
         int ld = op[0] == 'l', mat = op[2] == 'm', n4 = mat || has(&o, "v4"), shared = has(&o, "shared"), k;
@@ -929,6 +991,7 @@ struct px_mfunc *px_isel(const struct px_module *m, const struct px_func *f, con
     s.f = f;
     s.o = (struct px_mfunc *)calloc(1, sizeof *s.o);
     s.o->f = f;
+    s.o->nlab = f->nst;
     for (i = 0; i < f->nreg; i++)
         (void)newv(&s, f->reg[i].kind);
     for (i = 0; i < f->nst && !s.bad; i++) {

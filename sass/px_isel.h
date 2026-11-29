@@ -19,8 +19,9 @@ struct px_minsn {
     int nop;
     int guard;          /* a virtual predicate register, or -1 */
     unsigned char gneg;
-    int label;          /* the PTX statement (a label) this place is, or -1 */
-    int target;         /* a branch's label (a PTX statement), or -1 */
+    int label;          /* the label this place is (numbered as target), or -1 */
+    int target;         /* a branch's label, or -1: a PTX statement (a label), or from f->nst on one made here */
+    unsigned char fall; /* with a target and no guard: the next instruction may run too (WARPSYNC.COLLECTIVE) */
     int stmt;           /* the PTX statement this came from */
 };
 
@@ -30,6 +31,7 @@ struct px_mfunc {
     int ni;
     unsigned char *vkind; /* of each virtual register: PX_R_... (the first f->nreg are PTX's own) */
     int nv;
+    int nlab;             /* labels are numbered below this */
     unsigned char uses_desc; /* global memory is read or written: UR4/UR5 must hold c[0x0][0x358] */
     int *phys;            /* px_ra: the machine register of each virtual one (a 64-bit one: the lower), or -1 */
     int nregs;            /* px_ra: registers R0 ... R<nregs-1> are used */

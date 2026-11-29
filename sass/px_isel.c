@@ -3353,7 +3353,8 @@ static int cl_width(int kind)
 static int plain(const struct px_minsn *mi)
 {
     static const char *const ok[] = {"MOV", "SEL", "LOP3", "IADD", "SHF", "IMAD", "PRMT", "LEA", "ISETP", "FSETP", "FADD", "FMUL", "FFMA",
-                                     "FSEL", "FMNMX", "VIMNMX", "IABS", "POPC", "BREV", "FLO", "PLOP3", "I2FP", 0};
+                                     "FSEL", "FMNMX", "VIMNMX", "IABS", "POPC", "BREV", "FLO", "PLOP3", "I2FP", "HADD2", "HMUL2", "HFMA2", "F2FP",
+                                     "F2F", "F2I", "I2F", "FRND", "MUFU", 0};
     char m[40];
     int k, n = 0;
     const char *p = mi->text;
@@ -3540,7 +3541,7 @@ static void cleanup(struct px_mfunc *o)
                         }
                     }
             /* a repeat of an earlier instruction of the block */
-            if (pl && mi->guard < 0 && mi->nop >= 1 && mi->op[0].def && o->vkind[mi->op[0].v] != PX_R_PRED && strncmp(mi->text, "MOV \1" "0, \1", 9)) {
+            if (pl && mi->guard < 0 && mi->nop >= 1 && mi->op[0].def && strncmp(mi->text, "MOV \1" "0, \1", 9)) {
                 int ok = 1, hit = -1;
                 for (k = 1; k < mi->nop; k++)
                     if (mi->op[k].def)
@@ -3553,6 +3554,16 @@ static void cleanup(struct px_mfunc *o)
                             if (a->op[k].v != mi->op[k].v || a->op[k].half != mi->op[k].half)
                                 hit = -1;
                     }
+                }
+                /* (a condition: only into the same predicate again, and then it goes) */
+                if (hit >= 0 && o->vkind[mi->op[0].v] == PX_R_PRED) {
+                    if (o->i[hit].op[0].v == mi->op[0].v && mi->target < 0) {
+                        gone[i] = 1;
+                        mi->text[0] = 0;
+                        mi->nop = 0;
+                        continue;
+                    }
+                    hit = -1;
                 }
                 if (hit >= 0) {
                     mi->op[1] = o->i[hit].op[0];
@@ -3595,7 +3606,7 @@ static void cleanup(struct px_mfunc *o)
                     cp[d] = sr;
                     act[nact++] = d;
                 }
-            } else if (pl && mi->guard < 0 && mi->nop >= 1 && mi->op[0].def && o->vkind[mi->op[0].v] != PX_R_PRED) {
+            } else if (pl && mi->guard < 0 && mi->nop >= 1 && mi->op[0].def) {
                 /* (repeatable, unless it reads what it writes) */
                 int ok = 1, d = cl_unit(&c, &mi->op[0]);
                 for (k = 1; k < mi->nop; k++)

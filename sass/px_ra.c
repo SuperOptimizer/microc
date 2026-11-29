@@ -69,6 +69,37 @@ static int reg_limit(const struct px_func *f)
     return lim < 16 ? 16 : (int)lim;
 }
 
+/* May a register that is read for the last time at instruction mi be the one mi writes v to? The machine
+   reads an instruction's registers before it writes: yes when mi only reads u and only writes v. (Not for a
+   matrix product, LDSM or an atomic update, which ptxas is not seen to do it for.) PX_RA0: never. */
+static int may_share(const struct px_minsn *mi, int u, int v)
+{
+    int k, vdef = 0;
+    if (strstr(mi->text, "MMA") || !strncmp(mi->text, "LDSM", 4) || !strncmp(mi->text, "ATOM", 4) || getenv("PX_RA0"))
+        return 0;
+    if (mi->guard == v)
+        return 0;
+    for (k = 0; k < mi->nop; k++) {
+        if (mi->op[k].v == u && mi->op[k].def)
+            return 0;
+        if (mi->op[k].v == v) {
+            if (!mi->op[k].def)
+                return 0;
+            vdef = 1;
+        }
+    }
+    return vdef;
+}
+
+/* a plain copy of one whole register to another: the other, else -1 */
+static int copy_of(const struct px_minsn *mi, int v)
+{
+    if ((strcmp(mi->text, "MOV \1" "0, \1" "1") && strcmp(mi->text, "MOV.64 \1" "0, \1" "1")) || mi->nop != 2 || mi->op[0].v != v || !mi->op[0].def ||
+        mi->op[1].def || mi->op[0].half || mi->op[1].half)
+        return -1;
+    return mi->op[1].v;
+}
+
 /* one try; 0 with *nvict registers to put in memory (none: it cannot be helped) */
 static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nospill, int nns, int *vict, int *nvict)
 {
@@ -77,6 +108,8 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
     int *blk = (int *)malloc((size_t)(ni + 1) * sizeof(int)), *first, *last, *lab2blk, *lo, *hi, *act, nact = 0, niv = 0;
     unsigned *in, *out, *gen, *kill;
     struct iv *ivs;
+    double *cost;
+    int *labpos, *depth;
     unsigned char usedr[NREG + 1], usedp[NPRED];
     int nreg = reg_limit(o->f);
     *nvict = 0;
@@ -165,6 +198,34 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
         for (k = 0; k < o->i[i].nop; k++)
             EXT(o->i[i].op[k].v, i);
     }
+    /* what it would cost to keep a register in memory: its uses, those in loops counted 8 times for each loop
+       around them */
+    cost = (double *)calloc((size_t)nv + 1, sizeof *cost);
+    labpos = (int *)malloc((size_t)(nstmt + ni + 2) * sizeof(int));
+    depth = labpos + nstmt + 1;
+    for (i = 0; i < ni; i++) {
+        depth[i] = 0;
+        if (o->i[i].label >= 0)
+            labpos[o->i[i].label] = i;
+    }
+    for (i = 0; i < ni; i++)
+        if (o->i[i].target >= 0 && lab2blk[o->i[i].target] >= 0 && labpos[o->i[i].target] <= i && strncmp(o->i[i].text, "BSSY", 4)) {
+            depth[labpos[o->i[i].target]]++;
+            if (i + 1 < ni)
+                depth[i + 1]--;
+        }
+    for (i = 0; i < ni; i++) {
+        double wt = 1;
+        int d;
+        if (i)
+            depth[i] += depth[i - 1];
+        for (d = 0; d < depth[i] && d < 6; d++)
+            wt *= 8;
+        if (o->i[i].guard >= 0)
+            cost[o->i[i].guard] += wt;
+        for (k = 0; k < o->i[i].nop; k++)
+            cost[o->i[i].op[k].v] += wt;
+    }
     ivs = (struct iv *)malloc((size_t)(nv + 1) * sizeof *ivs);
     for (i = 0; i < nv; i++) {
         o->phys[i] = -1;
@@ -187,7 +248,7 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
            which it does when they are not the same register: the instruction reads before it writes. */
         for (j = 0, k = 0; j < nact; j++) {
             int u = ivs[act[j]].v;
-            if (ivs[act[j]].b < ivs[i].a) {
+            if (ivs[act[j]].b < ivs[i].a || (ivs[act[j]].b == ivs[i].a && may_share(&o->i[ivs[i].a], u, v))) {
                 if (o->vkind[u] == PX_R_PRED)
                     usedp[o->phys[u]] = 0;
                 else {
@@ -206,7 +267,10 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
             if (r >= 0)
                 usedp[r] = 1;
         } else if (wide(kind)) {
-            int wd = width(kind), q;
+            int wd = width(kind), q, src = getenv("PX_RA0") ? -1 : copy_of(&o->i[ivs[i].a], v);
+            if (wd == 2 && src >= 0 && o->phys[src] >= 0 && width(o->vkind[src]) == 2 && o->phys[src] + 2 <= nreg && !usedr[o->phys[src]] &&
+                !usedr[o->phys[src] + 1])
+                r = o->phys[src];
             for (j = wd == 4 ? 4 : 2; j + wd <= nreg && r < 0; j += wd) {
                 for (q = 0; q < wd && !usedr[j + q]; q++)
                     ;
@@ -220,6 +284,10 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
                     o->nregs = r + wd;
             }
         } else {
+            /* (a copy of a register that ends here: the same one, and the copy goes) */
+            int src = getenv("PX_RA0") ? -1 : copy_of(&o->i[ivs[i].a], v);
+            if (src >= 0 && o->phys[src] >= 0 && width(o->vkind[src]) == 1 && o->phys[src] < nreg && !usedr[o->phys[src]])
+                r = o->phys[src];
             for (j = 0; j < nreg && r < 0; j++)
                 if (!usedr[j])
                     r = j;
@@ -240,8 +308,11 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
                     int u = ivs[act[j]].v;
                     if (o->vkind[u] == PX_R_PRED || o->vkind[u] == PX_R_B128 || (u < nns && nospill[u]))
                         continue;
-                    /* (vict holds interval numbers, by their ends, the furthest first) */
-                    for (q = n; q > 0 && ivs[vict[q - 1]].b < ivs[act[j]].b; q--)
+                    /* (vict holds interval numbers: first the one whose uses are fewest for the length it still
+                       has from here, of equals the one that ends last) */
+#define DENS(x) (cost[ivs[x].v] / (double)(ivs[x].b - ivs[i].a + 1))
+#define WORSE(x, y) (getenv("PX_RA0") ? ivs[x].b < ivs[y].b : DENS(x) > DENS(y) || (DENS(x) == DENS(y) && ivs[x].b < ivs[y].b))
+                    for (q = n; q > 0 && WORSE(vict[q - 1], act[j]); q--)
                         if (q < NVICT)
                             vict[q] = vict[q - 1];
                     if (q < NVICT)
@@ -251,6 +322,8 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
                 }
                 for (x = 0; x < n; x++)
                     vict[x] = ivs[vict[x]].v;
+                if (getenv("PX_NVICT") && atoi(getenv("PX_NVICT")) > 0 && atoi(getenv("PX_NVICT")) < n)
+                    n = atoi(getenv("PX_NVICT"));
                 *nvict = n;
             }
             free(blk);
@@ -260,6 +333,8 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
             free(lo);
             free(ivs);
             free(act);
+            free(cost);
+            free(labpos);
             return 0;
         }
         o->phys[v] = r;
@@ -272,6 +347,8 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
     free(lo);
     free(ivs);
     free(act);
+    free(cost);
+    free(labpos);
     return 1;
 }
 
@@ -588,10 +665,21 @@ int px_ra(struct px_mfunc *o, const char **err)
     long top = o->frame;
     o->phys = 0;
     sync_points(o);
-    for (round = 0; round < 4000; round++) {
+    for (round = 0; round < 40000; round++) {
         struct px_minsn *ni;
         int i, k, n = 0, x, nv0 = o->nv;
         if (ra_try(o, err, nospill, nns, vict, &nvict)) {
+            /* copies of a register to itself go */
+            int j, n2 = 0;
+            for (j = 0; j < o->ni; j++) {
+                const struct px_minsn *mi = &o->i[j];
+                int src = mi->nop == 2 ? copy_of(mi, mi->op[0].v) : -1;
+                if (src >= 0 && o->phys[src] >= 0 && o->phys[src] == o->phys[mi->op[0].v] && width(o->vkind[src]) == width(o->vkind[mi->op[0].v]) &&
+                    o->vkind[src] != PX_R_PRED && mi->label < 0 && mi->target < 0)
+                    continue;
+                o->i[n2++] = *mi;
+            }
+            o->ni = n2;
             o->frame = (top + 15) / 16 * 16;
             free(nospill);
             free(slot);

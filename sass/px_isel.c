@@ -38,6 +38,8 @@
 #include <stdarg.h>
 #include "px.h"
 #include "px_isel.h"
+#include "px_asm.h"
+#include "sched.h"
 
 struct is {
     const struct px_module *m;
@@ -3886,8 +3888,9 @@ static int cl_conv(const struct px_minsn *mi, int g)
 /* The order within a straight line, before the registers are assigned (no machine register is in the way
    yet): an instruction that only computes is put as long after the ones whose results it reads as the
    stretch allows, with other chains' instructions in between; loads and stores keep their order among
-   themselves; anything else ends the stretch. Only with PX_SCHEDV=1: on the stem wgrad kernel it takes 13% off
-   the stall counts but 1.5% off the time with the scoreboard, and adds 2% without. */
+   themselves; anything else ends the stretch. PX_SCHEDV=1 is the first form of it (places for cycles, 40
+   ahead: 4% off the stem kernel's time, 12% onto the fp4 wgrad kernel's); the default, 3, goes by the
+   scheduler's distances and looks 3 ahead (5% and 2% off); PX_NOSCHEDV: the order as selected. */
 static int cl_rokind(const struct px_minsn *mi)
 {
     static const char *const mem[] = {"LDS", "STS", "LDG", "STG", "LD", "ST", "LDC", 0};
@@ -3930,8 +3933,34 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
     struct cl_ru *ru;
     int *est;
     unsigned char *kind, *done;
-    if (!getenv("PX_SCHEDV") || ni < 3)
+    /* (PX_SCHEDV=3: by the scheduler's own distances, ss_gap_insn - the clock counts cycles, an instruction
+       whose producers are far enough back goes first if the longest way from it to the stretch's end is
+       the longest; else as before, by places) */
+    int mode = getenv("PX_SCHEDV") ? atoi(getenv("PX_SCHEDV")) : 3;
+    struct sass_insn *si = 0;
+    unsigned char *sok = 0;
+    int *hgt = 0, *eto = 0, *ew = 0, *e0 = 0, ne = 0, cape = 0;
+    if (getenv("PX_NOSCHEDV") || mode <= 0 || ni < 3)
         return;
+    if (mode >= 3) {
+        int nv = o->nv, *fake = (int *)malloc((size_t)(nv + 1) * sizeof(int)), *keep = o->phys;
+        char line[PX_MTEXT + 80];
+        const char *er;
+        si = (struct sass_insn *)calloc((size_t)ni + 1, sizeof *si);
+        sok = (unsigned char *)calloc((size_t)ni + 1, 1);
+        hgt = (int *)calloc((size_t)(2 * ni + 2), sizeof(int));
+        e0 = hgt + ni + 1;
+        for (i = 0; i < nv; i++)
+            fake[i] = o->vkind[i] == PX_R_PRED ? i % 6 : 8 + 4 * (i % 58);
+        o->phys = fake;
+        for (i = 0; i < ni; i++)
+            if (o->i[i].text[0] && o->i[i].target < 0 && !strchr(o->i[i].text, '%')) {
+                px_mprint_phys(o, &o->i[i], line);
+                sok[i] = (unsigned char)(px_asm(line, 0, &si[i], &er) == 0);
+            }
+        o->phys = keep;
+        free(fake);
+    }
     out = (struct px_minsn *)malloc((size_t)ni * sizeof *out);
     ru = (struct cl_ru *)calloc((size_t)ni + 1, sizeof *ru);
     est = (int *)malloc((size_t)(ni + 1) * sizeof(int));
@@ -3980,11 +4009,130 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
         for (b = a; b < ni && kind[b] && b - a < 600; b++)
             ;
         n = b - a;
+        /* (PX_SCHEDVR=a-b: only the stretches that begin with a statement on lines a to b) */
+        if (getenv("PX_SCHEDVR") && strchr(getenv("PX_SCHEDVR"), '-')) {
+            int st_ = o->i[a].stmt;
+            long ln = st_ >= 0 && st_ < o->f->nst ? o->f->st[st_].line : -1;
+            if (ln < atol(getenv("PX_SCHEDVR")) || ln > atol(strchr(getenv("PX_SCHEDVR"), '-') + 1)) {
+                for (i = a; i < b; i++)
+                    out[i] = o->i[i];
+                continue;
+            }
+        }
         for (i = a; i < b; i++) {
             done[i] = 0;
             est[i] = 0;
         }
         lo = a;
+        if (mode >= 3) {
+            /* the readers of each one's result within 80 places, with their distances; the longest way on */
+            int clk = 0, nout = 0, outp[16];
+            int blim = getenv("PX_SCHEDVB") ? atoi(getenv("PX_SCHEDVB")) : 3;
+            /* (how far ahead of the first one not placed a candidate may stand: 3. More opens more values at
+               once and the frame takes them: the fp4 wgrad kernel is 17% slower with 40, 2% faster with 3) */
+            int win = getenv("PX_SCHEDVW") ? atoi(getenv("PX_SCHEDVW")) : 3;
+            ne = 0;
+            if (blim > 15)
+                blim = 15;
+            for (i = b - 1; i >= a; i--) {
+                int h = 1;
+                e0[i] = ne;
+                for (j = i + 1; j < b && j - i <= 80; j++) {
+                    int x, y, hit = 0, w = 5, kd = 0;
+                    for (x = 0; x < ru[i].n && !hit; x++)
+                        if (ru[i].d[x] & 2)
+                            for (y = 0; y < ru[j].n; y++)
+                                if (ru[j].u[y] == ru[i].u[x] && (ru[j].d[y] & 1)) {
+                                    hit = 1;
+                                    break;
+                                }
+                    if (!hit)
+                        continue;
+                    if (sok[i] && sok[j]) {
+                        w = ss_gap_insn(&si[i], &si[j], &kd);
+                        if (w < 1)
+                            w = 1;
+                    } else if (kind[i] == 2)
+                        w = 20;
+                    if (ne == cape) {
+                        cape = cape ? 2 * cape : 4096;
+                        eto = (int *)realloc(eto, (size_t)cape * sizeof(int));
+                        ew = (int *)realloc(ew, (size_t)cape * sizeof(int));
+                    }
+                    if (kd == SS_K_BARRIER)
+                        sok[i] |= 2; /* (its result comes behind a barrier) */
+                    eto[ne] = j;
+                    ew[ne++] = w;
+                    if (w + hgt[j] > h)
+                        h = w + hgt[j];
+                }
+                hgt[i] = h;
+            }
+            /* (e0[i] .. e0[i - 1] or ne for the first: the edges were made from the back) */
+            for (t = 0; t < n; t++) {
+                int best = -1, mem1 = -1, e1;
+                while (lo < b && done[lo])
+                    lo++;
+                for (i = lo; i < b; i++)
+                    if (!done[i] && kind[i] == 2) {
+                        mem1 = i;
+                        break;
+                    }
+                for (i = lo; i < b && i - lo <= win; i++) {
+                    int ok = 1, ri, rb;
+                    if (done[i] || (kind[i] == 2 && i != mem1))
+                        continue;
+                    for (j = lo; j < i && ok; j++)
+                        if (!done[j] && cl_clash(&ru[j], &ru[i]))
+                            ok = 0;
+                    if (!ok)
+                        continue;
+                    if (best < 0) {
+                        best = i;
+                        continue;
+                    }
+                    /* (the scoreboard has six barriers: with blim results behind one and unread, another
+                       such producer goes last) */
+                    if (nout >= blim && ((sok[i] & 2) != 0) != ((sok[best] & 2) != 0)) {
+                        if (!(sok[i] & 2))
+                            best = i;
+                        continue;
+                    }
+                    ri = est[i] <= clk, rb = est[best] <= clk;
+                    if (ri != rb ? ri : ri ? hgt[i] > hgt[best] : est[i] < est[best] || (est[i] == est[best] && hgt[i] > hgt[best]))
+                        best = i;
+                }
+                if (best < 0)
+                    best = lo;
+                done[best] = 1;
+                out[a + t] = o->i[best];
+                if (est[best] > clk)
+                    clk = est[best];
+                e1 = best + 1 < b ? e0[best + 1] : 0;
+                /* (edges of best: from e0[best] up to where the one before it in the making - best + 1 - began;
+                   made from the back, so best's lie after best + 1's: e0[best + 1] .. ? no: best's begin at
+                   e0[best] and end where best - 1's begin) */
+                e1 = best > a ? e0[best - 1] : ne;
+                for (k = e0[best]; k < e1; k++)
+                    if (!done[eto[k]] && clk + ew[k] > est[eto[k]])
+                        est[eto[k]] = clk + ew[k];
+                /* (best reads what was behind a barrier: that barrier is free again) */
+                for (j = 0; j < nout;) {
+                    int pp = outp[j], q1 = pp > a ? e0[pp - 1] : ne, hit = 0;
+                    for (k = e0[pp]; k < q1; k++)
+                        if (eto[k] == best)
+                            hit = 1;
+                    if (hit)
+                        outp[j] = outp[--nout];
+                    else
+                        j++;
+                }
+                if ((sok[best] & 2) && e1 > e0[best] && nout < 16)
+                    outp[nout++] = best;
+                clk++;
+            }
+            continue;
+        }
         for (t = 0; t < n; t++) {
             int best = -1, mem1 = -1;
             while (lo < b && done[lo])
@@ -4031,6 +4179,11 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
     free(ru);
     free(est);
     free(kind);
+    free(si);
+    free(sok);
+    free(hgt);
+    free(eto);
+    free(ew);
 }
 
 /* Two instructions as one, where the first's result is read by the second alone, in its block, with what the

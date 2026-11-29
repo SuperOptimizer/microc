@@ -872,6 +872,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
     int *ixof;
     struct imp **imps;
     long bssy_t = 0;
+    int ymax = 11;
     int bssy_ix = -1;
     struct sass_ru *rus;
 
@@ -1297,9 +1298,13 @@ int ss_schedule(struct sp_func *f, long *nstalled)
         }
     }
     /* the form of the yield bit ptxas uses: set for stall counts 1 to 11 */
+    {
+        const char *e = getenv("SASS_SCHED_YIELD");
+        if (e && *e >= '0' && *e <= '9') ymax = e[1] ? 10 + (e[1] - '0') : *e - '0';
+    }
     for (j = 0; j < f->n; j++) {
         struct sass_insn *in = &f->v[j].in;
-        if (in->cls >= 0) in->noyield = in->stall >= 1 && in->stall <= 11;
+        if (in->cls >= 0) in->noyield = in->stall >= 1 && in->stall <= (unsigned)ymax;
     }
     if (nstalled) *nstalled += ns;
     for (j = 0; j <= f->n; j++) free(imps[j]);

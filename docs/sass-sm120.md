@@ -769,6 +769,14 @@ everything, doubles drain, no reuse flags, the instructions stay in the
 order they came in, and stall counts that are the table's smallest plus
 the allowances.
 
+**The yield bit** (`SASS_SCHED_YIELD=n`: no yield for stall counts 1
+to n; 11 is the default, taken from the first reading of ptxas's code).
+Stall counts 12 to 15 without the yield bit do not run (n = 15: the
+bench stops). Yielding at every count above 1, 2, 4 or 7 costs nothing
+that can be measured on the stem kernel, yielding at every instruction
+1.5%. ptxas itself yields at most counts from 3 on and hardly at 1 and
+2; what it goes by is not known.
+
 **What a stall count costs** (`SASS_SCHED_XADD=n` or `n,MNEMONIC,...`
 adds n to the stall counts already given, to measure with). On the stem
 kernel one more cycle on every instruction costs 0.12 ms of 3.18 on

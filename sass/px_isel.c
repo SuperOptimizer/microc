@@ -1500,7 +1500,22 @@ static void sel(struct is *s, const struct px_stmt *st)
         return;
     }
     if (na == 3 && (!strcmp(op, "min") || !strcmp(op, "max")) && !strcmp(t, "f32")) {
-        sprintf(fmt, "FMNMX%s @0, $1, $2, %s", ftz ? ".FTZ" : "", op[1] == 'i' ? "PT" : "!PT");
+        /* (.NaN: a NaN operand gives NaN; .xorsign.abs: the larger or smaller magnitude, with the sign the two
+           signs give together. Any other modifier is refused: taken for the plain one, max.NaN.xorsign.abs
+           gave ufsm's f4ws weight gradients wrong.) */
+        int nan = 0, xs = 0, k2, other = 0;
+        for (k2 = 1; k2 + 1 < o.n; k2++)
+            if (!strcmp(o.w[k2], "NaN"))
+                nan = 1;
+            else if (!strcmp(o.w[k2], "xorsign") && k2 + 2 < o.n && !strcmp(o.w[k2 + 1], "abs"))
+                xs = 1, k2++;
+            else if (strcmp(o.w[k2], "ftz"))
+                other = 1;
+        if (other || (ftz && (nan || xs))) {
+            fail(s, "a min / max with modifiers not selected yet", st);
+            return;
+        }
+        sprintf(fmt, "FMNMX%s%s%s @0, %s, %s, %s", ftz ? ".FTZ" : "", nan ? ".NAN" : "", xs ? ".XORSIGN" : "", xs ? "|$1|" : "$1", xs ? "|$2|" : "$2", op[1] == 'i' ? "PT" : "!PT");
         E(s, fmt, 3, V(s, st, 0), VR(s, st, 1, PX_R_F32), VR(s, st, 2, PX_R_F32));
         return;
     }
@@ -2422,13 +2437,15 @@ static void sel(struct is *s, const struct px_stmt *st)
         }
     }
     if (!strcmp(st->name, "bar.sync") && (na == 1 || (na == 2 && isimm(s, st, 1))) && !isimm(s, st, 0)) {
-        /* (the barrier's number in a register) */
-        E(s, "WARPSYNC.ALL", 0);
+        /* (the barrier's number in a register: read late, so the register holds a scoreboard counter until
+           then and a NOP waits for that - an instruction that drains does not, and what came next wrote the
+           register before the barrier had read it. No WARPSYNC, as ptxas has none here.) */
         if (na == 2) {
-            sprintf(fmt, "BAR.SYNC.DEFER_BLOCKING $0, 0x%lx", (unsigned long)V(s, st, 1).imm);
+            sprintf(fmt, "BAR.SYNC.DEFER_BLOCKING $0, 0x%lx %%r1", (unsigned long)V(s, st, 1).imm);
             E(s, fmt, 1, VR(s, st, 0, PX_R_B32));
         } else
-            E(s, "BAR.SYNC.DEFER_BLOCKING $0", 1, VR(s, st, 0, PX_R_B32));
+            E(s, "BAR.SYNC.DEFER_BLOCKING $0 %r1", 1, VR(s, st, 0, PX_R_B32));
+        E(s, "NOP %b1", 0);
         return;
     }
     if (na == 2 && !strcmp(st->name, "cvt.rna.tf32.f32") && !st->guard) {
@@ -2584,14 +2601,15 @@ static void sel(struct is *s, const struct px_stmt *st)
         }
     }
     if (!strcmp(st->name, "bar.arrive") && na == 2 && isimm(s, st, 1) && !st->guard) {
-        /* (arriving at a barrier without waiting; with its number in a register the tables have no class yet,
-           and px_asm says so) */
+        /* (arriving at a barrier without waiting; its number in a register is read late, as bar.sync's) */
         if (isimm(s, st, 0)) {
             sprintf(fmt, "BAR.ARV 0x%lx, 0x%lx", (unsigned long)V(s, st, 0).imm, (unsigned long)V(s, st, 1).imm);
             E(s, fmt, 0);
         } else {
-            sprintf(fmt, "BAR.ARV $0, 0x%lx", (unsigned long)V(s, st, 1).imm);
+            E(s, "WARPSYNC.ALL", 0);
+            sprintf(fmt, "BAR.ARV $0, 0x%lx %%r1", (unsigned long)V(s, st, 1).imm);
             E(s, fmt, 1, VR(s, st, 0, PX_R_B32));
+            E(s, "NOP %b1", 0);
         }
         return;
     }

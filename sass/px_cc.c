@@ -435,8 +435,11 @@ int px_install_texts(const char *const *text, int ntext, const unsigned char *im
             if (code.tgt[j] >= 0)
                 sf.v[j].tgt = ids[code.tgt[j]];
         free(ids);
-        if (getenv("PX_SCHED")) {
-            /* (stall counts for arithmetic, sched.c, where everything drains otherwise) */
+        for (j = 0, k = 0; j < code.n; j++)
+            k |= code.in[j].wbar != 7 || code.in[j].rbar != 7 || code.in[j].wait;
+        if (getenv("PX_SCHED") && !k) {
+            /* (stall counts for arithmetic, sched.c, where everything drains otherwise; not where a line set
+               the scoreboard itself) */
             long ns = 0;
             int nid = sf.nextid;
             sf.nextid = sf.n;

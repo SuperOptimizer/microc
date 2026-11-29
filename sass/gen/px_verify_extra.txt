@@ -71,3 +71,10 @@
        1 add.rm.f64 f64,f64,f64	add.rm.f64 %fd8, %fd7, %fd9;
        1 sub.rz.f64 f64,f64,f64	sub.rz.f64 %fd8, %fd7, %fd9;
        1 mul.rp.f64 f64,f64,f64	mul.rp.f64 %fd8, %fd7, %fd9;
+       1 max.NaN.xorsign.abs.f32 f32,f32,f32	max.NaN.xorsign.abs.f32 %f8, %f7, %f9;
+       1 min.xorsign.abs.f32 f32,f32,f32	min.xorsign.abs.f32 %f8, %f7, %f9;
+       1 max.NaN.f32 f32,f32,f32	max.NaN.f32 %f8, %f7, %f9;
+       1 min.NaN.f32 f32,f32,f32	min.NaN.f32 %f8, %f7, %f9;
+       1 max.xorsign.abs.f32 f32,f32,f32	max.xorsign.abs.f32 %f8, %f7, %f9;
+       1 min.NaN.xorsign.abs.f32 f32,f32,f32	min.NaN.xorsign.abs.f32 %f8, %f7, %f9;
+       1 max.NaN.xorsign.abs.f32 f32,fi,f32	max.NaN.xorsign.abs.f32 %f8, 0f00000000, %f9;

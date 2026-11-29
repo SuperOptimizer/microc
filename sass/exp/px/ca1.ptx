@@ -1,0 +1,53 @@
+.version 9.1
+.target sm_120a
+.address_size 64
+.shared .align 16 .b8 buf[1024];
+.visible .entry k_ca(.param .u64 p_o, .param .u32 p_n)
+{
+	.reg .b32 %r<24>; .reg .b64 %rd<12>; .reg .pred %p<2>;
+	ld.param.u64 %rd1, [p_o];
+	ld.param.u32 %r1, [p_n];
+	mov.u32 %r2, %tid.x;
+	/* each thread sets 16 bytes of its own in shared memory, then copies 8 from the buffer's far end over the
+	   first 8 (of which as many are the source's as the size says: thread and n decide, 0 to 8; the rest 0) */
+	shl.b32 %r3, %r2, 4;
+	mov.u32 %r4, buf;
+	add.u32 %r4, %r4, %r3;
+	mov.u32 %r5, 0x11223344;
+	st.shared.u32 [%r4], %r5;
+	st.shared.u32 [%r4+4], %r5;
+	st.shared.u32 [%r4+8], %r5;
+	add.u32 %r6, %r2, %r1;
+	rem.u32 %r7, %r6, 3;
+	shl.b32 %r7, %r7, 2;
+	and.b32 %r8, %r2, 7;
+	shl.b32 %r8, %r8, 3;
+	cvt.u64.u32 %rd2, %r8;
+	add.u64 %rd3, %rd1, %rd2;
+	cp.async.ca.shared.global [%r4], [%rd3+8192], 8, %r7;
+	add.u32 %r9, %r4, 8;
+	cp.async.ca.shared.global [%r9], [%rd3+8200], 8, 8;
+	cp.async.commit_group;
+	cp.async.wait_group 0;
+	ld.shared.u32 %r10, [%r4];
+	ld.shared.u32 %r11, [%r4+4];
+	ld.shared.u32 %r12, [%r4+8];
+	ld.shared.s16 %r13, [%r4+2];
+	ld.shared.s16 %r14, [%r4+12];
+	mul.lo.u32 %r10, %r10, 31;
+	xor.b32 %r10, %r10, %r11;
+	mul.lo.u32 %r10, %r10, 31;
+	xor.b32 %r10, %r10, %r12;
+	mul.lo.u32 %r10, %r10, 31;
+	xor.b32 %r10, %r10, %r13;
+	mul.lo.u32 %r10, %r10, 31;
+	xor.b32 %r10, %r10, %r14;
+	st.shared.u16 [%r4+6], %r10;
+	ld.shared.u32 %r15, [%r4+4];
+	xor.b32 %r10, %r10, %r15;
+	cvt.u64.u32 %rd4, %r2;
+	shl.b64 %rd4, %rd4, 2;
+	add.u64 %rd5, %rd1, %rd4;
+	st.global.u32 [%rd5], %r10;
+	ret;
+}

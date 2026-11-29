@@ -52,6 +52,7 @@ extern const struct ss_tkey ss_tab_keys[];
 extern const int ss_tab_nkeys;
 extern const struct ss_pair ss_tab_pairs[]; /* sorted by p, c, type */
 extern const long ss_tab_npairs;
+extern const int ss_tab_anti; /* the gap between a reader and a writer of its register, for pairs not in the table */
 
 /* Sets the scheduling fields of every instruction of f.  *nstalled (if not 0) grows by the instructions
  * that got a stall count instead of the drain. */

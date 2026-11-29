@@ -6224,3 +6224,4 @@ const struct ss_pair ss_tab_pairs[] = {
 
 };
 const long ss_tab_npairs = 36616;
+const int ss_tab_anti = 5;

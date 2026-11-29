@@ -550,9 +550,8 @@ the `BSYNC`; uniform registers go beyond UR63 (UR79 occurs).
 ## 4c. A scheduler by rule (`sass/sched.c`): experimental
 
 `ss_schedule` sets every scheduling field of a function from nothing
-(pass `resched` over ptxas's code; `SASS_PX_SCHED=1` for our own). It is
-not yet right on everything: see the results below. The px pass drains
-by default.
+(pass `resched` over ptxas's code; `SASS_PX_SCHED=1` for our own). The px
+pass drains by default.
 
 **Why it matters** (measured, RTX PRO 4000, ufsm `bench_f4conv 256`, all
 output hashes identical to ptxas's schedule): with every instruction
@@ -576,28 +575,36 @@ was one small kernel.
   that write a register, never have a barrier in the corpus, are no
   control flow or tensor operation, and whose result has at least three
   kinds of reader seen 30 times (202 keys). A counted instruction gets
-  stall 1, raised so that every later instruction issues no sooner after
-  it than the table says.
-- *Barred* instructions (only with `SASS_SCHED_BAR=1`: not right yet) get
-  a write barrier, as ptxas gives them at least every second time: loads, `S2R`,
-  `MUFU`, conversions (135 keys; nothing that writes memory). Whatever
-  reads or writes a register whose producer holds a barrier waits on it;
-  the six barriers are taken in turn.
-- Everything else drains, and waits on every barrier that is held:
-  stores, control flow, atomics.
-- A pair the table does not have, and any draining instruction, end the
-  run of counted instructions: the last of them gets the stall that gives
-  every result of the run its *full latency*, the largest gap the table
-  has from its key to a well-sampled reader. Nothing is done at labels:
-  every branch drains and closes the run before it.
+  stall 1. Its result is followed until the register is written again or
+  control flow comes; draining instructions in between change nothing
+  about it (each is taken to add one cycle). When a later instruction
+  would issue sooner after it than the table says, stall is added to the
+  last counted instruction between the two that has room.
+- For a pair the table does not have, and for everything still on its
+  way when control flow comes, the gap is the producer's *full latency*
+  (the largest gap the table has from its key to a well-sampled reader)
+  plus 2. The 2 is an assumption (see below). For a writer behind a
+  reader of its register the gap is the table's, 5 at most, and 5 where
+  the table has nothing: also an assumption.
+- Nothing is done at labels: every branch drains and has waited for what
+  was on its way, so control that arrives by a branch finds nothing in
+  flight; the counts are made for the path that falls into the label.
+- Everything else drains: loads, stores, control flow, atomics. With
+  `SASS_SCHED_BAR=1` loads, `S2R`, `MUFU` and conversions (135 keys that
+  ptxas gives a write barrier at least every second time and that write
+  no memory) get a write barrier and stall 1 instead; what reads or
+  writes their register waits on it, every draining instruction waits on
+  all that are held, and the six barriers are taken in turn. Not in a
+  function with an instruction the tables have no class for (it cannot
+  be given a wait).
 - No reuse flags, no read barriers.
 
 **What failing tests taught** (each found by bisecting with
 `SASS_SCHED_RANGE`):
 
 - A drain does not wait for results of earlier counted instructions
-  (11 GPU tests failed when the run was simply left to the drain behind
-  it): the correction in section 4.
+  (11 GPU tests failed when a run of them was simply left to the drain
+  behind it): the correction in section 4.
 - Write after read is real on the uniform path: `UISETP UP0, UR4` with
   stall 1 followed by `UMOV.64 UR4, 0x8` is wrong; ptxas has 3 there.
 - The latency is not a property of the class: `ISETP.GE.U64` is slower
@@ -606,26 +613,40 @@ was one small kernel.
   lower, and the factors of a multiplication are read earlier than its
   addend. Hence the keys and the operand in a pair.
 - The full latency cannot be read off rare readers: `CS2R R, SRZ` is
-  followed by stores at 5 often, and by an `ISETP` at 7 once; 5 before an
-  `IMAD` is wrong.
+  followed by stores at 5 often and by an `ISETP` at 7 once; 5 before an
+  `IMAD` is wrong (ufsm). Hence the three kinds of reader.
+- Nor off common ones alone: `FMUL`'s result is read by `FFMA` at 4 and
+  by `LOP3` at 5; our own code has `FMUL` then `LOP3` of a shape ptxas
+  never emits, and 4 is wrong (test `loc` under px). Hence the 2.
+- With barriers: an instruction without a class (`RPCMOV.32 Rpc.LO, R2`,
+  opcode 0x352) kept its wait on barrier 1 while the load it waits for
+  had been given barrier 3 (ufsm faulted).
 
-**Results on the device.** The 52 GPU tests pass (92 modules), with and
-without barriers. ufsm `bench_f4conv 256`
-(cubins of up to 700 KB):
+**Results on the device.** `resched` passes the 52 GPU tests in all 92
+modules, with and without barriers. Under px with `SASS_PX_SCHED=1` the
+same tests fail as with draining. ufsm `bench_f4conv 256` (cubins of up
+to 700 KB; the GPU was shared while these ran, so the times are rough):
 
 | schedule | output hashes equal to ptxas's | sum of the 82 times |
 |---|---|---|
 | ptxas's | 46 of 46 | 479 ms |
 | every instruction drains | 46 of 46 | 2632 ms (5.5x) |
-| counted arithmetic, the rest drains | 46 of 46 | 1839 ms (3.8x) |
-| the same with barriers on loads | faults after 5 lines | |
+| counted arithmetic, the rest drains | 46 of 46 | 1837 ms (3.8x) |
+| the same with barriers on loads | 46 of 46 | 1819 ms (3.8x) |
 
-With class-and-mnemonic keys (no operand shapes) the counted schedule
-gave 2 wrong hashes in the first 8 lines; the place was not found before
-the keys were made finer, which removed it. That is evidence, not proof,
-that the keys are now fine enough. The barrier rule passes the GPU tests
-and fails on ufsm; what it misses is not known yet. The remaining factor
-of 3.8 is mostly loads that do not overlap.
+Barriers gain nothing there yet because the large ufsm kernels each have
+an instruction without a class, which turns them off for the function.
+The cubins of the current ufsm build have 126 such instructions in 26
+modules (opcodes 0x291: 98, 0x47f: 17, 0xc87: 4, 0x352, 0x353, 0x8a4: 2
+each, 0xe24: 1): the tables were derived from an older build and need
+these added. The remaining factor is loads that do not overlap and
+stall counts that are larger than ptxas's.
+
+**What this is and is not.** It passes everything here. It rests on the
+table being fine enough (three rounds of making the key finer were
+needed, the last without the failing place having been found first) and
+on the two allowances above. It is not derived from a model of the
+pipeline.
 
 ## 4b. Our own code in ptxas's container: pass `px`
 

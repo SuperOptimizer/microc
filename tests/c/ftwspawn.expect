@@ -1,0 +1,7 @@
+pre: files 3 dirs 3 post 0 links 1 deepest 3 bad 0
+post: files 3 dirs 0 post 3 links 1 deepest 3 bad 0
+stopped: 42
+spawn 0, exit 3, out "spawned"
+spawn of nothing: ENOENT
+removed: 0, root left: 0
+exit 0

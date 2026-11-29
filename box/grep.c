@@ -279,7 +279,7 @@ static void range(int a, int b, const char *sep)
         printf("%d%s%d", a + 1, sep, b);
 }
 
-int diff_main(int argc, char **argv)
+static int diff_text_main(int argc, char **argv)
 {
     Lines a, b;
     int i, brief = 0, unified = 0, ctx = 3, newfile = 0, pre, suf, n, m, x, y, differ = 0;
@@ -433,4 +433,170 @@ int diff_main(int argc, char **argv)
     if (a.nonl != b.nonl)
         differ = 1;
     return differ;
+}
+
+/* diff -r (and -x PATTERN, which a name of either tree matching it leaves out): two directories compared name by name, as GNU
+   diff does: "Only in DIR: NAME" for a name one side lacks, each pair of files by the text diff above (with -q: by their bytes,
+   "Files A and B differ"), directories in turn; a file against a directory is a difference too. Status 1 on any difference. */
+static char **dx_pat;
+static int dx_npat, dx_brief;
+static char **dx_opts;
+static int dx_nopts;
+
+static int dx_skip(const char *name)
+{
+    int k;
+    for (k = 0; k < dx_npat; k++)
+        if (fnmatch(dx_pat[k], name, 0) == 0)
+            return 1;
+    return 0;
+}
+
+static int dx_cmpcmp(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+
+static char **dx_list(const char *d, int *n)
+{
+    DIR *dp = opendir(d);
+    struct dirent *e;
+    char **v = 0;
+    int cap = 0;
+    *n = 0;
+    if (!dp)
+        return 0;
+    while ((e = readdir(dp)) != 0) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..") || dx_skip(e->d_name))
+            continue;
+        if (*n == cap) {
+            cap = cap ? 2 * cap : 32;
+            v = xrealloc(v, (size_t)cap * sizeof *v);
+        }
+        v[(*n)++] = xstrdup(e->d_name);
+    }
+    closedir(dp);
+    qsort(v, (size_t)*n, sizeof *v, dx_cmpcmp);
+    return v;
+}
+
+static char *dx_join(const char *a, const char *b)
+{
+    char *p = xmalloc(strlen(a) + strlen(b) + 2);
+    sprintf(p, "%s%s%s", a, *a && a[strlen(a) - 1] == '/' ? "" : "/", b);
+    return p;
+}
+
+static int dx_bytes_differ(const char *a, const char *b)
+{
+    size_t na, nb;
+    char *x = readfile(a, &na), *y = readfile(b, &nb);
+    int d = !x || !y || na != nb || memcmp(x, y, na) != 0;
+    free(x);
+    free(y);
+    return d;
+}
+
+static int dx_files(const char *a, const char *b)
+{
+    char **v;
+    int k, n = 0, r;
+    if (dx_brief) {
+        if (!dx_bytes_differ(a, b))
+            return 0;
+        fflush(stdout);
+        printf("Files %s and %s differ\n", a, b);
+        return 1;
+    }
+    v = xmalloc((size_t)(dx_nopts + 4) * sizeof *v);
+    v[n++] = "diff";
+    for (k = 0; k < dx_nopts; k++)
+        v[n++] = dx_opts[k];
+    v[n++] = (char *)a, v[n++] = (char *)b, v[n] = 0;
+    fflush(stdout);
+    if (!dx_bytes_differ(a, b))
+        r = 0;
+    else {
+        printf("diff -r %s %s\n", a, b);
+        r = diff_text_main(n, v);
+    }
+    free(v);
+    return r;
+}
+
+static int dx_dirs(const char *a, const char *b)
+{
+    int na, nb, i = 0, j = 0, r = 0;
+    char **va = dx_list(a, &na), **vb = dx_list(b, &nb);
+    if (!va || !vb) {
+        fprintf(stderr, "diff: %s: %s\n", va ? b : a, strerror(errno));
+        return 2;
+    }
+    while (i < na || j < nb) {
+        int c = i >= na ? 1 : j >= nb ? -1 : strcmp(va[i], vb[j]);
+        if (c < 0) {
+            printf("Only in %s: %s\n", a, va[i++]);
+            r |= 1;
+        } else if (c > 0) {
+            printf("Only in %s: %s\n", b, vb[j++]);
+            r |= 1;
+        } else {
+            char *pa = dx_join(a, va[i]), *pb = dx_join(b, vb[j]);
+            struct stat sa, sb;
+            int da = stat(pa, &sa) == 0 && S_ISDIR(sa.st_mode), db = stat(pb, &sb) == 0 && S_ISDIR(sb.st_mode);
+            if (da && db)
+                r |= dx_dirs(pa, pb);
+            else if (da != db) {
+                printf("File %s is a %s while file %s is a %s\n", pa, da ? "directory" : "regular file", pb, db ? "directory" : "regular file");
+                r |= 1;
+            } else
+                r |= dx_files(pa, pb);
+            free(pa), free(pb);
+            i++, j++;
+        }
+    }
+    return r;
+}
+
+int diff_main(int argc, char **argv)
+{
+    int i, rec = 0, n = 1;
+    char **v = xmalloc((size_t)(argc + 1) * sizeof *v);
+    struct stat sa, sb;
+    v[0] = argv[0];
+    dx_npat = 0, dx_brief = 0;
+    dx_pat = xmalloc((size_t)(argc + 1) * sizeof *dx_pat);
+    for (i = 1; i < argc && argv[i][0] == '-' && argv[i][1]; i++) {
+        const char *p = argv[i];
+        if (!strcmp(p, "-r") || !strcmp(p, "--recursive"))
+            rec = 1;
+        else if (!strcmp(p, "-x") && i + 1 < argc)
+            dx_pat[dx_npat++] = argv[++i];
+        else if (!strncmp(p, "--exclude=", 10))
+            dx_pat[dx_npat++] = (char *)p + 10;
+        else if (p[1] != '-' && strchr(p, 'r') && strspn(p + 1, "rqNuabwsp") == strlen(p + 1)) {
+            /* a cluster with r in it (-rq, -ru, -Naur): r here, the rest as its own options */
+            const char *c;
+            rec = 1;
+            for (c = p + 1; *c; c++)
+                if (*c != 'r') {
+                    char *o = xmalloc(3);
+                    o[0] = '-', o[1] = *c, o[2] = 0;
+                    v[n++] = o;
+                    if (*c == 'q')
+                        dx_brief = 1;
+                }
+        } else {
+            if (!strcmp(p, "-q") || !strcmp(p, "--brief"))
+                dx_brief = 1;
+            v[n++] = argv[i];
+            if ((!strcmp(p, "-L") || !strcmp(p, "--label")) && i + 1 < argc)
+                v[n++] = argv[++i];
+        }
+    }
+    if (!rec || argc - i != 2 || stat(argv[i], &sa) != 0 || stat(argv[i + 1], &sb) != 0 || !S_ISDIR(sa.st_mode) || !S_ISDIR(sb.st_mode)) {
+        for (; i < argc; i++)
+            v[n++] = argv[i];
+        v[n] = 0;
+        return diff_text_main(n, v);
+    }
+    dx_opts = v + 1, dx_nopts = n - 1;
+    return dx_dirs(argv[i], argv[i + 1]);
 }

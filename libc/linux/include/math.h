@@ -95,6 +95,7 @@ long double log1pl(long double), sqrtl(long double), cbrtl(long double), fabsl(l
 long double ceill(long double), truncl(long double), roundl(long double), rintl(long double);
 long double nearbyintl(long double), logbl(long double), erfl(long double), erfcl(long double);
 long double tgammal(long double), lgammal(long double), gammal(long double);
+double sinpi(double), cospi(double); /* (C23: sin(pi x), cos(pi x); libc/src/mathx.c) */
 long double atan2l(long double, long double), powl(long double, long double), hypotl(long double, long double);
 long double fmodl(long double, long double), remainderl(long double, long double);
 long double dreml(long double, long double), fminl(long double, long double), fmaxl(long double, long double);

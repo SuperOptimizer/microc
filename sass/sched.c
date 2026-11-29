@@ -10,12 +10,13 @@
  * register, and for a writer of a register an earlier instruction reads.  A pair ptxas never showed gets
  * the producer's full latency.  Reuse flags are never set.  Everything else drains.
  *
- * With SASS_SCHED_BAR (the scoreboard) the drain is left to control flow, arithmetic of doubles and what
- * the tables do not know: an instruction whose result comes when it comes (a load, MUFU, S2R, a
- * conversion, SHFL, ATOM) holds one of the six barriers until then and its readers wait for it; one that
- * reads its operands late (a store, a load from global memory) holds one until it has read them and the
- * next writer of an operand waits; a matrix product is counted with its long gaps.  What was found out
- * on the way is in the comments at each rule and in section 4c.
+ * That is the scheduler with SASS_SCHED_NOBAR.  Without it (the scoreboard) the drain is left to BSSY and
+ * the rarer control flow, arithmetic of doubles and what the tables do not know: an instruction whose
+ * result comes when it comes (a load, MUFU, S2R, a conversion, SHFL, ATOM) holds one of the six barriers
+ * until then and its readers wait for it; one that reads its operands late (a store, a load) holds one
+ * until it has read them and the next writer of an operand waits; a matrix product is counted with its
+ * long gaps; a branch waits for every barrier and gets a stall count.  What was found out on the way is
+ * in the comments at each rule and in section 4c.
  *
  * An instruction is known here by its class, its mnemonic with all modifiers and the shape of its
  * operands (key_text).
@@ -654,16 +655,14 @@ static void raw_sched(struct sass_insn *in, unsigned wait)
 
 /* Whether something after instruction j writes a register that j reads before control flow comes, or
    control flow comes: then j, which may read its operands late (a store, a load, a product of doubles:
-   ptxas gives all of these read barriers), holds a read barrier.  For the kinds ptxas gives one seldom (a
-   load from shared memory or a constant bank, MUFU: under one time in 10) only the next LATE instructions
-   are looked at: an assumption that those read their registers no later than that. */
-#define LATE 24
-static int late_writer(const struct sp_func *f, int j, const struct sass_ru *rus, const unsigned char *ctls, int late)
+   ptxas gives all of these read barriers), holds a read barrier.  However far the writer is: ptxas has a
+   SEL wait for the read barrier of a load from shared memory 25 instructions and 79 cycles before it. */
+static int late_writer(const struct sp_func *f, int j, const struct sass_ru *rus, const unsigned char *ctls)
 {
     const struct sass_ru *me = &rus[j];
     int i, u, k, v, m;
     if (!me->nu) return 0;
-    for (i = j + 1; i < f->n && i - j <= late; i++) {
+    for (i = j + 1; i < f->n; i++) {
         const struct sass_ru *ru = &rus[i];
         if (f->v[i].in.cls < 0) return 1;
         if (ctls[i] && strncmp(sass_classes[f->v[i].in.cls].name, "NOP", 3)) return 1;
@@ -677,7 +676,7 @@ static int late_writer(const struct sp_func *f, int j, const struct sass_ru *rus
 }
 
 /* Arithmetic of doubles and conversions to and from 64 bits, by name (the table's mark for them, the NOPs
-   ptxas lets follow, misses the shapes it saw seldom). */
+   ptxas lets follow, misses the shapes it saw seldom and has shapes that are none). */
 static int is_double(const struct sass_insn *in)
 {
     static const char *const d[] = {"DADD", "DMUL", "DFMA", "DSETP", "DMNMX", 0};
@@ -695,6 +694,18 @@ static int is_double(const struct sass_insn *in)
             ;
     t[i] = 0;
     return strstr(t, ".F64") || strstr(t, ".S64") || strstr(t, ".U64") || strstr(t, "64H") != 0;
+}
+
+/* Instructions that read or write a register the roles do not follow (the return address, the B
+   registers of BSSY, the base of local memory): they drain, so that nothing is said about when. */
+static int hidden_reg(const struct sass_insn *in)
+{
+    static const char *const d[] = {"RPCMOV", "BMOV", "B2R", "R2B", "GETLMEMBASE", "SETLMEMBASE", "SETCTAID", "PMTRIG", 0};
+    const char *n = sass_classes[in->cls].name;
+    int i;
+    for (i = 0; d[i]; i++)
+        if (!strncmp(n, d[i], strlen(d[i]))) return 1;
+    return 0;
 }
 
 /* SASS_SCHED_ONLY=A,B (barriers) and SASS_SCHED_SLOW=A,B (arithmetic not counted without barriers): only the
@@ -722,9 +733,13 @@ int ss_schedule(struct sp_func *f, long *nstalled)
     unsigned orphan = 0;        /* those of them that stand for no register (FENCE, a store's memory) */
     unsigned lastset = 0;       /* those the instruction before set */
     long bar_age[6];
-    int nobar = getenv("SASS_SCHED_BAR") == 0; /* barriers only when asked for */
+    int nobar = getenv("SASS_SCHED_NOBAR") != 0; /* (the scheduler without the scoreboard) */
     unsigned resv = 0;          /* barriers that are not given out */
-    int ctlstall = getenv("SASS_SCHED_CTL") != 0;
+    /* Control flow that gets ptxas's common smallest stall count instead of the drain, once everything on its
+       way has had its time and every barrier has been waited for.  BSSY may not (a test fails: it writes a B
+       register, which nothing here follows), nor may some other (BREAK, BAR, MEMBAR ... : not looked into). */
+    const char *ctlstall = getenv("SASS_SCHED_CTL") ? getenv("SASS_SCHED_CTL") : "BRA,BSYNC,WARPSYNC,ENDCOLLECTIVE";
+    int mmaanti = getenv("SASS_SCHED_MMAANTI") ? atoi(getenv("SASS_SCHED_MMAANTI")) : 8;
     unsigned char *keep = (unsigned char *)calloc((size_t)f->n + 1, 1), *ctls;
     struct sass_ru *rus;
 
@@ -819,8 +834,9 @@ int ss_schedule(struct sp_func *f, long *nstalled)
                readers seen (a write barrier does not hold its result: tried) is counted with the longest
                gap for every reader the table does not have.  What is not known at all drains. */
             isb = !nobar && !isp && !ctl && !nop && j >= rlo && j < rhi;
-            if ((what & 16) && (what & 15) != 2) what &= 15; /* (a store of 64 bits behind one, a LEA: not meant) */
-            if (is_double(in)) what |= 16;
+            /* (the table's mark for NOPs behind an instruction is not used: one rare shape of LDG.E.U8 has it) */
+            what &= 15;
+            if (is_double(in) || hidden_reg(in)) what |= 16;
             if (what & 16) {
                 /* Arithmetic of doubles: ptxas gives it a barrier and still lets some 50 cycles of NOPs pass
                    before what waits for it (the barrier seems not to hold from the start); there are no
@@ -882,7 +898,17 @@ int ss_schedule(struct sp_func *f, long *nstalled)
                 if (q->rold >= 0) want(&c, q->rold, 0, q->roix);
                 for (i = 0; i < q->rn; i++) {
                     int g = gap_of(q->rkey[i], key, pair_type(SS_T_A, &ru.def[u], k, q->rk[i]));
-                    if (q->rkey[i] >= 0 && kmma[q->rkey[i]]) want(&c, q->rt[i], g < 0 ? anti_gap(q->rkey[i]) : g, q->rix[i]);
+                    if (q->rkey[i] >= 0 && kmma[q->rkey[i]]) {
+                        /* A matrix product reads its operands for 8 cycles: every arithmetic writer ptxas lets
+                           follow one has that gap or a few have less - where the product does not read the
+                           register, the roles take every operand for four registers - and 6 was wrong on
+                           the device.  A load may follow at once (ptxas has LDSM into the fragment's own
+                           registers the cycle after): its result comes later than that. */
+                        g = g < 0 ? anti_gap(q->rkey[i]) : g;
+                        if (g < mmaanti && !(isb && ru.nd)) g = mmaanti;
+                        want(&c, q->rt[i], g, q->rix[i]);
+                        continue;
+                    }
                     else want(&c, q->rt[i], g < 0 || g > ss_tab_anti ? ss_tab_anti : g, q->rix[i]);
                 }
             }
@@ -910,11 +936,14 @@ int ss_schedule(struct sp_func *f, long *nstalled)
                 for (k = 0; k < ru.def[u].w; k++) w |= wmask[slot_of(&ru.def[u], k)] | rmask[slot_of(&ru.def[u], k)];
             if (isb) w |= orphan;
             if (!(isp || isb)) w |= pending;
+            if (!nobar && !isp && !isb && !nop && !keep[j] && ru.nu && j >= rlo && j < rhi &&
+                (!ctl || !strncmp(sass_classes[in->cls].name, "BAR", 3)) && late_writer(f, j, rus, ctls))
+                need[nneed++] = 1; /* (what drains reads late too: a barrier named by a register, a sum of doubles) */
             if (isb) {
                 int kb = key >= 0 ? ss_tab_keys[key].bar : 0;
                 if (ru.nd) need[nneed++] = 0;                                     /* its result */
                 else if (kb & 1) need[nneed++] = 2;                               /* a write barrier for no register */
-                if (late_writer(f, j, rus, ctls, (kb & 6) == 4 ? LATE : f->n)) need[nneed++] = 1;
+                if (late_writer(f, j, rus, ctls)) need[nneed++] = 1;
             }
             for (i = 0; i < nneed; i++) {
                 int b = 0;
@@ -957,10 +986,24 @@ int ss_schedule(struct sp_func *f, long *nstalled)
             pending = orphan = 0;
         }
         lastset = 0;
+        for (i = 0; i < nneed; i++) {
+            int b = need[i] >> 4;
+            pending |= 1u << b;
+            bar_age[b] = j + 1;
+            lastset |= 1u << b;
+            if ((need[i] & 15) == 1) {
+                in->rbar = (unsigned)b;
+                for (u = 0; u < ru.nu; u++)
+                    for (k = 0; k < ru.use[u].w; k++) rmask[slot_of(&ru.use[u], k)] |= (unsigned char)(1u << b);
+            } else {
+                in->wbar = (unsigned)b;
+                if ((need[i] & 15) == 2) orphan |= 1u << b;
+            }
+        }
         if (ctl) {
             clear_pend(c.pd);
             c.ncs = 0;
-            if (ctlstall && in->cls >= 0 && key >= 0 && (ss_tab_keys[key].bar & 4) && ss_tab_keys[key].smin && !keep[j] && j >= rlo && j < rhi &&
+            if (!nobar && in->cls >= 0 && key >= 0 && (!strcmp(ctlstall, "1") || listed(ctlstall, sass_classes[in->cls].name)) && (ss_tab_keys[key].bar & 4) && ss_tab_keys[key].smin && !keep[j] && j >= rlo && j < rhi &&
                 !(ru.flags & (SASS_RU_UNSURE | SASS_RU_CALL | SASS_RU_RET | SASS_RU_EXIT)))
                 in->stall = ss_tab_keys[key].smin;
             continue;
@@ -979,23 +1022,10 @@ int ss_schedule(struct sp_func *f, long *nstalled)
             c.t += 1;
             continue;
         }
-        in->stall = ismma && ss_tab_keys[key].smin > 1 ? ss_tab_keys[key].smin : 1;
+        /* (what is not plain arithmetic never gets less than ptxas's smallest: REDG has 4, a matrix product 8) */
+        in->stall = key >= 0 && !ss_tab_keys[key].pure && ss_tab_keys[key].smin > 1 ? ss_tab_keys[key].smin : 1;
         ns++;
         c.cs[c.ncs++] = j;
-        for (i = 0; i < nneed; i++) {
-            int b = need[i] >> 4;
-            pending |= 1u << b;
-            bar_age[b] = j + 1;
-            lastset |= 1u << b;
-            if ((need[i] & 15) == 1) {
-                in->rbar = (unsigned)b;
-                for (u = 0; u < ru.nu; u++)
-                    for (k = 0; k < ru.use[u].w; k++) rmask[slot_of(&ru.use[u], k)] |= (unsigned char)(1u << b);
-            } else {
-                in->wbar = (unsigned)b;
-                if ((need[i] & 15) == 2) orphan |= 1u << b;
-            }
-        }
         for (u = 0; u < ru.nd; u++)
             for (k = 0; k < ru.def[u].w; k++) {
                 struct pend *q = &c.pd[slot_of(&ru.def[u], k)];

@@ -102,7 +102,7 @@ void sass_roles(const struct sass_insn *in, struct sass_ru *o)
     const struct sass_class *c;
     char text[256], mn[96];
     const char *t;
-    int i, dw = 1, sw = 1, cw = 1, bw = 1, aw = 1, isnodest = 0, data16 = 0, wide_last = -1, maydef = 0, allp = 0;
+    int i, dw = 1, sw = 1, cw = 1, bw = 1, aw = 1, ow = 1, isnodest = 0, data16 = 0, wide_last = -1, maydef = 0, allp = 0;
     size_t l;
     unsigned pmask = 0x7f;
 
@@ -187,7 +187,8 @@ void sass_roles(const struct sass_insn *in, struct sass_ru *o)
          * shape.  Not worked out per shape: every register operand is taken
          * as 4 wide when read, and the result as 4 wide and as leaving the
          * old values wanted (it ends no range). */
-        dw = aw = bw = cw = 4;
+        dw = aw = bw = cw = ow = 4; /* (ow: the scale operands of OMMA / QMMA: ptxas has an OMMA wait for a load of
+                                       the fourth register from the one it names) */
         maydef = 1;
     } else if (base_is(mn, "CS2R")) {
         dw = 2; /* 64 bits unless .32 */
@@ -232,7 +233,7 @@ void sass_roles(const struct sass_insn *in, struct sass_ru *o)
             } else if (pos == 64 && data16 == 2) {
                 add(o->def, &o->nd, SASS_MAXDEF, SASS_RK_R, v, 4);
             } else {
-                int w = addr64(c, i) || i == wide_last ? 2 : pos == 24 ? aw : pos == 32 ? bw : pos == 64 ? cw : 1;
+                int w = addr64(c, i) || i == wide_last ? 2 : pos == 24 ? aw : pos == 32 ? bw : pos == 64 ? cw : ow;
                 add(o->use, &o->nu, SASS_MAXUSE, SASS_RK_R, v, w);
             }
             break;

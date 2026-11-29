@@ -550,8 +550,9 @@ the `BSYNC`; uniform registers go beyond UR63 (UR79 occurs).
 ## 4c. A scheduler by rule (`sass/sched.c`): experimental
 
 `ss_schedule` sets every scheduling field of a function from nothing
-(pass `resched` over ptxas's code; `SASS_PX_SCHED=1` for our own). The px
-pass drains by default.
+(pass `resched` over ptxas's code; `ss_schedule_insns`, which the px
+front end calls under `PX_SCHED=1`, for our own). The px front end
+drains by default.
 
 **Why it matters** (measured, RTX PRO 4000, ufsm `bench_f4conv 256`, all
 output hashes identical to ptxas's schedule): with every instruction
@@ -634,6 +635,8 @@ to 700 KB; the GPU was shared while these ran, so the times are rough):
 | every instruction drains | 46 of 46 | 2632 ms (5.5x) |
 | counted arithmetic, the rest drains | 46 of 46 | 1257 ms (2.6x) |
 | the same with barriers on loads | 46 of 46 | 1200 ms (2.5x) |
+| the scoreboard (below), control flow draining | 46 of 46 | 686 ms (1.43x) |
+| the scoreboard, branches with stall counts (the default now) | 46 of 46 | 585 ms (1.22x) |
 
 (The stem kernel: 2.8 ms, 14.2 ms draining, 7.1 ms with counts and
 barriers.) The table these two rows use was collected from 5,035 ptxas
@@ -648,9 +651,93 @@ gives arithmetic a read barrier now and then), and a shape seen too
 seldom is counted like the slowest counted shape of its class and
 mnemonic.
 
-What still separates this from ptxas: control flow drains and closes
-everything before it, loads overlap with arithmetic but not with stores,
-no reuse flags, and stall counts that are the table's smallest plus the
+(The first four rows are the scheduler as it was, which
+`SASS_SCHED_NOBAR` still gives.)
+
+**The scoreboard** (the default; stem kernel 2.83 ms as ptxas ships it,
+14.2 draining, 7.4 counted, 3.49 with this). The six barriers are used
+as ptxas uses them, by these rules:
+
+- An instruction that is not counted arithmetic and whose class and
+  mnemonic ptxas gives a write barrier at least one time in 50 (loads,
+  `MUFU`, `S2R`, conversions, `SHFL`, `ATOM`; arithmetic has none ever)
+  holds a write barrier for its result. Every reader and second writer
+  of the result waits for it.
+- It holds a read barrier too if anything later in the straight line
+  writes one of its operands, or control flow follows; that writer waits.
+  Stores, which have no result, hold only this.
+- When all six are held, the oldest is waited for and taken by the same
+  instruction (ptxas does the same: 571 instructions of nine ufsm cubins
+  wait for the barrier they set).
+- A barrier set with stall 1 and waited for by the next instruction gets
+  stall 2 (ptxas never has less than 2 between the two, in 60,000 pairs).
+- Arithmetic that is not counted for want of sampled readers is counted
+  with 15 for every reader the table does not have.
+- A matrix product is counted: the stall count ptxas's has at the least
+  (8 to 11), the table's gap to each reader, the largest gap seen for a
+  reader the table does not have; if the gap does not fit into the stall
+  counts between the two the product drains.
+- A branch (`BRA`, `BSYNC`, `WARPSYNC`, `ENDCOLLECTIVE`) waits for every
+  barrier held, lets every result on its way have its full time, and
+  gets ptxas's common smallest stall count (5) instead of the drain.
+  Nothing is carried across it.
+- Draining remain: `BSSY` and the rarer control flow, arithmetic of
+  doubles, instructions with a register the roles do not follow
+  (`RPCMOV`, `BMOV`), what the tables do not know. `LDGDEPBAR` and
+  `DEPBAR` keep SB0, which nothing else gets.
+
+**What the device taught about barriers** (each a failing test or a
+wrong hash of `bench_f4conv`, bisected by module, by instruction range
+and by mnemonic; the switches are `SASS_MODS`, `SASS_SCHED_RANGE`,
+`SASS_SCHED_ONLY`, `SASS_SCHED_SLOW`, `SASS_SCHED_NOMMA`,
+`SASS_SCHED_CTL`):
+
+- *A write barrier on plain arithmetic does not hold its result.* With
+  one on every uncounted `ISETP` and `MOV`, 27 of the 52 tests failed.
+  Barriers go only where ptxas puts them.
+- *A load's guard reads its predicate late.* `LOP3.LUT P` then
+  `@P LDS`: ptxas never has less than 13 between them, and 8 (what
+  `LOP3`'s arithmetic readers need, plus 2) was wrong. A pair the table
+  does not have whose reader is not arithmetic gets 15.
+- *A read barrier is needed at any distance.* ptxas has a `SEL` wait for
+  the read barrier of an `LDS` 25 instructions and 79 cycles earlier;
+  with a look-ahead of 24 instructions a store in a long straight line
+  lost its operand.
+- *`MUFU.TANH` is not arithmetic.* ptxas gives it a write barrier three
+  times in four in one kernel and less than every second time over the
+  corpus (it counts where the reader is far); taking its class for
+  fixed-latency was wrong.
+- *Arithmetic of doubles needs more than its barrier.* ptxas gives
+  `DADD`, `DMUL`, `DFMA`, `DSETP`, `F2F.F64`, `F2I` / `I2F` with 64 bits
+  and `FRND.F64` a barrier and still lets three or four `NOP`s with
+  stall 15 pass before the instruction that waits for it. With the
+  barrier and no `NOP`s the sums of doubles were wrong in the sixth
+  digit. These drain.
+- *A matrix product reads its operands for 8 cycles.* Every arithmetic
+  writer ptxas lets follow an `OMMA` on one of its operands has a gap of
+  8 or more, apart from a few with less where the product does not read
+  the register (the roles take every operand for four registers, so the
+  table's smallest is too small here). 6 gave a different output hash on
+  every run, 8 the right one. A load may follow at once.
+- *`HMMA` to the `HMMA` that adds to it needs 29 cycles*; ptxas puts two
+  instructions that do nothing in between.
+- *`BSSY` may not lose its drain* (one test fails with stall counts on
+  it), though ptxas gives it stall 1 to 3: it writes a B register, which
+  nothing here follows.
+- Three errors of the roles showed only now, because a drain had hidden
+  them: `LDSM.16.M88.4` writes four registers (its last modifier is the
+  count), the scale operands of `OMMA` are more than one register (ptxas
+  has an `OMMA` wait for the load of the fourth from the one named), and
+  `P2R` / `R2P` with a constant mask name only those predicates (the
+  table had a gap of 1 from `ISETP` to `P2R`).
+- `OMMA` and `QMMA` have reuse flags of their own for the fifth and
+  sixth operands, fields of the class and not the common three bits;
+  rescheduling left ptxas's standing. They are cleared.
+
+What still separates this from ptxas (1.22 times its time): nothing is
+carried across a branch (every barrier is waited for there and every
+result gets its full latency first), `BSSY` and doubles drain, no reuse
+flags, and stall counts that are the table's smallest plus the
 allowances.
 
 **Classes the first tables lacked.** The cubins of the current ufsm

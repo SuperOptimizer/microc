@@ -22,3 +22,7 @@
        1 @ cvt.rn.f32.s32 f32,r32	@!%p1 cvt.rn.f32.s32 %f1, %r7;
        1 @ setp.lt.s64 p,r64,r64	@%p1 setp.lt.s64 %p2, %rd7, %rd9;
        1 @ popc.b64 r32,r64	@%p1 popc.b64 %r5, %rd5;
+       1 div.s32 r32,r32,i	div.s32 %r8, %r7, 3;
+       1 rem.u32 r32,r32,i	rem.u32 %r8, %r7, 10;
+       1 div.u32 r32,i,r32	div.u32 %r8, 1000000, %r7;
+       1 cvt.rn.f16x2.e4m3x2 r32,r16	cvt.rn.f16x2.e4m3x2 %r207, %h1;

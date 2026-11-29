@@ -408,6 +408,38 @@ static const char *sfx_ld(const char *t)
     return "";
 }
 
+/* a / b and a % b of two unsigned 32-bit registers, b not 0, as ptxas computes them: 2^32 / b from the
+   reciprocal of b as a float rounded up, made exact by one step, then the quotient corrected twice */
+static void udiv32(struct is *s, struct val a, struct val b, struct val *q, struct val *r)
+{
+    struct val f = R(newv(s, PX_R_B32)), q0 = R(newv(s, PX_R_B32)), t = R(newv(s, PX_R_B32)), rr = R(newv(s, PX_R_B32));
+    struct val qq = R(newv(s, PX_R_B32)), rem = R(newv(s, PX_R_B32)), q1 = R(newv(s, PX_R_B32)), p = R(newv(s, PX_R_PRED));
+    struct val qa = R(newv(s, PX_R_B32)), ra = R(newv(s, PX_R_B32)), p2 = R(newv(s, PX_R_PRED));
+    *q = R(newv(s, PX_R_B32));
+    *r = R(newv(s, PX_R_B32));
+    E(s, "I2F.U32.RP @0, $1", 2, f, b);
+    E(s, "MUFU.RCP @0, $0", 1, f);
+    E(s, "IADD @0, $0, 0xffffffe", 1, f);
+    E(s, "F2I.FTZ.U32.TRUNC.NTZ @0, $1", 2, q0, f);
+    E(s, "IMAD @0, $1, $2, RZ", 3, t, q0, b);
+    E(s, "IADD @0, RZ, -$0", 1, t);
+    E(s, "IMAD.HI.U32 @0, $1, $0, RZ", 2, t, q0);
+    E(s, "IADD @0, $1, $2", 3, rr, q0, t);
+    E(s, "IMAD.HI.U32 @0, $1, $2, RZ", 3, qq, rr, a);
+    E(s, "IMAD @0, $1, $2, RZ", 3, rem, qq, b);
+    E(s, "IADD @0, $1, -$0", 2, rem, a);
+    E(s, "ISETP.GE.U32.AND @0, PT, $1, $2, PT", 3, p, rem, b);
+    E(s, "IADD @0, $1, 0x1", 2, q1, qq);
+    E(s, "SEL @0, $1, $2, $3", 4, qa, q1, qq, p);
+    E(s, "IADD @0, $1, -$2", 3, q1, rem, b);
+    E(s, "SEL @0, $1, $2, $3", 4, ra, q1, rem, p);
+    E(s, "ISETP.GE.U32.AND @0, PT, $1, $2, PT", 3, p2, ra, b);
+    E(s, "IADD @0, $1, 0x1", 2, q1, qa);
+    E(s, "SEL @0, $1, $2, $3", 4, *q, q1, qa, p2);
+    E(s, "IADD @0, $1, -$2", 3, q1, ra, b);
+    E(s, "SEL @0, $1, $2, $3", 4, *r, q1, ra, p2);
+}
+
 static void sel(struct is *s, const struct px_stmt *st)
 {
     struct opw o;
@@ -830,6 +862,89 @@ static void sel(struct is *s, const struct px_stmt *st)
         E(s, fmt, 2, x, R(a->reg));
         return;
     }
+    /* 32-bit division and remainder. By 0 the result is ~0 (what ptxas's code gives; PTX leaves it open). */
+    if (na == 3 && (!strcmp(op, "div") || !strcmp(op, "rem")) && (!strcmp(t, "u32") || !strcmp(t, "s32")) && o.n == 2) {
+        struct val a = VR(s, st, 1, PX_R_B32), b = VR(s, st, 2, PX_R_B32), q, r, x, pz = R(newv(s, PX_R_PRED)), nb = R(newv(s, PX_R_B32));
+        int sg = t[0] == 's', dv = op[0] == 'd';
+        if (a.kind != 0 || b.kind != 0) {
+            a = R(newv(s, PX_R_B32));
+            b = R(newv(s, PX_R_B32));
+            E(s, "MOV @0, $1", 2, a, V(s, st, 1));
+            E(s, "MOV @0, $1", 2, b, V(s, st, 2));
+        }
+        if (sg) {
+            struct val aa = R(newv(s, PX_R_B32)), ab = R(newv(s, PX_R_B32)), pn = R(newv(s, PX_R_PRED)), n = R(newv(s, PX_R_B32));
+            E(s, "IABS @0, $1", 2, aa, a);
+            E(s, "IABS @0, $1", 2, ab, b);
+            udiv32(s, aa, ab, &q, &r);
+            x = dv ? q : r;
+            if (dv) {
+                struct val sx = R(newv(s, PX_R_B32));
+                E(s, "LOP3.LUT @0, $1, $2, RZ, 0x3c, !PT", 3, sx, a, b);
+                E(s, "ISETP.LT.AND @0, PT, $1, RZ, PT", 2, pn, sx);
+            } else
+                E(s, "ISETP.LT.AND @0, PT, $1, RZ, PT", 2, pn, a);
+            E(s, "IADD @0, RZ, -$1", 2, n, x);
+            E(s, "SEL @0, $0, $1, $2", 3, n, x, pn);
+            x = n;
+        } else {
+            udiv32(s, a, b, &q, &r);
+            x = dv ? q : r;
+        }
+        E(s, "ISETP.EQ.U32.AND @0, PT, $1, RZ, PT", 2, pz, b);
+        E(s, "LOP3.LUT @0, RZ, $1, RZ, 0x33, !PT", 2, nb, b);
+        E(s, "SEL @0, $1, $2, $3", 4, V(s, st, 0), nb, x, pz);
+        return;
+    }
+    /* a / b by the reciprocal; a divisor below the smallest normal number is scaled first, and a with it */
+    if (na == 3 && !strcmp(st->name, "div.approx.f32")) {
+        struct val a = VR(s, st, 1, PX_R_B32), b = VR(s, st, 2, PX_R_B32), tt = R(newv(s, PX_R_B32)), p = R(newv(s, PX_R_PRED));
+        struct val bs = R(newv(s, PX_R_B32)), as = R(newv(s, PX_R_B32));
+        E(s, "FADD @0, -RZ, |$1|", 2, tt, b);
+        E(s, "FSETP.LT.AND @0, PT, $1, 0x800000, PT", 2, p, tt);
+        E(s, "FMUL @0, $1, 0x4b800000", 2, bs, b);
+        E(s, "FSEL @0, $0, $1, $2", 3, bs, b, p);
+        E(s, "MUFU.RCP @0, $0", 1, bs);
+        E(s, "FMUL @0, $1, 0x4b800000", 2, as, a);
+        E(s, "FSEL @0, $0, $1, $2", 3, as, a, p);
+        E(s, "FMUL @0, $1, $2", 3, V(s, st, 0), as, bs);
+        return;
+    }
+    if (na == 2 && !strcmp(st->name, "rsqrt.approx.f32")) {
+        struct val a = VR(s, st, 1, PX_R_B32), tt = R(newv(s, PX_R_B32)), p = R(newv(s, PX_R_PRED)), as = R(newv(s, PX_R_B32));
+        struct val rs = R(newv(s, PX_R_B32));
+        E(s, "FADD @0, -RZ, |$1|", 2, tt, a);
+        E(s, "FSETP.LT.AND @0, PT, $1, 0x800000, PT", 2, p, tt);
+        E(s, "FMUL @0, $1, 0x4b800000", 2, as, a);
+        E(s, "FSEL @0, $0, $1, $2", 3, as, a, p);
+        E(s, "MUFU.RSQ @0, $0", 1, as);
+        E(s, "FMUL @0, $1, 0x45800000", 2, rs, as);
+        E(s, "FSEL @0, $1, $2, $3", 4, V(s, st, 0), rs, as, p);
+        return;
+    }
+    if (na == 3 && (!strcmp(st->name, "min.f64") || !strcmp(st->name, "max.f64"))) {
+        struct val a = VR(s, st, 1, PX_R_B64), b = VR(s, st, 2, PX_R_B64), p0 = R(newv(s, PX_R_PRED)), p1 = R(newv(s, PX_R_PRED));
+        struct val tmp = R(newv(s, PX_R_B64));
+        struct px_minsn *mi;
+        if (a.kind != 0 || b.kind != 0) {
+            fail(s, "the smaller or larger of a double and zero: not selected yet", st);
+            return;
+        }
+        E(s, st->name[1] == 'i' ? "DSETP.MIN.AND @0, @1, $2, $3, PT" : "DSETP.MAX.AND @0, @1, $2, $3, PT", 4, p0, p1, a, b);
+        E(s, "SEL @0, $1, $2, $3", 4, tmp, a, b, p0);
+        E(s, "FSEL @0h, $1h, $2h, $3", 4, tmp, a, b, p0);
+        /* (both not numbers: the second, made quiet) */
+        mi = E(s, "LOP3.LUT @0h, $1h, 0x80000, RZ, 0xfc, !PT", 2, tmp, b);
+        mi->guard = p1.v;
+        E(s, "MOV.64 @0, $1", 2, V(s, st, 0), tmp);
+        return;
+    }
+    if (na == 2 && !strcmp(st->name, "cvt.ftz.f64.f32")) {
+        struct val tt = R(newv(s, PX_R_B32));
+        E(s, "FMUL.FTZ @0, $1, 0x3f800000", 2, tt, VR(s, st, 1, PX_R_B32));
+        E(s, "F2F.F64.F32 @0, $1", 2, V(s, st, 0), tt);
+        return;
+    }
     if (na == 1 && !strcmp(st->name, "activemask.b32")) {
         E(s, "VOTE.ANY @0, PT, PT", 1, V(s, st, 0));
         return;
@@ -882,7 +997,10 @@ static void sel(struct is *s, const struct px_stmt *st)
             {"shf.r.wrap.b32", "SHF.R.W.U32 @0, $1, $3, $2", PX_R_B32},
             {"shf.l.wrap.b32", "SHF.L.W.U32.HI @0, $1, $3, $2", PX_R_B32},
             {"copysign.f32", "LOP3.LUT @0, $2, 0x80000000, $1, 0xb8, !PT", PX_R_B32},
-            {"neg.s64", "IADD.64 @0, RZ, -$1", PX_R_B64}, {0, 0, 0}};
+            {"neg.s64", "IADD.64 @0, RZ, -$1", PX_R_B64},
+            {"cvt.rzi.u64.f64", "F2I.U64.F64.TRUNC @0, $1", PX_R_B64}, {"cvt.rn.f64.u64", "I2F.F64.U64 @0, $1", PX_R_B64},
+            {"cvt.rn.f16x2.e4m3x2", "F2FP.F16.E4M3.UNPACK_B @0, $1", PX_R_B32},
+            {"cvt.rn.satfinite.e4m3x2.f32", "F2FP.SATFINITE.E4M3.F32.PACK_AB_MERGE_C @0, $1, $2, RZ", PX_R_B32}, {0, 0, 0}};
         int k;
         for (k = 0; one[k].ptx; k++)
             if (!strcmp(st->name, one[k].ptx)) {

@@ -2172,6 +2172,54 @@ static void sel(struct is *s, const struct px_stmt *st)
         E(s, "IADD.64 @0, $1, $2", 3, V(s, st, 0), VR(s, st, 1, PX_R_B64), b);
         return;
     }
+    if (na == 2 && !strcmp(op, "red") && o.n == 3 && !strcmp(o.w[1], "add") && !strcmp(t, "f32") && !st->guard) {
+        /* A float added where the address says which memory it is: the instruction for global memory says
+           in a predicate whether it was that; if not, shared memory (QSPC.E.S: read, add, write if nobody
+           wrote in between, the address its low half), then memory an atomic can be done in at all
+           (QSPC.E.D: the same with the whole address), and what is left is the thread's own. */
+        const struct px_opnd *a = arg(s, st, 0);
+        if (a && a->kind == PX_O_MEM && a->reg >= 0) {
+            struct val x = VR(s, st, 1, PX_R_B32), ad = R(newv(s, PX_R_B64)), p = R(newv(s, PX_R_PRED));
+            struct val old = R(newv(s, PX_R_B32)), nw = R(newv(s, PX_R_B32)), lo = R(newv(s, PX_R_B32));
+            int done = s->o->nlab++, l2 = s->o->nlab++, l3 = s->o->nlab++, a1 = s->o->nlab++, a2 = s->o->nlab++;
+            struct px_minsn *mi;
+            s->o->uses_desc = 1;
+            if (a->off) {
+                struct val k = R(newv(s, PX_R_B64));
+                E(s, "MOV ^0, $1", 2, k, I((px_u64)a->off & 0xffffffffUL));
+                E(s, "MOV @0h, $1", 2, k, I((px_u64)a->off >> 32 & 0xffffffffUL));
+                E(s, "IADD.64 @0, $1, $2", 3, ad, R(s->rb + a->reg), k);
+            } else
+                E(s, "MOV.64 @0, $1", 2, ad, R(s->rb + a->reg));
+            E(s, "ATOM.E.ADD.F32.FTZ.RN.STRONG.GPU @0, RZ, desc[UR4][$1.64], $2", 3, p, ad, x);
+            mi = E(s, "BRA", 0), mi->target = done, mi->guard = p.v;
+            E(s, "QSPC.E.S @0, RZ, [$1]", 2, p, ad);
+            mi = E(s, "BRA", 0), mi->target = l2, mi->guard = p.v, mi->gneg = 1;
+            E(s, "MOV @0, $1", 2, lo, ad);
+            mi = newi(s), mi->label = a1;
+            E(s, "LDS @0, [$1]", 2, old, lo);
+            E(s, "FADD @0, $1, $2", 3, nw, x, old);
+            E(s, "ATOMS.CAST.SPIN @0, [$1], $2, $3", 4, p, lo, old, nw);
+            mi = E(s, "BRA", 0), mi->target = a1, mi->guard = p.v, mi->gneg = 1;
+            mi = E(s, "BRA", 0), mi->target = done;
+            mi = newi(s), mi->label = l2;
+            E(s, "QSPC.E.D @0, RZ, [$1]", 2, p, ad);
+            mi = E(s, "BRA", 0), mi->target = l3, mi->guard = p.v, mi->gneg = 1;
+            mi = newi(s), mi->label = a2;
+            E(s, "LD.E @0, [$1]", 2, old, ad);
+            E(s, "FADD @0, $1, $2", 3, nw, x, old);
+            E(s, "ATOM.E.CAST.SPIN PT, @0, [$1], $2, $0", 3, nw, ad, old);
+            E(s, "ISETP.EQ.U32.AND @0, PT, $1, 0x1, PT", 2, p, nw);
+            mi = E(s, "BRA", 0), mi->target = a2, mi->guard = p.v, mi->gneg = 1;
+            mi = E(s, "BRA", 0), mi->target = done;
+            mi = newi(s), mi->label = l3;
+            E(s, "LD.E @0, desc[UR4][$1.64]", 2, old, ad);
+            E(s, "FADD @0, $1, $2", 3, nw, x, old);
+            E(s, "ST.E desc[UR4][$1.64], $0", 2, nw, ad);
+            mi = newi(s), mi->label = done;
+            return;
+        }
+    }
     if (na == 2 && !strcmp(op, "red") && o.n == 3 && !strcmp(o.w[1], "add") && (!strcmp(t, "u32") || !strcmp(t, "s32"))) {
         const struct px_opnd *a = arg(s, st, 0);
         if (a && a->kind == PX_O_MEM && a->reg >= 0 && !a->off) {

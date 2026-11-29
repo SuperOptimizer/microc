@@ -1,0 +1,47 @@
+.version 9.1
+.target sm_120a
+.address_size 64
+.shared .align 4 .b8 sh[64];
+.visible .entry k_rd(.param .u64 p_o, .param .u32 p_n)
+{
+	.reg .b32 %r<16>; .reg .b64 %rd<12>; .reg .f32 %f<8>; .reg .pred %p<4>;
+	.local .align 4 .b8 lc[16];
+	ld.param.u64 %rd1, [p_o];
+	ld.param.u32 %r1, [p_n];
+	mov.u32 %r2, %tid.x;
+	add.u32 %r3, %r2, %r1;
+	cvt.rn.f32.u32 %f1, %r3;
+	mul.f32 %f1, %f1, 0f3E800000;
+	/* global: every thread into word 0 and word 5 */
+	/* (the buffer holds 0xdeadbeef, about -2^62: what is added is a multiple of 2^41, so the sum is exact) */
+	mul.f32 %f5, %f1, 0f55000000;
+	red.add.f32 [%rd1], %f5;
+	red.add.f32 [%rd1+20], %f5;
+	/* shared through a generic address */
+	setp.eq.u32 %p1, %r2, 0;
+	@!%p1 bra L1;
+	mov.b32 %r4, 0;
+	mov.u32 %r5, sh;
+	st.shared.u32 [%r5+8], %r4;
+L1:
+	bar.sync 0;
+	mov.u64 %rd2, sh;
+	cvta.shared.u64 %rd3, %rd2;
+	red.add.f32 [%rd3+8], %f1;
+	bar.sync 0;
+	/* local through a generic address */
+	mov.u64 %rd4, lc;
+	cvta.local.u64 %rd5, %rd4;
+	mov.f32 %f2, 0f40400000;
+	st.f32 [%rd5+4], %f2;
+	red.add.f32 [%rd5+4], %f1;
+	ld.f32 %f3, [%rd5+4];
+	mov.u32 %r6, sh;
+	ld.shared.f32 %f4, [%r6+8];
+	add.f32 %f3, %f3, %f4;
+	cvt.u64.u32 %rd6, %r2;
+	shl.b64 %rd6, %rd6, 2;
+	add.u64 %rd7, %rd1, %rd6;
+	st.global.f32 [%rd7+64], %f3;
+	ret;
+}

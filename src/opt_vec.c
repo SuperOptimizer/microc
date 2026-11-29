@@ -59,6 +59,7 @@ static u32 *ioff; /* an index or address (K_IDX, K_ADDR): the value from outside
 #define IOFF_ZX 0x20000000U /* in ioff: the value is added 32 bits wide and the sum zero-extended (guarded against wrapping) */
 static int vec_twoinv; /* ((k + i) + c) << s indexes (MCC_NOVECTWOINV: not) */
 static int zext_guard; /* such indexes are taken (MCC_NOVECZX: not) */
+static int nov64eq;    /* MCC_NOV64EQ: search loops leave 64-bit integer compares scalar (x64.c's 64-bit-lane EQ / NE, 11-28) */
 static u32 idx_off, walk_off;
 static u32 gth[MAX_GATH], ngth; /* the gathering loads */ /* that of the index is_idx and the access walks found */
 static u32 L;
@@ -2277,7 +2278,7 @@ static u32 s_vec(u32 x, u32 civ)
         }
         if ((ty == IT_I32 || ty == IT_F32) ? slanesz > 4 : (ty == IT_I64 || ty == IT_F64) ? slanesz != 8 : 1)
             return 0;
-        if (op >= OP_EQ && op <= OP_SGE && slanesz == 8 && ty == IT_I64 && op != OP_EQ && op != OP_NE)
+        if (op >= OP_EQ && op <= OP_SGE && slanesz == 8 && ty == IT_I64 && ((op != OP_EQ && op != OP_NE) || nov64eq))
             return 0;
         a = s_vec(i->a, civ);
         b = a ? s_vec(i->b, civ) : 0;
@@ -2586,6 +2587,7 @@ int opt_vectorise(Func *fn)
     vty = vw == 32 ? IT_V256 : IT_V128;
     ir_resolve_all(f);
     zext_guard = opt_arch == ARCH_X64 && !getenv("MCC_NOVECZX");
+    nov64eq = getenv("MCC_NOV64EQ") != 0;
     vec_twoinv = opt_arch == ARCH_X64 && !getenv("MCC_NOVECTWOINV");
     if (opt_arch == ARCH_X64 && !getenv("MCC_NOVECNARROW")) {
         narrow_loops();

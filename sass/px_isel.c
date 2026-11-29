@@ -1872,31 +1872,44 @@ static void sel(struct is *s, const struct px_stmt *st)
        estimate is scaled first by a power of two. PX_NORN: refused. */
     if (!st->guard && !getenv("PX_NORN") &&
         ((na == 3 && (!strcmp(st->name, "div.rn.f32") || !strcmp(st->name, "div.f32"))) || (na == 2 && (!strcmp(st->name, "rcp.rn.f32") || !strcmp(st->name, "rcp.f32"))))) {
-        int rcp = st->name[0] == 'r';
-        struct val a = R(newv(s, PX_R_B32)), b = R(newv(s, PX_R_B32)), sc = R(newv(s, PX_R_B32)), r = R(newv(s, PX_R_B32));
-        struct val q = R(newv(s, PX_R_B32)), e = R(newv(s, PX_R_B32)), q2 = R(newv(s, PX_R_B32)), p = R(newv(s, PX_R_PRED));
+        /* (of floats: as doubles, whose quotient - right to some 52 bits, where 50 are enough for two operands
+           of 24 - becomes the float in one rounding, also where that is below the normal numbers; and no
+           operand is too small or too large as a double) */
+        int rcp = st->name[0] == 'r', it;
+        struct val a = R(newv(s, PX_R_B64)), b = R(newv(s, PX_R_B64)), r = R(newv(s, PX_R_B64)), one = R(newv(s, PX_R_B64));
+        struct val q = R(newv(s, PX_R_B64)), e = R(newv(s, PX_R_B64)), q2 = R(newv(s, PX_R_B64)), q0 = R(newv(s, PX_R_B64)), lim = R(newv(s, PX_R_B64));
+        struct val p = R(newv(s, PX_R_PRED));
+        E(s, "MOV ^0, 0x0", 1, one);
+        E(s, "MOV @0h, 0x3ff00000", 1, one);
         if (rcp)
-            E(s, "MOV @0, 0x3f800000", 1, a);
+            E(s, "MOV.64 @0, $1", 2, a, one);
         else
-            E(s, "MOV @0, $1", 2, a, VR(s, st, 1, PX_R_B32));
-        E(s, "MOV @0, $1", 2, b, VR(s, st, rcp ? 1 : 2, PX_R_B32));
-        /* (|b| below 2^-100: both times 2^64; above 2^100: both times 2^-64) */
-        E(s, "MOV @0, 0x3f800000", 1, sc);
-        E(s, "FSETP.LT.AND @0, PT, |$1|, 0x0d800000, PT", 2, p, b);
-        E(s, "SEL @0, $0, 0x5f800000, !$1", 2, sc, p);
-        E(s, "FSETP.GT.AND @0, PT, |$1|, 0x71800000, PT", 2, p, b);
-        E(s, "SEL @0, $0, 0x1f800000, !$1", 2, sc, p);
-        E(s, "FMUL @0, $0, $1", 2, a, sc);
-        E(s, "FMUL @0, $0, $1", 2, b, sc);
-        E(s, "MUFU.RCP @0, $1", 2, r, b);
-        E(s, "FMUL @0, $1, $2", 3, q, a, r);
-        E(s, "FFMA @0, -$1, $2, $3", 4, e, b, q, a);
-        E(s, "FFMA @0, $1, $2, $3", 4, q2, e, r, q);
-        /* (taken if it is a finite number and not a zero: a zero's sign is the plain quotient's) */
-        E(s, "MOV @0, 0x0", 1, e);
-        E(s, "FSETP.LT.AND @0, PT, |$1|, 0x7f800000, PT", 2, p, q2);
-        E(s, "FSETP.NE.AND @0, PT, $1, $2, $0", 3, p, q2, e);
-        E(s, "SEL @0, $1, $2, $3", 4, V(s, st, 0), q2, q, p);
+            E(s, "F2F.F64.F32 @0, $1", 2, a, VR(s, st, 1, PX_R_B32));
+        E(s, "F2F.F64.F32 @0, $1", 2, b, VR(s, st, rcp ? 1 : 2, PX_R_B32));
+        E(s, "MOV ^0, 0x0", 1, r);
+        E(s, "MUFU.RCP64H @0h, $1h", 2, r, b);
+        E(s, "DMUL @0, $1, $2", 3, q0, a, r);
+        for (it = 0; it < 3; it++) {
+            E(s, "DFMA @0, -$1, $2, $3", 4, e, b, r, one);
+            E(s, "DFMA @0, $0, $1, $0", 2, r, e);
+        }
+        E(s, "DMUL @0, $1, $2", 3, q, a, r);
+        E(s, "DFMA @0, -$1, $2, $3", 4, e, b, q, a);
+        E(s, "DFMA @0, $1, $2, $3", 4, q2, e, r, q);
+        E(s, "MOV ^0, 0x0", 1, lim);
+        E(s, "MOV @0h, 0x7ff00000", 1, lim);
+        E(s, "DSETP.LT.AND @0, PT, |$1|, $2, PT", 3, p, q2, lim);
+        E(s, "MOV @0h, 0x0", 1, lim);
+        E(s, "DSETP.NE.AND @0, PT, $1, $2, $0", 3, p, q2, lim);
+        E(s, "SEL ^0, $1, $2, $3", 4, e, q2, q0, p);
+        E(s, "SEL @0h, $1h, $2h, $3", 4, e, q2, q0, p);
+        /* (a NaN is the one ptxas's routine gives, 0x7fffffff) */
+        {
+            struct val f = R(newv(s, PX_R_B32));
+            E(s, "F2F.F32.F64 @0, $1", 2, f, e);
+            E(s, "FSETP.GTU.AND @0, PT, |$1|, 0x7f800000, PT", 2, p, f);
+            E(s, "SEL @0, $1, 0x7fffffff, !$2", 3, V(s, st, 0), f, p);
+        }
         return;
     }
     if (!st->guard && !getenv("PX_NORN") && na == 2 && (!strcmp(st->name, "sqrt.rn.f32") || !strcmp(st->name, "sqrt.f32"))) {
@@ -1925,47 +1938,136 @@ static void sel(struct is *s, const struct px_stmt *st)
     }
     if (!st->guard && !getenv("PX_NORN") &&
         ((na == 3 && (!strcmp(st->name, "div.rn.f64") || !strcmp(st->name, "div.f64"))) || (na == 2 && (!strcmp(st->name, "rcp.rn.f64") || !strcmp(st->name, "rcp.f64"))))) {
-        int rcp = st->name[0] == 'r', it;
-        struct val a = R(newv(s, PX_R_B64)), b = R(newv(s, PX_R_B64)), sc = R(newv(s, PX_R_B64)), r = R(newv(s, PX_R_B64)), one = R(newv(s, PX_R_B64));
-        struct val q = R(newv(s, PX_R_B64)), e = R(newv(s, PX_R_B64)), q2 = R(newv(s, PX_R_B64)), q0 = R(newv(s, PX_R_B64)), lim = R(newv(s, PX_R_B64));
-        struct val p = R(newv(s, PX_R_PRED));
+        /* Of doubles, the nearest one. a and b are each brought between 2^-475 and 2^475 by 2^600 or 2^-600
+           (so the quotient that is worked on is between 2^-950 and 2^950), and the quotient is scaled the
+           other way after, in one or two steps of 2^600. */
+        int rcp = st->name[0] == 'r', it, k2;
+        struct val a = R(newv(s, PX_R_B64)), b = R(newv(s, PX_R_B64)), sa = R(newv(s, PX_R_B64)), sb = R(newv(s, PX_R_B64)), r = R(newv(s, PX_R_B64));
+        struct val one = R(newv(s, PX_R_B64)), q = R(newv(s, PX_R_B64)), e = R(newv(s, PX_R_B64)), q2 = R(newv(s, PX_R_B64)), q0 = R(newv(s, PX_R_B64));
+        struct val lim = R(newv(s, PX_R_B64)), a0 = R(newv(s, PX_R_B64)), b0 = R(newv(s, PX_R_B64)), f = R(newv(s, PX_R_B64)), n = R(newv(s, PX_R_B32));
+        struct val p = R(newv(s, PX_R_PRED)), pk = R(newv(s, PX_R_PRED)), ps = R(newv(s, PX_R_PRED)), pn = R(newv(s, PX_R_PRED));
+        struct val qs = R(newv(s, PX_R_B64)), rem = R(newv(s, PX_R_B64)), h = R(newv(s, PX_R_B64)), ba = R(newv(s, PX_R_B64)), ra = R(newv(s, PX_R_B64));
+        struct val t = R(newv(s, PX_R_B64)), z = R(newv(s, PX_R_B64)), dl = R(newv(s, PX_R_B64)), x = R(newv(s, PX_R_B32)), hx = R(newv(s, PX_R_B32));
+        static const char *const lt[2] = {"ISETP.LT.AND @0, PT, $1, RZ, PT", "ISETP.LT.AND @0, PT, $1, 0xc7c00000, PT"};
+        static const char *const gt[2] = {"ISETP.GT.AND @0, PT, $1, RZ, PT", "ISETP.GT.AND @0, PT, $1, 0x38400000, PT"};
         E(s, "MOV ^0, 0x0", 1, one);
         E(s, "MOV @0h, 0x3ff00000", 1, one);
         if (rcp)
-            E(s, "MOV.64 @0, $1", 2, a, one);
+            E(s, "MOV.64 @0, $1", 2, a0, one);
         else
-            E(s, "MOV.64 @0, $1", 2, a, VR(s, st, 1, PX_R_B64));
-        E(s, "MOV.64 @0, $1", 2, b, VR(s, st, rcp ? 1 : 2, PX_R_B64));
-        /* (|b| below 2^-900: both times 2^512; above 2^900: both times 2^-512) */
-        E(s, "MOV ^0, 0x0", 1, sc);
-        E(s, "MOV @0h, 0x3ff00000", 1, sc);
+            E(s, "MOV.64 @0, $1", 2, a0, VR(s, st, 1, PX_R_B64));
+        E(s, "MOV.64 @0, $1", 2, b0, VR(s, st, rcp ? 1 : 2, PX_R_B64));
+        E(s, "MOV.64 @0, $1", 2, sa, one);
+        E(s, "MOV.64 @0, $1", 2, sb, one);
         E(s, "MOV ^0, 0x0", 1, lim);
-        E(s, "MOV @0h, 0x07b00000", 1, lim);
-        E(s, "DSETP.LT.AND @0, PT, |$1|, $2, PT", 3, p, b, lim);
-        E(s, "SEL @0h, $0h, 0x5ff00000, !$1", 2, sc, p);
-        E(s, "MOV @0h, 0x78300000", 1, lim);
-        E(s, "DSETP.GT.AND @0, PT, |$1|, $2, PT", 3, p, b, lim);
-        E(s, "SEL @0h, $0h, 0x1ff00000, !$1", 2, sc, p);
-        E(s, "DMUL @0, $0, $1", 2, a, sc);
-        E(s, "DMUL @0, $0, $1", 2, b, sc);
+        E(s, "MOV @0h, 0x22400000", 1, lim);
+        E(s, "DSETP.LT.AND @0, PT, |$1|, $2, PT", 3, p, a0, lim);
+        E(s, "SEL @0h, $0h, 0x65700000, !$1", 2, sa, p);
+        E(s, "DSETP.LT.AND @0, PT, |$1|, $2, PT", 3, p, b0, lim);
+        E(s, "SEL @0h, $0h, 0x65700000, !$1", 2, sb, p);
+        E(s, "MOV @0h, 0x5da00000", 1, lim);
+        E(s, "DSETP.GT.AND @0, PT, |$1|, $2, PT", 3, p, a0, lim);
+        E(s, "SEL @0h, $0h, 0x1a700000, !$1", 2, sa, p);
+        E(s, "DSETP.GT.AND @0, PT, |$1|, $2, PT", 3, p, b0, lim);
+        E(s, "SEL @0h, $0h, 0x1a700000, !$1", 2, sb, p);
+        E(s, "DMUL @0, $1, $2", 3, a, a0, sa);
+        E(s, "DMUL @0, $1, $2", 3, b, b0, sb);
+        /* (n: the steps of 2^600 the quotient is to be scaled by, as their exponent's bits: -2 to 2 steps) */
+        E(s, "IADD @0, $1h, -$2h", 3, n, sb, sa);
         E(s, "MOV ^0, 0x0", 1, r);
         E(s, "MUFU.RCP64H @0h, $1h", 2, r, b);
         E(s, "DMUL @0, $1, $2", 3, q0, a, r);
-        for (it = 0; it < 3; it++) {
+        for (it = 0; it < 4; it++) {
             E(s, "DFMA @0, -$1, $2, $3", 4, e, b, r, one);
             E(s, "DFMA @0, $0, $1, $0", 2, r, e);
         }
         E(s, "DMUL @0, $1, $2", 3, q, a, r);
         E(s, "DFMA @0, -$1, $2, $3", 4, e, b, q, a);
         E(s, "DFMA @0, $1, $2, $3", 4, q2, e, r, q);
+        /* (taken if it is a finite number and not a zero; else the plain quotient, which is right for a
+           zero, an infinity and a NaN, and has a zero's sign) */
         E(s, "MOV @0h, 0x7ff00000", 1, lim);
-        /* (taken if it is a finite number and not a zero: a zero's sign is the plain quotient's) */
-        E(s, "DSETP.LT.AND @0, PT, |$1|, $2, PT", 3, p, q2, lim);
-        E(s, "MOV @0h, 0x0", 1, lim);
-        E(s, "DSETP.NE.AND @0, PT, $1, $2, $0", 3, p, q2, lim);
-        E(s, "SEL ^0, $1, $2, $3", 4, e, q2, q0, p);
-        E(s, "SEL @0h, $1h, $2h, $3", 4, e, q2, q0, p);
-        E(s, "MOV.64 @0, $1", 2, V(s, st, 0), e);
+        E(s, "DSETP.LT.AND @0, PT, |$1|, $2, PT", 3, pk, q2, lim);
+        E(s, "MOV ^0, 0x0", 1, z);
+        E(s, "MOV @0h, 0x0", 1, z);
+        E(s, "DSETP.NE.AND @0, PT, $1, $2, $0", 3, pk, q2, z);
+        E(s, "SEL ^0, $1, $2, $3", 4, e, q2, q0, pk);
+        E(s, "SEL @0h, $1h, $2h, $3", 4, e, q2, q0, pk);
+        /* (scaled down, where it is to be: what is at 2^-950 or more, so the first step is exact or leaves
+           nothing; hx: the exponent's bits to scale back by) */
+        E(s, "MOV @0, 0x0", 1, hx);
+        for (k2 = 0; k2 < 2; k2++) {
+            E(s, lt[k2], 2, p, n);
+            E(s, "MOV ^0, 0x0", 1, f);
+            E(s, "MOV @0h, 0x3ff00000", 1, f);
+            E(s, "SEL @0h, $0h, 0x1a700000, !$1", 2, f, p);
+            E(s, "DMUL @0, $0, $1", 2, e, f);
+            E(s, "MOV @0, 0x0", 1, x);
+            E(s, "SEL @0, $0, 0x25800000, !$1", 2, x, p);
+            E(s, "IADD @0, $0, $1", 2, hx, x);
+        }
+        /* The last place. The quotient so far is the nearest or the one next to it (rounded twice where it was
+           scaled down into the numbers below the normal ones). What is left of a after it, a - b q with q
+           scaled back, is exact; if that is more than b times half a unit of q's last place, the true
+           quotient is nearer to the next number in its direction, which is the one after or before q as bit
+           patterns; if it is exactly that much, the even one of the two is taken. */
+        /* (q scaled back: exact; in two steps where it went two down) */
+        E(s, "MOV ^0, 0x0", 1, f);
+        E(s, "IADD @0h, $1, 0x3ff00000", 2, f, hx);
+        E(s, "ISETP.GT.AND @0, PT, $1, 0x38400000, PT", 2, p, hx);
+        E(s, "SEL @0h, $0h, 0x65700000, !$1", 2, f, p);
+        E(s, "DMUL @0, $1, $2", 3, t, e, f);
+        E(s, "SEL @0h, $0h, 0x3ff00000, $1", 2, f, p);
+        E(s, "DMUL @0, $0, $1", 2, t, f);
+        E(s, "MOV.64 @0, $1", 2, qs, t);
+        E(s, "DFMA @0, -$1, $2, $3", 4, rem, b, qs, a);
+        E(s, "SHF.R.U32.HI @0, RZ, 0x14, $1h", 2, x, e);
+        E(s, "LOP3.LUT @0, $0, 0x7ff, RZ, 0xc0, !PT", 1, x);
+        E(s, "VIMNMX.U32 @0, $0, 0x1, !PT", 1, x);
+        E(s, "SHF.L.U32 @0, $0, 0x14, RZ", 1, x);
+        E(s, "IADD @0, $0, $1", 2, x, hx);
+        E(s, "IADD @0, $0, 0xfcb00000", 1, x);
+        E(s, "MOV ^0, 0x0", 1, h);
+        E(s, "MOV @0h, $1", 2, h, x);
+        E(s, "MOV ^0, $1", 2, ba, b);
+        E(s, "LOP3.LUT @0h, $1h, 0x7fffffff, RZ, 0xc0, !PT", 2, ba, b);
+        E(s, "MOV ^0, $1", 2, ra, rem);
+        E(s, "LOP3.LUT @0h, $1h, 0x7fffffff, RZ, 0xc0, !PT", 2, ra, rem);
+        E(s, "DFMA @0, -$1, $2, $3", 4, t, ba, h, ra);
+        E(s, "LOP3.LUT @0, $1, 0x1, RZ, 0xc0, !PT", 2, x, e);
+        E(s, "ISETP.NE.AND @0, PT, $1, RZ, PT", 2, pn, x);
+        E(s, "DSETP.EQ.AND @0, PT, $1, $2, $0", 3, pn, t, z);
+        E(s, "DSETP.GT.OR @0, PT, $1, $2, $3", 4, ps, t, z, pn);
+        /* (the direction: away from zero if what is left has a's sign) */
+        E(s, "LOP3.LUT @0, $1h, $2h, RZ, 0x3c, !PT", 3, x, rem, a);
+        E(s, "ISETP.LT.AND @0, PT, $1, RZ, PT", 2, pn, x);
+        E(s, "MOV ^0, 0x1", 1, dl);
+        E(s, "MOV @0h, 0x0", 1, dl);
+        E(s, "SEL ~0, $0, 0xffffffff, !$1", 2, dl, pn);
+        E(s, "SEL @0h, $0h, 0xffffffff, !$1", 2, dl, pn);
+        E(s, "SEL ~0, $0, 0x0, $1", 2, dl, ps);
+        E(s, "SEL @0h, $0h, 0x0, $1", 2, dl, ps);
+        E(s, "SEL ~0, $0, 0x0, $1", 2, dl, pk);
+        E(s, "SEL @0h, $0h, 0x0, $1", 2, dl, pk);
+        E(s, "IADD.64 @0, $0, $1", 2, e, dl);
+        /* (scaled up, where it is to be: exact, or an infinity) */
+        for (k2 = 0; k2 < 2; k2++) {
+            E(s, gt[k2], 2, p, n);
+            E(s, "MOV ^0, 0x0", 1, f);
+            E(s, "MOV @0h, 0x3ff00000", 1, f);
+            E(s, "SEL @0h, $0h, 0x65700000, !$1", 2, f, p);
+            E(s, "DMUL @0, $0, $1", 2, e, f);
+        }
+        /* (an operand that is a NaN is the result, made a quiet one: b's, or a's if a is one) */
+        E(s, "DSETP.NEU.AND @0, PT, $1, $1, PT", 2, p, b0);
+        E(s, "SEL ^0, $1, $2, $3", 4, q, b0, e, p);
+        E(s, "LOP3.LUT @0, $1h, 0x80000, RZ, 0xfc, !PT", 2, x, b0);
+        E(s, "SEL @0h, $1, $2h, $3", 4, q, x, e, p);
+        E(s, "DSETP.NEU.AND @0, PT, $1, $1, PT", 2, p, a0);
+        E(s, "SEL ~0, $1, $0, $2", 3, q, a0, p);
+        E(s, "LOP3.LUT @0, $1h, 0x80000, RZ, 0xfc, !PT", 2, x, a0);
+        E(s, "SEL @0h, $1, $0h, $2", 3, q, x, p);
+        E(s, "MOV.64 @0, $1", 2, V(s, st, 0), q);
         return;
     }
     if (!st->guard && !getenv("PX_NORN") && na == 2 && (!strcmp(st->name, "sqrt.rn.f64") || !strcmp(st->name, "sqrt.f64"))) {
@@ -2005,6 +2107,7 @@ static void sel(struct is *s, const struct px_stmt *st)
         E(s, "MOV ^0, 0x0", 1, t);
         E(s, "MOV @0h, 0x0", 1, t);
         E(s, "DSETP.LT.AND @0, PT, $1, $2, PT", 3, p, a0, t);
+        E(s, "SEL ~0, $0, 0x0, !$1", 2, fb, p);
         E(s, "SEL @0h, $0h, 0xfff80000, !$1", 2, fb, p);
         E(s, "MOV @0h, 0x7ff00000", 1, lim);
         E(s, "DSETP.GEU.AND @0, PT, |$1|, $2, PT", 3, p, r2, lim);

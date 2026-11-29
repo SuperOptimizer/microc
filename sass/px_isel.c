@@ -1919,7 +1919,7 @@ static void sel(struct is *s, const struct px_stmt *st)
         static const char *const in4[] = {"MOV ^0, $1", "MOV @0x, $1", "MOV @0y, $1", "MOV @0z, $1"};
         char offs[40];
         if (!a || a->kind != PX_O_MEM || a->reg < 0 || !vec || vec->kind != PX_O_VEC || vec->n != (w64 ? 2 : n4 ? 4 : 2) ||
-            (mat && strcmp(st->name, "ldmatrix.sync.aligned.m8n8.x4.shared.b16")) ||
+            (mat && strcmp(st->name, "ldmatrix.sync.aligned.m8n8.x4.shared.b16") && strcmp(st->name, "ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16")) ||
             (!mat && !w64 && strcmp(t, "b32") && strcmp(t, "f32") && strcmp(t, "u32"))) {
             fail(s, "a vector load or store of a kind not selected yet", st);
             return;

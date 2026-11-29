@@ -2346,6 +2346,19 @@ static void sel(struct is *s, const struct px_stmt *st)
             E(s, "BAR.SYNC.DEFER_BLOCKING $0", 1, VR(s, st, 0, PX_R_B32));
         return;
     }
+    if (na == 2 && !strcmp(st->name, "cvt.rna.tf32.f32") && !st->guard) {
+        /* (to 10 bits of mantissa, halves away from zero: half of the last kept bit added to the bits of
+           what is a finite number, the 13 bits below cleared) */
+        struct val tt = R(newv(s, PX_R_B32)), p = R(newv(s, PX_R_PRED));
+        struct px_minsn *mi;
+        E(s, "MOV @0, $1", 2, tt, VR(s, st, 1, PX_R_B32));
+        E(s, "FSETP.GEU.AND @0, PT, |$1|, 0x7f800000, PT", 2, p, tt);
+        mi = E(s, "IADD @0, $0, 0x1000", 1, tt);
+        mi->guard = p.v;
+        mi->gneg = 1;
+        E(s, "LOP3.LUT @0, $1, 0xffffe000, RZ, 0xc0, !PT", 2, V(s, st, 0), tt);
+        return;
+    }
     if (na == 2 && !strcmp(st->name, "brev.b64")) {
         struct val a = VR(s, st, 1, PX_R_B64), tt = R(newv(s, PX_R_B64));
         E(s, "BREV ^0, $1h", 2, tt, a);

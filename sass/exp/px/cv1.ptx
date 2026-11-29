@@ -82,6 +82,21 @@
 	selp.b64 %rd4, 0x380fffffe0000000, %rd4, %p1;
 	mov.b64 %fd1, %rd4;
 	cvt.rn.ftz.f32.f64 %f1, %fd1;
+	mov.b32 %f2, %r10;
+	setp.eq.u32 %p1, %r4, 250;
+	selp.f32 %f2, 0f7F800000, %f2, %p1;
+	setp.eq.u32 %p1, %r4, 251;
+	selp.f32 %f2, 0f7FC00000, %f2, %p1;
+	setp.eq.u32 %p1, %r4, 252;
+	selp.f32 %f2, 0f7F7FFFFF, %f2, %p1;
+	setp.eq.u32 %p1, %r4, 253;
+	selp.f32 %f2, 0f3F800FFF, %f2, %p1;
+	setp.eq.u32 %p1, %r4, 254;
+	selp.f32 %f2, 0f3F801000, %f2, %p1;
+	cvt.rna.tf32.f32 %r14, %f2;
+	mov.b32 %r15, %f1;
+	xor.b32 %r15, %r15, %r14;
+	mov.b32 %f1, %r15;
 	st.global.f32 [%rd3], %f1;
 	ret;
 }

@@ -149,8 +149,12 @@ static int foreign_attr(const struct cu_sec *t)
 static void put_places(struct cu_sec *t, const struct px_code *c)
 {
     struct cu_attr a[260];
-    int n = cubin_attrs(t, a, 256), i, j, m = 0, ne = 0, ns = 0, at = -1;
+    int n = cubin_attrs(t, a, 256), i, j, m = 0, ne = 0, ns = 0, at = -1, nc = 0, nw = 0, add;
     unsigned char *ex = (unsigned char *)malloc((size_t)c->n * 4 + 4), *s2 = (unsigned char *)malloc((size_t)c->n * 4 + 4), *data;
+    /* what the threads of a warp do together (SHFL, REDUX, MATCH, VOTE: COOP_GROUP_INSTR_OFFSETS 0x28 with a
+       mask id of all ones each, 0x29) and what is warp-wide (REDUX, VOTEU: 0x31), as ptxas lists them */
+    unsigned char *co = (unsigned char *)malloc((size_t)c->n * 4 + 4), *on = (unsigned char *)malloc((size_t)c->n * 4 + 4);
+    unsigned char *ww = (unsigned char *)malloc((size_t)c->n * 4 + 4);
     size_t len;
     struct cu_attr b[260];
     for (i = 0; i < c->n; i++) {
@@ -163,6 +167,12 @@ static void put_places(struct cu_sec *t, const struct px_code *c)
                 wr32(ex + 4 * ne++, (unsigned)i * 16);
             if (!strncmp(p, "S2R ", 4) && strstr(p, "SR_CgaCtaId"))
                 wr32(s2 + 4 * ns++, (unsigned)i * 16);
+            if (!strncmp(p, "SHFL", 4) || !strncmp(p, "REDUX", 5) || !strncmp(p, "MATCH", 5) || (!strncmp(p, "VOTE", 4) && strncmp(p, "VOTEU", 5))) {
+                wr32(co + 4 * nc, (unsigned)i * 16);
+                wr32(on + 4 * nc++, 0xffffffffu);
+            }
+            if (!strncmp(p, "REDUX", 5) || !strncmp(p, "VOTEU", 5))
+                wr32(ww + 4 * nw++, (unsigned)i * 16);
         }
     }
     for (i = 0; i < n; i++) {
@@ -180,8 +190,9 @@ static void put_places(struct cu_sec *t, const struct px_code *c)
     if (at < 0)
         at = m;
     /* (both lists go where the first of them was) */
+    add = (ne != 0) + (ns != 0) + 2 * (nc != 0) + (nw != 0);
     for (j = m - 1; j >= at; j--)
-        b[j + (ne != 0) + (ns != 0)] = b[j];
+        b[j + add] = b[j];
     i = at;
     if (ns) {
         b[i].fmt = 4;
@@ -199,7 +210,29 @@ static void put_places(struct cu_sec *t, const struct px_code *c)
         b[i].off = 0;
         i++;
     }
-    m += (ne != 0) + (ns != 0);
+    if (nc) {
+        b[i].fmt = 4;
+        b[i].attr = 0x28;
+        b[i].val = (cu_u16)(nc * 4);
+        b[i].payload = co;
+        b[i].off = 0;
+        i++;
+        b[i].fmt = 4;
+        b[i].attr = 0x29;
+        b[i].val = (cu_u16)(nc * 4);
+        b[i].payload = on;
+        b[i].off = 0;
+        i++;
+    }
+    if (nw) {
+        b[i].fmt = 4;
+        b[i].attr = 0x31;
+        b[i].val = (cu_u16)(nw * 4);
+        b[i].payload = ww;
+        b[i].off = 0;
+        i++;
+    }
+    m += add;
     len = cubin_put_attrs(0, b, m);
     data = (unsigned char *)malloc(len + 1);
     cubin_put_attrs(data, b, m);
@@ -208,6 +241,9 @@ static void put_places(struct cu_sec *t, const struct px_code *c)
     t->size = len;
     free(ex);
     free(s2);
+    free(co);
+    free(on);
+    free(ww);
 }
 
 /* the cubin's table of global addresses: variable -> place in constant bank 4 */
@@ -287,16 +323,6 @@ int px_install(const unsigned char *img, size_t len, const char *ptx, size_t ptx
         }
         info = info_of(&c, i);
         fa = info < 0 ? 0xff : foreign_attr(&c.sec[info]);
-        if (!fa) {
-            /* (collectives need their lists: sass/pxpass.c writes them, this does not) */
-            int j2;
-            char b2[400];
-            for (j2 = 0; j2 < code.n && !fa; j2++) {
-                sass_print(&code.in[j2], 0, b2);
-                if (strstr(b2, "SHFL") || strstr(b2, "REDUX") || strstr(b2, "MATCH") || strstr(b2, "VOTE"))
-                    fa = 0x28;
-            }
-        }
         if (fa || code.nregs + 3 > 255) {
             if (log)
                 fprintf(log, "px: %s: kept (attribute 0x%02x of its code is not rewritten yet)\n", f->name, fa);

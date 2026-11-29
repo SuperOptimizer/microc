@@ -1,0 +1,68 @@
+.version 9.1
+.target sm_120a
+.address_size 64
+
+.visible .entry k_d1(.param .u64 p_o, .param .u32 p_n)
+{
+	.reg .b32 %r<32>;
+	.reg .b64 %rd<8>;
+	.reg .pred %p<8>;
+	ld.param.u64 %rd1, [p_o];
+	mov.u32 %r1, %tid.x;
+	mov.u32 %r2, %ctaid.x;
+	shl.b32 %r3, %r2, 6;
+	add.u32 %r4, %r1, %r3;
+	mul.lo.u32 %r5, %r4, 2654435761;
+	shr.u32 %r6, %r5, 13;
+	xor.b32 %r5, %r5, %r6;
+	mov.u32 %r20, 0;
+	// threads loop a different number of times, then all shuffle
+	and.b32 %r7, %r1, 7;
+	mov.u32 %r8, 0;
+L_loop:
+	setp.ge.u32 %p1, %r8, %r7;
+	@%p1 bra L_done;
+	mul.lo.u32 %r5, %r5, 31;
+	add.u32 %r5, %r5, %r8;
+	add.u32 %r8, %r8, 1;
+	bra.uni L_loop;
+L_done:
+	shfl.sync.bfly.b32 %r9, %r5, 1, 31, -1;
+	xor.b32 %r20, %r20, %r9;
+	shfl.sync.down.b32 %r10|%p2, %r5, 3, 31, -1;
+	selp.b32 %r11, 7, 11, %p2;
+	add.u32 %r20, %r20, %r10;
+	mul.lo.u32 %r20, %r20, %r11;
+	// one half of the threads takes a branch with a vote and a reduction inside (mask: the half)
+	and.b32 %r12, %r1, 1;
+	setp.eq.u32 %p3, %r12, 0;
+	@%p3 bra L_even;
+	setp.gt.u32 %p4, %r5, 1000000000;
+	vote.sync.ballot.b32 %r13, %p4, 0xaaaaaaaa;
+	add.u32 %r20, %r20, %r13;
+	redux.sync.max.u32 %r14, %r5, 0xaaaaaaaa;
+	xor.b32 %r20, %r20, %r14;
+	bra.uni L_join;
+L_even:
+	shfl.sync.idx.b32 %r15, %r5, 4, 31, 0x55555555;
+	add.u32 %r20, %r20, %r15;
+	match.any.sync.b32 %r16, %r12, 0x55555555;
+	xor.b32 %r20, %r20, %r16;
+L_join:
+	// all together again
+	setp.lt.u32 %p5, %r20, 2147483648;
+	vote.sync.any.pred %p6, %p5, -1;
+	vote.sync.all.pred %p7, %p5, -1;
+	selp.b32 %r17, 1, 0, %p6;
+	selp.b32 %r18, 2, 0, %p7;
+	add.u32 %r20, %r20, %r17;
+	add.u32 %r20, %r20, %r18;
+	shfl.sync.up.b32 %r19, %r20, 5, 0, -1;
+	xor.b32 %r20, %r20, %r19;
+	bar.sync 0;
+	cvt.u64.u32 %rd2, %r4;
+	shl.b64 %rd2, %rd2, 2;
+	add.u64 %rd3, %rd1, %rd2;
+	st.global.u32 [%rd3], %r20;
+	ret;
+}

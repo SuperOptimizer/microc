@@ -470,7 +470,7 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
         struct sass_insn nop;
         ex = (unsigned *)malloc(((size_t)k[i].code.n + 1) * 5 * sizeof *ex);
         s2 = ex + k[i].code.n + 1, co = s2 + k[i].code.n + 1, on = co + k[i].code.n + 1, ww = on + k[i].code.n + 1;
-        if (getenv("PX_SCHED")) {
+        if (!getenv("PX_NOSCHED")) {
             /* (stall counts for arithmetic, sched.c, where everything drains otherwise; not where a line set
                the scoreboard itself: the mbarrier instructions) */
             long ns = 0;

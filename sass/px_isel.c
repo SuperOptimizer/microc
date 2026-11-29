@@ -58,6 +58,8 @@ struct is {
     } bind[PX_NBIND]; /* .param variables and the function's own parameters: their places in the frame */
     int nbind;
     const struct px_func *stack[12];
+    int shb, shused; /* the register that holds where the block's shared memory begins (set once, at the
+                        function's start), and whether an address was made from it */
     int *pkof; /* of each register of f: the pack it is in + 1, or 0 (packs) */
     int *fuse; /* of each statement of f: -1 a product that goes into the sums that use it, n + 1 a sum that
                   takes the product of statement n, 0 neither (fusion) */
@@ -1303,9 +1305,14 @@ static void sel(struct is *s, const struct px_stmt *st)
                 fail(s, "the address of something that is not a shared variable: not selected yet", st);
                 return;
             }
-            E(s, "S2R @0, SR_CgaCtaId", 1, tmp);
-            E(s, "MOV @0, $1", 2, d, I((px_u64)(off + a->off)));
-            E(s, "LEA @0, $1, $0, 0x18", 2, d, tmp);
+            if (s->shb >= 0) {
+                s->shused = 1;
+                E(s, "IADD @0, $1, $2", 3, d, R(s->shb), I((px_u64)(off + a->off) & 0xffffffffUL));
+            } else {
+                E(s, "S2R @0, SR_CgaCtaId", 1, tmp);
+                E(s, "MOV @0, $1", 2, d, I((px_u64)(off + a->off)));
+                E(s, "LEA @0, $1, $0, 0x18", 2, d, tmp);
+            }
             if (is64(t))
                 E(s, "MOV @0h, RZ", 1, d);
             return;
@@ -2230,6 +2237,12 @@ static void sel(struct is *s, const struct px_stmt *st)
             {"cvt.u16.u8", "LOP3.LUT @0, $1, 0xff, RZ, 0xc0, !PT", PX_R_B32}, {"cvt.u32.u8", "LOP3.LUT @0, $1, 0xff, RZ, 0xc0, !PT", PX_R_B32},
             {"cvt.u8.u32", "LOP3.LUT @0, $1, 0xff, RZ, 0xc0, !PT", PX_R_B32}, {0, 0, 0}};
         int k;
+        /* (a funnel shift by a constant has the count in the instruction; PX_NOSHFI: through a register) */
+        if (na == 4 && isimm(s, st, 3) && !getenv("PX_NOSHFI") && (!strcmp(st->name, "shf.r.wrap.b32") || !strcmp(st->name, "shf.l.wrap.b32"))) {
+            struct val lo = VR(s, st, 1, PX_R_B32), hi = VR(s, st, 2, PX_R_B32);
+            E(s, st->name[4] == 'r' ? "SHF.R.W.U32 @0, $1, $2, $3" : "SHF.L.W.U32.HI @0, $1, $2, $3", 4, V(s, st, 0), lo, I(arg(s, st, 3)->v & 31), hi);
+            return;
+        }
         for (k = 0; one[k].ptx; k++)
             if (!strcmp(st->name, one[k].ptx)) {
                 struct val v[4];
@@ -3331,7 +3344,18 @@ struct px_mfunc *px_isel(const struct px_module *m, const struct px_func *f, con
         (void)newv(&s, f->reg[i].kind);
     (void)local_off(&s, "", &tot);
     s.top = tot;
+    /* (where shared memory begins, block number << 24, once: PX_NOSHB: at each address) */
+    s.shb = -1;
+    if (!getenv("PX_NOSHB")) {
+        s.shb = newv(&s, PX_R_B32);
+        E(&s, "S2R @0, SR_CgaCtaId", 1, R(s.shb));
+        E(&s, "SHF.L.U32 @0, $0, 0x18, RZ", 1, R(s.shb));
+    }
     body(&s);
+    if (s.shb >= 0 && !s.shused && s.o->ni >= 2) {
+        memmove(s.o->i, s.o->i + 2, (size_t)(s.o->ni - 2) * sizeof *s.o->i);
+        s.o->ni -= 2;
+    }
     s.o->frame = (s.top + 15) / 16 * 16;
     if (s.bad) {
         strcpy(errbuf, s.err);

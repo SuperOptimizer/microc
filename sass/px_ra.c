@@ -246,6 +246,39 @@ static unsigned char *uniform(const struct px_mfunc *o)
     return u;
 }
 
+/* Of each register: where in constant bank 0 its value stands, if its one write is a load from there (a
+   parameter of the kernel) - such a register is read again from the bank where it is needed and takes neither
+   a place in the frame nor a uniform register (PX_NOLDCR: it does); else -1. */
+#define LDC_BASE 0x20000000L
+static long *bank0(const struct px_mfunc *o)
+{
+    int nv = o->nv, i, k;
+    long *off = (long *)malloc((size_t)(nv + 1) * sizeof(long));
+    unsigned char *nd = (unsigned char *)calloc((size_t)nv + 1, 1);
+    for (i = 0; i < nv; i++)
+        off[i] = -1;
+    for (i = 0; i < o->ni; i++)
+        for (k = 0; k < o->i[i].nop; k++)
+            if (o->i[i].op[k].def) {
+                int v = o->i[i].op[k].v;
+                const struct px_minsn *mi = &o->i[i];
+                const char *b = strstr(mi->text, ", c[0x0][0x");
+                if (nd[v] < 2)
+                    nd[v]++;
+                off[v] = -1;
+                if (nd[v] == 1 && b && mi->nop == 1 && mi->guard < 0 && !mi->op[k].half && mi->op[k].def != 3 && o->vkind[v] != PX_R_B128 &&
+                    (!strncmp(mi->text, "LDC \1", 5) ? !wide(o->vkind[v]) : !strncmp(mi->text, "LDC.64 \1", 8) && width(o->vkind[v]) == 2))
+                    off[v] = strtol(b + 11, 0, 16);
+            }
+    for (i = 0; i < o->npack; i++) {
+        off[o->pack[i].g] = -1;
+        for (k = 0; k < o->pack[i].n; k++)
+            off[o->pack[i].v[k]] = -1;
+    }
+    free(nd);
+    return off;
+}
+
 /* The loads and stores of the values that went to uniform registers (their slots are from UR_BASE), as what
    they are there. Returns the new count; *pi may be another array. */
 static int ur_rewrite(struct px_minsn **pi, int n)
@@ -256,7 +289,17 @@ static int ur_rewrite(struct px_minsn **pi, int n)
         struct px_minsn cur = in[i];
         const char *b = strstr(cur.text, "[R1+0x");
         long off = b ? strtol(b + 6, 0, 16) : -1;
-        if (off >= UR_BASE && (!strncmp(cur.text, "LDL", 3) || !strncmp(cur.text, "STL", 3))) {
+        if (off >= LDC_BASE && off < UR_BASE && (!strncmp(cur.text, "LDL", 3) || !strncmp(cur.text, "STL", 3))) {
+            /* (a parameter: read from the bank; its store is nothing) */
+            if (cur.text[0] == 'L') {
+                sprintf(cur.text, "LDC%s \1" "0, c[0x0][0x%lx]", cur.text[3] == '.' ? ".64" : "", off - LDC_BASE);
+                out[m++] = cur;
+            } else if (cur.label >= 0) {
+                cur.text[0] = 0;
+                cur.nop = 0;
+                out[m++] = cur;
+            }
+        } else if (off >= UR_BASE && (!strncmp(cur.text, "LDL", 3) || !strncmp(cur.text, "STL", 3))) {
             int ur = (int)((off - UR_BASE) / 4), w64 = cur.text[3] == '.';
             if (cur.text[0] == 'L') {
                 sprintf(cur.text, "MOV%s \1" "0, UR%d", w64 ? ".64" : "", ur);
@@ -1295,10 +1338,12 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
     long *slot = 0; /* of a register in memory: its place from R1, else -1 */
     long top = o->frame;
     unsigned char *unif;
+    long *b0;
     int nunif, nextur = UR_FIRST;
     o->phys = 0;
     sync_points(o);
     unif = uniform(o);
+    b0 = bank0(o);
     nunif = o->nv;
     /* (the register of a pack stays out of the frame, and so do the pack's own) */
     nns = o->nv;
@@ -1351,6 +1396,7 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
                 o->ni = n3;
             }
             o->frame = (top + 15) / 16 * 16;
+            free(b0);
             free(unif);
             free(nospill);
             free(slot);
@@ -1364,6 +1410,10 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
             slot[i] = -1;
         for (x = 0; x < nvict; x++) {
             long sz = width(o->vkind[vict[x]]) * 4;
+            if (!getenv("PX_NOLDCR") && vict[x] < nunif && b0[vict[x]] >= 0) {
+                slot[vict[x]] = LDC_BASE + b0[vict[x]];
+                continue;
+            }
             /* (a pair of them begins at an even one, as ptxas's all do: an odd one is no instruction) */
             if (!getenv("PX_NOUR") && vict[x] < nunif && unif[vict[x]] && nextur + (wide(o->vkind[vict[x]]) ? (nextur & 1) + 1 : 0) <= UR_LAST) {
                 if (wide(o->vkind[vict[x]]))
@@ -1375,6 +1425,13 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
             top = (top + sz - 1) / sz * sz;
             slot[vict[x]] = top;
             top += sz;
+        }
+        if (getenv("PX_URLOG")) {
+            int nu_ = 0, nf_ = 0, nuf = 0;
+            for (x = 0; x < nvict; x++) {
+                if (slot[vict[x]] >= UR_BASE) nu_++; else { nf_++; if (vict[x] < nunif && unif[vict[x]]) nuf++; }
+            }
+            fprintf(stderr, "round %d: %d victims: %d to uniform registers, %d to the frame (%d of them uniform); next UR%d\n", round, nvict, nu_, nf_, nuf, nextur);
         }
         if (getenv("PX_SPILLLOG")) /* (what goes to the frame: its first writer, the writes and reads) */
             for (x = 0; x < nvict; x++) {
@@ -1563,6 +1620,7 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
             nospill[i] = (unsigned char)(i >= nv0);
         nns = o->nv;
     }
+    free(b0);
     free(unif);
     free(nospill);
     free(slot);

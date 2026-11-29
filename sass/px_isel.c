@@ -397,20 +397,30 @@ static long param_off(struct is *s, const char *name, long *size)
    symbol .nv.reservedSmem.cap; confirmed on one module of two variables only). */
 static long shared_off(struct is *s, const char *name)
 {
-    long off = 0;
-    int i;
+    long off = 0, found = -1, fal = 1;
+    int i, dyn = 0;
     for (i = 0; i < s->m->nvar; i++) {
         const struct px_var *v = &s->m->var[i];
         long esz = strstr(v->type, "64") ? 8 : strstr(v->type, "32") ? 4 : strstr(v->type, "16") ? 2 : 1;
         long sz = esz * (v->count ? (long)v->count : 1), al = v->align ? (long)v->align : esz;
         if (!strstr(v->space, ".shared"))
             continue;
+        if (strstr(v->space, ".extern")) {
+            /* (an array whose size the launch gives: all of them begin after the ones of known size) */
+            if (!strcmp(v->name, name)) {
+                dyn = 1;
+                fal = al;
+            }
+            continue;
+        }
         off = (off + al - 1) / al * al;
         if (!strcmp(v->name, name))
-            return 0x400 + off;
+            found = 0x400 + off;
         off += sz;
     }
-    return -1;
+    if (dyn)
+        return 0x400 + (off + fal - 1) / fal * fal;
+    return found;
 }
 
 /* Where a .local variable of the function stands in its frame, or -1; *total: the frame's size. The variables

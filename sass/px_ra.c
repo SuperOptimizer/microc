@@ -63,6 +63,9 @@ static int reg_limit(const struct px_func *f)
         if (65536 / thr - 2 < lim)
             lim = 65536 / thr - 2;
     }
+    /* (PX_MAXREG: a lower limit, to try what is put in the frame) */
+    if (getenv("PX_MAXREG") && atol(getenv("PX_MAXREG")) < lim)
+        lim = atol(getenv("PX_MAXREG"));
     return lim < 16 ? 16 : (int)lim;
 }
 

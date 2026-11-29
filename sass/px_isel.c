@@ -10,7 +10,28 @@
  * Virtual registers: PTX register i of a function is virtual register i (kind and width from its .reg), and
  * temporaries follow. Predicates are virtual registers of kind PX_R_PRED and print as P<n>.
  *
- * What is not selected yet makes px_isel fail with the statement in *err: nothing is passed over. */
+ * What is not selected yet makes px_isel fail with the statement in *err: nothing is passed over.
+ *
+ * What ptxas does, read off its output for probes (CUDA 13, sm_120a; each on one or two modules only):
+ * - A kernel begins LDC R1, c[0x0][0x37c] (the stack pointer); with a frame of n bytes (.local) IADD R1, R1, -n
+ *   follows, and at -O0 a check against SR_LMEMHIOFF that traps. %SPL is R1; ld.local / st.local of [%SPL+k]
+ *   are LDL / STL [R1+k]. A generic pointer to local memory (cvta.local) is R1 with an upper half of 0 plus the
+ *   64-bit value at c[0x0][0x2f8]; LDL / STL of such a pointer take its lower half.
+ * - Parameters: c[0x0][0x380 + offset], each at a multiple of its size. %ntid at c[0x0][0x360..], %nctaid at
+ *   0x370.. (not yet confirmed by a probe), the descriptor of global memory at c[0x0][0x358] (64 bits, into a
+ *   pair of uniform registers: desc[UR4]).
+ * - Shared variables: declared order, each aligned, from 0x400 (.nv.reservedSmem.cap); the address is
+ *   LEA R, SR_CgaCtaId, offset, 0x18. cvta.shared: the upper half is S2R SR_SWINHI.
+ * - Global variables: their addresses stand in constant bank 4 (.nv.constant4, one 64-bit word each with a
+ *   relocation): LDC.64 R, c[0x4][8 * n]. Constants (.const): bank 3 holds their bytes, ld.const is
+ *   LDC R, c[0x3][R + offset]; a constant's address is its offset in the bank.
+ * - A call: ptxas puts a copy of the callee in the caller's section ($caller$callee), passes arguments and
+ *   the return address in registers it chooses per callee (MOV R4, <return pc>; CALL.REL.NOINC; the callee ends
+ *   RET.REL.NODEC R4). Nothing fixed to be compatible with: the convention is ours to choose.
+ * - Collectives at -O3: SHFL.BFLY PT, Rd, Rs, 0x<lane>, 0x<clamp> with immediates; WARPSYNC.COLLECTIVE /
+ *   ENDCOLLECTIVE stand around some of them (when, is not worked out yet).
+ * - The numeric lowering of div.approx.f32, div.s32 / rem.s32 and the like is a sequence, and -O0's is not
+ *   -O3's: ufsm's results must be those of ptxas -O3, so these wait until that sequence is read. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

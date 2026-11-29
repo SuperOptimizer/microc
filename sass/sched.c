@@ -724,6 +724,78 @@ static int listed(const char *list, const char *mn)
 
 int ss_sched_bar = -1;
 
+/* What a forward branch owes the code at its target, start: every result on its way must be there when an
+   instruction of the straight line there reads it or writes its register again, taking that the branch
+   lets sb cycles pass and every instruction after it one at the least.  What nothing in that line touches
+   before control flow comes (or 40 instructions) must be done with by then.  The stall this needs goes in
+   front of the branch. */
+struct imp {
+    unsigned char w[NSLOT], r[NSLOT];
+    unsigned pending, orphan;
+};
+
+static void settle(struct sched *c, int start, int sb, const struct sass_ru *rus, const unsigned char *ctls, int mmaanti, int bssy)
+{
+    static unsigned char done[NSLOT];
+    struct sp_func *f = c->f;
+    int i, d, u, k, n, s;
+    memset(done, 0, sizeof done);
+    for (i = start, d = 0; i < f->n && d < 40; i++, d++) {
+        const struct sass_insn *in = &f->v[i].in;
+        const struct sass_ru *ru = &rus[i];
+        const char *nm;
+        int key, what;
+        if (in->cls < 0) break;
+        nm = sass_classes[in->cls].name;
+        if (ctls[i] && strncmp(nm, "NOP", 3) && !(bssy && !strncmp(nm, "BSSY", 4))) break;
+        key = tab_key(in, &what);
+        for (u = 0; u < ru->nu; u++)
+            for (k = 0; k < ru->use[u].w; k++) {
+                struct pend *q = &c->pd[s = slot_of(&ru->use[u], k)];
+                if (done[s]) continue;
+                if (q->told >= 0) want(c, q->told, -sb - d, q->oix);
+                for (n = 0; n < q->n; n++) {
+                    int mm = q->key[n] >= 0 && kmma[q->key[n]];
+                    int g = gap_of(q->key[n], key, pair_type(SS_T_R, &ru->use[u], k, q->pk[n]));
+                    g = g < 0 ? (mm ? any_gap(q->key[n]) : GAP_ANY) : mm ? g : cap(g);
+                    want(c, q->t[n], g - sb - d, q->ix[n]);
+                }
+            }
+        for (u = 0; u < ru->nd; u++)
+            for (k = 0; k < ru->def[u].w; k++) {
+                struct pend *q = &c->pd[s = slot_of(&ru->def[u], k)];
+                if (done[s]) continue;
+                if (q->told >= 0) want(c, q->told, -sb - d, q->oix);
+                for (n = 0; n < q->n; n++) {
+                    int mm = q->key[n] >= 0 && kmma[q->key[n]];
+                    int g = gap_of(q->key[n], key, pair_type(SS_T_W, &ru->def[u], k, q->pk[n]));
+                    g = g < 0 ? any_gap(q->key[n]) : mm ? g : cap(g);
+                    want(c, q->t[n], g - sb - d, q->ix[n]);
+                }
+                if (q->rold >= 0) want(c, q->rold, -sb - d, q->roix);
+                for (n = 0; n < q->rn; n++) {
+                    int g = gap_of(q->rkey[n], key, pair_type(SS_T_A, &ru->def[u], k, q->rk[n]));
+                    if (q->rkey[n] >= 0 && kmma[q->rkey[n]]) {
+                        g = g < 0 ? anti_gap(q->rkey[n]) : g;
+                        if (g < mmaanti) g = mmaanti;
+                    } else if (g < 0 || g > ss_tab_anti) g = ss_tab_anti;
+                    want(c, q->rt[n], g - sb - d, q->rix[n]);
+                }
+            }
+        if (!(ru->flags & (SASS_RU_COND | SASS_RU_MAYDEF)))
+            for (u = 0; u < ru->nd; u++)
+                for (k = 0; k < ru->def[u].w; k++) done[slot_of(&ru->def[u], k)] = 1;
+    }
+    for (s = 0; s < NSLOT; s++) {
+        struct pend *q = &c->pd[s];
+        if (done[s]) continue;
+        if (q->told >= 0) want(c, q->told, -sb - d, q->oix);
+        for (n = 0; n < q->n; n++) want(c, q->t[n], any_gap(q->key[n]) - sb - d, q->ix[n]);
+        if (q->rold >= 0) want(c, q->rold, -sb - d, q->roix);
+        for (n = 0; n < q->rn; n++) want(c, q->rt[n], anti_gap(q->rkey[n]) - sb - d, q->rix[n]);
+    }
+}
+
 int ss_schedule(struct sp_func *f, long *nstalled)
 {
     struct sched c;
@@ -738,11 +810,22 @@ int ss_schedule(struct sp_func *f, long *nstalled)
     int nobar = ss_sched_bar < 0 ? getenv("SASS_SCHED_NOBAR") != 0 : !ss_sched_bar; /* (the scheduler without the scoreboard) */
     unsigned resv = 0;          /* barriers that are not given out */
     /* Control flow that gets ptxas's common smallest stall count instead of the drain, once everything on its
-       way has had its time and every barrier has been waited for.  BSSY may not (a test fails: it writes a B
-       register, which nothing here follows), nor may some other (BREAK, BAR, MEMBAR ... : not looked into). */
+       way has had its time and every barrier has been waited for.  Others (BREAK, BAR, MEMBAR ...) were not
+       looked into; BSSY and the forward BRA are below. */
     const char *ctlstall = getenv("SASS_SCHED_CTL") ? getenv("SASS_SCHED_CTL") : "BRA,BSYNC,WARPSYNC,ENDCOLLECTIVE";
     int mmaanti = getenv("SASS_SCHED_MMAANTI") ? atoi(getenv("SASS_SCHED_MMAANTI")) : 8;
     unsigned char *keep = (unsigned char *)calloc((size_t)f->n + 1, 1), *ctls;
+    /* A forward BRA closes nothing: the barriers held go to its target with it (the instruction there that
+       meets the register waits) and on along the line behind it, and the results on their way get what
+       the code at the target needs of them (settle).  BSSY is an instruction like another that reads no
+       register; the control flow behind it stays 4 cycles away (ptxas: BSSY S04 in front of a BRA, never
+       less) or 8 (WARPSYNC).  ptxas does both: its branches hardly ever wait for a barrier.  Not at
+       BSYNC, a branch backwards, WARPSYNC, ENDCOLLECTIVE: there everything is closed as before. */
+    int nocarry = getenv("SASS_SCHED_NOCARRY") != 0, nobssy = getenv("SASS_SCHED_NOBSSY") != 0;
+    int *ixof;
+    struct imp **imps;
+    long bssy_t = 0;
+    int bssy_ix = -1;
     struct sass_ru *rus;
 
     const char *only = getenv("SASS_SCHED_ONLY"), *slow = getenv("SASS_SCHED_SLOW");
@@ -801,6 +884,11 @@ int ss_schedule(struct sp_func *f, long *nstalled)
             ctls[j] = (unsigned char)is_control(&f->v[j].in, &rus[j]);
         }
     }
+    ixof = (int *)malloc(((size_t)f->nextid + 1) * sizeof(int));
+    for (j = 0; j <= f->nextid; j++) ixof[j] = -1;
+    for (j = 0; j < f->n; j++)
+        if (f->v[j].id >= 0 && f->v[j].id < f->nextid) ixof[f->v[j].id] = j;
+    imps = (struct imp **)calloc((size_t)f->n + 1, sizeof *imps);
     c.f = f;
     c.pd = (struct pend *)malloc(NSLOT * sizeof *c.pd);
     c.cs = (int *)malloc(((size_t)f->n + 1) * sizeof(int));
@@ -820,9 +908,21 @@ int ss_schedule(struct sp_func *f, long *nstalled)
         struct sass_insn *in = &f->v[j].in;
         struct sass_ru ru;
         int isp = 0, isb = 0, ctl = 1, key = -1, nop = 0, need[3], nneed = 0, what = 0, ismma = 0;
+        int carry = 0, tix = -1, cstall = 0;
         unsigned w = 0, set = 0;
         c.j = j;
         ru = rus[j];
+        if (imps[j]) {
+            /* what the branches to here brought */
+            for (i = 0; i < NSLOT; i++) {
+                wmask[i] |= imps[j]->w[i];
+                rmask[i] |= imps[j]->r[i];
+            }
+            pending |= imps[j]->pending;
+            orphan |= imps[j]->orphan;
+            free(imps[j]);
+            imps[j] = 0;
+        }
         if (in->cls >= 0) {
             key = tab_key(in, &what);
             ctl = ctls[j];
@@ -862,6 +962,29 @@ int ss_schedule(struct sp_func *f, long *nstalled)
                 isb = 0;
             }
             if (isb && only && !listed(only, sass_classes[in->cls].name)) isb = 0;
+        }
+        if (ctl && !nobar && in->cls >= 0 && key >= 0 && !keep[j] && j >= rlo && j < rhi && (ss_tab_keys[key].bar & 4) && ss_tab_keys[key].smin &&
+            !(ru.flags & (SASS_RU_UNSURE | SASS_RU_CALL | SASS_RU_RET | SASS_RU_EXIT))) {
+            const char *nm = sass_classes[in->cls].name;
+            if (!strcmp(ctlstall, "1") || listed(ctlstall, nm)) cstall = ss_tab_keys[key].smin;
+            if (cstall && !nocarry && (!strncmp(nm, "BRA_947", 7) || !strncmp(nm, "BRA_1547", 8)) && f->v[j].tgt >= 0 && f->v[j].tgt < f->nextid &&
+                (tix = ixof[f->v[j].tgt]) > j)
+                carry = ru.nu ? 1 : 2;
+        }
+        if (ctl && !nobar && !nobssy && in->cls >= 0 && !keep[j] && j >= rlo && j < rhi && !strncmp(sass_classes[in->cls].name, "BSSY", 4) && !ru.nu && !ru.nd &&
+            !(ru.flags & (SASS_RU_UNSURE | SASS_RU_CALL | SASS_RU_RET | SASS_RU_EXIT))) {
+            if (bssy_ix >= 0) want(&c, bssy_t, 4, bssy_ix);
+            in->stall = 1;
+            c.cs[c.ncs++] = j;
+            bssy_t = c.t;
+            bssy_ix = j;
+            c.t += 1;
+            lastset = 0;
+            continue;
+        }
+        if (ctl && bssy_ix >= 0) {
+            want(&c, bssy_t, in->cls >= 0 && !strncmp(sass_classes[in->cls].name, "BRA", 3) ? 4 : 8, bssy_ix);
+            bssy_ix = -1;
         }
         if (nop) {
             /* it does nothing and waits for nothing */
@@ -914,7 +1037,8 @@ int ss_schedule(struct sp_func *f, long *nstalled)
                     else want(&c, q->rt[i], g < 0 || g > ss_tab_anti ? ss_tab_anti : g, q->rix[i]);
                 }
             }
-        if (ctl) {
+        if (carry) settle(&c, tix, cstall, rus, ctls, mmaanti, !nobssy);
+        if (ctl && !carry) {
             /* control flow: everything on its way gets all the time a result can need */
             for (i = 0; i < NSLOT; i++) {
                 struct pend *q = &c.pd[i];
@@ -937,7 +1061,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
             for (u = 0; u < ru.nd; u++)
                 for (k = 0; k < ru.def[u].w; k++) w |= wmask[slot_of(&ru.def[u], k)] | rmask[slot_of(&ru.def[u], k)];
             if (isb) w |= orphan;
-            if (!(isp || isb)) w |= pending;
+            if (!(isp || isb) && !carry) w |= pending;
             if (!nobar && !isp && !isb && !nop && !keep[j] && ru.nu && j >= rlo && j < rhi &&
                 (!ctl || !strncmp(sass_classes[in->cls].name, "BAR", 3)) && late_writer(f, j, rus, ctls))
                 need[nneed++] = 1; /* (what drains reads late too: a barrier named by a register, a sum of doubles) */
@@ -1002,12 +1126,33 @@ int ss_schedule(struct sp_func *f, long *nstalled)
                 if ((need[i] & 15) == 2) orphan |= 1u << b;
             }
         }
+        if (carry) {
+            struct imp *m = imps[tix];
+            if (!m) m = imps[tix] = (struct imp *)calloc(1, sizeof *m);
+            for (i = 0; i < NSLOT; i++) {
+                m->w[i] |= wmask[i];
+                m->r[i] |= rmask[i];
+            }
+            m->pending |= pending;
+            m->orphan |= orphan;
+            in->stall = (unsigned)cstall;
+            if (carry == 2) {
+                /* (nothing falls through it) */
+                clear_pend(c.pd);
+                c.ncs = 0;
+                memset(wmask, 0, sizeof wmask);
+                memset(rmask, 0, sizeof rmask);
+                pending = orphan = 0;
+            } else {
+                c.cs[c.ncs++] = j;
+            }
+            c.t += cstall;
+            continue;
+        }
         if (ctl) {
             clear_pend(c.pd);
             c.ncs = 0;
-            if (!nobar && in->cls >= 0 && key >= 0 && (!strcmp(ctlstall, "1") || listed(ctlstall, sass_classes[in->cls].name)) && (ss_tab_keys[key].bar & 4) && ss_tab_keys[key].smin && !keep[j] && j >= rlo && j < rhi &&
-                !(ru.flags & (SASS_RU_UNSURE | SASS_RU_CALL | SASS_RU_RET | SASS_RU_EXIT)))
-                in->stall = ss_tab_keys[key].smin;
+            if (cstall) in->stall = (unsigned)cstall;
             continue;
         }
         if (!(isp || isb)) {
@@ -1085,12 +1230,26 @@ int ss_schedule(struct sp_func *f, long *nstalled)
             }
         c.t += in->stall;
     }
+    if (getenv("SASS_SCHED_XADD")) {
+        /* (to measure with: SASS_SCHED_XADD=n or n,MNEMONIC... adds n to the stall counts, of those instructions) */
+        const char *e = getenv("SASS_SCHED_XADD");
+        unsigned n = 0;
+        for (; *e >= '0' && *e <= '9'; e++) n = n * 10 + (unsigned)(*e - '0');
+        for (j = 0; j < f->n; j++) {
+            struct sass_insn *in = &f->v[j].in;
+            if (in->cls < 0 || in->stall < 1 || (*e == ',' && !listed(e + 1, sass_classes[in->cls].name))) continue;
+            in->stall = in->stall + n > 15 ? 15 : in->stall + n;
+        }
+    }
     /* the form of the yield bit ptxas uses: set for stall counts 1 to 11 */
     for (j = 0; j < f->n; j++) {
         struct sass_insn *in = &f->v[j].in;
         if (in->cls >= 0) in->noyield = in->stall >= 1 && in->stall <= 11;
     }
     if (nstalled) *nstalled += ns;
+    for (j = 0; j <= f->n; j++) free(imps[j]);
+    free(imps);
+    free(ixof);
     free(c.pd);
     free(c.cs);
     free(c.fixed);

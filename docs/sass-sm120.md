@@ -636,7 +636,8 @@ to 700 KB; the GPU was shared while these ran, so the times are rough):
 | counted arithmetic, the rest drains | 46 of 46 | 1257 ms (2.6x) |
 | the same with barriers on loads | 46 of 46 | 1200 ms (2.5x) |
 | the scoreboard (below), control flow draining | 46 of 46 | 686 ms (1.43x) |
-| the scoreboard, branches with stall counts (the default now) | 46 of 46 | 585 ms (1.22x) |
+| the scoreboard, branches with stall counts | 46 of 46 | 585 ms (1.22x) |
+| the same, `BSSY` counted, forward branches closing nothing (the default now) | 46 of 46 | 544 ms (1.14x) |
 
 (The stem kernel: 2.8 ms, 14.2 ms draining, 7.1 ms with counts and
 barriers.) The table these two rows use was collected from 5,035 ptxas
@@ -681,7 +682,23 @@ as ptxas uses them, by these rules:
   barrier held, lets every result on its way have its full time, and
   gets ptxas's common smallest stall count (5) instead of the drain.
   Nothing is carried across it.
-- Draining remain: `BSSY` and the rarer control flow, arithmetic of
+- `BSSY` is an instruction like another with stall 1; the control flow
+  behind it stays 4 cycles away (ptxas: `BSSY` with stall 4 in front of a
+  `BRA` 2,976 times in the ufsm cubins and never less), 8 if it is not a
+  `BRA` (`WARPSYNC`: 8 at the least).
+- A `BRA` forwards closes nothing. The barriers held go with it to its
+  target, where the instruction that meets the register waits, and on
+  along the line behind it. Of the counted results on their way, each
+  gets what the straight line at the target needs: its gap to the first
+  instruction there that reads or rewrites the register, less the
+  branch's stall and one cycle for every instruction before that one; a
+  result nothing there touches before the next control flow (or 40
+  instructions) is done with by then. ptxas's branches wait for a barrier
+  2 times in 280 in the stem kernel, and a third of its barriers are
+  waited for behind a branch. Branches backwards, `BSYNC`, `WARPSYNC`
+  and `ENDCOLLECTIVE` close everything as above (ptxas has
+  `ENDCOLLECTIVE` wait 4,357 times in 4,512).
+- Draining remain: the rarer control flow, arithmetic of
   doubles, instructions with a register the roles do not follow
   (`RPCMOV`, `BMOV`), what the tables do not know. `LDGDEPBAR` and
   `DEPBAR` keep SB0, which nothing else gets.
@@ -721,9 +738,8 @@ and by mnemonic; the switches are `SASS_MODS`, `SASS_SCHED_RANGE`,
   every run, 8 the right one. A load may follow at once.
 - *`HMMA` to the `HMMA` that adds to it needs 29 cycles*; ptxas puts two
   instructions that do nothing in between.
-- *`BSSY` may not lose its drain* (one test fails with stall counts on
-  it), though ptxas gives it stall 1 to 3: it writes a B register, which
-  nothing here follows.
+- *`BSSY` needs 4 cycles before the next `BRA`.* With stall 1 on it and
+  a `BRA` behind it one test failed; ptxas gives it 4 there.
 - Three errors of the roles showed only now, because a drain had hidden
   them: `LDSM.16.M88.4` writes four registers (its last modifier is the
   count), the scale operands of `OMMA` are more than one register (ptxas
@@ -734,11 +750,23 @@ and by mnemonic; the switches are `SASS_MODS`, `SASS_SCHED_RANGE`,
   sixth operands, fields of the class and not the common three bits;
   rescheduling left ptxas's standing. They are cleared.
 
-What still separates this from ptxas (1.22 times its time): nothing is
-carried across a branch (every barrier is waited for there and every
-result gets its full latency first), `BSSY` and doubles drain, no reuse
-flags, and stall counts that are the table's smallest plus the
-allowances.
+What still separates this from ptxas (1.14 times its time; the stem
+kernel 3.18 ms against 2.83): `BSYNC` and branches backwards close
+everything, doubles drain, no reuse flags, the instructions stay in the
+order they came in, and stall counts that are the table's smallest plus
+the allowances.
+
+**What a stall count costs** (`SASS_SCHED_XADD=n` or `n,MNEMONIC,...`
+adds n to the stall counts already given, to measure with). On the stem
+kernel one more cycle on every instruction costs 0.12 ms of 3.18 on
+ptxas's code and 0.51 ms of 8.3 on the code of our own front end as it
+was that day, and the cost is linear up to 6: our code executed 4.4
+times as many instructions, and the time per instruction executed was
+16 such cycles against 26. More stall on the branches, `BSSY`, `BSYNC`
+or the frame loads alone changed nothing that could be measured. So the
+stall counts are a third of the time or less in both, and what
+separated our code from ptxas's then was the number of instructions
+executed, not their schedule.
 
 **Classes the first tables lacked.** The cubins of the current ufsm
 build had 126 instructions in 26 modules without a class (opcode 0x291

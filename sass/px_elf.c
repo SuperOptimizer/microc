@@ -14,13 +14,18 @@
  *   .nv.shared.reserved.0
  *   .nv.constant0.<kernel>                 bank 0: 0x380 bytes of the driver's, then the parameters
  *
- * and the segments as ptxas lays them out (docs/sass-sm120.md, section 3). Not written yet, and refused:
- * modules with .global or .const variables (banks 3 and 4 and their relocations). */
+ * and, when the module has them, .nv.constant3 (its .const variables, in the order they are declared),
+ * .nv.constant4 with .rela.nv.constant4 (8 bytes for the address of each .global variable, which the driver
+ * fills in), .nv.global.init (the .global variables with values) and .nv.global (those without), and the
+ * segments as ptxas lays them out (docs/sass-sm120.md, section 3). Not written yet, and refused: variables
+ * other than shared ones in a program of several texts (nothing here joins the modules' variables), and
+ * values that are addresses. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "px_cc.h"
 #include "px_asm.h"
+#include "px_isel.h"
 #include "px_elf.h"
 
 typedef unsigned long u64; /* LP64 */
@@ -129,6 +134,47 @@ struct kern {
     long psize, shsize;
 };
 
+/* The values of a variable (after "=" in its declaration: a number or a list in braces; 0f / 0d: bits) into
+   size bytes of d, each of esz bytes. 0 when one is not a number. */
+static int init_bytes(const char *text, unsigned char *d, long size, long esz)
+{
+    const char *p = strchr(text, '=');
+    long at = 0;
+    if (!p)
+        return 1;
+    p++;
+    for (;;) {
+        u64 v;
+        char *end;
+        int k;
+        while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '{' || *p == ',' || *p == '}')
+            p++;
+        if (!*p || *p == ';')
+            return 1;
+        if (p[0] == '0' && (p[1] == 'f' || p[1] == 'F' || p[1] == 'd' || p[1] == 'D'))
+            v = strtoul(p + 2, &end, 16);
+        else if (*p == '-')
+            v = (u64)0 - strtoul(p + 1, &end, 0);
+        else if (*p >= '0' && *p <= '9')
+            v = strtoul(p, &end, 0);
+        else
+            return 0;
+        if (at + esz > size)
+            return 0;
+        for (k = 0; k < esz; k++)
+            d[at + k] = (unsigned char)(v >> (8 * k));
+        at += esz;
+        p = end;
+    }
+}
+
+struct var {
+    const struct px_var *v;
+    int where; /* 1 .nv.global.init, 2 .nv.global, 3 .nv.constant3 */
+    long off, size;
+    int sym;
+};
+
 static int starts(const char *line, const char *w)
 {
     if (line[0] == '@') {
@@ -139,8 +185,26 @@ static int starts(const char *line, const char *w)
     return !strncmp(line, w, strlen(w));
 }
 
+/* (a function of another text of the program, for a call) */
+static struct px_module **xprog;
+static int nxprog;
+
+static const struct px_func *xfind(const char *name, const struct px_module **m)
+{
+    int i, k;
+    for (i = 0; i < nxprog; i++)
+        for (k = 0; k < xprog[i]->nfn; k++)
+            if (xprog[i]->fn[k].defined && !strcmp(xprog[i]->fn[k].name, name)) {
+                *m = xprog[i];
+                return &xprog[i]->fn[k];
+            }
+    return 0;
+}
+
 int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *olen, FILE *log, char *why)
 {
+    const struct px_func *(*find0)(const char *, const struct px_module **) = px_isel_find;
+    long (*gslot0)(const char *) = px_isel_gslot;
     static const unsigned char compat[] = {0x02, 0x09, 0x01, 0x00, 0x02, 0x02, 0x01, 0x00, 0x03, 0x0d, 0x01, 0x01, 0x03, 0x07, 0x01, 0x01,
                                            0x02, 0x03, 0x00, 0x00, 0x04, 0x0b, 0x08, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
     static const char tool[] = "mcc px", descr[] = "microc sass/px_elf.c", build[] = "", opts[] = "-arch sm_120a ";
@@ -151,7 +215,10 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
     const char *err = 0;
     int nmod = 0, nk = 0, i, j, t, r = -1, tk, cu, ninfo, compat_s, cg, resv, ssmem_alias;
     u64 off, shoff, phoff;
-    int segfirst[3], seglast[3], nseg = 0;
+    int segfirst[4], seglast[4], segfl[4], nseg = 0, nload = 0;
+    struct var *va = 0;
+    int nva = 0, ng = 0, rela4 = 0, c4 = 0, c3 = 0, gi = 0, gb = 0;
+    long sz3 = 0, szi = 0, szb = 0;
     memset(&e, 0, sizeof e);
     memset(&o, 0, sizeof o);
     memset(&shstr, 0, sizeof shstr);
@@ -167,8 +234,26 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
     for (t = 0; t < nmod; t++) {
         for (i = 0; i < mod[t]->nvar; i++)
             if (!strstr(mod[t]->var[i].space, ".shared")) {
-                sprintf(why, "variable %.100s: only shared variables are written yet", mod[t]->var[i].name);
-                goto done;
+                const struct px_var *v = &mod[t]->var[i];
+                long esz = type_size(v->type), al = v->align ? (long)v->align : esz, *at;
+                if (nmod > 1) {
+                    sprintf(why, "variable %.100s: a program of several texts with variables is not written yet", v->name);
+                    goto done;
+                }
+                va = (struct var *)realloc(va, ((size_t)nva + 1) * sizeof *va);
+                va[nva].v = v;
+                va[nva].size = esz * (v->count ? (long)v->count : 1);
+                va[nva].where = strstr(v->space, ".const") ? 3 : v->hasinit ? 1 : 2;
+                if (va[nva].where != 3 && !strstr(v->space, ".global")) {
+                    sprintf(why, "variable %.100s: neither shared, global nor constant", v->name);
+                    goto done;
+                }
+                at = va[nva].where == 3 ? &sz3 : va[nva].where == 1 ? &szi : &szb;
+                *at = (*at + al - 1) / al * al;
+                va[nva].off = *at;
+                *at += va[nva].size;
+                ng += va[nva].where != 3;
+                nva++;
             }
         for (i = 0; i < mod[t]->nfn; i++)
             if (mod[t]->fn[i].defined && mod[t]->fn[i].entry)
@@ -178,6 +263,11 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
         sprintf(why, "no kernel");
         goto done;
     }
+    xprog = mod;
+    nxprog = nmod;
+    if (nmod > 1)
+        px_isel_find = xfind;
+    px_isel_gslot = 0;
     k = (struct kern *)calloc((size_t)nk, sizeof *k);
     nk = 0;
     for (t = 0; t < nmod; t++)
@@ -231,11 +321,27 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
     for (i = 0; i < nk; i++)
         k[i].info = new_sec(&e, ".nv.info.", k[i].f->name, 0x70000000, 0x40, 4);
     cg = new_sec(&e, "", ".nv.callgraph", 0x70000001, 0, 4);
+    if (ng) {
+        rela4 = new_sec(&e, "", ".rela.nv.constant4", 4, 0x40, 8);
+        c4 = new_sec(&e, "", ".nv.constant4", 1, 2, 8);
+        e.s[rela4].link = 3;
+        e.s[rela4].info = (unsigned)c4;
+        e.s[rela4].entsize = 24;
+    }
+    if (sz3)
+        c3 = new_sec(&e, "", ".nv.constant3", 1, 2, 4);
     for (i = 0; i < nk; i++)
         k[i].text = new_sec(&e, ".text.", k[i].f->name, 1, 6, 128);
+    if (szi)
+        gi = new_sec(&e, "", ".nv.global.init", 1, 3, 8);
     for (i = 0; i < nk; i++)
         k[i].shared = k[i].shsize ? new_sec(&e, ".nv.shared.", k[i].f->name, 8, 0x43, 16) : 0;
     resv = new_sec(&e, "", ".nv.shared.reserved.0", 8, 3, 1);
+    if (szb) {
+        gb = new_sec(&e, "", ".nv.global", 8, 3, 8);
+        e.s[gb].nobits = 1;
+        e.s[gb].size = (u64)szb;
+    }
     for (i = 0; i < nk; i++)
         k[i].c0 = new_sec(&e, ".nv.constant0.", k[i].f->name, 1, 0x42, 4);
     e.s[3].link = 2;
@@ -278,6 +384,37 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
             break;
         }
     new_sym(&e, ".nv.callgraph", 3, 0, (unsigned)cg, 0, 0);
+    if (gb)
+        new_sym(&e, ".nv.global", 3, 0, (unsigned)gb, 0, 0);
+    if (c4)
+        new_sym(&e, ".nv.constant4", 3, 0, (unsigned)c4, 0, 0);
+    if (gi)
+        new_sym(&e, ".nv.global.init", 3, 0, (unsigned)gi, 0, 0);
+    if (c3)
+        new_sym(&e, ".nv.constant3", 3, 0, (unsigned)c3, 0, 0);
+    /* the variables: their values, and for a global one the place of its address in bank 4 (as px_isel
+       numbers them: in the order they are declared) */
+    if (sz3)
+        put(&e.s[c3].d, 0, (size_t)sz3);
+    if (szi)
+        put(&e.s[gi].d, 0, (size_t)szi);
+    for (i = 0, j = 0; i < nva; i++) {
+        const struct px_var *v = va[i].v;
+        int sec = va[i].where == 3 ? c3 : va[i].where == 1 ? gi : gb;
+        va[i].sym = new_sym(&e, v->name, strstr(v->space, ".extern") || strstr(v->space, ".visible") ? 0x11 : 0x01, 0, (unsigned)sec,
+                            (u64)va[i].off, (u64)va[i].size);
+        if (va[i].where != 2 && !init_bytes(v->text, e.s[sec].d.p + va[i].off, va[i].size, type_size(v->type))) {
+            sprintf(why, "variable %.100s: a value that is not a number", v->name);
+            goto done;
+        }
+        if (va[i].where != 3) {
+            putn(&e.s[c4].d, 0, 8);
+            putn(&e.s[rela4].d, (u64)j * 8, 8);
+            putn(&e.s[rela4].d, (u64)va[i].sym << 32 | 2, 8);
+            putn(&e.s[rela4].d, 0, 8);
+            j++;
+        }
+    }
     for (i = 0; i < nk; i++)
         k[i].sfn = new_sym(&e, k[i].f->name, 0x12, 0x10, (unsigned)k[i].text, 0, 0); /* (the size below) */
     for (i = 0; i < nk; i++)
@@ -490,10 +627,17 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
         putn(&o, s->entsize, 8);
     }
     /* segments: the table twice, then code, memory without bytes, constants */
-    segfirst[0] = k[0].text, seglast[0] = k[nk - 1].text;
-    segfirst[1] = seglast[0] + 1, seglast[1] = resv;
-    segfirst[2] = k[0].c0, seglast[2] = k[nk - 1].c0;
-    nseg = 5;
+    if (c4 || c3) {
+        segfirst[nload] = c4 ? c4 : c3, seglast[nload] = c3 ? c3 : c4;
+        segfl[nload++] = 4;
+    }
+    segfirst[nload] = k[0].text, seglast[nload] = k[nk - 1].text;
+    segfl[nload++] = 5;
+    segfirst[nload] = k[nk - 1].text + 1, seglast[nload] = k[0].c0 - 1;
+    segfl[nload++] = 6;
+    segfirst[nload] = k[0].c0, seglast[nload] = k[nk - 1].c0;
+    segfl[nload++] = 4;
+    nseg = 2 + nload;
     for (i = 0; i < 2; i++) {
         putn(&o, i ? 1 : 6, 4);
         putn(&o, 4, 4);
@@ -504,7 +648,7 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
         putn(&o, (u64)nseg * 56, 8);
         putn(&o, 8, 8);
     }
-    for (i = 0; i < 3; i++) {
+    for (i = 0; i < nload; i++) {
         u64 a = e.s[segfirst[i]].off, fsz = 0, msz = 0;
         for (j = segfirst[i]; j <= seglast[i]; j++) {
             if (e.s[j].nobits)
@@ -513,12 +657,12 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
                 fsz = e.s[j].off + e.s[j].size - a;
         }
         putn(&o, 1, 4);
-        putn(&o, i == 0 ? 5 : i == 1 ? 6 : 4, 4);
+        putn(&o, (u64)segfl[i], 4);
         putn(&o, a, 8);
         putn(&o, 0, 8);
         putn(&o, 0, 8);
         putn(&o, fsz, 8);
-        putn(&o, i == 1 ? msz : fsz, 8);
+        putn(&o, fsz + msz, 8);
         putn(&o, 8, 8);
     }
     o.p[0x38] = (unsigned char)nseg;
@@ -527,10 +671,13 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
     o.p = 0;
     r = nk;
 done:
+    px_isel_find = find0;
+    px_isel_gslot = gslot0;
     for (i = 0; i < nk && k; i++)
         if (k[i].code.in)
             px_code_free(&k[i].code);
     free(k);
+    free(va);
     for (i = 0; i < e.ns; i++) {
         free(e.s[i].name);
         free(e.s[i].d.p);

@@ -1913,6 +1913,54 @@ static pthread_mutex_t jit_mu = PTHREAD_MUTEX_INITIALIZER;
 static void jit_enter(void) { pthread_mutex_lock(&jit_mu); }
 static void jit_leave(void) { pthread_mutex_unlock(&jit_mu); }
 
+/* A driver older than the PTX: one message naming the CUDA version needed, then stop (MCUDA_LOAD_SOFT=1: go on, the
+   driver's errors follow). A 13.0-driver pod (11-29) gave 2198 JIT errors for mcc's .version 9.1 instead; lowering the
+   version does not help, the fp4 block-scaled MMA (scale_vec::4X, ue8m0) needs 9.1. MCUDA_PTXVER=M.m: as a driver that
+   reads up to PTX M.m (tests/ptxcap.sh). */
+static void job_check_version(Job *J)
+{
+    static const struct {
+        int cuda;
+        const char *ptx;
+    } tab[] = {{12080, "8.7"}, {12090, "8.8"}, {13000, "9.0"}, {13010, "9.1"}, {13020, "9.2"}, {0, 0}};
+    static const char *dv;
+    static int done, told, ver;
+    int i;
+    if (!done) {
+        done = 1;
+        hw.DriverGetVersion(&ver);
+        for (i = 0; tab[i].cuda; i++)
+            if (ver >= tab[i].cuda)
+                dv = tab[i].ptx;
+        if (ver >= 13030)
+            dv = 0; /* (newer than the table) */
+        if (getenv("MCUDA_PTXVER") && strlen(getenv("MCUDA_PTXVER")) == 3)
+            dv = getenv("MCUDA_PTXVER");
+    }
+    if (!dv || told)
+        return;
+    for (i = 0; i < J->ntext; i++) {
+        const char *p = J->texts[i].p, *v = p ? strstr(p, "\n.version ") : 0, *need = "a newer";
+        int k;
+        if (!v || v - p > 256 || strcspn(v + 10, "\n") != 3 || strncmp(v + 10, dv, 3) <= 0)
+            continue;
+        for (k = 0; tab[k].cuda; k++)
+            if (!strncmp(v + 10, tab[k].ptx, 3)) {
+                static char b[16];
+                snprintf(b, sizeof b, "%d.%d", tab[k].cuda / 1000, tab[k].cuda % 1000 / 10);
+                need = b;
+                break;
+            }
+        told = 1;
+        fprintf(stderr, "mcuda: fatal: the driver (CUDA %d.%d) reads PTX up to %s, the kernels are PTX %.3s: they need a driver of CUDA %s or "
+                "newer (a host with a newer driver; MCUDA_LOAD_SOFT=1: try anyway)\n", ver / 1000, ver % 1000 / 10, dv, v + 10, need);
+        fflush(stderr);
+        if (!getenv("MCUDA_LOAD_SOFT"))
+            exit(1);
+        return;
+    }
+}
+
 /* The job through the driver's compiler and linker: the code (the link's, until it is destroyed) or an error,
    which is printed. Needs no lock. */
 static int job_compile(Job *J, CUhandle *link, void **cubin, size_t *size)
@@ -1934,6 +1982,7 @@ static int job_compile(Job *J, CUhandle *link, void **cubin, size_t *size)
     log[0] = 0;
     *link = 0;
     jit_enter();
+    job_check_version(J);
     r = hw.LinkCreate((unsigned)nopt, opt, val, link);
     if (r)
         fprintf(stderr, "mcuda: %s: the driver's linker does not start (error %d)\n", J->kname, r);
@@ -2571,6 +2620,7 @@ static void kload_x(Kern *K, int mod, int item, const SpecKey *sk, const Kern *g
         log[0] = 0;
         t0 = now();
         jit_enter();
+        job_check_version(&J);
         r = hw.ModuleLoadDataEx(&K->module, J.texts[0].p, 2, opt, val);
         jit_leave();
         if (r)
@@ -2728,6 +2778,7 @@ static int pre_whole(Job *J)
     val[1] = (void *)(size_t)sizeof log;
     log[0] = 0;
     jit_enter();
+    job_check_version(J);
     r = hw.ModuleLoadDataEx(&mod, J->texts[0].p, 2, opt, val);
     jit_leave();
     if (!r) {

@@ -113,6 +113,9 @@ test-cuda: cuda
 # the same run time and tests for x86-64 Linux, on the x86-64 machine (X64_SSH, X64_DIR)
 test-x64-cuda: x64 cuda
 	@GPU=$(GPU) sh tests/x64cuda.sh build/stage$(STAGE)
+# a driver older than the PTX: one message naming the CUDA it needs (an sm_120 GPU, x86-64 Linux)
+test-ptxcap: x64 cuda
+	@sh tests/ptxcap.sh build/stage$(STAGE)
 
 # -flto through the system's linker (glibc mode, x86-64 Linux): tests/ltoglibc.sh
 test-lto: $(MCC) $(LIBC)

@@ -507,6 +507,14 @@ static void clear_pend(struct pend *pd)
     for (i = 0; i < NSLOT; i++) pd[i].told = pd[i].rold = -1;
 }
 
+/* An instruction without a class is carried as its two words; the scheduling fields are at the same bits
+   in every instruction (105 to 124), so they can be set there: it drains, with the given wait mask. */
+static void raw_sched(struct sass_insn *in, unsigned wait)
+{
+    in->raw_hi &= ~((((sass_u64)1 << 20) - 1) << 41);
+    in->raw_hi |= (sass_u64)7 << 46 | (sass_u64)7 << 49 | (sass_u64)(wait & 63) << 52;
+}
+
 int ss_schedule(struct sp_func *f, long *nstalled)
 {
     struct sched c;
@@ -517,9 +525,6 @@ int ss_schedule(struct sp_func *f, long *nstalled)
     long bar_age[6];
     int nobar = getenv("SASS_SCHED_BAR") == 0 /* barriers only when asked for: not right yet on ufsm */, last_bar = -1;
 
-    /* An instruction without a class cannot be given a wait (its words are carried as they are), and what
-       it reads is not known: no barriers in a function that has one. */
-    if (f->nraw) nobar = 1;
     tab_init();
     {
         /* SASS_SCHED_RANGE=lo:hi: only instructions lo .. hi-1 of each function may get stall counts (to
@@ -529,7 +534,10 @@ int ss_schedule(struct sp_func *f, long *nstalled)
     }
     for (j = 0; j < f->n; j++) {
         struct sass_insn *in = &f->v[j].in;
-        if (in->cls < 0) continue;
+        if (in->cls < 0) {
+            raw_sched(in, 0);
+            continue;
+        }
         in->pm = 0;
         in->wbar = 7;
         in->rbar = 7;
@@ -627,6 +635,13 @@ int ss_schedule(struct sp_func *f, long *nstalled)
                    to hold: blackwell-isa's measurement, not repeated here; 2 costs little) */
                 if (last_bar >= 0 && (w >> last_bar) & 1 && f->v[j - 1].in.stall == 1) add_stall(&c, 1, j - 1);
             }
+        }
+        if (in->cls < 0 && pending) {
+            /* an instruction the tables have no class for: what it reads is not known, it waits for all */
+            raw_sched(in, pending);
+            memset(bar_of, -1, sizeof bar_of);
+            pending = 0;
+            if (last_bar >= 0 && f->v[j - 1].in.stall == 1) add_stall(&c, 1, j - 1);
         }
         last_bar = -1;
         if (ctl) {

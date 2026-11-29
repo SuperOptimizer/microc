@@ -594,9 +594,10 @@ was one small kernel.
   ptxas gives a write barrier at least every second time and that write
   no memory) get a write barrier and stall 1 instead; what reads or
   writes their register waits on it, every draining instruction waits on
-  all that are held, and the six barriers are taken in turn. Not in a
-  function with an instruction the tables have no class for (it cannot
-  be given a wait).
+  all that are held, and the six barriers are taken in turn. An
+  instruction the tables have no class for drains and waits on all of
+  them too (the scheduling bits are at the same place in every
+  instruction, so its raw words can be given that).
 - No reuse flags, no read barriers.
 
 **What failing tests taught** (each found by bisecting with
@@ -632,15 +633,25 @@ to 700 KB; the GPU was shared while these ran, so the times are rough):
 | ptxas's | 46 of 46 | 479 ms |
 | every instruction drains | 46 of 46 | 2632 ms (5.5x) |
 | counted arithmetic, the rest drains | 46 of 46 | 1837 ms (3.8x) |
-| the same with barriers on loads | 46 of 46 | 1819 ms (3.8x) |
+| the same with barriers on loads | 46 of 46 | 1783 ms (3.7x) |
 
-Barriers gain nothing there yet because the large ufsm kernels each have
-an instruction without a class, which turns them off for the function.
-The cubins of the current ufsm build have 126 such instructions in 26
-modules (opcodes 0x291: 98, 0x47f: 17, 0xc87: 4, 0x352, 0x353, 0x8a4: 2
-each, 0xe24: 1): the tables were derived from an older build and need
-these added. The remaining factor is loads that do not overlap and
-stall counts that are larger than ptxas's.
+Barriers gain little because little is barred: of the 19,045 draining
+instructions left in the largest of these cubins (43,000 instructions),
+765 became barred loads. Most of the rest is arithmetic whose key is not
+counted: `FFMA.FTZ`, `FADD.FTZ`, `FMNMX.FTZ`, `FMUL.FTZ`, `LOP3.LUT` in
+operand shapes with too few samples (about 6,600), then control flow
+(about 3,800: `BRA`, `BSSY`, `BSYNC`, `WARPSYNC`), `MUFU` and
+conversions. The keys were made finer for safety, which costs coverage.
+The next step is a fallback from a shape that is not counted to the
+slowest counted shape of the same class and mnemonic.
+
+**Missing classes.** The cubins of the current ufsm build have
+instructions the tables have no class for (they were derived from an
+older build): opcode 0x291 `ULEA` / `ULEA.HI.X`, 0x352 and 0x353
+`RPCMOV.32`, 0x47f `OMMA.SF.16864.F32.E2M1.E2M1.E8.4X`, 0x8a4 `UIMAD`,
+0xc87 `USEL.64`, 0xe24 `IMAD` (names from nvdisasm; 126 instructions in
+the 26 modules `bench_f4conv` loads). They are carried as raw words, so
+every pass still works, but nothing is known about what they read.
 
 **What this is and is not.** It passes everything here. It rests on the
 table being fine enough (three rounds of making the key finer were

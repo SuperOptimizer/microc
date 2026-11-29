@@ -1977,7 +1977,11 @@ static int try_loop(u32 l, u32 n0)
             } else if (nar && in.op == OP_SAR && (ext_of(in.a) & 1)) {
                 nv = mk(V, OP_SHR, vty, vec_operand(in.a, VP), in.b);
             } else if (in.op == OP_ZEXT8 || in.op == OP_ZEXT16) {
-                nv = mk(V, OP_AND, vty, vec_operand(in.a, VP), vec_operand(ir_const(f, IT_I32, in.op == OP_ZEXT8 ? 0xff : 0xffff), VP));
+                {
+                    u32 sq17_ = vec_operand(ir_const(f, IT_I32, in.op == OP_ZEXT8 ? 0xff : 0xffff), VP);
+                    u32 sq18_ = vec_operand(in.a, VP);
+                    nv = mk(V, OP_AND, vty, sq18_, sq17_);
+                }
             } else if (in.op == OP_SEXT8 || in.op == OP_SEXT16) {
                 u32 cn = ir_const(f, IT_I32, lanesz * 8 - (in.op == OP_SEXT8 ? 8 : 16));
                 x = mk(V, OP_SHL, vty, vec_operand(in.a, VP), cn);

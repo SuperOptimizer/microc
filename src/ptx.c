@@ -330,6 +330,11 @@ static u32 redir_v; /* the value that is being worked out again, into redir_name
 static const char *redir_name;
 static void emit_ins(u32 v);
 
+/* reg() names a value's register at its first call, and writes a value worked out again where it is read (xrem) on the spot,
+   into a temp() of its own: both are effects, so two reg() / opnd() / ropnd() / maddr() ... calls as arguments of one P() ran in
+   the order the compiler that built mcc evaluates arguments (gcc: the last first; mcc: the first first), and mcc built by mcc
+   wrote the same PTX with other register numbers (174 of ufsm's 178 units, 11-28). Such arguments are named first, in one
+   declaration (its declarators run in order), the last one first: the text cc-built mcc has always written. */
 static const char *reg(u32 v)
 {
     char *s;
@@ -960,7 +965,10 @@ static void set_pred_n(u32 v, int n)
     }
     /* (fast math: a float compare flushes subnormal operands as nvcc's -use_fast_math writes it, setp.gt.ftz.f32; without it a
        subnormal compared above 0 and the .ftz divide after it then read it as 0: ufsm hgs_exp(1e-40) gave 2^30, test_hgsdev) */
-    P("\tsetp.%s%s.%s %%p%d, %s, %s;\n", c, i->op >= OP_FEQ && i->op <= OP_FGE ? FTZ(oty) : "", t, n, ropnd(i->a), opnd(i->b));
+    {
+        const char *s6_ = opnd(i->b), *s5_ = ropnd(i->a);
+        P("\tsetp.%s%s.%s %%p%d, %s, %s;\n", c, i->op >= OP_FEQ && i->op <= OP_FGE ? FTZ(oty) : "", t, n, s5_, s6_);
+    }
 }
 
 static void set_pred(u32 v)
@@ -1833,7 +1841,10 @@ static void emit_call(u32 v)
                     return; /* arithmetic that nothing reads */
                 for (k = 0; k < i->b; k++)
                     args[k] = opnd(PF->xargs[i->a + k]);
-                expand(opt_fastmath ? fast_tmpl(v, name, in->tmpl) : in->tmpl, '$', i->ty != IT_VOID ? reg(v) : "", args, i->b);
+                {
+                    const char *s2_ = i->ty != IT_VOID ? reg(v) : "", *s0_ = opt_fastmath ? fast_tmpl(v, name, in->tmpl) : in->tmpl;
+                    expand(s0_, '$', s2_, args, i->b);
+                }
                 return;
             }
         if (opt_fastmath && fast_libm(v, name)) {
@@ -1841,7 +1852,10 @@ static void emit_call(u32 v)
                 return;
             for (k = 0; k < i->b; k++)
                 args[k] = opnd(PF->xargs[i->a + k]);
-            expand(fast_libm(v, name), '$', reg(v), args, i->b);
+            {
+                const char *s2_ = reg(v), *s0_ = fast_libm(v, name);
+                expand(s0_, '$', s2_, args, i->b);
+            }
             return;
         }
     }
@@ -2035,7 +2049,10 @@ static int wide_mul(u32 v)
         return 0;
     a = ropnd(x);
     if (y) {
-        P("\tmul.wide.%c32 %s, %s, %s;\n", k, reg(v), a, opnd(y));
+        {
+            const char *s4_ = opnd(y), *s2_ = reg(v);
+            P("\tmul.wide.%c32 %s, %s, %s;\n", k, s2_, a, s4_);
+        }
     } else {
         ir_is_const(PF, RV(i->b), &c);
         if (i->op == OP_SHL)
@@ -2071,33 +2088,54 @@ static void emit_ins(u32 v)
     case OP_ADD:
         if (nuse[v] < 255 && nuse[v] == ause[v])
             return; /* read only as addresses, which add the constant themselves */
-        P("\tadd.%s %s, %s, %s;\n", ity(ty, 's'), reg(v), ropnd(i->a), opnd(i->b));
+        {
+            const char *s4_ = opnd(i->b), *s3_ = ropnd(i->a), *s2_ = reg(v);
+            P("\tadd.%s %s, %s, %s;\n", ity(ty, 's'), s2_, s3_, s4_);
+        }
         return;
-    case OP_SUB: P("\tsub.%s %s, %s, %s;\n", ity(ty, 's'), reg(v), ropnd(i->a), opnd(i->b)); return;
+    case OP_SUB: {
+        const char *s4_ = opnd(i->b), *s3_ = ropnd(i->a), *s2_ = reg(v);
+        P("\tsub.%s %s, %s, %s;\n", ity(ty, 's'), s2_, s3_, s4_); return;
+    }
     case OP_MUL:
         if (ty == IT_I64 && wide_mul(v))
             return;
-        P("\tmul.lo.%s %s, %s, %s;\n", ity(ty, 's'), reg(v), ropnd(i->a), opnd(i->b));
+        {
+            const char *s4_ = opnd(i->b), *s3_ = ropnd(i->a), *s2_ = reg(v);
+            P("\tmul.lo.%s %s, %s, %s;\n", ity(ty, 's'), s2_, s3_, s4_);
+        }
         return;
     case OP_SDIV:
         if (ty == IT_I64 && div_short(v, i, "div", 's'))
             return;
-        P("\tdiv.%s %s, %s, %s;\n", ity(ty, 's'), reg(v), ropnd(i->a), opnd(i->b));
+        {
+            const char *s4_ = opnd(i->b), *s3_ = ropnd(i->a), *s2_ = reg(v);
+            P("\tdiv.%s %s, %s, %s;\n", ity(ty, 's'), s2_, s3_, s4_);
+        }
         return;
     case OP_UDIV:
         if (ty == IT_I64 && div_short(v, i, "div", 'u'))
             return;
-        P("\tdiv.%s %s, %s, %s;\n", ity(ty, 'u'), reg(v), ropnd(i->a), opnd(i->b));
+        {
+            const char *s4_ = opnd(i->b), *s3_ = ropnd(i->a), *s2_ = reg(v);
+            P("\tdiv.%s %s, %s, %s;\n", ity(ty, 'u'), s2_, s3_, s4_);
+        }
         return;
     case OP_SREM:
         if (ty == IT_I64 && div_short(v, i, "rem", 's'))
             return;
-        P("\trem.%s %s, %s, %s;\n", ity(ty, 's'), reg(v), ropnd(i->a), opnd(i->b));
+        {
+            const char *s4_ = opnd(i->b), *s3_ = ropnd(i->a), *s2_ = reg(v);
+            P("\trem.%s %s, %s, %s;\n", ity(ty, 's'), s2_, s3_, s4_);
+        }
         return;
     case OP_UREM:
         if (ty == IT_I64 && div_short(v, i, "rem", 'u'))
             return;
-        P("\trem.%s %s, %s, %s;\n", ity(ty, 'u'), reg(v), ropnd(i->a), opnd(i->b));
+        {
+            const char *s4_ = opnd(i->b), *s3_ = ropnd(i->a), *s2_ = reg(v);
+            P("\trem.%s %s, %s, %s;\n", ity(ty, 'u'), s2_, s3_, s4_);
+        }
         return;
     case OP_AND: case OP_OR:
         if (ptree[v] == 2)
@@ -2109,11 +2147,20 @@ static void emit_ins(u32 v)
             return;
         }
         if (i->op == OP_AND) {
-            P("\tand.%s %s, %s, %s;\n", ity(ty, 'b'), reg(v), ropnd(i->a), opnd(i->b));
+            {
+                const char *s4_ = opnd(i->b), *s3_ = ropnd(i->a), *s2_ = reg(v);
+                P("\tand.%s %s, %s, %s;\n", ity(ty, 'b'), s2_, s3_, s4_);
+            }
             return;
         }
-        P("\tor.%s %s, %s, %s;\n", ity(ty, 'b'), reg(v), ropnd(i->a), opnd(i->b)); return;
-    case OP_XOR: P("\txor.%s %s, %s, %s;\n", ity(ty, 'b'), reg(v), ropnd(i->a), opnd(i->b)); return;
+        {
+            const char *s4_ = opnd(i->b), *s3_ = ropnd(i->a), *s2_ = reg(v);
+            P("\tor.%s %s, %s, %s;\n", ity(ty, 'b'), s2_, s3_, s4_); return;
+        }
+    case OP_XOR: {
+        const char *s4_ = opnd(i->b), *s3_ = ropnd(i->a), *s2_ = reg(v);
+        P("\txor.%s %s, %s, %s;\n", ity(ty, 'b'), s2_, s3_, s4_); return;
+    }
     case OP_SHL:
     case OP_SHR:
     case OP_SAR: {
@@ -2135,7 +2182,10 @@ static void emit_ins(u32 v)
         if (!opt_noshmask && PF->ins[cv].ty == IT_I32) {
             /* the count masked where it is (no copy first), or not at all when it is known to be below the width */
             if (ir_umax32(PF, cv) <= (u64)(ty == IT_I64 ? 63 : 31)) {
-                P("\t%s.%s %s, %s, %s;\n", op, tt, reg(v), a, reg(cv));
+                {
+                    const char *s5_ = reg(cv), *s3_ = reg(v);
+                    P("\t%s.%s %s, %s, %s;\n", op, tt, s3_, a, s5_);
+                }
                 return;
             }
             t = temp(0);
@@ -2152,8 +2202,14 @@ static void emit_ins(u32 v)
         P("\t%s.%s %s, %s, %s;\n", op, tt, reg(v), a, t);
         return;
     }
-    case OP_NEG: P("\tneg.%s %s, %s;\n", ity(ty, 's'), reg(v), ropnd(i->a)); return;
-    case OP_NOT: P("\tnot.%s %s, %s;\n", ity(ty, 'b'), reg(v), ropnd(i->a)); return;
+    case OP_NEG: {
+        const char *s3_ = ropnd(i->a), *s2_ = reg(v);
+        P("\tneg.%s %s, %s;\n", ity(ty, 's'), s2_, s3_); return;
+    }
+    case OP_NOT: {
+        const char *s3_ = ropnd(i->a), *s2_ = reg(v);
+        P("\tnot.%s %s, %s;\n", ity(ty, 'b'), s2_, s3_); return;
+    }
     case OP_FADD:
     case OP_FSUB:
         if (fuse[v]) {
@@ -2161,24 +2217,51 @@ static void emit_ins(u32 v)
             return;
         }
         /* with -fmad=false the rounding is stated, which keeps an assembler from fusing too */
-        P("\t%s%s%s.%s %s, %s, %s;\n", i->op == OP_FADD ? "add" : "sub", opt_fmad ? "" : ".rn", FTZ(ty), fty(ty), reg(v), ropnd(i->a), opnd(i->b));
+        {
+            const char *s7_ = opnd(i->b), *s6_ = ropnd(i->a), *s5_ = reg(v);
+            P("\t%s%s%s.%s %s, %s, %s;\n", i->op == OP_FADD ? "add" : "sub", opt_fmad ? "" : ".rn", FTZ(ty), fty(ty), s5_, s6_, s7_);
+        }
         return;
     case OP_FMUL:
         if (fused[v] && fused[v] == nuse[v])
             return; /* every reader took it into a fused operation */
-        P("\tmul%s%s.%s %s, %s, %s;\n", opt_fmad ? "" : ".rn", FTZ(ty), fty(ty), reg(v), ropnd(i->a), opnd(i->b));
+        {
+            const char *s6_ = opnd(i->b), *s5_ = ropnd(i->a), *s4_ = reg(v);
+            P("\tmul%s%s.%s %s, %s, %s;\n", opt_fmad ? "" : ".rn", FTZ(ty), fty(ty), s4_, s5_, s6_);
+        }
         return;
-    case OP_FDIV: P("\tdiv.%s.%s %s, %s, %s;\n", opt_fastmath && ty == IT_F32 ? "approx.ftz" : "rn", fty(ty), reg(v), ropnd(i->a), opnd(i->b)); return;
+    case OP_FDIV: {
+        const char *s5_ = opnd(i->b), *s4_ = ropnd(i->a), *s3_ = reg(v);
+        P("\tdiv.%s.%s %s, %s, %s;\n", opt_fastmath && ty == IT_F32 ? "approx.ftz" : "rn", fty(ty), s3_, s4_, s5_); return;
+    }
     case OP_FNEG:
         if (fused[v])
             return;
-        P("\tneg.%s %s, %s;\n", fty(ty), reg(v), ropnd(i->a));
+        {
+            const char *s3_ = ropnd(i->a), *s2_ = reg(v);
+            P("\tneg.%s %s, %s;\n", fty(ty), s2_, s3_);
+        }
         return;
-    case OP_SEXT8: P("\tcvt.%s.s8 %s, %s;\n", ity(ty, 's'), reg(v), ropnd(i->a)); return;
-    case OP_SEXT16: P("\tcvt.%s.s16 %s, %s;\n", ity(ty, 's'), reg(v), ropnd(i->a)); return;
-    case OP_ZEXT8: P("\tand.%s %s, %s, 255;\n", ity(ty, 'b'), reg(v), ropnd(i->a)); return;
-    case OP_ZEXT16: P("\tand.%s %s, %s, 65535;\n", ity(ty, 'b'), reg(v), ropnd(i->a)); return;
-    case OP_BITCAST: P("\tmov.b%d %s, %s;\n", ty == IT_I64 || ty == IT_F64 ? 64 : 32, reg(v), ropnd(i->a)); return;
+    case OP_SEXT8: {
+        const char *s3_ = ropnd(i->a), *s2_ = reg(v);
+        P("\tcvt.%s.s8 %s, %s;\n", ity(ty, 's'), s2_, s3_); return;
+    }
+    case OP_SEXT16: {
+        const char *s3_ = ropnd(i->a), *s2_ = reg(v);
+        P("\tcvt.%s.s16 %s, %s;\n", ity(ty, 's'), s2_, s3_); return;
+    }
+    case OP_ZEXT8: {
+        const char *s3_ = ropnd(i->a), *s2_ = reg(v);
+        P("\tand.%s %s, %s, 255;\n", ity(ty, 'b'), s2_, s3_); return;
+    }
+    case OP_ZEXT16: {
+        const char *s3_ = ropnd(i->a), *s2_ = reg(v);
+        P("\tand.%s %s, %s, 65535;\n", ity(ty, 'b'), s2_, s3_); return;
+    }
+    case OP_BITCAST: {
+        const char *s3_ = ropnd(i->a), *s2_ = reg(v);
+        P("\tmov.b%d %s, %s;\n", ty == IT_I64 || ty == IT_F64 ? 64 : 32, s2_, s3_); return;
+    }
     case OP_SEXT32: case OP_ZEXT32:
         if (xrem && xrem[v])
             return;
@@ -2186,7 +2269,10 @@ static void emit_ins(u32 v)
             opt_nowuse = getenv("MCC_NOWUSE") != 0;
         if (!opt_nowuse && nuse[v] < 255 && nuse[v] == wuse[v])
             return; /* every reader is a wide product, which reads the 32 bits (mul.wide) */
-        P("\tcvt.%s %s, %s;\n", i->op == OP_SEXT32 ? "s64.s32" : "u64.u32", reg(v), ropnd(i->a));
+        {
+            const char *s3_ = ropnd(i->a), *s2_ = reg(v);
+            P("\tcvt.%s %s, %s;\n", i->op == OP_SEXT32 ? "s64.s32" : "u64.u32", s2_, s3_);
+        }
         return;
     case OP_TRUNC: {
         /* A 32-bit half of a doubleword of a kernel's record parameter is read as that: ld.param.u32 of its place.
@@ -2214,23 +2300,44 @@ static void emit_ins(u32 v)
                 return;
             }
         }
-        P("\tcvt.u32.u64 %s, %s;\n", reg(v), ropnd(i->a));
+        {
+            const char *s2_ = ropnd(i->a), *s1_ = reg(v);
+            P("\tcvt.u32.u64 %s, %s;\n", s1_, s2_);
+        }
         return;
     }
     case OP_SITOF:
     case OP_UITOF:
         oty = PF->ins[RV(i->a)].ty;
-        P("\tcvt.rn.%s.%s %s, %s;\n", fty(ty), ity(oty, i->op == OP_SITOF ? 's' : 'u'), reg(v), ropnd(i->a));
+        {
+            const char *s4_ = ropnd(i->a), *s3_ = reg(v);
+            P("\tcvt.rn.%s.%s %s, %s;\n", fty(ty), ity(oty, i->op == OP_SITOF ? 's' : 'u'), s3_, s4_);
+        }
         return;
     case OP_FTOSI:
     case OP_FTOUI:
         oty = PF->ins[RV(i->a)].ty;
-        P("\tcvt.rzi%s.%s.%s %s, %s;\n", FTZ(oty), ity(ty, i->op == OP_FTOSI ? 's' : 'u'), fty(oty), reg(v), ropnd(i->a));
+        {
+            const char *s5_ = ropnd(i->a), *s4_ = reg(v);
+            P("\tcvt.rzi%s.%s.%s %s, %s;\n", FTZ(oty), ity(ty, i->op == OP_FTOSI ? 's' : 'u'), fty(oty), s4_, s5_);
+        }
         return;
-    case OP_FEXT: P("\tcvt%s.f64.f32 %s, %s;\n", FTZ(IT_F32), reg(v), ropnd(i->a)); return;
-    case OP_FTRUNC: P("\tcvt.rn%s.f32.f64 %s, %s;\n", FTZ(IT_F32), reg(v), ropnd(i->a)); return;
-    case OP_UMULH: P("\tmul.hi.%s %s, %s, %s;\n", ity(ty, 'u'), reg(v), ropnd(i->a), opnd(i->b)); return;
-    case OP_SMULH: P("\tmul.hi.%s %s, %s, %s;\n", ity(ty, 's'), reg(v), ropnd(i->a), opnd(i->b)); return;
+    case OP_FEXT: {
+        const char *s3_ = ropnd(i->a), *s2_ = reg(v);
+        P("\tcvt%s.f64.f32 %s, %s;\n", FTZ(IT_F32), s2_, s3_); return;
+    }
+    case OP_FTRUNC: {
+        const char *s3_ = ropnd(i->a), *s2_ = reg(v);
+        P("\tcvt.rn%s.f32.f64 %s, %s;\n", FTZ(IT_F32), s2_, s3_); return;
+    }
+    case OP_UMULH: {
+        const char *s4_ = opnd(i->b), *s3_ = ropnd(i->a), *s2_ = reg(v);
+        P("\tmul.hi.%s %s, %s, %s;\n", ity(ty, 'u'), s2_, s3_, s4_); return;
+    }
+    case OP_SMULH: {
+        const char *s4_ = opnd(i->b), *s3_ = ropnd(i->a), *s2_ = reg(v);
+        P("\tmul.hi.%s %s, %s, %s;\n", ity(ty, 's'), s2_, s3_, s4_); return;
+    }
     case OP_ISCONST: P("\tmov.b32 %s, 0;\n", reg(v)); return;
     case OP_CLZ:
     case OP_CTZ:
@@ -2263,7 +2370,10 @@ static void emit_ins(u32 v)
             P("\tor.b64 %s, %s, %s;\n", reg(v), t, w);
             return;
         }
-        P("\tprmt.b32 %s, %s, 0, 0x0123;\n", reg(v), ropnd(i->a));
+        {
+            const char *s2_ = ropnd(i->a), *s1_ = reg(v);
+            P("\tprmt.b32 %s, %s, 0, 0x0123;\n", s1_, s2_);
+        }
         return;
     case OP_LOAD: {
         static const char *const lt[] = {"s8", "u8", "s16", "u16", "u32", "u64", "f32", "f64"};
@@ -2272,7 +2382,10 @@ static void emit_ins(u32 v)
         if (vec_emit(v))
             return;
         if (special_load(v)) {
-            P("\tmov.u32 %s, %s;\n", reg(v), special_load(v));
+            {
+                const char *s2_ = special_load(v), *s1_ = reg(v);
+                P("\tmov.u32 %s, %s;\n", s1_, s2_);
+            }
             return;
         }
         if ((a = sh_maddr(i->a)) != 0) {
@@ -2280,7 +2393,10 @@ static void emit_ins(u32 v)
             return;
         }
         if (pm_s && pm_s[RV(i->a)]) {
-            P("\tld.param.%s %s, [%s];\n", lt[i->mem], reg(v), maddr(i->a));
+            {
+                const char *s3_ = maddr(i->a), *s2_ = reg(v);
+                P("\tld.param.%s %s, [%s];\n", lt[i->mem], s2_, s3_);
+            }
             return;
         }
         if ((a = local_maddr(i->a)) != 0) {
@@ -2288,7 +2404,10 @@ static void emit_ins(u32 v)
             return;
         }
         if (cn_s && cn_s[RV(i->a)]) {
-            P("\tld.const.%s %s, [%s];\n", lt[i->mem], reg(v), maddr(i->a));
+            {
+                const char *s3_ = maddr(i->a), *s2_ = reg(v);
+                P("\tld.const.%s %s, [%s];\n", lt[i->mem], s2_, s3_);
+            }
             return;
         }
         a = maddr(i->a);
@@ -2364,9 +2483,11 @@ static void emit_ins(u32 v)
         cond_pred(i->a);
         P("\tselp.%s %s, %s, %s, %%p0;\n", vty(ty), reg(v), a, b);
         return;
-    case OP_PIN:
-        P("\t%s %s, %s;\n", mov_of(ty), reg(v), opnd(i->a));
+    case OP_PIN: {
+        const char *s3_ = opnd(i->a), *s2_ = reg(v);
+        P("\t%s %s, %s;\n", mov_of(ty), s2_, s3_);
         return;
+    }
     default:
         if (is_compare(i->op)) {
             if (nuse[v] < 255 && nuse[v] == cuse[v])
@@ -2433,10 +2554,16 @@ static void edge_moves(u32 p, u32 s, u32 nth)
         if (!clash) {
             if (xrem && xrem[src] == 1 && PF->ins[src].op == OP_ADD && PF->ins[RV(PF->ins[src].b)].op == OP_CONST && esink && esink[src]) {
                 /* (edge_sink: the sum is made into the phi's register) */
-                P("\tadd.%s %s, %s, %s;\n", ity(PF->ins[src].ty, 's'), reg(v), ropnd(PF->ins[src].a), opnd(PF->ins[src].b));
+                {
+                    const char *s4_ = opnd(PF->ins[src].b), *s3_ = ropnd(PF->ins[src].a), *s2_ = reg(v);
+                    P("\tadd.%s %s, %s, %s;\n", ity(PF->ins[src].ty, 's'), s2_, s3_, s4_);
+                }
                 continue;
             }
-            P("\t%s %s, %s;\n", mov_of(PF->ins[v].ty), reg(v), opnd(src));
+            {
+                const char *s3_ = opnd(src), *s2_ = reg(v);
+                P("\t%s %s, %s;\n", mov_of(PF->ins[v].ty), s2_, s3_);
+            }
             continue;
         }
         if (n == cap) { /* (a block of an unrolled loop has hundreds) */

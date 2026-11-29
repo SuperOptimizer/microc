@@ -668,6 +668,13 @@ pipeline.
 
 ## 4b. Our own code in ptxas's container: pass `px`
 
+(Since 2026-11-28 late: `pxpass.c` is only the entry; the work described
+here is done by `px_cc.c`, `px_install_texts`, which also sets up the
+frame, takes the places of globals and constants from the container and
+finds called functions in all link texts. Through it the 52 GPU tests
+pass with 69 kernels ours, also with `PX_SCHED=1 SASS_SCHED_BAR=1`. The
+table and the counts below are those of the first version.)
+
 The first whole path from PTX to running code that does not use ptxas's
 instructions (`sass/pxpass.c`; `SASS_PASS=px` in the shim, or
 `sasstool px OUT CUBIN PTX...`). The driver still compiles and links the

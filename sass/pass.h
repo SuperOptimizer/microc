@@ -68,9 +68,7 @@ int sp_frame_access(const struct sass_insn *in, long *off, int *reg, int *width)
 int sp_run(const char *pass, const unsigned char *img, size_t len, unsigned char **out, size_t *olen, char *why);
 
 /* pxpass.c: the cubin the driver made of ntext PTX texts, with the code of every kernel our own front end
- * (px_parse, px_isel, px_ra, px_asm) takes replaced by ours; ptxas's stays where it refuses.  A line a kernel
- * on stderr and, appended, in the file SASS_PXLOG names: "px: NAME: ours, N instructions" or
- * "px: NAME: kept (REASON)".  SASS_PX_ONLY / SASS_PX_SKIP: a comma-separated list of kernels to take / leave. */
+ * takes replaced by ours (px_cc.c, px_install_texts); a line a kernel on stderr and in the file SASS_PXLOG names. */
 int sp_run_px(const char *const *text, int ntext, const unsigned char *img, size_t len, unsigned char **out,
               size_t *olen, char *why);
 

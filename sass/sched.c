@@ -772,3 +772,27 @@ int ss_schedule(struct sp_func *f, long *nstalled)
     free(c.cs);
     return 0;
 }
+
+/* The same for instructions that never were in a cubin: n of them, tgt[i] the index of the instruction
+   that i's pc-relative operand names, or -1 (px_cc.h, struct px_code). */
+int ss_schedule_insns(struct sass_insn *in, const int *tgt, int n, long *nstalled)
+{
+    struct sp_func f;
+    int i, r;
+    memset(&f, 0, sizeof f);
+    f.v = (struct sp_ins *)calloc((size_t)n + 1, sizeof *f.v);
+    f.n = f.cap = n;
+    f.nextid = n;
+    for (i = 0; i < n; i++) {
+        f.v[i].in = in[i];
+        f.v[i].id = i;
+        f.v[i].tgt = tgt ? tgt[i] : -1;
+        f.v[i].relf = -1;
+        f.v[i].old = -1;
+        if (in[i].cls < 0) f.nraw++;
+    }
+    r = ss_schedule(&f, nstalled);
+    for (i = 0; i < n; i++) in[i] = f.v[i].in;
+    free(f.v);
+    return r;
+}

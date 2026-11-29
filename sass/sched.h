@@ -57,5 +57,7 @@ extern const int ss_tab_anti; /* the gap between a reader and a writer of its re
 /* Sets the scheduling fields of every instruction of f.  *nstalled (if not 0) grows by the instructions
  * that got a stall count instead of the drain. */
 int ss_schedule(struct sp_func *f, long *nstalled);
+/* The same for n instructions outside a cubin; tgt[i]: the index of the instruction i branches to, or -1. */
+int ss_schedule_insns(struct sass_insn *in, const int *tgt, int n, long *nstalled);
 
 #endif

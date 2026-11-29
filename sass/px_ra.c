@@ -173,6 +173,112 @@ static int copy_of(const struct px_minsn *mi, int v)
     return mi->op[1].v;
 }
 
+/* ---- values that are the same in every thread ----
+ * A register written once, without a guard, by an instruction that only computes from registers of that kind,
+ * constants or the kernel's parameters has one value in every thread at all times. When such a register must
+ * leave the machine registers it goes to a uniform register (UR16 ... UR62; ptxas keeps such values there
+ * from the start) and not to the frame: R2UR after the instruction that writes it, MOV from it where it is
+ * read - no load, no store. PX_NOUR: to the frame like the others. */
+#define UR_BASE 0x40000000L
+#define UR_FIRST 16
+#define UR_LAST 62
+
+static int ur_pure(const struct px_minsn *mi)
+{
+    static const char *const ok[] = {"MOV", "SEL", "LOP3", "IADD", "SHF", "IMAD", "PRMT", "LEA", "ISETP", "VIMNMX", "IABS", "POPC", "BREV", "FLO", "PLOP3", 0};
+    char m[40];
+    int k, n = 0;
+    const char *p = mi->text;
+    if (!*p || mi->guard >= 0 || mi->target >= 0 || mi->nop < 1 || mi->nop > 9 || strchr(mi->text, '%'))
+        return 0;
+    if (!strncmp(mi->text, "LDC", 3))
+        return mi->nop == 1 && strstr(mi->text, ", c[0x0][0x") != 0;
+    if (strchr(mi->text, '['))
+        return 0;
+    while (*p && *p != ' ' && *p != '.' && n < 39)
+        m[n++] = *p++;
+    m[n] = 0;
+    for (k = 0; ok[k]; k++)
+        if (!strcmp(m, ok[k]))
+            return 1;
+    return 0;
+}
+
+static unsigned char *uniform(const struct px_mfunc *o)
+{
+    int nv = o->nv, i, k, ch;
+    unsigned char *u = (unsigned char *)calloc((size_t)nv + 1, 1), *nd = (unsigned char *)calloc((size_t)nv + 1, 1);
+    int *di = (int *)malloc((size_t)(nv + 1) * sizeof(int));
+    for (i = 0; i < o->ni; i++)
+        for (k = 0; k < o->i[i].nop; k++)
+            if (o->i[i].op[k].def) {
+                int v = o->i[i].op[k].v;
+                if (nd[v] < 2)
+                    nd[v]++;
+                di[v] = i;
+                /* (one write of the whole register: not a half, not 32 bits of a wider one) */
+                if (o->i[i].op[k].half || o->i[i].op[k].def == 3 || k != 0 ||
+                    (wide(o->vkind[v]) && !strstr(o->i[i].text, "64") && !strstr(o->i[i].text, "WIDE")) || o->vkind[v] == PX_R_B128)
+                    nd[v] = 2;
+            }
+    for (i = 0; i < o->npack; i++) {
+        nd[o->pack[i].g] = 2;
+        for (k = 0; k < o->pack[i].n; k++)
+            nd[o->pack[i].v[k]] = 2;
+    }
+    do {
+        ch = 0;
+        for (i = 0; i < nv; i++)
+            if (!u[i] && nd[i] == 1) {
+                const struct px_minsn *mi = &o->i[di[i]];
+                int ok = ur_pure(mi);
+                for (k = 1; k < mi->nop && ok; k++)
+                    if (mi->op[k].def || !u[mi->op[k].v])
+                        ok = 0;
+                if (ok) {
+                    u[i] = 1;
+                    ch = 1;
+                }
+            }
+    } while (ch);
+    free(nd);
+    free(di);
+    return u;
+}
+
+/* The loads and stores of the values that went to uniform registers (their slots are from UR_BASE), as what
+   they are there. Returns the new count; *pi may be another array. */
+static int ur_rewrite(struct px_minsn **pi, int n)
+{
+    struct px_minsn *in = *pi, *out = (struct px_minsn *)malloc(((size_t)n * 2 + 2) * sizeof *out);
+    int i, m = 0;
+    for (i = 0; i < n; i++) {
+        struct px_minsn cur = in[i];
+        const char *b = strstr(cur.text, "[R1+0x");
+        long off = b ? strtol(b + 6, 0, 16) : -1;
+        if (off >= UR_BASE && (!strncmp(cur.text, "LDL", 3) || !strncmp(cur.text, "STL", 3))) {
+            int ur = (int)((off - UR_BASE) / 4), w64 = cur.text[3] == '.';
+            if (cur.text[0] == 'L') {
+                sprintf(cur.text, "MOV%s \1" "0, UR%d", w64 ? ".64" : "", ur);
+                out[m++] = cur;
+            } else {
+                sprintf(cur.text, "R2UR UR%d, \1" "0", ur);
+                out[m++] = cur;
+                if (w64) {
+                    cur.label = -1;
+                    sprintf(cur.text, "R2UR UR%d, \1" "0", ur + 1);
+                    cur.op[0].half = 1;
+                    out[m++] = cur;
+                }
+            }
+        } else
+            out[m++] = cur;
+    }
+    free(in);
+    *pi = out;
+    return m;
+}
+
 /* one try; 0 with *nvict registers to put in memory (none: it cannot be helped) */
 static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nospill, int nns, int **vict, int *nvict)
 {
@@ -1188,8 +1294,12 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
     int nns = 0, *vict = 0, nvict, round, capv = 0;
     long *slot = 0; /* of a register in memory: its place from R1, else -1 */
     long top = o->frame;
+    unsigned char *unif;
+    int nunif, nextur = UR_FIRST;
     o->phys = 0;
     sync_points(o);
+    unif = uniform(o);
+    nunif = o->nv;
     /* (the register of a pack stays out of the frame, and so do the pack's own) */
     nns = o->nv;
     nospill = (unsigned char *)calloc((size_t)nns + 1, 1);
@@ -1241,6 +1351,7 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
                 o->ni = n3;
             }
             o->frame = (top + 15) / 16 * 16;
+            free(unif);
             free(nospill);
             free(slot);
             free(vict);
@@ -1253,6 +1364,14 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
             slot[i] = -1;
         for (x = 0; x < nvict; x++) {
             long sz = width(o->vkind[vict[x]]) * 4;
+            /* (a pair of them begins at an even one, as ptxas's all do: an odd one is no instruction) */
+            if (!getenv("PX_NOUR") && vict[x] < nunif && unif[vict[x]] && nextur + (wide(o->vkind[vict[x]]) ? (nextur & 1) + 1 : 0) <= UR_LAST) {
+                if (wide(o->vkind[vict[x]]))
+                    nextur += nextur & 1;
+                slot[vict[x]] = UR_BASE + 4 * nextur;
+                nextur += width(o->vkind[vict[x]]);
+                continue;
+            }
             top = (top + sz - 1) / sz * sz;
             slot[vict[x]] = top;
             top += sz;
@@ -1434,6 +1553,7 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
             if (cur.target >= 0)
                 nc = 0;
         }
+        n = ur_rewrite(&ni, n);
         free(o->i);
         o->i = ni;
         o->ni = n;
@@ -1443,6 +1563,7 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
             nospill[i] = (unsigned char)(i >= nv0);
         nns = o->nv;
     }
+    free(unif);
     free(nospill);
     free(slot);
     free(vict);

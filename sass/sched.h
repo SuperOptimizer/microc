@@ -14,6 +14,7 @@
 struct ss_key {
     char *name;
     long n, nbar, ndef, nctl; /* instances; with a barrier of their own; that write; that are control flow */
+    long nwb;                 /* with a write barrier */
 };
 struct ss_cpair {
     int p, c; /* keys */
@@ -40,6 +41,7 @@ struct ss_tkey {
     const char *name;
     unsigned char pure; /* it may get a stall count: writes a register, never seen with a barrier */
     unsigned char full; /* the gap after which its result is there for any reader */
+    unsigned char bar;  /* it may hold a write barrier until its result is there (a load, S2R, MUFU ...) */
 };
 struct ss_pair {
     int p, c; /* indices into ss_tab_keys */

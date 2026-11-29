@@ -63,3 +63,5 @@
        1 fma.rm.ftz.f32 f32,f32,f32,f32	fma.rm.ftz.f32 %f8, %f7, %f9, %f6;
        1 add.rz.f64 f64,f64,f64	add.rz.f64 %fd8, %fd7, %fd9;
        1 mul.rz.f64 f64,f64,f64	mul.rz.f64 %fd8, %fd7, %fd9;
+       1 cvt.rzi.u32.f64 r32,f64	cvt.rzi.u32.f64 %r8, %fd7;
+       1 cvt.rn.ftz.f32.f64 f32,f64	cvt.rn.ftz.f32.f64 %f8, %fd7;

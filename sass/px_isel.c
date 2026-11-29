@@ -1103,7 +1103,7 @@ static void sel(struct is *s, const struct px_stmt *st)
         if (a && a->kind == PX_O_SREG) {
             static const char *const sr[][2] = {{"%tid.x", "SR_TID.X"}, {"%tid.y", "SR_TID.Y"}, {"%tid.z", "SR_TID.Z"},
                                                 {"%ctaid.x", "SR_CTAID.X"}, {"%ctaid.y", "SR_CTAID.Y"}, {"%ctaid.z", "SR_CTAID.Z"},
-                                                {"%laneid", "SR_LANEID"}, {0, 0}};
+                                                {"%laneid", "SR_LANEID"}, {"%cluster_ctarank", "SR_CgaCtaId"}, {0, 0}};
             static const char *const cb[][2] = {{"%ntid.x", "0x360"}, {"%ntid.y", "0x364"}, {"%ntid.z", "0x368"},
                                                 {"%nctaid.x", "0x370"}, {"%nctaid.y", "0x374"}, {"%nctaid.z", "0x378"}, {0, 0}};
             int k;
@@ -1124,6 +1124,13 @@ static void sel(struct is *s, const struct px_stmt *st)
                 E(s, "CS2R.32 @0, SR_CgaSize", 1, tt);
                 E(s, "IMAD @0, $0, -0xa0, RZ", 1, tt);
                 E(s, "LDC @0, c[0x0][$1+0x2ac]", 2, V(s, st, 0), tt);
+                return;
+            }
+            if (!strcmp(a->sym, "%cluster_nctarank")) {
+                struct val tt = R(newv(s, PX_R_B32));
+                E(s, "CS2R.32 @0, SR_CgaSize", 1, tt);
+                E(s, "IMAD @0, $0, -0xa0, RZ", 1, tt);
+                E(s, "LDC @0, c[0x0][$1+0x2cc]", 2, V(s, st, 0), tt);
                 return;
             }
             fail(s, "a special register not selected yet", st);
@@ -1854,7 +1861,7 @@ static void sel(struct is *s, const struct px_stmt *st)
             {"shf.l.wrap.b32", "SHF.L.W.U32.HI @0, $1, $3, $2", PX_R_B32},
             {"copysign.f32", "LOP3.LUT @0, $2, 0x80000000, $1, 0xb8, !PT", PX_R_B32},
             {"neg.s64", "IADD.64 @0, RZ, -$1", PX_R_B64},
-            {"cvt.rzi.u64.f64", "F2I.U64.F64.TRUNC @0, $1", PX_R_B64}, {"cvt.rn.f64.u64", "I2F.F64.U64 @0, $1", PX_R_B64},
+            {"cvt.rzi.u64.f64", "F2I.U64.F64.TRUNC @0, $1", PX_R_B64}, {"cvt.rzi.u32.f64", "F2I.U32.F64.TRUNC @0, $1", PX_R_B64}, {"cvt.rn.f64.u64", "I2F.F64.U64 @0, $1", PX_R_B64},
             {"cvt.rn.f16x2.e4m3x2", "F2FP.F16.E4M3.UNPACK_B @0, $1", PX_R_B32},
             {"cvt.rn.satfinite.e4m3x2.f32", "F2FP.SATFINITE.E4M3.F32.PACK_AB_MERGE_C @0, $1, $2, RZ", PX_R_B32},
             /* (a .b8 register is a machine register whose lowest byte counts) */
@@ -2130,6 +2137,19 @@ static void sel(struct is *s, const struct px_stmt *st)
             if (a->off)
                 sprintf(offs, a->off < 0 ? "-0x%lx" : "+0x%lx", a->off < 0 ? -a->off : a->off);
             sprintf(fmt, "ATOMS.EXCH @0, [$1%s], $2", offs);
+            E(s, fmt, 3, V(s, st, 0), R(s->rb + a->reg), VR(s, st, 2, PX_R_B32));
+            return;
+        }
+    }
+    if (na == 3 && (!strcmp(st->name, "atom.global.exch.b32") || !strcmp(st->name, "atom.global.exch.u32"))) {
+        const struct px_opnd *a = arg(s, st, 1);
+        if (a && a->kind == PX_O_MEM && a->reg >= 0) {
+            char offs[40];
+            offs[0] = 0;
+            if (a->off)
+                sprintf(offs, a->off < 0 ? "-0x%lx" : "+0x%lx", a->off < 0 ? -a->off : a->off);
+            s->o->uses_desc = 1;
+            sprintf(fmt, "ATOMG.E.EXCH.STRONG.GPU PT, @0, desc[UR4][$1.64%s], $2", offs);
             E(s, fmt, 3, V(s, st, 0), R(s->rb + a->reg), VR(s, st, 2, PX_R_B32));
             return;
         }

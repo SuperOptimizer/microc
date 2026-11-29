@@ -2560,6 +2560,18 @@ static void sel(struct is *s, const struct px_stmt *st)
             return;
         }
     }
+    if (!strcmp(st->name, "bar.arrive") && na == 2 && isimm(s, st, 1) && !st->guard) {
+        /* (arriving at a barrier without waiting; with its number in a register the tables have no class yet,
+           and px_asm says so) */
+        if (isimm(s, st, 0)) {
+            sprintf(fmt, "BAR.ARV 0x%lx, 0x%lx", (unsigned long)V(s, st, 0).imm, (unsigned long)V(s, st, 1).imm);
+            E(s, fmt, 0);
+        } else {
+            sprintf(fmt, "BAR.ARV $0, 0x%lx", (unsigned long)V(s, st, 1).imm);
+            E(s, fmt, 1, VR(s, st, 0, PX_R_B32));
+        }
+        return;
+    }
     if (na == 2 && !strcmp(st->name, "bfind.u32")) {
         E(s, "FLO.U32 @0, $1", 2, V(s, st, 0), VR(s, st, 1, PX_R_B32));
         return;

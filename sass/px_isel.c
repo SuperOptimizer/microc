@@ -3115,6 +3115,24 @@ static void sel(struct is *s, const struct px_stmt *st)
             sprintf(doff, da->off < 0 ? "-0x%lx" : "+0x%lx", da->off < 0 ? -da->off : da->off);
         s->o->uses_desc = 1;
         E(s, "IADD.64 @0, $1, $2", 3, src, R(s->rb + sa->reg), I((px_u64)sa->off));
+        /* (the count is all or nothing by a predicate, "selp n, 0, p" right before: the predicate itself
+           says whether the bytes are valid, as ptxas has it; PX_NOCPSEL: the general way) */
+        if (na == 4 && st > s->f->st && !getenv("PX_NOCPSEL")) {
+            const struct px_stmt *pv = st - 1;
+            const struct px_opnd *c = arg(s, st, 3), *q0, *q1, *q2, *q3;
+            if (pv->kind == PX_S_INSN && !pv->guard && !strcmp(pv->name, "selp.b32") && pv->nop == 4 && c && c->kind == PX_O_REG) {
+                q0 = &s->f->op[pv->op0], q1 = q0 + 1, q2 = q0 + 2, q3 = q0 + 3;
+                if (q0->kind == PX_O_REG && q0->reg == c->reg && q1->kind == PX_O_IMM && q1->v == n && q2->kind == PX_O_IMM && q2->v == 0 &&
+                    q3->kind == PX_O_REG && !q3->neg) {
+                    E(s, "@!PT LDS RZ, [RZ]", 0);
+                    E(s, "@!PT LDS RZ, [RZ]", 0);
+                    E(s, "@!PT LDS RZ, [RZ]", 0);
+                    sprintf(fmt, "LDGSTS.E%s%s.ZFILL [$0%s], desc[UR4][$1.64], $2", by, sz, doff);
+                    E(s, fmt, 3, R(s->rb + da->reg), src, R(s->rb + q3->reg));
+                    return;
+                }
+            }
+        }
         if (na == 4) {
             struct val v = VR(s, st, 3, PX_R_B32);
             E(s, "ISETP.EQ.U32.AND @0, PT, $1, RZ, PT", 2, p, v);

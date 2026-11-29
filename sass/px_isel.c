@@ -310,6 +310,27 @@ static long param_off(struct is *s, const char *name, long *size)
     return -1;
 }
 
+/* Where a .shared variable stands in the block's shared memory, or -1: the variables in the order they are
+   declared, each at a multiple of its alignment, from 0x400 on (what ptxas reserves below: the value of its
+   symbol .nv.reservedSmem.cap; confirmed on one module of two variables only). */
+static long shared_off(struct is *s, const char *name)
+{
+    long off = 0;
+    int i;
+    for (i = 0; i < s->m->nvar; i++) {
+        const struct px_var *v = &s->m->var[i];
+        long esz = strstr(v->type, "64") ? 8 : strstr(v->type, "32") ? 4 : strstr(v->type, "16") ? 2 : 1;
+        long sz = esz * (v->count ? (long)v->count : 1), al = v->align ? (long)v->align : esz;
+        if (!strstr(v->space, ".shared"))
+            continue;
+        off = (off + al - 1) / al * al;
+        if (!strcmp(v->name, name))
+            return 0x400 + off;
+        off += sz;
+    }
+    return -1;
+}
+
 static const char *sfx_ld(const char *t)
 {
     /* the width suffix of a load or a store of PTX type t */
@@ -412,6 +433,21 @@ static void sel(struct is *s, const struct px_stmt *st)
                     return;
                 }
             fail(s, "a special register not selected yet", st);
+            return;
+        }
+        if (a && a->kind == PX_O_SYM) {
+            /* the address of a variable in shared memory: its place, and the block's number in the upper byte */
+            long off = shared_off(s, a->sym);
+            struct val tmp = R(newv(s, PX_R_B32)), d = V(s, st, 0);
+            if (off < 0) {
+                fail(s, "the address of something that is not a shared variable: not selected yet", st);
+                return;
+            }
+            E(s, "S2R @0, SR_CgaCtaId", 1, tmp);
+            E(s, "MOV @0, $1", 2, d, I((px_u64)(off + a->off)));
+            E(s, "LEA @0, $1, $0, 0x18", 2, d, tmp);
+            if (is64(t))
+                E(s, "MOV @0h, RZ", 1, d);
             return;
         }
         if (is64(t)) {

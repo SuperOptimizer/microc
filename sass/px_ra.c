@@ -212,12 +212,124 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
         if (o->i[i].label >= 0)
             labpos[o->i[i].label] = i;
     }
-    for (i = 0; i < ni; i++)
-        if (o->i[i].target >= 0 && lab2blk[o->i[i].target] >= 0 && labpos[o->i[i].target] <= i && strncmp(o->i[i].text, "BSSY", 4)) {
-            depth[labpos[o->i[i].target]]++;
-            if (i + 1 < ni)
-                depth[i + 1]--;
+    if (nb <= 24000 && !getenv("PX_RA0")) {
+        /* The loops a block is in: a way back is an edge to a block that every path to its source passes
+           (dm: those blocks, a set for each block), the loop what reaches the source without passing that
+           block. Several ways back to one block are one loop. */
+        size_t W = ((size_t)nb + 63) / 64;
+        unsigned long *dm = (unsigned long *)malloc(((size_t)nb + 1) * W * sizeof *dm), *tmpd = (unsigned long *)malloc((W + 1) * sizeof *tmpd);
+        int *pc = (int *)calloc((size_t)nb * 5 + 8, sizeof(int)), *pl = pc + nb + 2, *bd = pl + 2 * nb + 2, *stk, *mark, sp, e, again;
+        unsigned char *reach = (unsigned char *)calloc((size_t)nb + 1, 1);
+        stk = (int *)malloc(((size_t)nb * 2 + 2) * sizeof(int));
+        mark = stk + nb + 1;
+#define SUCC(b, s0, s1) do { const struct px_minsn *m_ = &o->i[last[b]]; int u_ = (m_->target >= 0 || !strcmp(m_->text, "EXIT")) && m_->guard < 0 && !m_->fall; \
+        s0 = !u_ && (b) + 1 < nb ? (b) + 1 : -1; s1 = m_->target >= 0 && strncmp(m_->text, "BSSY", 4) ? lab2blk[m_->target] : -1; } while (0)
+        for (b = 0; b < nb; b++) {
+            int s0, s1;
+            SUCC(b, s0, s1);
+            if (s0 >= 0)
+                pc[s0 + 1]++;
+            if (s1 >= 0)
+                pc[s1 + 1]++;
         }
+        for (b = 0; b < nb; b++)
+            pc[b + 1] += pc[b];
+        for (b = 0; b < nb; b++)
+            bd[b] = pc[b];
+        for (b = 0; b < nb; b++) {
+            int s0, s1;
+            SUCC(b, s0, s1);
+            if (s0 >= 0)
+                pl[bd[s0]++] = b;
+            if (s1 >= 0)
+                pl[bd[s1]++] = b;
+        }
+        /* (what can be reached at all) */
+        sp = 0;
+        if (nb) {
+            stk[sp++] = 0;
+            reach[0] = 1;
+        }
+        while (sp) {
+            int s0, s1;
+            b = stk[--sp];
+            SUCC(b, s0, s1);
+            if (s0 >= 0 && !reach[s0]) {
+                reach[s0] = 1;
+                stk[sp++] = s0;
+            }
+            if (s1 >= 0 && !reach[s1]) {
+                reach[s1] = 1;
+                stk[sp++] = s1;
+            }
+        }
+        memset(dm, 0xff, (size_t)nb * W * sizeof *dm);
+        if (nb) {
+            memset(dm, 0, W * sizeof *dm);
+            dm[0] = 1;
+        }
+        do {
+            again = 0;
+            for (b = 1; b < nb; b++) {
+                size_t x;
+                if (!reach[b])
+                    continue;
+                memset(tmpd, 0xff, W * sizeof *tmpd);
+                for (e = pc[b]; e < pc[b + 1]; e++)
+                    if (reach[pl[e]])
+                        for (x = 0; x < W; x++)
+                            tmpd[x] &= dm[(size_t)pl[e] * W + x];
+                tmpd[(size_t)b / 64] |= 1ul << (b % 64);
+                if (memcmp(tmpd, dm + (size_t)b * W, W * sizeof *tmpd)) {
+                    memcpy(dm + (size_t)b * W, tmpd, W * sizeof *tmpd);
+                    again = 1;
+                }
+            }
+        } while (again);
+        for (b = 0; b < nb; b++)
+            bd[b] = 0, mark[b] = -1;
+        for (b = 0; b < nb; b++) {
+            /* (b as the head of a loop) */
+            sp = 0;
+            for (e = pc[b]; e < pc[b + 1]; e++) {
+                int u = pl[e];
+                if (reach[u] && (dm[(size_t)u * W + (size_t)b / 64] >> (b % 64) & 1) && mark[u] != b) {
+                    mark[u] = b;
+                    stk[sp++] = u;
+                }
+            }
+            if (!sp)
+                continue;
+            if (mark[b] != b) { /* (else it goes back to itself: counted below) */
+                mark[b] = b;
+                bd[b]++;
+            }
+            while (sp) {
+                int u = stk[--sp];
+                bd[u]++;
+                if (u == b)
+                    continue;
+                for (e = pc[u]; e < pc[u + 1]; e++)
+                    if (reach[pl[e]] && mark[pl[e]] != b) {
+                        mark[pl[e]] = b;
+                        stk[sp++] = pl[e];
+                    }
+            }
+        }
+        for (i = 0; i < ni; i++)
+            depth[i] = bd[blk[i]] - (i ? bd[blk[i - 1]] : 0); /* (as differences: summed below) */
+        free(dm);
+        free(tmpd);
+        free(pc);
+        free(reach);
+        free(stk);
+    } else
+        for (i = 0; i < ni; i++)
+            if (o->i[i].target >= 0 && lab2blk[o->i[i].target] >= 0 && labpos[o->i[i].target] <= i && strncmp(o->i[i].text, "BSSY", 4)) {
+                depth[labpos[o->i[i].target]]++;
+                if (i + 1 < ni)
+                    depth[i + 1]--;
+            }
     for (i = 0; i < ni; i++) {
         double wt = 1;
         int d;

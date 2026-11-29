@@ -3298,10 +3298,15 @@ static int moves_early(const u8 *live, u32 b, u32 s, u32 t)
      after the other) is read from the other where it is used in another block: a mov.b32 there (MCC_NOBITFWD);
    - two registers with a copy between them that are never both wanted (neither is written while the other's
      value is still to be read, the copy itself aside) become one, and the copy goes (MCC_NOINPLACE: neither).
-   The sums of a tensor operation (mma), and what is copied into or out of them, are left: ufsm's conv_fwd_f4v_k
-   with its 16 x 4 sums in one register each round the loop took 18.5 ms a step of bench_f4conv's wide fwd
-   256 -> 256 where it had taken 17.9 (ptxas then stores some in memory in the loop); without them 17.6
-   (MCC_NOIPACC: they are made one too).
+   What this does to a kernel that ptxas has to fit into a register cap is not to be foreseen: which values it
+   then puts in memory changes with every live range, and it does not keep them out of the loops. Three of
+   ufsm's, ms a step on an RTX PRO 4000 (without this; with it; with it but the sums of the tensor operations
+   (mma) and their copies left as they were, MCC_IPNOACC=1):
+     conv_bwd_w_f8_k<2, 1, mx8, mx8, 4>  wgrad stem 4 -> 32      3.53   2.78   2.80
+     conv_fwd_f4v_k<2, 4, mx4, 1, 0, 4>  wide fwd 256 -> 256    17.87  18.5   17.6
+     conv_fwd_sp24_k<4, 2, mx4, mx4>     bench_sp24 L0 sparse   19.47  19.29  22.68  (22 loads from memory among
+                                                                                     its mma where there were 10)
+   So the sums are made one too: the one setting of the three without a large loss.
    Statements this does not know (a call, an opcode not in ip_dst) keep their registers as they are. */
 typedef struct {
     char *t;     /* the text, without its semicolon (a label's: with its colon); 0: dropped */
@@ -3783,7 +3788,7 @@ static void ip_run(Buf *fbuf)
     if (opt_noinplace < 0) {
         opt_noinplace = getenv("MCC_NOINPLACE") != 0;
         opt_nobitfwd = getenv("MCC_NOBITFWD") != 0;
-        opt_noipacc = getenv("MCC_NOIPACC") != 0;
+        opt_noipacc = getenv("MCC_IPNOACC") == 0;
     }
     if (opt_noinplace || !fbuf->len)
         return;

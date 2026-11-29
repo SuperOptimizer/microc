@@ -483,6 +483,43 @@ Evidence:
   it found one error the static check had not (the addend of `IMAD.HI` is a
   64-bit pair).
 
+Tensor operations are not worked out per shape: every register operand is
+read as 4 registers and the result ends no range, which is safe for
+liveness and makes the static count of unwritten reads rise to 4,384.
+
+**Registers a kernel may name** (confirmed, `exp/expc.py`): R0 up to
+max(`EIATTR_REGCOUNT`, 16) - 3. `REGCOUNT` is two more than ptxas uses. A
+kernel with `REGCOUNT` 12 runs when one of its registers is renamed to R13
+and stops with "illegal instruction" at R14; with 21 or 22, R20 is
+illegal, with 23 it runs. Raising the attribute in the file is enough to
+get more: R253 with `REGCOUNT` 256 runs.
+
+### A first pass with a purpose: `promote`
+
+A frame slot that an innermost loop only reads (`LDL x, [R1+c]`) is loaded
+once in front of the loop into a register the loop does not touch and that
+holds nothing there, and the reloads become `MOV`s. The conditions are
+narrow on purpose (single entry by falling in, no call, no other local or
+generic memory access in the loop, 32-bit slots, a free register below the
+kernel's limit). Over the 184 ufsm cubins it applies to 747 loads in 91
+files, but 700 of them are in loops of at most 10 instructions (the retry
+loop of an atomic update, which rarely repeats); 47 are in loops of 11 to
+1,000 instructions, among them the `conv_bwd_w_f8_k` kernels. The edited
+files lift again and `sasstool live` finds no new unwritten read.
+**Not yet run on the device with a kernel it changes**: none of the 52 test
+programs has such a loop, and a synthetic kernel under `-maxrregcount` did
+not produce one (ptxas keeps simple loops free of frame accesses; it also
+refuses a cap below 24).
+
+What `sasstool spill` shows about the larger problem: of 17,996 innermost
+loops in the ufsm cubins 1,154 touch the frame (13,097 accesses); in 371 of
+those that are longer than 10 instructions, 127 have a register that is
+free through the loop, 93 more have one that holds a value the loop never
+uses, and 151 have neither. Moving a value that idles through a loop to
+the frame to make room for one the loop uses needs stores on the way in
+and loads on the way out, and loops with several exits need edges split;
+that is the next step if `promote` proves worth its while.
+
 Confirmed by these: `WARPSYNC.COLLECTIVE mask, label` falls through, the
 region up to `ENDCOLLECTIVE` always runs; `BSSY`'s target is reached from
 the `BSYNC`; uniform registers go beyond UR63 (UR79 occurs).

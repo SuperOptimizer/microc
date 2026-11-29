@@ -165,7 +165,7 @@ int sf_build(struct sf_flow *w, const struct sp_func *f)
                     in_ = w->live_out[s];
                     if (ru->flags & (SASS_RU_CALL | SASS_RU_RET | SASS_RU_UNSURE)) set_all(&in_);
                     else {
-                        if (!(ru->flags & SASS_RU_COND))
+                        if (!(ru->flags & (SASS_RU_COND | SASS_RU_MAYDEF)))
                             for (k = 0; k < ru->nd; k++) sf_del(&in_, &ru->def[k]);
                         for (k = 0; k < ru->nu; k++) sf_add(&in_, &ru->use[k]);
                     }
@@ -180,7 +180,7 @@ int sf_build(struct sf_flow *w, const struct sp_func *f)
                     in_ = w->live_out[s];
                     if (ru->flags & (SASS_RU_CALL | SASS_RU_RET | SASS_RU_UNSURE)) set_all(&in_);
                     else {
-                        if (!(ru->flags & SASS_RU_COND))
+                        if (!(ru->flags & (SASS_RU_COND | SASS_RU_MAYDEF)))
                             for (k = 0; k < ru->nd; k++) sf_del(&in_, &ru->def[k]);
                         for (k = 0; k < ru->nu; k++) sf_add(&in_, &ru->use[k]);
                     }
@@ -203,7 +203,7 @@ int sf_build(struct sf_flow *w, const struct sp_func *f)
             const struct sass_ru *ru = &w->ru[i];
             int j;
             if (ru->flags & (SASS_RU_CALL | SASS_RU_UNSURE)) set_all(&out);
-            else
+            else if (!(ru->flags & SASS_RU_MAYDEF) || ru->nd <= SASS_MAXDEF)
                 for (k = 0; k < ru->nd; k++) sf_add(&out, &ru->def[k]);
             for (j = 0; j < 2; j++)
                 if (w->succ[2 * i + j] > 0) changed |= set_and(&w->def_in[w->succ[2 * i + j]], &out);

@@ -99,7 +99,7 @@ void sass_roles(const struct sass_insn *in, struct sass_ru *o)
     const struct sass_class *c;
     char text[256], mn[96];
     const char *t;
-    int i, dw = 1, sw = 1, cw = 1, bw = 1, aw = 1, isnodest = 0, data16 = 0, wide_last = -1;
+    int i, dw = 1, sw = 1, cw = 1, bw = 1, aw = 1, isnodest = 0, data16 = 0, wide_last = -1, maydef = 0, allp = 0;
     size_t l;
 
     memset(o, 0, sizeof *o);
@@ -172,13 +172,32 @@ void sass_roles(const struct sass_insn *in, struct sass_ru *o)
             else sw = 2;
         }
     } else if (base_is(mn, "HMMA") || base_is(mn, "QMMA") || base_is(mn, "IMMA") || base_is(mn, "OMMA") ||
-               base_is(mn, "DMMA") || base_is(mn, "CALL") || base_is(mn, "RET") || base_is(mn, "R2P") ||
-               base_is(mn, "P2R") || base_is(mn, "BRX") || base_is(mn, "BRXU") || base_is(mn, "JMX") ||
-               base_is(mn, "CS2R") || base_is(mn, "CS2UR") || base_is(mn, "UP2UR") || base_is(mn, "UR2UP")) {
+               base_is(mn, "DMMA")) {
+        /* tensor operations: fragments of 1 to 4 registers depending on the
+         * shape.  Not worked out per shape: every register operand is taken
+         * as 4 wide when read, and the result as 4 wide and as leaving the
+         * old values wanted (it ends no range). */
+        dw = aw = bw = cw = 4;
+        maydef = 1;
+    } else if (base_is(mn, "CS2R")) {
+        dw = 2; /* 64 bits unless .32 */
+        maydef = 1;
+    } else if (base_is(mn, "P2R") || base_is(mn, "UP2UR")) {
+        allp = base_is(mn, "P2R") ? 1 : 2; /* reads every predicate */
+    } else if (base_is(mn, "R2P") || base_is(mn, "UR2UP")) {
+        allp = base_is(mn, "R2P") ? 3 : 4; /* may write every predicate */
+        maydef = 1;
+    } else if (base_is(mn, "CALL") || base_is(mn, "RET") || base_is(mn, "BRX") || base_is(mn, "BRXU") ||
+               base_is(mn, "JMX") || base_is(mn, "CS2UR")) {
         o->flags |= SASS_RU_UNSURE;
     }
     if (sw == 2) aw = bw = cw = 2;
 
+    if (maydef) o->flags |= SASS_RU_MAYDEF;
+    for (i = 0; allp && i < 7; i++) {
+        if (allp <= 2) add(o->use, &o->nu, SASS_MAXUSE, allp == 1 ? SASS_RK_P : SASS_RK_UP, (unsigned)i, 1);
+        else add(o->def, &o->nd, SASS_MAXDEF + 7, allp == 3 ? SASS_RK_P : SASS_RK_UP, (unsigned)i, 1);
+    }
     if (base_is(mn, "CALL")) o->flags |= SASS_RU_CALL;
     if (base_is(mn, "RET")) o->flags |= SASS_RU_RET;
     if (base_is(mn, "EXIT")) o->flags |= SASS_RU_EXIT;

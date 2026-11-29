@@ -538,6 +538,95 @@ static int do_roles(const char *path)
     return 0;
 }
 
+/* spill FILE... : where functions keep values in their frame inside
+ * innermost loops, and which registers sit unused through those loops. */
+static int do_spill(int argc, char **argv)
+{
+    int i, j, k;
+    unsigned long nloops = 0, nloops_acc = 0, nacc = 0, nfreeable = 0, nthru = 0;
+    for (i = 0; i < argc; i++) {
+        size_t len;
+        cu_u8 *buf = slurp(argv[i], &len);
+        struct cubin c;
+        char err[256];
+        if (!buf || cubin_read(buf, len, &c, err)) continue;
+        for (j = 1; j < c.nsec; j++) {
+            struct sp_func f;
+            struct sf_flow w;
+            int maxreg = 0, total_acc = 0, said = 0;
+            if (!is_text(&c.sec[j]) || !c.sec[j].size) continue;
+            if (sp_lift(&c, j, &f, err)) {
+                sp_free(&f);
+                continue;
+            }
+            sf_build(&w, &f);
+            for (k = 0; k < f.n; k++) {
+                int q;
+                long off;
+                int reg, wd;
+                for (q = 0; q < w.ru[k].nd; q++)
+                    if (w.ru[k].def[q].kind == SASS_RK_R && w.ru[k].def[q].n + w.ru[k].def[q].w - 1 > maxreg)
+                        maxreg = w.ru[k].def[q].n + w.ru[k].def[q].w - 1;
+                total_acc += sp_frame_access(&f.v[k].in, &off, &reg, &wd) != 0;
+            }
+            for (k = 0; k < f.n; k++) {
+                int t = w.succ[2 * k + 1], a, inner = 1, entered = 0, acc = 0, nfree = 0, thru = 0, q, x;
+                struct sf_set touched, livein;
+                const struct sass_ru *ru;
+                if (t < 0 || t > k) continue; /* a back edge k -> t: the loop is [t, k] */
+                for (a = t; a <= k && inner; a++) {
+                    int t2 = w.succ[2 * a + 1];
+                    if (a != k && t2 >= t && t2 <= a) inner = 0; /* another loop inside */
+                }
+                if (!inner) continue;
+                for (a = 0; a < f.n; a++)
+                    if ((a < t || a > k) && w.succ[2 * a + 1] > t && w.succ[2 * a + 1] <= k) entered = 1;
+                nloops++;
+                memset(&touched, 0, sizeof touched);
+                for (a = t; a <= k; a++) {
+                    long off;
+                    int reg, wd;
+                    ru = &w.ru[a];
+                    if (ru->flags & (SASS_RU_UNSURE | SASS_RU_CALL)) memset(&touched, 0xff, sizeof touched);
+                    for (q = 0; q < ru->nd; q++) sf_add(&touched, &ru->def[q]);
+                    for (q = 0; q < ru->nu; q++) sf_add(&touched, &ru->use[q]);
+                    acc += sp_frame_access(&f.v[a].in, &off, &reg, &wd) != 0;
+                }
+                /* wanted on entry to the header */
+                livein = w.live_out[t];
+                ru = &w.ru[t];
+                if (ru->flags & (SASS_RU_UNSURE | SASS_RU_CALL | SASS_RU_RET)) memset(&livein, 0xff, sizeof livein);
+                else {
+                    for (q = 0; q < ru->nu; q++) sf_add(&livein, &ru->use[q]);
+                }
+                for (x = 0; x <= maxreg; x++) {
+                    int tch = (int)((touched.r[x >> 6] >> (x & 63)) & 1), lv = (int)((livein.r[x >> 6] >> (x & 63)) & 1);
+                    if (x == 1 || tch) continue;
+                    if (lv) thru++;
+                    else nfree++;
+                }
+                if (acc) {
+                    nloops_acc++;
+                    nacc += (unsigned long)acc;
+                    nfreeable += (unsigned long)(nfree > 0);
+                    nthru += (unsigned long)(thru > 0);
+                    if (!said) printf("%s %s: registers to R%d, %d frame accesses in all\n", argv[i], c.sec[j].name, maxreg, total_acc);
+                    said = 1;
+                    printf("  loop 0x%x..0x%x (%d instructions%s): %d frame accesses; registers unused in it: %d free, %d holding a value\n",
+                           t * 16, k * 16, k - t + 1, entered ? ", entered sideways" : "", acc, nfree, thru);
+                }
+            }
+            sf_free(&w);
+            sp_free(&f);
+        }
+        cubin_free(&c);
+        free(buf);
+    }
+    printf("innermost loops %lu, with frame accesses %lu (%lu accesses); of those, with a free register %lu, with an idle live one %lu\n",
+           nloops, nloops_acc, nacc, nfreeable, nthru);
+    return 0;
+}
+
 /* pass NAME IN... : run a pass (pass.h) over each cubin; with -o OUT after
  * NAME, write the one result there; otherwise only say what happened */
 static int do_pass(int argc, char **argv)
@@ -582,6 +671,7 @@ int main(int argc, char **argv)
 {
     if (argc >= 4 && strcmp(argv[1], "pass") == 0) return do_pass(argc - 2, argv + 2);
     if (argc == 3 && strcmp(argv[1], "roles") == 0) return do_roles(argv[2]);
+    if (argc >= 3 && strcmp(argv[1], "spill") == 0) return do_spill(argc - 2, argv + 2);
     if (argc >= 3 && strcmp(argv[1], "live") == 0) return do_live(argc - 2, argv + 2, getenv("SASS_V") ? atoi(getenv("SASS_V")) : 0);
     if (argc >= 3 && strcmp(argv[1], "rt") == 0) return do_rt(argc - 2, argv + 2);
     if (argc == 3 && strcmp(argv[1], "dis") == 0) return do_dis(argv[2]);

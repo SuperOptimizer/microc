@@ -24,7 +24,8 @@ struct sp_func {
     long oldsize; /* bytes */
     int nextid;
     int nraw;     /* instructions with no class, carried as they were */
-    long nput;    /* instructions a pass put in */
+    long nput;    /* instructions a pass put in or replaced */
+    long nloops;  /* promote: loads moved in front of a loop */
 };
 
 /* Lift code section sec.  0, or 1 with the reason in why (256 bytes). */
@@ -38,6 +39,11 @@ void sp_delete(struct sp_func *f, int at);
 int sp_emit(struct sp_func *f, char *why);
 void sp_free(struct sp_func *f);
 int sp_is_nop(const struct sass_insn *in);
+int sp_regcount(const struct sp_func *f); /* EIATTR_REGCOUNT, -1: none */
+int sp_regs(const struct sp_func *f);     /* registers it may name: R0..n-1 */
+/* A load from (1) or store to (2) the frame at [R1 + *off], no index; *reg the
+ * data register, *width its registers (0: narrower than a word).  0: neither. */
+int sp_frame_access(const struct sass_insn *in, long *off, int *reg, int *width);
 
 /* Run the named pass over a cubin image.  0: *out (malloc) holds the new
  * image; otherwise why (256 bytes) says what stopped it.  Passes:
@@ -48,6 +54,8 @@ int sp_is_nop(const struct sass_insn *in);
  *   nop1      a NOP of stall 1 before every instruction (nop0: a draining
  *             one); the instruction before loses its reuse flags
  *   nopk1     the same, reuse flags left alone
+ *   promote   frame slots an innermost loop only reads are loaded once in
+ *             front of it into a free register (pass.c, promote)
  *   clob      before every instruction, a MOV of junk into a register that
  *             nothing wants there (the check of roles.c / flow.c); clobd:
  *             the instruction before it drains as well */

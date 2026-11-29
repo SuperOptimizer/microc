@@ -15,15 +15,16 @@ struct sass_reg {
 };
 
 #define SASS_MAXDEF 6
-#define SASS_MAXUSE 12
+#define SASS_MAXUSE 14
 #define SASS_RU_UNSURE 1 /* the lists may be wrong or incomplete */
 #define SASS_RU_COND 2   /* guarded: the definitions happen only if the guard holds */
 #define SASS_RU_CALL 4
 #define SASS_RU_RET 8
 #define SASS_RU_EXIT 16
+#define SASS_RU_MAYDEF 32 /* the definitions may happen in part: they end no range */
 
 struct sass_ru {
-    struct sass_reg def[SASS_MAXDEF], use[SASS_MAXUSE];
+    struct sass_reg def[SASS_MAXDEF + 7], use[SASS_MAXUSE];
     int nd, nu;
     unsigned flags;
 };

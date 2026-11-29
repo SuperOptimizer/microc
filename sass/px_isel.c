@@ -662,15 +662,28 @@ static void sel(struct is *s, const struct px_stmt *st)
         E(s, "MOV.64 @0, $1", 2, V(s, st, 0), tmp);
         return;
     }
-    if (na == 3 && (!strcmp(op, "shr") || !strcmp(op, "shl")) && is64(t) && isimm(s, st, 2)) {
+    if (na == 3 && (!strcmp(op, "shr") || !strcmp(op, "shl")) && is64(t)) {
         struct val d = V(s, st, 0), a = VR(s, st, 1, PX_R_B64), tmp = R(newv(s, PX_R_B64));
-        unsigned long k = (unsigned long)(V(s, st, 2).imm & 63);
+        int imm = isimm(s, st, 2);
+        unsigned long k = imm ? (unsigned long)V(s, st, 2).imm : 0;
         if (a.kind != 0) {
             fail(s, "a 64-bit shift of a constant: not selected yet", st);
             return;
         }
-        if (op[2] == 'r' && t[0] == 's') {
-            fail(s, "an arithmetic 64-bit shift: not selected yet", st);
+        if (!imm || k > 63 || (op[2] == 'r' && t[0] == 's')) {
+            /* by a register, or arithmetic: the pair of funnel shifts takes any count (64 and more shift all out) */
+            struct val c = VR(s, st, 2, PX_R_B32);
+            if (op[2] == 'r' && t[0] == 's') {
+                E(s, "SHF.R.S64 @0, $1, $2, $1h", 3, tmp, a, c);
+                E(s, "SHF.R.S32.HI @0h, RZ, $2, $1h", 3, tmp, a, c);
+            } else if (op[2] == 'r') {
+                E(s, "SHF.R.U64 @0, $1, $2, $1h", 3, tmp, a, c);
+                E(s, "SHF.R.U32.HI @0h, RZ, $2, $1h", 3, tmp, a, c);
+            } else {
+                E(s, "SHF.L.U64.HI @0h, $1, $2, $1h", 3, tmp, a, c);
+                E(s, "SHF.L.U32 @0, $1, $2, RZ", 3, tmp, a, c);
+            }
+            E(s, "MOV.64 @0, $1", 2, d, tmp);
             return;
         }
         if (op[2] == 'r') {
@@ -817,6 +830,27 @@ static void sel(struct is *s, const struct px_stmt *st)
         E(s, fmt, 2, x, R(a->reg));
         return;
     }
+    if (na == 1 && !strcmp(st->name, "activemask.b32")) {
+        E(s, "VOTE.ANY @0, PT, PT", 1, V(s, st, 0));
+        return;
+    }
+    if (na == 2 && !strcmp(st->name, "clz.b32")) {
+        struct val tmp = R(newv(s, PX_R_B32));
+        E(s, "FLO.U32 @0, $1", 2, tmp, VR(s, st, 1, PX_R_B32));
+        E(s, "IADD @0, -$1, 0x1f", 2, V(s, st, 0), tmp);
+        return;
+    }
+    if (na == 2 && !strcmp(st->name, "popc.b64")) {
+        struct val lo = R(newv(s, PX_R_B32)), hi = R(newv(s, PX_R_B32)), a = VR(s, st, 1, PX_R_B64);
+        if (a.kind != 0) {
+            fail(s, "the bits of a constant counted: not selected yet", st);
+            return;
+        }
+        E(s, "POPC @0, $1", 2, lo, a);
+        E(s, "POPC @0, $1h", 2, hi, a);
+        E(s, "IADD @0, $1, $2", 3, V(s, st, 0), lo, hi);
+        return;
+    }
     /* statements that are one instruction whatever their operands */
     {
         static const struct {
@@ -838,7 +872,17 @@ static void sel(struct is *s, const struct px_stmt *st)
             {"cvt.rzi.s64.f64", "F2I.S64.F64.TRUNC @0, $1", PX_R_B64}, {"cvt.rzi.s64.f32", "F2I.S64.TRUNC @0, $1", PX_R_B32},
             {"not.b32", "LOP3.LUT @0, RZ, $1, RZ, 0x33, !PT", PX_R_B32}, {"neg.f64", "DADD @0, -RZ, -$1", PX_R_B64},
             {"abs.f64", "DADD @0, -RZ, |$1|", PX_R_B64}, {"add.f64", "DADD @0, $1, $2", PX_R_B64}, {"sub.f64", "DADD @0, $1, -$2", PX_R_B64},
-            {"mul.f64", "DMUL @0, $1, $2", PX_R_B64}, {"fma.rn.f64", "DFMA @0, $1, $2, $3", PX_R_B64}, {0, 0, 0}};
+            {"mul.f64", "DMUL @0, $1, $2", PX_R_B64}, {"fma.rn.f64", "DFMA @0, $1, $2, $3", PX_R_B64},
+            {"add.rn.f64", "DADD @0, $1, $2", PX_R_B64}, {"sub.rn.f64", "DADD @0, $1, -$2", PX_R_B64},
+            {"mul.rn.f64", "DMUL @0, $1, $2", PX_R_B64},
+            {"cvt.rni.s32.f32", "F2I.NTZ @0, $1", PX_R_B32}, {"cvt.rni.u32.f32", "F2I.U32.NTZ @0, $1", PX_R_B32},
+            {"add.f16x2", "HADD2 @0, $1, $2", PX_R_B32}, {"sub.f16x2", "HADD2 @0, $1, -$2", PX_R_B32},
+            {"mul.f16x2", "HMUL2 @0, $1, $2", PX_R_B32}, {"brev.b32", "BREV @0, $1", PX_R_B32},
+            {"popc.b32", "POPC @0, $1", PX_R_B32}, {"prmt.b32", "PRMT @0, $1, $3, $2", PX_R_B32},
+            {"shf.r.wrap.b32", "SHF.R.W.U32 @0, $1, $3, $2", PX_R_B32},
+            {"shf.l.wrap.b32", "SHF.L.W.U32.HI @0, $1, $3, $2", PX_R_B32},
+            {"copysign.f32", "LOP3.LUT @0, $2, 0x80000000, $1, 0xb8, !PT", PX_R_B32},
+            {"neg.s64", "IADD.64 @0, RZ, -$1", PX_R_B64}, {0, 0, 0}};
         int k;
         for (k = 0; one[k].ptx; k++)
             if (!strcmp(st->name, one[k].ptx)) {

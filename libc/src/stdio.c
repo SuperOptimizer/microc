@@ -958,17 +958,44 @@ static int vscan(In *in, const char *fmt, va_list ap)
         case 'a':
         case 'A': {
             char buf[128];
-            int i = 0, seen_digit = 0, seen_dot = 0, seen_e = 0;
+            int i = 0, seen_digit = 0, seen_dot = 0, seen_e = 0, hex = 0, word = 0;
             int left = width && width < 127 ? width : 127;
             for (; i < left; i++) {
+                int sign0 = i == 0 || (i == 1 && (buf[0] == '+' || buf[0] == '-'));
                 c = in_get(in);
+                if (word) {
+                    /* "inf", "infinity", "nan", "nan(chars)" (as strtod; glibc's scanf takes them too) */
+                    int lc = c >= 'A' && c <= 'Z' ? c + 32 : c;
+                    const char *w = (buf[i - word] | 32) == 'i' ? "infinity" : "nan";
+                    if (word < (int)strlen(w) && lc == w[word])
+                        word++;
+                    else if (w[0] == 'n' && (word == 3 ? c == '(' : word > 3 && c != ' ' && c != '\n'))  /* nan(chars) */
+                        word++;
+                    else {
+                        in_unget(in, c);
+                        break;
+                    }
+                    buf[i] = (char)c;
+                    if (c == ')')
+                        { i++; break; }
+                    continue;
+                }
+                if (sign0 && !seen_digit && !seen_dot && (c == 'i' || c == 'I' || c == 'n' || c == 'N')) {
+                    word = 1;
+                    buf[i] = (char)c;
+                    continue;
+                }
                 if (c >= '0' && c <= '9')
                     seen_digit = 1;
-                else if ((c == '+' || c == '-') && (i == 0 || buf[i - 1] == 'e' || buf[i - 1] == 'E'))
+                else if (hex && ((c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) && !seen_e)
+                    seen_digit = 1;
+                else if ((c == 'x' || c == 'X') && !hex && seen_digit && i >= 1 && buf[i - 1] == '0' && (i == 1 || (i == 2 && (buf[0] == '+' || buf[0] == '-'))))
+                    hex = 1;
+                else if ((c == '+' || c == '-') && (i == 0 || buf[i - 1] == 'e' || buf[i - 1] == 'E' || buf[i - 1] == 'p' || buf[i - 1] == 'P'))
                     ;
                 else if (c == '.' && !seen_dot && !seen_e)
                     seen_dot = 1;
-                else if ((c == 'e' || c == 'E') && seen_digit && !seen_e)
+                else if ((hex ? (c == 'p' || c == 'P') : (c == 'e' || c == 'E')) && seen_digit && !seen_e)
                     seen_e = 1;
                 else {
                     in_unget(in, c);
@@ -977,8 +1004,19 @@ static int vscan(In *in, const char *fmt, va_list ap)
                 buf[i] = (char)c;
             }
             buf[i] = 0;
+            if (word) {
+                /* a whole name, or nothing was a number */
+                const char *t = buf + (buf[0] == '+' || buf[0] == '-');
+                int n = (int)strlen(t), ok = ((t[0] | 32) == 'i' && (n == 3 || n == 8)) || ((t[0] | 32) == 'n' && (n == 3 || (n > 4 && t[3] == '(' && t[n - 1] == ')')));
+                if (!ok)
+                    return assigned ? assigned : 0;
+                seen_digit = 1;
+            }
             if (!seen_digit)
                 return assigned ? assigned : (c == EOF ? EOF : 0);
+            if (!word && i > 0 && (buf[i - 1] == 'x' || buf[i - 1] == 'X' || (seen_e && (buf[i - 1] == 'e' || buf[i - 1] == 'E' ||
+                buf[i - 1] == 'p' || buf[i - 1] == 'P' || buf[i - 1] == '+' || buf[i - 1] == '-'))))
+                return assigned; /* "0x", "2.5e", "1e+": the characters read cannot be given back, so no number (as glibc) */
             if (!suppress) {
                 double d = strtod(buf, 0);
                 if (length == 'l' || length == 'L')

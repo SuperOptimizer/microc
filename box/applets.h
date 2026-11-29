@@ -15,6 +15,8 @@ int cmp_main(int argc, char **argv);
 int tee_main(int argc, char **argv);
 int dd_main(int argc, char **argv);
 int stat_main(int argc, char **argv);
+int du_main(int argc, char **argv);
+int truncate_main(int argc, char **argv);
 int true_main(int argc, char **argv);
 int false_main(int argc, char **argv);
 int pwd_main(int argc, char **argv);
@@ -80,6 +82,8 @@ static const struct {
     { "tee", tee_main },
     { "dd", dd_main },
     { "stat", stat_main },
+    { "du", du_main },
+    { "truncate", truncate_main },
     { "true", true_main },
     { "false", false_main },
     { "pwd", pwd_main },

@@ -928,3 +928,158 @@ int stat_main(int argc, char **argv)
     }
     return st;
 }
+
+/* du [-s] [-a] [-c] [-b] [-k] [-m] [-B N] [-x] [PATH...]: disk usage (st_blocks, in 1024-byte units by default; -b: the apparent
+   size in bytes; -B N: units of N bytes), a file with several links counted once, tab-separated as GNU du writes it */
+static long long du_unit = 1024;
+static int du_apparent, du_all, du_sum, du_xdev;
+static struct { dev_t d; ino_t i; } *du_seen;
+static size_t du_nseen, du_capseen;
+
+static int du_once(const struct stat *st)
+{
+    size_t k;
+    if (st->st_nlink < 2 || S_ISDIR(st->st_mode))
+        return 1;
+    for (k = 0; k < du_nseen; k++)
+        if (du_seen[k].d == st->st_dev && du_seen[k].i == st->st_ino)
+            return 0;
+    if (du_nseen == du_capseen) {
+        du_capseen = du_capseen ? 2 * du_capseen : 64;
+        du_seen = realloc(du_seen, du_capseen * sizeof *du_seen);
+        if (!du_seen)
+            die("out of memory");
+    }
+    du_seen[du_nseen].d = st->st_dev, du_seen[du_nseen].i = st->st_ino, du_nseen++;
+    return 1;
+}
+
+static void du_print(long long bytes, const char *p)
+{
+    printf("%lld\t%s\n", (bytes + du_unit - 1) / du_unit, p);
+}
+
+static long long du_walk(const char *p, int depth, dev_t dev, int *st_)
+{
+    struct stat st;
+    long long n;
+    if (lstat(p, &st) != 0) {
+        fprintf(stderr, "du: %s: %s\n", p, strerror(errno));
+        *st_ = 1;
+        return 0;
+    }
+    if (du_xdev && depth && st.st_dev != dev)
+        return 0;
+    if (!du_once(&st))
+        return 0;
+    n = du_apparent ? (S_ISDIR(st.st_mode) ? 0 : (long long)st.st_size) : (long long)st.st_blocks * 512; /* (-b: files' sizes, as GNU du gives) */
+    if (S_ISDIR(st.st_mode)) {
+        DIR *d = opendir(p);
+        struct dirent *e;
+        if (!d) {
+            fprintf(stderr, "du: %s: %s\n", p, strerror(errno));
+            *st_ = 1;
+        } else {
+            while ((e = readdir(d)) != 0) {
+                char *q;
+                if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
+                    continue;
+                q = xmalloc(strlen(p) + strlen(e->d_name) + 2);
+                sprintf(q, "%s%s%s", p, p[strlen(p) - 1] == '/' ? "" : "/", e->d_name);
+                n += du_walk(q, depth + 1, depth ? dev : st.st_dev, st_);
+                free(q);
+            }
+            closedir(d);
+        }
+        if (!du_sum || !depth)
+            du_print(n, p);
+    } else if ((du_all && !du_sum) || !depth)
+        du_print(n, p);
+    return n;
+}
+
+int du_main(int argc, char **argv)
+{
+    int i = 1, st = 0, total = 0, any = 0;
+    long long sum = 0;
+    for (; i < argc && argv[i][0] == '-' && argv[i][1]; i++) {
+        const char *a = argv[i];
+        if (!strcmp(a, "--")) { i++; break; }
+        {
+            const char *bp = strchr(a, 'B');
+            if (!bp)
+                goto flags;
+            const char *v = bp[1] ? bp + 1 : i + 1 < argc ? argv[++i] : "1024";
+            char *end;
+            du_unit = strtoll(v, &end, 10);
+            if (*end == 'K' || *end == 'k') du_unit *= 1024;
+            else if (*end == 'M') du_unit *= 1024 * 1024;
+            else if (*end == 'G') du_unit *= 1024LL * 1024 * 1024;
+            if (du_unit < 1) die("du: -B %s: not a block size", v);
+            for (a++; a < bp; a++) /* (flags before B in one cluster: -sB1) */
+                if (*a == 's') du_sum = 1; else if (*a == 'a') du_all = 1; else if (*a == 'c') total = 1; else if (*a == 'x') du_xdev = 1;
+            continue;
+        }
+    flags:
+        for (a++; *a; a++)
+            switch (*a) {
+            case 's': du_sum = 1; break;
+            case 'a': du_all = 1; break;
+            case 'c': total = 1; break;
+            case 'b': du_apparent = 1, du_unit = 1; break;
+            case 'k': du_unit = 1024; break;
+            case 'm': du_unit = 1024 * 1024; break;
+            case 'x': du_xdev = 1; break;
+            case 'h': case 'L': case 'P': case 'l': break; /* (-h: plain numbers; links are not followed) */
+            default: die("du: -%c: not an option", *a);
+            }
+    }
+    for (; i < argc; i++, any = 1)
+        sum += du_walk(argv[i], 0, 0, &st);
+    if (!any)
+        sum += du_walk(".", 0, 0, &st);
+    if (total)
+        du_print(sum, "total");
+    return st;
+}
+
+/* truncate [-c] -s [+-]SIZE[K|M|G] FILE...: set (or grow / shrink by) a file's size; -c: create no file */
+int truncate_main(int argc, char **argv)
+{
+    int i, st = 0, nocreate = 0, rel = 0;
+    long long size = -1;
+    for (i = 1; i < argc && argv[i][0] == '-'; i++) {
+        if (!strcmp(argv[i], "-c") || !strcmp(argv[i], "--no-create"))
+            nocreate = 1;
+        else if (!strncmp(argv[i], "-s", 2)) {
+            const char *v = argv[i][2] ? argv[i] + 2 : i + 1 < argc ? argv[++i] : "";
+            char *end;
+            rel = *v == '+' ? 1 : *v == '-' ? -1 : 0;
+            size = strtoll(rel ? v + 1 : v, &end, 10);
+            if (*end == 'K' || *end == 'k') size *= 1024;
+            else if (*end == 'M') size *= 1024 * 1024;
+            else if (*end == 'G') size *= 1024LL * 1024 * 1024;
+            else if (*end) die("truncate: -s %s: not a size", v);
+        } else if (!strcmp(argv[i], "--"))
+            { i++; break; }
+        else
+            die("truncate: %s: not an option", argv[i]);
+    }
+    if (size < 0 || i >= argc)
+        die("usage: truncate [-c] -s SIZE FILE...");
+    for (; i < argc; i++) {
+        int fd = open(argv[i], O_WRONLY | (nocreate ? 0 : O_CREAT), 0666);
+        struct stat sb;
+        long long n = size;
+        if (fd < 0) {
+            if (!(nocreate && errno == ENOENT)) { fprintf(stderr, "truncate: %s: %s\n", argv[i], strerror(errno)); st = 1; }
+            continue;
+        }
+        if (rel && fstat(fd, &sb) == 0)
+            n = rel > 0 ? (long long)sb.st_size + size : (long long)sb.st_size - size;
+        if (n < 0) n = 0;
+        if (ftruncate(fd, (off_t)n) != 0) { fprintf(stderr, "truncate: %s: %s\n", argv[i], strerror(errno)); st = 1; }
+        close(fd);
+    }
+    return st;
+}

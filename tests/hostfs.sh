@@ -10,7 +10,8 @@
 #     loopback of its empty network, as a user that is not root (see below).
 #   X64_SSH="ssh user@host"   how to reach the machine (it must have bwrap; no root needed)
 #   X64_DIR=dir               a directory there that this may use (default /root/x64); it works in DIR/hostfs
-#   UFSM=dir                  a clone of ufsm: its tests that need no GPU are built and run in the image too
+#   UFSM=dir                  a clone of ufsm: its tests that need no GPU are built HERE by its `cmake --preset hostfs-verify`
+#                             (against OUTDIR/rootfs: static, the image's compiler and libraries) and run in the image
 #                             (tests/hostfs/ufsm.sh; UFSM_TESTS="test_x ..." names others)
 #   GPU=1                     the machine has NVIDIA's driver: its libcuda and libnvidia-ptxjitcompiler
 #                             (read-only) and the /dev/nvidia* nodes are bound into the image, where and under
@@ -33,8 +34,20 @@ cp $O/hostfs.tar $O/Dockerfile $W/in/
 cp tests/hostfs/smoke.sh tests/hostfs/ssh.sh $W/in/work/
 if [ -n "$GPU" ]; then cp tests/hostfs/gpu.sh tests/hostfs/ltcmp.cu $W/in/work/; fi
 if [ -n "$UFSM" ]; then
+    # ufsm's tests, built here (the image has no CMake) by ufsm's own preset against this image's unpacked rootfs: static programs
+    # of the image's compiler and libraries (cmake/hostfs.cmake), run inside it by ufsm.sh
+    [ -n "$UFSM_TESTS" ] || UFSM_TESTS="test_fuse test_target_erode test_papyrus test_cover test_zcache test_crush test_votes test_wind test_phase_check"
+    ub=$UFSM/build-hostfs-mcctest; ro=$(cd $O && pwd)/rootfs; aw=$(cd $W && pwd)
+    rm -rf $ub
+    if (cd $UFSM && UFSM_HOSTFS=$ro cmake --preset hostfs-verify -B $ub -DUFSM_PTX_FILE=OFF > $aw/ufsm-cmake.log 2>&1 &&
+        cmake --build $ub -j ${THREADS:-6} --target $UFSM_TESTS $UFSM_GPU_TESTS > $aw/ufsm-build.log 2>&1); then
+        echo "ok ufsm-build (cmake --preset hostfs-verify, on this machine)" > $W/ufsm-build.ok
+    else
+        echo "FAIL ufsm-build"; grep -i -m 12 'error\|undefined' $W/ufsm-cmake.log $W/ufsm-build.log | cut -c1-300
+    fi
     cp tests/hostfs/ufsm.sh $W/in/work/
-    (cd $UFSM && LC_ALL=C tar cf - Makefile src tests third_party 2>/dev/null) > $W/in/work/ufsm.tar
+    (cd $UFSM && LC_ALL=C tar cf - src tests 2>/dev/null) > $W/in/work/ufsm.tar
+    (cd $ub && LC_ALL=C tar cf - $UFSM_TESTS $UFSM_GPU_TESTS 2>/dev/null) > $W/in/work/ufsm-bin.tar
 fi
 LC_ALL=C tar cf $W/in/work/src.tar src 2>/dev/null
 cat > $W/in/run.sh <<'REOF'
@@ -123,6 +136,7 @@ if [ -n "$DOCKER" ]; then
 fi
 REOF
 (cd $W/in && tar cf - .) | $X64_SSH "rm -rf $R && mkdir -p $R && cd $R && tar xf - 2>/dev/null && DOCKER='$DOCKER' UFSM_TESTS='$UFSM_TESTS' UFSM_GPU_TESTS='$UFSM_GPU_TESTS' sh run.sh 2>&1; cd .. && rm -rf $R" > $W/log
+[ -f $W/ufsm-build.ok ] && cat $W/ufsm-build.ok >> $W/log
 grep -v '^ok ' $W/log
 pass=$(grep -c '^ok ' $W/log); fail=$(grep -c '^FAIL' $W/log)
 grep -q '^== done ==' $W/log && grep -q '^exit 0' $W/log || { echo "FAIL the run did not finish (see $W/log)"; fail=$((fail + 1)); }

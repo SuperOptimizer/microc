@@ -2332,11 +2332,28 @@ static void sel(struct is *s, const struct px_stmt *st)
             return;
         }
     }
-    if (na == 0 && (!strcmp(st->name, "membar.cta") || !strcmp(st->name, "membar.gl"))) {
+    if (!strcmp(st->name, "bar.sync") && (na == 1 || (na == 2 && isimm(s, st, 1))) && !isimm(s, st, 0)) {
+        /* (the barrier's number in a register) */
+        E(s, "WARPSYNC.ALL", 0);
+        if (na == 2) {
+            sprintf(fmt, "BAR.SYNC.DEFER_BLOCKING $0, 0x%lx", (unsigned long)V(s, st, 1).imm);
+            E(s, fmt, 1, VR(s, st, 0, PX_R_B32));
+        } else
+            E(s, "BAR.SYNC.DEFER_BLOCKING $0", 1, VR(s, st, 0, PX_R_B32));
+        return;
+    }
+    if (na == 2 && !strcmp(st->name, "brev.b64")) {
+        struct val a = VR(s, st, 1, PX_R_B64), tt = R(newv(s, PX_R_B64));
+        E(s, "BREV ^0, $1h", 2, tt, a);
+        E(s, "BREV @0h, $1", 2, tt, a);
+        E(s, "MOV.64 @0, $1", 2, V(s, st, 0), tt);
+        return;
+    }
+    if (na == 0 && (!strcmp(st->name, "membar.cta") || !strcmp(st->name, "membar.gl") || !strcmp(st->name, "membar.sys"))) {
         if (st->name[7] == 'c')
             E(s, "MEMBAR.SC.CTA", 0);
         else {
-            E(s, "MEMBAR.SC.GPU", 0);
+            E(s, st->name[7] == 's' ? "MEMBAR.SC.SYS" : "MEMBAR.SC.GPU", 0);
             E(s, "ERRBAR", 0);
             E(s, "CGAERRBAR", 0);
             E(s, "CCTL.IVALL", 0);

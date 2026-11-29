@@ -486,8 +486,9 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
                 ww[nww++] = (unsigned)j * 16;
             if (starts(line, "BAR")) {
                 /* (the number of barriers: one more than the highest that is named) */
-                const char *sp = strstr(line, " 0x");
-                int id = sp ? (int)strtol(sp + 1, 0, 16) : 0;
+                const char *sp = strstr(line, " 0x"), *rg = strchr(line, ' ');
+                /* (named by a register: any of the sixteen) */
+                int id = rg && rg[1] == 'R' ? 15 : sp ? (int)strtol(sp + 1, 0, 16) : 0;
                 if (id + 1 > bar)
                     bar = id + 1;
             }

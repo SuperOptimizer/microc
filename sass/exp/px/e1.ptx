@@ -203,6 +203,18 @@
 	cvt.u32.u64 %r20, %rd12;
 	mul.lo.u32 %h, %h, 31;
 	xor.b32 %h, %h, %r20;
+	brev.b64 %rd12, %rd5;
+	cvt.u32.u64 %r20, %rd12;
+	mul.lo.u32 %h, %h, 31;
+	xor.b32 %h, %h, %r20;
+	shr.u64 %rd12, %rd12, 32;
+	cvt.u32.u64 %r20, %rd12;
+	mul.lo.u32 %h, %h, 31;
+	xor.b32 %h, %h, %r20;
+	membar.sys;
+	mov.u32 %r20, 2;
+	bar.sync %r20, 64;
+	bar.sync %r20;
 	membar.cta;
 	st.global.u32 [%rd6+28], %r5;
 	atom.global.cas.b32 %r20, [%rd6+28], %r5, %r7;

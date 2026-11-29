@@ -1022,6 +1022,20 @@ static void sel(struct is *s, const struct px_stmt *st)
         E(s, "IADD @0, RZ, -$1", 2, V(s, st, 0), VR(s, st, 1, PX_R_B32));
         return;
     }
+    /* with small results flushed to zero these are one instruction (without: ptxas scales small arguments first) */
+    if (na == 2 && has(&o, "approx") && has(&o, "ftz") && !strcmp(t, "f32") &&
+        (!strcmp(op, "sqrt") || !strcmp(op, "lg2") || !strcmp(op, "rcp") || !strcmp(op, "rsqrt"))) {
+        sprintf(fmt, "MUFU.%s @0, $1", !strcmp(op, "sqrt") ? "SQRT" : !strcmp(op, "lg2") ? "LG2" : !strcmp(op, "rcp") ? "RCP" : "RSQ");
+        E(s, fmt, 2, V(s, st, 0), VR(s, st, 1, PX_R_F32));
+        return;
+    }
+    if (na == 2 && has(&o, "approx") && has(&o, "ftz") && !strcmp(t, "f32") && (!strcmp(op, "sin") || !strcmp(op, "cos"))) {
+        /* (the argument in turns: times 1 / 2 pi, rounded toward zero) */
+        struct val tt = R(newv(s, PX_R_B32));
+        E(s, "FMUL.RZ @0, $1, 0x3e22f983", 2, tt, VR(s, st, 1, PX_R_F32));
+        E(s, op[0] == 's' ? "MUFU.SIN @0, $1" : "MUFU.COS @0, $1", 2, V(s, st, 0), tt);
+        return;
+    }
     if (na == 2 && (!strcmp(op, "tanh") || !strcmp(op, "ex2")) && !strcmp(t, "f32") && has(&o, "approx")) {
         sprintf(fmt, "MUFU.%s @0, $1", op[0] == 't' ? "TANH" : "EX2");
         E(s, fmt, 2, V(s, st, 0), VR(s, st, 1, PX_R_F32));
@@ -1930,7 +1944,7 @@ static void sel(struct is *s, const struct px_stmt *st)
             for (k = 0; k < vec->n; k++)
                 E(s, n4 ? in4[k] : k ? "MOV @0h, $1" : "MOV ^0, $1", 2, q, R(s->rb + vec[k + 1].reg));
         if (mat)
-            sprintf(fmt, "LDSM.16.M88.4 @0, [$1%s]", offs);
+            sprintf(fmt, "LDSM.16.%s.4 @0, [$1%s]", has(&o, "trans") ? "MT88" : "M88", offs);
         else if (shared)
             sprintf(fmt, ld ? "LDS%s @0, [$1%s]" : "STS%s [$1%s], $0", n4 ? ".128" : ".64", offs);
         else

@@ -45,3 +45,9 @@
        1 max.s64 r64,r64,r64	max.s64 %rd8, %rd7, %rd9;
        1 min.u64 r64,r64,r64	min.u64 %rd8, %rd7, %rd9;
        1 max.u64 r64,r64,r64	max.u64 %rd8, %rd7, %rd9;
+       1 sqrt.approx.ftz.f32 f32,f32	sqrt.approx.ftz.f32 %f8, %f7;
+       1 lg2.approx.ftz.f32 f32,f32	lg2.approx.ftz.f32 %f8, %f7;
+       1 rcp.approx.ftz.f32 f32,f32	rcp.approx.ftz.f32 %f8, %f7;
+       1 rsqrt.approx.ftz.f32 f32,f32	rsqrt.approx.ftz.f32 %f8, %f7;
+       1 sin.approx.ftz.f32 f32,f32	sin.approx.ftz.f32 %f8, %f7;
+       1 cos.approx.ftz.f32 f32,f32	cos.approx.ftz.f32 %f8, %f7;

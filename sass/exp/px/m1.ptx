@@ -290,6 +290,15 @@
 	xor.b32 %h, %h, %r24;
 	mul.lo.u32 %h, %h, 31;
 	xor.b32 %h, %h, %r25;
+	ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {%r21, %r22, %r24, %r25}, [%r38];
+	mul.lo.u32 %h, %h, 31;
+	xor.b32 %h, %h, %r21;
+	mul.lo.u32 %h, %h, 31;
+	xor.b32 %h, %h, %r22;
+	mul.lo.u32 %h, %h, 31;
+	xor.b32 %h, %h, %r24;
+	mul.lo.u32 %h, %h, 31;
+	xor.b32 %h, %h, %r25;
 	cvt.u64.u32 %rd20, %r4;
 	shl.b64 %rd20, %rd20, 2;
 	add.u64 %rd21, %rd1, %rd20;

@@ -1702,6 +1702,23 @@ static void sel(struct is *s, const struct px_stmt *st)
         E(s, "MOV.64 @0, $1", 2, V(s, st, 0), h);
         return;
     }
+    /* A double to a float with what is below the smallest normal float made zero: the conversion, then a
+       product with that smallest float where the double was below what rounds up to it (ptxas compares with
+       an instruction the tables do not have; this is DSETP with the same constant, true for what is not a
+       number so that it stays as the conversion gave it). */
+    if (na == 2 && !strcmp(st->name, "cvt.rn.ftz.f32.f64") && !st->guard) {
+        struct val a = VR(s, st, 1, PX_R_B64), lim = R(newv(s, PX_R_B64)), p = R(newv(s, PX_R_PRED)), d = R(newv(s, PX_R_B32));
+        struct px_minsn *mi;
+        E(s, "F2F.F32.F64 @0, $1", 2, d, a);
+        E(s, "MOV ^0, 0xf0000000", 1, lim);
+        E(s, "MOV @0h, 0x380fffff", 1, lim);
+        E(s, "DSETP.GEU.AND @0, PT, |$1|, $2, PT", 3, p, a, lim);
+        mi = E(s, "FMUL @0, $0, 0x800000", 1, d);
+        mi->guard = p.v;
+        mi->gneg = 1;
+        E(s, "MOV @0, $1", 2, V(s, st, 0), d);
+        return;
+    }
     /* The quotient, root and reciprocal rounded to the nearest: what ptxas writes, its subroutine for the
        operands that the short way does not round right put in line. */
     {

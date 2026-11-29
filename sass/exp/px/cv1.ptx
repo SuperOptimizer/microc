@@ -1,0 +1,87 @@
+.version 9.1
+.target sm_120a
+.address_size 64
+
+.visible .entry k_cv(.param .u64 p_o, .param .u32 p_n)
+{
+	.reg .b32 %r<16>; .reg .b64 %rd<16>; .reg .f32 %f<8>; .reg .f64 %fd<8>; .reg .pred %p<4>;
+	ld.param.u64 %rd1, [p_o];
+	mov.u32 %r1, %tid.x;
+	mov.u32 %r2, %ctaid.x;
+	shl.b32 %r3, %r2, 6;
+	add.u32 %r4, %r1, %r3;
+	mul.wide.u32 %rd2, %r4, 4;
+	add.u64 %rd3, %rd1, %rd2;
+	ld.param.u32 %r9, [p_n];
+	shl.b32 %r9, %r9, 8;
+	add.u32 %r9, %r9, %r4;
+	mul.lo.u32 %r5, %r9, 2654435761;
+	shr.u32 %r6, %r5, 15;
+	xor.b32 %r5, %r5, %r6;
+	mul.lo.u32 %r5, %r5, 739982445;
+	shr.u32 %r6, %r5, 13;
+	xor.b32 %r10, %r5, %r6;
+	mul.lo.u32 %r5, %r10, 1103515245;
+	shr.u32 %r6, %r5, 16;
+	xor.b32 %r11, %r5, %r6;
+	and.b32 %r12, %r10, 0x800fffff;
+	and.b32 %r13, %r11, 0x00300000;
+	or.b32 %r12, %r12, %r13;
+	or.b32 %r12, %r12, 0x37f00000;
+	cvt.u64.u32 %rd4, %r12;
+	shl.b64 %rd4, %rd4, 32;
+	cvt.u64.u32 %rd5, %r11;
+	or.b64 %rd4, %rd4, %rd5;
+	setp.eq.u32 %p1, %r4, 0;
+	selp.b64 %rd4, 0x380ffffff0000000, %rd4, %p1;
+	setp.eq.u32 %p1, %r4, 1;
+	selp.b64 %rd4, 0x380fffffefffffff, %rd4, %p1;
+	setp.eq.u32 %p1, %r4, 2;
+	selp.b64 %rd4, 0x380ffffff0000001, %rd4, %p1;
+	setp.eq.u32 %p1, %r4, 3;
+	selp.b64 %rd4, 0xb80ffffff0000000, %rd4, %p1;
+	setp.eq.u32 %p1, %r4, 4;
+	selp.b64 %rd4, 0xb80fffffefffffff, %rd4, %p1;
+	setp.eq.u32 %p1, %r4, 5;
+	selp.b64 %rd4, 0xb80ffffff0000001, %rd4, %p1;
+	setp.eq.u32 %p1, %r4, 6;
+	selp.b64 %rd4, 0x380fffffe0000000, %rd4, %p1;
+	setp.eq.u32 %p1, %r4, 7;
+	selp.b64 %rd4, 0x380fffffe0000001, %rd4, %p1;
+	setp.eq.u32 %p1, %r4, 8;
+	selp.b64 %rd4, 0x380fffffdfffffff, %rd4, %p1;
+	setp.eq.u32 %p1, %r4, 9;
+	selp.b64 %rd4, 0x3810000000000000, %rd4, %p1;
+	setp.eq.u32 %p1, %r4, 10;
+	selp.b64 %rd4, 0x380fffffffffffff, %rd4, %p1;
+	setp.eq.u32 %p1, %r4, 11;
+	selp.b64 %rd4, 0x7ff8000000000001, %rd4, %p1;
+	setp.eq.u32 %p1, %r4, 12;
+	selp.b64 %rd4, 0xfff8000000000000, %rd4, %p1;
+	setp.eq.u32 %p1, %r4, 13;
+	selp.b64 %rd4, 0x7ff0000000000000, %rd4, %p1;
+	setp.eq.u32 %p1, %r4, 14;
+	selp.b64 %rd4, 0x0, %rd4, %p1;
+	setp.eq.u32 %p1, %r4, 15;
+	selp.b64 %rd4, 0x8000000000000000, %rd4, %p1;
+	setp.eq.u32 %p1, %r4, 16;
+	selp.b64 %rd4, 0x36a0000000000000, %rd4, %p1;
+	setp.eq.u32 %p1, %r4, 17;
+	selp.b64 %rd4, 0x3690000000000001, %rd4, %p1;
+	setp.eq.u32 %p1, %r4, 18;
+	selp.b64 %rd4, 0x3ff0000000000000, %rd4, %p1;
+	setp.eq.u32 %p1, %r4, 19;
+	selp.b64 %rd4, 0x47efffffffffffff, %rd4, %p1;
+	setp.eq.u32 %p1, %r4, 20;
+	selp.b64 %rd4, 0x3800000000000000, %rd4, %p1;
+	setp.eq.u32 %p1, %r4, 21;
+	selp.b64 %rd4, 0xb80fffffefffffff, %rd4, %p1;
+	setp.eq.u32 %p1, %r4, 22;
+	selp.b64 %rd4, 0x1, %rd4, %p1;
+	setp.eq.u32 %p1, %r4, 23;
+	selp.b64 %rd4, 0x380fffffe0000000, %rd4, %p1;
+	mov.b64 %fd1, %rd4;
+	cvt.rn.ftz.f32.f64 %f1, %fd1;
+	st.global.f32 [%rd3], %f1;
+	ret;
+}

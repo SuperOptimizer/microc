@@ -22,4 +22,15 @@ tar: x/../x/f: a path with .. (not unpacked)
 status 1
 tar: not a tar archive (bad header checksum)
 status 2
+czf 0
+zsrc/
+zsrc/a
+zsrc/b
+xzf same
+old form 0
+3
+pipe same
+gzip: not in gzip format
+tar: gzip: the decompression failed
+not gzip 2
 exit 0

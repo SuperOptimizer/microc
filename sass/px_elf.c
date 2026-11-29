@@ -576,7 +576,21 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
             }
         }
         attr_val(b, 3, 0x50, 0);
-        attr_val(b, 3, 0x1b, 0xff);
+        {
+            /* (the registers a thread may have: what .maxntid and .minnctapersm leave of 65536, in eights,
+               at most 255; px_ra.c keeps to it) */
+            long thr = 1, lim = 0xff;
+            int q;
+            if (f->maxntid[0]) {
+                for (q = 0; q < 3; q++)
+                    if (f->maxntid[q])
+                        thr *= (long)f->maxntid[q];
+                thr = (thr + 31) / 32 * 32 * (f->minnctapersm ? (long)f->minnctapersm : 1);
+                if (65536 / thr / 8 * 8 < lim)
+                    lim = 65536 / thr / 8 * 8;
+            }
+            attr_val(b, 3, 0x1b, (unsigned)lim);
+        }
         if (bar)
             attr_val(b, 2, 0x4c, (unsigned)bar);
         attr_val(b, 3, 0x5f, 0x101);

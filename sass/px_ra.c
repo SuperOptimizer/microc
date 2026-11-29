@@ -59,8 +59,10 @@ static int reg_limit(const struct px_func *f)
             if (f->maxntid[k])
                 thr *= (long)f->maxntid[k];
         thr = (thr + 31) / 32 * 32 * (f->minnctapersm ? (long)f->minnctapersm : 1);
-        if (65536 / thr - 2 < lim)
-            lim = 65536 / thr - 2;
+        /* (the count is taken in eights: 640 threads have 96 each, as ptxas gives them, and a launch with
+           102 is refused) */
+        if (65536 / thr / 8 * 8 - 2 < lim)
+            lim = 65536 / thr / 8 * 8 - 2;
     }
     /* (PX_MAXREG: a lower limit, to try what is put in the frame) */
     if (getenv("PX_MAXREG") && atol(getenv("PX_MAXREG")) < lim)

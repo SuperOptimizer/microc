@@ -149,7 +149,7 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
         /* (what is read first; a 64-bit register written by halves, or anything written under a guard, is read too) */
         for (k = 0; k < mi->nop; k++) {
             /* (a write of one part of a wider register by a MOV keeps the rest: it is read too) */
-            int v = mi->op[k].v, partial = mi->op[k].def && (mi->guard >= 0 || mi->op[k].def == 1) && (mi->guard >= 0 || (wide(o->vkind[v]) && (mi->op[k].half || !strncmp(mi->text, "MOV \1", 5))));
+            int v = mi->op[k].v, partial = mi->op[k].def && (mi->guard >= 0 || mi->op[k].def != 2) && (mi->guard >= 0 || mi->op[k].def == 3 || (wide(o->vkind[v]) && (mi->op[k].half || !strncmp(mi->text, "MOV \1", 5))));
             if ((!mi->op[k].def || partial) && !BIT(kill, b, v))
                 SET(gen, b, v);
         }
@@ -794,7 +794,7 @@ int px_ra(struct px_mfunc *o, const char **err)
                     if (cur.op[q].v == v) {
                         if (cur.op[q].def) {
                             wr = 1;
-                            if (cur.guard >= 0 || (cur.op[q].def == 1 && wd64 && (cur.op[q].half || !strncmp(cur.text, "MOV \1", 5))))
+                            if (cur.guard >= 0 || cur.op[q].def == 3 || (cur.op[q].def == 1 && wd64 && (cur.op[q].half || !strncmp(cur.text, "MOV \1", 5))))
                                 rd = 1;
                         } else
                             rd = 1;

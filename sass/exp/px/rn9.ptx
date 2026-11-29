@@ -1,0 +1,74 @@
+.version 9.1
+.target sm_120a
+.address_size 64
+.visible .entry d64(.param .u64 p_o)
+{
+	.reg .f32 %f<8>; .reg .f64 %fd<8>; .reg .b64 %rd<4>;
+	ld.param.u64 %rd1, [p_o];
+	ld.global.f64 %fd1, [%rd1];
+	ld.global.f64 %fd2, [%rd1+8];
+	div.rn.f64 %fd3, %fd1, %fd2;
+	st.global.f64 [%rd1+16], %fd3;
+	ret;
+}
+.visible .entry s64(.param .u64 p_o)
+{
+	.reg .f32 %f<8>; .reg .f64 %fd<8>; .reg .b64 %rd<4>;
+	ld.param.u64 %rd1, [p_o];
+	ld.global.f64 %fd1, [%rd1];
+	
+	sqrt.rn.f64 %fd3, %fd1;
+	st.global.f64 [%rd1+16], %fd3;
+	ret;
+}
+.visible .entry r32(.param .u64 p_o)
+{
+	.reg .f32 %f<8>; .reg .f64 %fd<8>; .reg .b64 %rd<4>;
+	ld.param.u64 %rd1, [p_o];
+	ld.global.f32 %f1, [%rd1];
+	
+	rcp.rn.f32 %f3, %f1;
+	st.global.f32 [%rd1+16], %f3;
+	ret;
+}
+.visible .entry r64(.param .u64 p_o)
+{
+	.reg .f32 %f<8>; .reg .f64 %fd<8>; .reg .b64 %rd<4>;
+	ld.param.u64 %rd1, [p_o];
+	ld.global.f64 %fd1, [%rd1];
+	
+	rcp.rn.f64 %fd3, %fd1;
+	st.global.f64 [%rd1+16], %fd3;
+	ret;
+}
+.visible .entry c32(.param .u64 p_o)
+{
+	.reg .f32 %f<8>; .reg .f64 %fd<8>; .reg .b64 %rd<4>;
+	ld.param.u64 %rd1, [p_o];
+	ld.global.f32 %f1, [%rd1];
+	
+	div.rn.f32 %f3, %f1, 0f40400000;
+	st.global.f32 [%rd1+16], %f3;
+	ret;
+}
+.visible .entry c64(.param .u64 p_o)
+{
+	.reg .f32 %f<8>; .reg .f64 %fd<8>; .reg .b64 %rd<4>;
+	ld.param.u64 %rd1, [p_o];
+	ld.global.f64 %fd1, [%rd1];
+	
+	div.rn.f64 %fd3, %fd1, 0d4008000000000000;
+	st.global.f64 [%rd1+16], %fd3;
+	ret;
+}
+.visible .entry cv(.param .u64 p_o)
+{
+	.reg .f32 %f<8>; .reg .f64 %fd<8>; .reg .b64 %rd<4>;
+	ld.param.u64 %rd1, [p_o];
+	ld.global.f64 %fd1, [%rd1];
+	
+	cvt.rn.ftz.f32.f64 %f3, %fd1;
+	cvt.f64.f32 %fd3, %f3;
+	st.global.f64 [%rd1+16], %fd3;
+	ret;
+}

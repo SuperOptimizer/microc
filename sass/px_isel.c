@@ -36,6 +36,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
+#include <ctype.h>
 #include "px.h"
 #include "px_isel.h"
 
@@ -151,9 +152,10 @@ static struct px_minsn *E(struct is *s, const char *fmt, int nv, ...)
         v[k] = va_arg(ap, struct val);
     va_end(ap);
     for (p = fmt; *p && n < PX_MTEXT - 40; p++) {
-        if ((*p == '$' || *p == '@' || *p == '^') && p[1] >= '0' && p[1] <= '9') {
-            /* ("^": written, and the first write of a value made by parts: nothing of it is read) */
-            int def = *p == '@' ? 1 : *p == '^' ? 2 : 0, idx = p[1] - '0', half = 0;
+        if ((*p == '$' || *p == '@' || *p == '^' || *p == '~') && p[1] >= '0' && p[1] <= '9') {
+            /* ("^": written, and the first write of a value made by parts: nothing of it is read; "~": a part
+               of it is written and the rest kept) */
+            int def = *p == '@' ? 1 : *p == '^' ? 2 : *p == '~' ? 3 : 0, idx = p[1] - '0', half = 0;
             p++;
             if (p[1] == 'h') {
                 half = 1;
@@ -189,6 +191,101 @@ static struct px_minsn *E(struct is *s, const char *fmt, int nv, ...)
     }
     mi->text[n] = 0;
     return mi;
+}
+
+#include "px_rn.h"
+
+/* A sequence as the machine's instructions with its own register names (px_rn.h): R<n> is rv[n], or with
+   wide half n & 1 of the 64-bit rv[n / 2] (the whole of it in an instruction on doubles or of 64 bits),
+   P<n> is pv[n]; the first register of an instruction is written ("^R": that begins the pair, "~R": the
+   other half is kept); "@P0 " / "@!P0 " a guard; "BRA [cond,] L<name>" a branch and "L<name>:" its place. */
+static void script(struct is *s, const char *const *ln, int wd, const struct val *rv, const struct val *pv)
+{
+    char labn[48][12], fmt[PX_MTEXT];
+    int lab[48], nl = 0, k;
+    for (; *ln && !s->bad; ln++) {
+        const char *p = *ln, *q;
+        size_t L = strlen(p);
+        struct val v[PX_MAXOPS];
+        struct px_minsn *mi;
+        int guard = -1, gneg = 0, n = 0, nv = 0, bra, whole, first = 1, target = -1;
+        char prev = ' ', mark = 0;
+        memset(v, 0, sizeof v);
+        if (L && p[L - 1] == ':') {
+            q = p;
+            L--;
+        } else {
+            if (*p == '@') {
+                p++;
+                if (*p == '!') {
+                    gneg = 1;
+                    p++;
+                }
+                guard = pv[p[1] - '0'].v;
+                p += 3;
+            }
+            bra = !strncmp(p, "BRA", 3);
+            for (q = p; *q && *q != ' '; q++)
+                ;
+            whole = wd && (*p == 'D' || ((size_t)(q - p) > 3 && !strncmp(q - 3, ".64", 3)));
+            for (; *p; prev = *p++) {
+                if ((*p == '^' || *p == '~') && p[1] == 'R') {
+                    mark = *p;
+                    continue;
+                }
+                if ((*p == 'R' || *p == 'P') && p[1] >= '0' && p[1] <= '9' && !isalnum((unsigned char)prev) && prev != '.' && nv < PX_MAXOPS) {
+                    int isr = *p == 'R', x = 0;
+                    while (p[1] >= '0' && p[1] <= '9')
+                        x = x * 10 + (*++p - '0');
+                    v[nv] = !isr ? pv[x] : wd ? rv[x / 2] : rv[x];
+                    fmt[n++] = first && !bra ? (mark ? mark : '@') : '$';
+                    fmt[n++] = (char)('0' + nv++);
+                    if (isr && wd && (x & 1)) {
+                        if (whole)
+                            fail(s, "px_isel: the upper half of a pair where the pair is meant", 0);
+                        fmt[n++] = 'h';
+                    }
+                    first = 0;
+                    mark = 0;
+                    continue;
+                }
+                if (bra && *p == 'L' && !isalnum((unsigned char)prev)) {
+                    q = p;
+                    L = strlen(p);
+                    while (n && fmt[n - 1] == ' ')
+                        n--;
+                    break;
+                }
+                fmt[n++] = *p;
+            }
+            fmt[n] = 0;
+            if (!*p)
+                q = 0;
+        }
+        if (q) { /* a label: its place, or a branch to it */
+            for (k = 0; k < nl && (strlen(labn[k]) != L || strncmp(labn[k], q, L)); k++)
+                ;
+            if (k == nl) {
+                if (nl == 48 || L >= sizeof labn[0]) {
+                    fail(s, "px_isel: too many labels in a sequence", 0);
+                    return;
+                }
+                memcpy(labn[nl], q, L);
+                labn[nl][L] = 0;
+                lab[nl++] = s->o->nlab++;
+            }
+            target = lab[k];
+            if (q == *ln) {
+                mi = newi(s);
+                mi->label = target;
+                continue;
+            }
+        }
+        mi = E(s, fmt, nv, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
+        mi->target = target;
+        mi->guard = guard;
+        mi->gneg = (unsigned char)gneg;
+    }
 }
 
 /* ---- operands of a PTX statement ---- */
@@ -1604,6 +1701,39 @@ static void sel(struct is *s, const struct px_stmt *st)
         }
         E(s, "MOV.64 @0, $1", 2, V(s, st, 0), h);
         return;
+    }
+    /* The quotient, root and reciprocal rounded to the nearest: what ptxas writes, its subroutine for the
+       operands that the short way does not round right put in line. */
+    {
+        static const struct {
+            const char *name;
+            const char *const *sc;
+            int wd, nin, in0, in1, out;
+        } rn[] = {{"div.rn.f32", px_rn_div32, 0, 2, 0, 5, 7},   {"sqrt.rn.f32", px_rn_sqrt32, 0, 1, 0, 0, 5}, {"rcp.rn.f32", px_rn_rcp32, 0, 1, 0, 0, 5},
+                  {"div.rn.f64", px_rn_div64, 1, 2, 6, 4, 2},   {"sqrt.rn.f64", px_rn_sqrt64, 1, 1, 2, 0, 12}, {"rcp.rn.f64", px_rn_rcp64, 1, 1, 2, 0, 6},
+                  {"div.f32", px_rn_div32, 0, 2, 0, 5, 7},      {"sqrt.f32", px_rn_sqrt32, 0, 1, 0, 0, 5},     {"rcp.f32", px_rn_rcp32, 0, 1, 0, 0, 5},
+                  {"div.f64", px_rn_div64, 1, 2, 6, 4, 2},      {"sqrt.f64", px_rn_sqrt64, 1, 1, 2, 0, 12},    {"rcp.f64", px_rn_rcp64, 1, 1, 2, 0, 6}};
+        int k, j;
+        for (k = 0; k < (int)(sizeof rn / sizeof rn[0]); k++)
+            if (!strcmp(st->name, rn[k].name) && na == rn[k].nin + 1 && !st->guard && !getenv("PX_NORN")) {
+                struct val rv[24], pv[4], a, b;
+                int kind = rn[k].wd ? PX_R_B64 : PX_R_B32;
+                const char *mv = rn[k].wd ? "MOV.64 @0, $1" : "MOV @0, $1";
+                a = VR(s, st, 1, kind);
+                b = a;
+                if (rn[k].nin == 2)
+                    b = VR(s, st, 2, kind);
+                for (j = 0; j < 24; j++)
+                    rv[j] = R(newv(s, kind));
+                for (j = 0; j < 4; j++)
+                    pv[j] = R(newv(s, PX_R_PRED));
+                E(s, mv, 2, rv[rn[k].in0 >> rn[k].wd], a);
+                if (rn[k].nin == 2)
+                    E(s, mv, 2, rv[rn[k].in1 >> rn[k].wd], b);
+                script(s, rn[k].sc, rn[k].wd, rv, pv);
+                E(s, mv, 2, V(s, st, 0), rv[rn[k].out >> rn[k].wd]);
+                return;
+            }
     }
     /* a / b by the reciprocal; a divisor below the smallest normal number is scaled first, and a with it */
     if (na == 3 && !strcmp(st->name, "div.approx.f32")) {

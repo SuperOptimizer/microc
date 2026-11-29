@@ -738,6 +738,96 @@ reconvergence points gives right results for kernels whose warps do
 nothing together but `bar.sync`. Not tested: `SHFL`, `REDUX`, `VOTE`,
 `MATCH` after divergence without `BSSY` / `BSYNC`.
 
+## 4d. A cubin of our own: `px_elf.c`, and what the front end does on the way
+
+This section is written from the header comments of `px_elf.c`,
+`px_ra.c`, `px_isel.c` and `gen/px_rn.py`; those files are the
+authority where it and they differ.
+
+**The container.** `px_cubin(text, ntext, &out, &olen, log, why)`
+(`px_elf.h`) takes the PTX texts of a program (a module and the
+libraries it calls), compiles every kernel (`px_compile`, `px_cc.h`) and
+writes an ELF64 file of machine 190 with nothing of ptxas's in it. It is
+what a ptxas cubin has less what the driver does not ask for (the
+Mercury copies, the debug frame):
+
+| Section | Content |
+|---|---|
+| `.shstrtab` `.strtab` `.symtab` | names and symbols |
+| `.note.nv.tkinfo` `.note.nv.cuinfo` | who made it, for which machine |
+| `.nv.info` | of each kernel: registers, frame, least stack |
+| `.nv.compat` | |
+| `.nv.info.<kernel>` | parameters, where its EXITs are, what the warp does together |
+| `.nv.callgraph` | |
+| `.text.<kernel>` | the instructions, to a multiple of 128 bytes |
+| `.nv.shared.<kernel>` | its shared variables (no bytes in the file) |
+| `.nv.shared.reserved.0` | |
+| `.nv.constant0.<kernel>` | bank 0: 0x380 bytes of the driver's, then the parameters |
+
+and, when the module has them, `.nv.constant3` (the `.const`
+variables), `.nv.constant4` with `.rela.nv.constant4` (8 bytes for the
+address of each `.global` variable, which the driver fills in),
+`.nv.global.init` (globals with values) and `.nv.global` (those
+without), with the segments laid out as in section 3.
+
+**Refused** (the call returns -1 and says why; nothing is left to
+another compiler): variables other than shared ones in a program of
+several texts (nothing joins the modules' variables yet); a variable
+that is neither shared, global nor constant; an initial value that is
+not a number (an address); a text with no kernel; and whatever
+`px_compile` does not select.
+
+**Reconvergence** (`px_ra.c`, `sync_points`). A branch that the threads
+of a warp take differently leaves them running apart until something
+brings them together: slower by the number of groups, and wrong for
+what a warp does as one (a matrix product, `LDSM`). As ptxas does, the
+front end puts `BSSY.RECONVERGENT Bn, after` before the paths part and
+`BSYNC.RECONVERGENT Bn` on a pad where they meet. A region is a block
+with two ways on, or the head of a loop, together with its immediate
+postdominator, when everything between is reached only through that
+block; for a loop the BSSY stands before the head. Every way from the
+region into the meeting block goes to the pad instead. Regions inside
+one another take B0, B1, ...; those deeper than 8 are left out and
+their threads meet at the next region out. `PX_NOSYNC` turns it off.
+
+**Registers** (`px_ra.c`). Linear scan over live intervals without
+holes; R1 is the stack pointer, a 64-bit value is an even register and
+the next, predicates P0 to P6. The number of registers a kernel may
+name comes from `.maxnreg` and from `.maxntid` x `.minnctapersm`
+(65,536 registers of a multiprocessor shared among whole warps; the
+cubin states two more than are named). What does not fit goes to the
+frame above the local variables: the values whose intervals reach
+furthest, with uses in loops counted 8 times for each loop they are in;
+an instruction that names such a value gets a register for it, loaded
+before and stored after. The last 8 values a straight line loaded from
+or stored to the frame stay in their registers and are read from there
+(`PX_LDCACHE=n`, at most 16); where the machine has too few registers
+for that too, the allocation is done without. Predicates and vectors of
+four never go to the frame.
+
+**Packs** (`px_isel.c`, `struct px_pack` in `px_isel.h`). The vectors
+of two or four 32-bit registers that `mma` and `ldmatrix` statements
+name get machine registers that follow each other (one 64-bit or
+four-fold virtual register stands for them in the allocator), and the
+instruction names them where they are, so nothing is copied into a
+vector and out again. A register is in one pack only, that of the
+vector named most often. An instruction that names a pack carries the
+other members as operands after those of its text, which is why
+`PX_MAXOPS` is 24 while a text names 10 at most. `PX_NOPACK` (or
+`px_isel_nopack`, which `px_compile` sets for a second try when the
+registers do not suffice) turns it off.
+
+**The rn scripts** (`gen/px_rn.py`). The correctly rounded division,
+square root and reciprocal (`div.rn`, `sqrt.rn`, `rcp.rn` of f32 and
+f64) are not derived here: `px_rn.py` reads sasstool's listing of two
+probes that ptxas -O3 assembled (`exp/px/rn8.ptx`, `rn9.ptx`) and
+writes the sequences as scripts for `script()` in `px_isel.c`:
+instructions with the machine's register names, branches to labels,
+the subroutine put in line. They are ptxas's instruction sequences
+replayed, which is a different kind of thing from the measured tables
+of this document; whether that is wanted in the tree is for the merge
+to decide.
+
 ## 5. External sources: what they give
 
 **redplait/denvdis** (code LGPL-2.1).

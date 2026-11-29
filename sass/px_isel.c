@@ -2523,6 +2523,43 @@ static void sel(struct is *s, const struct px_stmt *st)
         E(s, "MOV @0, $1", 2, V(s, st, 0), r);
         return;
     }
+    if (na == 3 && !strcmp(st->name, "atom.global.add.noftz.f16") && !st->guard) {
+        /* A half float added in global memory: the word it is in is read, the sum put into its half of the
+           word (PRMT), and the word written if nobody wrote in between; the result the half as it was. */
+        const struct px_opnd *a = arg(s, st, 1);
+        if (a && a->kind == PX_O_MEM && a->reg >= 0) {
+            struct val ad = R(newv(s, PX_R_B64)), cur = R(newv(s, PX_R_B32)), sel = R(newv(s, PX_R_B32)), pm = R(newv(s, PX_R_B32));
+            struct val sum = R(newv(s, PX_R_B32)), nw = R(newv(s, PX_R_B32)), got = R(newv(s, PX_R_B32)), sh = R(newv(s, PX_R_B32));
+            struct val p = R(newv(s, PX_R_PRED)), x = R(newv(s, PX_R_B32));
+            int again = s->o->nlab++;
+            struct px_minsn *mi;
+            s->o->uses_desc = 1;
+            E(s, "MOV @0, $1", 2, x, V(s, st, 2));
+            if (a->off) {
+                struct val k = R(newv(s, PX_R_B64));
+                E(s, "MOV ^0, $1", 2, k, I((px_u64)a->off & 0xffffffffUL));
+                E(s, "MOV @0h, $1", 2, k, I((px_u64)a->off >> 32 & 0xffffffffUL));
+                E(s, "IADD.64 @0, $1, $2", 3, ad, R(s->rb + a->reg), k);
+            } else
+                E(s, "MOV.64 @0, $1", 2, ad, R(s->rb + a->reg));
+            E(s, "LOP3.LUT @0, $1, 0x2, RZ, 0xc0, !PT", 2, sel, ad);
+            E(s, "LOP3.LUT ~0, $0, 0xfffffffd, RZ, 0xc0, !PT", 1, ad);
+            E(s, "LDG.E @0, desc[UR4][$1.64]", 2, cur, ad);
+            E(s, "ISETP.EQ.U32.AND @0, PT, $1, RZ, PT", 2, p, sel);
+            E(s, "SHF.L.U32 @0, $1, 0x3, RZ", 2, sh, sel);
+            E(s, "MOV @0, 0x3254", 1, pm);
+            E(s, "SEL @0, $0, 0x7610, $1", 2, pm, p);
+            mi = newi(s), mi->label = again;
+            E(s, "HADD2 @0, $1, $2.H0_H0", 3, sum, cur, x);
+            E(s, "PRMT @0, $1, $2, $3", 4, nw, cur, pm, sum);
+            E(s, "ATOMG.E.CAS.STRONG.GPU PT, @0, [$1], $2, $3", 4, got, ad, cur, nw);
+            E(s, "ISETP.NE.U32.AND @0, PT, $1, $2, PT", 3, p, got, cur);
+            E(s, "MOV @0, $1", 2, cur, got);
+            mi = E(s, "BRA", 0), mi->target = again, mi->guard = p.v;
+            E(s, "SHF.R.U32.HI @0, RZ, $1, $2", 3, V(s, st, 0), sh, got);
+            return;
+        }
+    }
     if (na == 2 && !strcmp(st->name, "bfind.u32")) {
         E(s, "FLO.U32 @0, $1", 2, V(s, st, 0), VR(s, st, 1, PX_R_B32));
         return;

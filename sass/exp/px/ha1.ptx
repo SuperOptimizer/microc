@@ -1,0 +1,22 @@
+.version 9.1
+.target sm_120a
+.address_size 64
+.visible .entry k_ha(.param .u64 p_o, .param .u32 p_n)
+{
+	.reg .b32 %r<16>; .reg .b64 %rd<16>; .reg .b16 %h<6>; .reg .f32 %f<4>; .reg .pred %p<2>;
+	ld.param.u64 %rd1, [p_o];
+	ld.param.u32 %r1, [p_n];
+	mov.u32 %r2, %tid.x;
+	/* every thread adds the same number, so the order does not matter (the buffer holds 0xdeadbeef) */
+	and.b32 %r4, %r1, 3;
+	add.u32 %r4, %r4, 1;
+	cvt.rn.f32.u32 %f1, %r4;
+	cvt.rn.f16.f32 %h1, %f1;
+	and.b32 %r5, %r2, 3;
+	shl.b32 %r5, %r5, 1;
+	cvt.u64.u32 %rd2, %r5;
+	add.u64 %rd3, %rd1, %rd2;
+	atom.global.add.noftz.f16 %h2, [%rd3], %h1;
+	atom.global.add.noftz.f16 %h3, [%rd3+0], %h1;
+	ret;
+}

@@ -448,11 +448,14 @@ int which_main(int argc, char **argv)
 
 int date_main(int argc, char **argv)
 {
-    time_t t = time(0);
+    struct timeval tv;
+    time_t t;
     const char *fmt = "%a %b %e %H:%M:%S %Z %Y", *e;
     char buf[512];
     int i, utc = 0;
     struct tm *tm;
+    gettimeofday(&tv, 0);
+    t = (time_t)tv.tv_sec; /* (one reading for %s and %N) */
     e = getenv("SOURCE_DATE_EPOCH");
     if (e && *e)
         t = (time_t)atol(e);
@@ -476,8 +479,36 @@ int date_main(int argc, char **argv)
         }
     }
     tm = utc ? gmtime(&t) : localtime(&t);
-    if (!strftime(buf, sizeof buf, fmt, tm))
-        buf[0] = 0;
+    {
+        /* %s (seconds since 1970) and %N / %3N .. %9N (nanoseconds, the first digits) are GNU's, not strftime's: expanded here
+           (ufsm's run_suite test stamps with date +%s.%N; mbox printed an empty line, 11-29) */
+        Buf f2 = {0};
+        const char *p;
+        if (t != (time_t)tv.tv_sec)
+            tv.tv_usec = 0; /* (another time than now: no fraction) */
+        for (p = fmt; *p; p++) {
+            char nb[32];
+            int dig = 9;
+            if (p[0] == '%' && p[1] == '%') {
+                bput(&f2, p, 2);
+                p++;
+            } else if (p[0] == '%' && p[1] == 's') {
+                snprintf(nb, sizeof nb, "%lld", (long long)t);
+                bputs(&f2, nb);
+                p++;
+            } else if (p[0] == '%' && (p[1] == 'N' || (p[1] >= '1' && p[1] <= '9' && p[2] == 'N'))) {
+                if (p[1] != 'N')
+                    dig = p[1] - '0', p++;
+                snprintf(nb, sizeof nb, "%06ld000", (long)tv.tv_usec);
+                bput(&f2, nb, (size_t)dig);
+                p++;
+            } else
+                bputc(&f2, *p);
+        }
+        if (!strftime(buf, sizeof buf, bstr(&f2), tm))
+            buf[0] = 0;
+        free(f2.s);
+    }
     puts(buf);
     return 0;
 }
@@ -902,47 +933,6 @@ int cut_main(int argc, char **argv)
     return st;
 }
 
-/* sort */
-static int s_rev, s_num, s_fold, s_key1, s_key2, s_sep, s_ver;
-
-static const char *s_field(const char *s, int k, size_t *len)
-{
-    const char *e;
-    int i;
-    if (!k) {
-        *len = strlen(s);
-        return s;
-    }
-    for (i = 1;; i++) {
-        if (s_sep) {
-            e = strchr(s, s_sep);
-            if (!e)
-                e = s + strlen(s);
-        } else {
-            e = s;
-            while (*e == ' ' || *e == '\t')
-                e++;
-            while (*e && *e != ' ' && *e != '\t')
-                e++;
-        }
-        if (i == k)
-            break;
-        if (!*e) {
-            *len = 0;
-            return e;
-        }
-        s = s_sep ? e + 1 : e;
-    }
-    if (!s_sep)
-        while (*s == ' ' || *s == '\t')
-            s++;
-    if (s_key2 == k)
-        *len = (size_t)(e - s);
-    else
-        *len = strlen(s);
-    return s;
-}
-
 static int vercmp(const char *a, const char *b)
 {
     while (*a || *b) {
@@ -963,72 +953,212 @@ static int vercmp(const char *a, const char *b)
     return 0;
 }
 
-static int s_cmp(const void *pa, const void *pb)
+/* sort [-bfgnrsuVh] [-t C] [-k F1[.C1][OPTS][,F2[.C2][OPTS]]]... [-o OUT] [FILE...]: keys compared in turn (each with its own
+   OPTS, or the global ones when it has none), then the whole line unless -s / -u; -u keeps the first of lines whose keys are
+   equal. Stable (a merge sort). Several -k were one before 11-29: ufsm's gpuq sorts its tickets with -k1,1n -k2,2n. */
+#define S_NUM 1
+#define S_REV 2
+#define S_FOLD 4
+#define S_VER 8
+#define S_BLANK 16
+#define S_HUM 32
+typedef struct {
+    int f1, c1, f2, c2, fl;
+} SKey;
+static SKey s_keys[16];
+static int s_nkeys, s_glob, s_sep, s_stable;
+
+static int s_flags(const char *s, const char **end)
 {
-    const char *a = *(char *const *)pa, *b = *(char *const *)pb, *fa, *fb;
-    size_t la, lb, n;
-    int r = 0;
-    fa = s_field(a, s_key1, &la);
-    fb = s_field(b, s_key1, &lb);
-    if (s_num) {
-        double x = strtod(fa, 0), y = strtod(fb, 0);
+    int fl = 0;
+    for (; *s && strchr("bdfgnrVhMRi", *s); s++)
+        fl |= *s == 'n' || *s == 'g' ? S_NUM : *s == 'r' ? S_REV : *s == 'f' ? S_FOLD : *s == 'V' ? S_VER : *s == 'b' ? S_BLANK
+              : *s == 'h' ? S_HUM : 0;
+    if (end)
+        *end = s;
+    return fl;
+}
+
+/* the start of field f (1-based) and character c (1-based) of line s; blank: leading blanks of the field skipped */
+static const char *s_pos(const char *s, int f, int c, int blank)
+{
+    int i;
+    for (i = 1; i < f && *s; i++) {
+        if (s_sep) {
+            const char *e = strchr(s, s_sep);
+            s = e ? e + 1 : s + strlen(s);
+        } else {
+            while (*s == ' ' || *s == '\t')
+                s++;
+            while (*s && *s != ' ' && *s != '\t')
+                s++;
+        }
+    }
+    if (blank)
+        while (*s == ' ' || *s == '\t')
+            s++;
+    for (i = 1; i < c && *s; i++)
+        s++;
+    return s;
+}
+
+/* the end of field f (c = 0: all of it), or of character c in it */
+static const char *s_end(const char *s, int f, int c, int blank)
+{
+    const char *p = s_pos(s, f, 1, 0), *e;
+    if (c) {
+        p = s_pos(s, f, 1, blank);
+        for (; c > 0 && *p; c--)
+            p++;
+        return p;
+    }
+    if (s_sep) {
+        e = strchr(p, s_sep);
+        return e ? e : p + strlen(p);
+    }
+    while (*p == ' ' || *p == '\t')
+        p++;
+    while (*p && *p != ' ' && *p != '\t')
+        p++;
+    return p;
+}
+
+static double s_human(const char *s)
+{
+    char *e;
+    double v = strtod(s, &e);
+    if (*e) {
+        const char *t = "KMGTPE", *q = strchr(t, *e);
+        int k;
+        if (q)
+            for (k = 0; k <= q - t; k++)
+                v *= 1024;
+    }
+    return v;
+}
+
+static int s_cmpkey(const char *a, const char *b, const SKey *k)
+{
+    int fl = k->fl ? k->fl : s_glob, r;
+    const char *fa = k->f1 ? s_pos(a, k->f1, k->c1, fl & S_BLANK) : a, *fb = k->f1 ? s_pos(b, k->f1, k->c1, fl & S_BLANK) : b;
+    const char *ea = k->f2 ? s_end(a, k->f2, k->c2, fl & S_BLANK) : a + strlen(a), *eb = k->f2 ? s_end(b, k->f2, k->c2, fl & S_BLANK) : b + strlen(b);
+    size_t la = ea > fa ? (size_t)(ea - fa) : 0, lb = eb > fb ? (size_t)(eb - fb) : 0, n = la < lb ? la : lb;
+    if (fl & (S_NUM | S_HUM)) {
+        char *ca = xstrndup(fa, la), *cb = xstrndup(fb, lb);
+        double x = fl & S_HUM ? s_human(ca) : strtod(ca, 0), y = fl & S_HUM ? s_human(cb) : strtod(cb, 0);
+        free(ca);
+        free(cb);
         r = x < y ? -1 : x > y;
-    } else if (s_ver)
-        r = vercmp(fa, fb);
-    else if (s_fold) {
-        n = la < lb ? la : lb;
-        r = strncasecmp(fa, fb, n);
-        if (!r)
-            r = la < lb ? -1 : la > lb;
+    } else if (fl & S_VER) {
+        char *ca = xstrndup(fa, la), *cb = xstrndup(fb, lb);
+        r = vercmp(ca, cb);
+        free(ca);
+        free(cb);
     } else {
-        n = la < lb ? la : lb;
-        r = memcmp(fa, fb, n);
+        r = fl & S_FOLD ? strncasecmp(fa, fb, n) : memcmp(fa, fb, n);
         if (!r)
             r = la < lb ? -1 : la > lb;
     }
-    if (!r)
+    return fl & S_REV ? -r : r;
+}
+
+static int s_cmpkeys(const char *a, const char *b)
+{
+    int i, r;
+    SKey whole = {0, 0, 0, 0, 0};
+    if (!s_nkeys)
+        return s_cmpkey(a, b, &whole);
+    for (i = 0; i < s_nkeys; i++)
+        if ((r = s_cmpkey(a, b, &s_keys[i])) != 0)
+            return r;
+    return 0;
+}
+
+static int s_uniq;
+static int s_cmp(const char *a, const char *b)
+{
+    int r = s_cmpkeys(a, b);
+    if (!r && !s_stable && !s_uniq) {
         r = strcmp(a, b);
-    return s_rev ? -r : r;
+        if (s_glob & S_REV)
+            r = -r;
+    }
+    return r;
+}
+
+static void s_msort(char **v, char **tmp, int n)
+{
+    int m = n / 2, i = 0, j = m, k = 0;
+    if (n < 2)
+        return;
+    s_msort(v, tmp, m);
+    s_msort(v + m, tmp, n - m);
+    while (i < m && j < n)
+        tmp[k++] = s_cmp(v[j], v[i]) < 0 ? v[j++] : v[i++];
+    while (i < m)
+        tmp[k++] = v[i++];
+    while (j < n)
+        tmp[k++] = v[j++];
+    memcpy(v, tmp, (size_t)n * sizeof *v);
 }
 
 int sort_main(int argc, char **argv)
 {
-    int i, uniq = 0, n = 0, cap = 0, j;
+    int i, n = 0, cap = 0, j, check = 0;
     const char *out = 0;
-    char **lines = 0;
+    char **lines = 0, **tmp;
     Buf b;
-    s_rev = s_num = s_fold = s_key1 = s_key2 = s_sep = s_ver = 0;
+    s_nkeys = s_glob = s_sep = s_stable = s_uniq = 0;
     memset(&b, 0, sizeof b);
     for (i = 1; i < argc && argv[i][0] == '-' && argv[i][1]; i++) {
         const char *p;
+        if (!strcmp(argv[i], "--")) {
+            i++;
+            break;
+        }
         for (p = argv[i] + 1; *p; p++) {
-            if (*p == 'r')
-                s_rev = 1;
-            else if (*p == 'n' || *p == 'g')
-                s_num = 1;
-            else if (*p == 'u')
-                uniq = 1;
-            else if (*p == 'f')
-                s_fold = 1;
-            else if (*p == 'V')
-                s_ver = 1;
+            if (*p == 'u')
+                s_uniq = 1;
+            else if (*p == 's')
+                s_stable = 1;
+            else if (*p == 'c' || *p == 'C')
+                check = 1;
+            else if (*p == 'z' || *p == 'm')
+                ;
+            else if (strchr("bdfgnrVhMRi", *p))
+                s_glob |= s_flags(p, 0);
             else if (*p == 't') {
-                s_sep = (unsigned char)*optarg_of(argc, argv, &i, (int)(p - argv[i]) + 1);
+                const char *t = optarg_of(argc, argv, &i, (int)(p - argv[i]) + 1);
+                s_sep = !strcmp(t, "\\t") ? '\t' : (unsigned char)*t;
                 break;
             } else if (*p == 'k') {
-                const char *k = optarg_of(argc, argv, &i, (int)(p - argv[i]) + 1), *c;
-                s_key1 = atoi(k);
-                c = strchr(k, ',');
-                s_key2 = c ? atoi(c + 1) : 0;
-                if (strchr(k, 'n'))
-                    s_num = 1;
-                if (strchr(k, 'r'))
-                    s_rev = 1;
+                const char *k = optarg_of(argc, argv, &i, (int)(p - argv[i]) + 1), *e;
+                SKey *K;
+                char *q;
+                if (s_nkeys >= 16)
+                    die("too many keys");
+                K = &s_keys[s_nkeys++];
+                memset(K, 0, sizeof *K);
+                K->f1 = (int)strtol(k, &q, 10);
+                if (K->f1 < 1)
+                    die("invalid key '%s'", k);
+                K->c1 = *q == '.' ? (int)strtol(q + 1, &q, 10) : 1;
+                K->fl = s_flags(q, &e);
+                if (*e == ',') {
+                    K->f2 = (int)strtol(e + 1, &q, 10);
+                    K->c2 = *q == '.' ? (int)strtol(q + 1, &q, 10) : 0;
+                    K->fl |= s_flags(q, &e);
+                }
+                if (*e)
+                    die("invalid key '%s'", k);
                 break;
             } else if (*p == 'o') {
                 out = optarg_of(argc, argv, &i, (int)(p - argv[i]) + 1);
                 break;
-            } else if (*p != 'b' && *p != 's' && *p != 'd')
+            } else if (*p == 'S' || *p == 'T') {
+                optarg_of(argc, argv, &i, (int)(p - argv[i]) + 1);
+                break;
+            } else
                 die("bad option -%c", *p);
         }
     }
@@ -1046,17 +1176,21 @@ int sort_main(int argc, char **argv)
         if (f != stdin)
             fclose(f);
     } while (++i < argc);
-    qsort(lines, (size_t)n, sizeof *lines, s_cmp);
+    if (check) {
+        for (j = 1; j < n; j++)
+            if (s_cmp(lines[j - 1], lines[j]) > 0 || (s_uniq && !s_cmpkeys(lines[j - 1], lines[j]))) {
+                fprintf(stderr, "sort: -:%d: disorder: %s\n", j + 1, lines[j]);
+                return 1;
+            }
+        return 0;
+    }
+    tmp = xmalloc((size_t)(n ? n : 1) * sizeof *tmp);
+    s_msort(lines, tmp, n);
     if (out && !freopen(out, "w", stdout))
         die("%s: %s", out, strerror(errno));
     for (j = 0; j < n; j++) {
-        if (uniq && j) {
-            size_t la, lb;
-            const char *fa = s_field(lines[j - 1], s_key1, &la), *fb = s_field(lines[j], s_key1, &lb);
-            if (s_key1 || s_num ? (s_num ? strtod(fa, 0) == strtod(fb, 0) : la == lb && !memcmp(fa, fb, la))
-                                : !strcmp(lines[j - 1], lines[j]))
-                continue;
-        }
+        if (s_uniq && j && !s_cmpkeys(lines[j - 1], lines[j]))
+            continue;
         puts(lines[j]);
     }
     return 0;
@@ -1101,77 +1235,6 @@ int uniq_main(int argc, char **argv)
         have = 1;
         n = 1;
     }
-    return 0;
-}
-
-int od_main(int argc, char **argv)
-{
-    int i, fmt = 'o', width = 2, addr = 'o', c, k;
-    long off = 0;
-    unsigned char line[16];
-    FILE *f = stdin;
-    for (i = 1; i < argc && argv[i][0] == '-' && argv[i][1]; i++) {
-        const char *a = argv[i];
-        if (a[1] == 'A')
-            addr = *optarg_of(argc, argv, &i, 2);
-        else if (a[1] == 't') {
-            const char *t = optarg_of(argc, argv, &i, 2);
-            fmt = t[0];
-            width = t[1] ? t[1] - '0' : (fmt == 'c' ? 1 : 2);
-        } else {
-            const char *p;
-            for (p = a + 1; *p; p++) {
-                if (*p == 'b')
-                    fmt = 'o', width = 1;
-                else if (*p == 'c')
-                    fmt = 'c', width = 1;
-                else if (*p == 'x')
-                    fmt = 'x', width = 2;
-                else if (*p == 'd')
-                    fmt = 'u', width = 2;
-            }
-        }
-    }
-    if (i < argc && strcmp(argv[i], "-"))
-        f = xfopen(argv[i], "r");
-    if (width != 1 && width != 2 && width != 4)
-        width = 1;
-    for (;;) {
-        int n = 0;
-        while (n < 16 && (c = getc(f)) != EOF)
-            line[n++] = (unsigned char)c;
-        if (!n)
-            break;
-        if (addr != 'n')
-            printf(addr == 'x' ? "%07lx" : addr == 'd' ? "%07ld" : "%07lo", off);
-        for (k = 0; k < n; k += width) {
-            unsigned long v = 0;
-            int j;
-            for (j = width - 1; j >= 0; j--)
-                v = v << 8 | (k + j < n ? line[k + j] : 0);
-            if (fmt == 'c') {
-                if (v == '\n')
-                    fputs("  \\n", stdout);
-                else if (v == '\t')
-                    fputs("  \\t", stdout);
-                else if (v == 0)
-                    fputs("  \\0", stdout);
-                else if (isprint((int)v))
-                    printf("   %c", (int)v);
-                else
-                    printf(" %03lo", v);
-            } else if (fmt == 'x')
-                printf(width == 1 ? " %02lx" : width == 2 ? " %04lx" : " %08lx", v);
-            else if (fmt == 'u' || fmt == 'd')
-                printf(width == 1 ? " %3lu" : width == 2 ? " %5lu" : " %10lu", v);
-            else
-                printf(width == 1 ? " %03lo" : width == 2 ? " %06lo" : " %011lo", v);
-        }
-        putchar('\n');
-        off += n;
-    }
-    if (addr != 'n')
-        printf(addr == 'x' ? "%07lx\n" : addr == 'd' ? "%07ld\n" : "%07lo\n", off);
     return 0;
 }
 

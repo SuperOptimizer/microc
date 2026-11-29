@@ -1,0 +1,12 @@
+suffix x.in -> x.out
+suffix y.in -> y.out
+single z.src -> z
+make 0
+ONE
+TWO
+three
+make: 'x.out' is up to date.
+*** No rule to make target 'x.out'.  Stop.
+cleared 0
+default .c.o k.c
+exit 0

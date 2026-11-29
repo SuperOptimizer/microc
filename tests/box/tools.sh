@@ -27,3 +27,12 @@ dd if=f1 bs=2 skip=1 count=2 2>/dev/null; echo; printf 'abcdef' | dd bs=2 skip=1
 echo 'obase=16; 255; 2^10; x=5; x*3' | bc; echo '10/3; 10%3; (1+2)*3' | bc
 touch -c nonexist; ls nonexist 2>/dev/null; chmod 600 f1; ls -l f1 | cut -c1-10; chmod +x f1; ls -l f1 | cut -c1-10; chmod go-rwx,u=rw f1; ls -ln f1 | cut -c1-10
 diff -u f1 t1; printf 'a\nb\nc\nd\ne\nf\ng\nh\n' > u1; sed 's/d/D/;7d' u1 > u2; diff u1 u2; diff -u u1 u2 | tail -n +3
+# sort: several keys, each with its own options, stable with -s, -u by the keys; date's %s / %N (11-29)
+printf '2 000000001 x\n1 000000003 y\n1 000000002 z\n0 000000004 w\n10 1 a\n' | sort -k1,1n -k2,2n | tr '\n' '|'; echo
+printf 'a:3:x\nb:1:y\nc:2:x\nd:1:x\na:10:z\n' | sort -t: -k3,3 -k2,2nr | tr '\n' '|'; echo
+printf 'b 1\na 1\nc 0\n' | sort -s -k2,2n | tr '\n' '|'; echo
+printf 'x 1\ny 1\nz 2\n' | sort -u -k2,2n | tr '\n' '|'; echo
+printf 'v1.10\nv1.2\nv1.9\n' | sort -V | tr '\n' '|'; echo
+printf '3\n1\n2\n' | sort -c -n 2>&1; echo "sort -c $?"
+date -u -d @86400 '+%s %N %3N %%s %Y'
+date +%s.%N | awk '{ print ($1 > 1700000000), length($1) }'

@@ -285,6 +285,301 @@ static int newvreg(struct px_mfunc *o, int kind, int *capv)
     return o->nv++;
 }
 
+/* Where the threads of a warp come together again. A branch that the threads of a warp take differently leaves
+ * them running apart, each group by itself, until something brings them together: slower by the number of
+ * groups, and wrong for what a warp does as one (a matrix product, LDSM). So, as ptxas does:
+ *
+ *      BSSY.RECONVERGENT Bn, after      before the paths part: the threads here are noted in Bn
+ *      ...
+ *   pad: BSYNC.RECONVERGENT Bn          where they meet: waits for all the threads noted
+ *   after:
+ *
+ * A region is a block b with two ways on, or the head of a loop, and the nearest block j every path from b
+ * comes to (its immediate postdominator), when everything between is reached only through b. For a loop the
+ * BSSY stands before the head, where the loop is entered. Every way into j from the region goes to the pad
+ * instead; regions inside one another take B0, B1, ... (those deeper than NBREG are left out: their threads
+ * meet at the next region out). PX_NOSYNC: none of this. */
+#define NBREG 8
+#define SW(n) (((size_t)(n) + 63) / 64)
+#define SBIT(p, i) ((p)[(i) >> 6] >> ((i) & 63) & 1UL)
+#define SSET(p, i) ((p)[(i) >> 6] |= 1UL << ((i) & 63))
+
+struct sy {
+    struct px_mfunc *o;
+    int nb, nr;
+    int *bs, *be, *s0, *s1, *lab2blk, *regof;
+    int *rb, *rj, *rcyc, *rdepth, *rpad, *rafter, *rpre, *ralive;
+    unsigned long *rows; /* of each region: its blocks */
+    size_t w;
+    struct px_minsn *out;
+    int nout, capout;
+};
+
+static struct px_minsn *sy_new(struct sy *y, const char *text, int stmt)
+{
+    struct px_minsn *m;
+    if (y->nout == y->capout) {
+        y->capout = y->capout ? 2 * y->capout : 1024;
+        y->out = (struct px_minsn *)realloc(y->out, (size_t)y->capout * sizeof *y->out);
+    }
+    m = &y->out[y->nout++];
+    memset(m, 0, sizeof *m);
+    strcpy(m->text, text);
+    m->label = m->target = m->guard = -1;
+    m->stmt = stmt;
+    return m;
+}
+
+/* where a way from block u into block j goes now (x: a region not to be counted, or -1) */
+static int sy_dest(const struct sy *y, int u, int j, int x)
+{
+    int r, best = -1;
+    for (r = 0; r < y->nr; r++)
+        if (y->ralive[r] && y->rj[r] == j && r != x && SBIT(y->rows + (size_t)r * y->w, u) && (best < 0 || y->rdepth[r] > y->rdepth[best]))
+            best = r;
+    if (best >= 0)
+        return y->rpad[best];
+    r = y->regof[j];
+    if (r >= 0 && y->ralive[r] && y->rcyc[r] && !SBIT(y->rows + (size_t)r * y->w, u))
+        return y->rpre[r];
+    return y->o->i[y->bs[j]].label;
+}
+
+static void sync_points(struct px_mfunc *o)
+{
+    struct sy y;
+    int ni = o->ni, nb = 0, i, b, r, X, changed, *stack, *cnt, *order;
+    unsigned long *dom, *pd, *tmp;
+    size_t w, k;
+    if (getenv("PX_NOSYNC") || ni < 2)
+        return;
+    memset(&y, 0, sizeof y);
+    y.o = o;
+    y.bs = (int *)malloc((size_t)ni * sizeof(int));
+    y.be = (int *)malloc((size_t)ni * sizeof(int));
+    y.lab2blk = (int *)malloc(((size_t)o->nlab + 1) * sizeof(int));
+    for (i = 0; i < o->nlab; i++)
+        y.lab2blk[i] = -1;
+    for (i = 0; i < ni; i++) {
+        if (i == 0 || o->i[i].label >= 0 || ends_block(&o->i[i - 1])) {
+            if (nb)
+                y.be[nb - 1] = i - 1;
+            y.bs[nb++] = i;
+        }
+        if (o->i[i].label >= 0 && o->i[i].label < o->nlab)
+            y.lab2blk[o->i[i].label] = nb - 1;
+    }
+    y.be[nb - 1] = ni - 1;
+    y.nb = nb;
+    X = nb;
+    y.s0 = (int *)malloc((size_t)nb * sizeof(int));
+    y.s1 = (int *)malloc((size_t)nb * sizeof(int));
+    y.regof = (int *)malloc((size_t)nb * sizeof(int));
+    y.rb = (int *)malloc((size_t)nb * 8 * sizeof(int));
+    y.rj = y.rb + nb, y.rcyc = y.rb + 2 * nb, y.rdepth = y.rb + 3 * nb, y.rpad = y.rb + 4 * nb, y.rafter = y.rb + 5 * nb;
+    y.rpre = y.rb + 6 * nb, y.ralive = y.rb + 7 * nb;
+    stack = (int *)malloc((size_t)nb * 3 * sizeof(int));
+    cnt = stack + nb, order = stack + 2 * nb;
+    y.w = w = SW(nb + 1);
+    dom = (unsigned long *)malloc((size_t)(nb + 1) * w * 3 * sizeof *dom);
+    pd = dom + (size_t)(nb + 1) * w, tmp = pd + (size_t)(nb + 1) * w;
+    y.rows = 0;
+    for (b = 0; b < nb; b++) {
+        const struct px_minsn *l = &o->i[y.be[b]];
+        int nx = b + 1 < nb ? b + 1 : X;
+        y.s1[b] = -1;
+        y.regof[b] = -1;
+        if (l->target >= 0) {
+            if (l->target >= o->nlab || y.lab2blk[l->target] < 0)
+                goto done;
+            y.s0[b] = y.lab2blk[l->target];
+            if (l->guard >= 0 || l->fall)
+                y.s1[b] = nx;
+        } else if (!strcmp(l->text, "EXIT")) {
+            y.s0[b] = X;
+            if (l->guard >= 0)
+                y.s1[b] = nx;
+        } else
+            y.s0[b] = nx;
+        if (y.s1[b] == y.s0[b])
+            y.s1[b] = -1;
+    }
+    /* what every path to a block passes (dom), and every path from it (pd) */
+    memset(dom, 0xff, (size_t)(nb + 1) * w * 2 * sizeof *dom);
+    memset(dom, 0, w * sizeof *dom);
+    SSET(dom, 0);
+    memset(pd + (size_t)X * w, 0, w * sizeof *pd);
+    SSET(pd + (size_t)X * w, X);
+    do {
+        changed = 0;
+        memset(tmp, 0xff, (size_t)(nb + 1) * w * sizeof *tmp);
+        for (b = 0; b < nb; b++) {
+            int s[2], q;
+            s[0] = y.s0[b], s[1] = y.s1[b];
+            for (q = 0; q < 2; q++)
+                if (s[q] >= 0)
+                    for (k = 0; k < w; k++)
+                        tmp[(size_t)s[q] * w + k] &= dom[(size_t)b * w + k];
+        }
+        for (b = 1; b < nb; b++) {
+            SSET(tmp + (size_t)b * w, b);
+            if (memcmp(tmp + (size_t)b * w, dom + (size_t)b * w, w * sizeof *dom)) {
+                memcpy(dom + (size_t)b * w, tmp + (size_t)b * w, w * sizeof *dom);
+                changed = 1;
+            }
+        }
+    } while (changed);
+    do {
+        changed = 0;
+        for (b = nb - 1; b >= 0; b--) {
+            unsigned long *t = tmp, *p = pd + (size_t)b * w;
+            memcpy(t, pd + (size_t)y.s0[b] * w, w * sizeof *t);
+            if (y.s1[b] >= 0)
+                for (k = 0; k < w; k++)
+                    t[k] &= pd[(size_t)y.s1[b] * w + k];
+            SSET(t, b);
+            if (memcmp(t, p, w * sizeof *t)) {
+                memcpy(p, t, w * sizeof *t);
+                changed = 1;
+            }
+        }
+    } while (changed);
+    for (b = 0; b <= nb; b++) {
+        int c = 0;
+        for (i = 0; i <= nb; i++)
+            c += (int)SBIT(pd + (size_t)b * w, i);
+        cnt[b] = c;
+    }
+    /* the regions */
+    y.rows = (unsigned long *)calloc((size_t)nb * w + 1, sizeof *y.rows);
+    for (b = 0; b < nb; b++) {
+        const struct px_minsn *l = &o->i[y.be[b]];
+        unsigned long *row = y.rows + (size_t)y.nr * w;
+        int j = -1, sp = 0, cyc = 0, ok = 1, two = y.s1[b] >= 0 && strncmp(l->text, "WARPSYNC", 8);
+        if (!two && o->i[y.bs[b]].label < 0)
+            continue;
+        for (i = 0; i < nb; i++)
+            if (i != b && SBIT(pd + (size_t)b * w, i) && cnt[i] == cnt[b] - 1)
+                j = i;
+        if (j < 0 || o->i[y.bs[j]].label < 0) {
+            if (two && getenv("PX_SYNCLOG"))
+                fprintf(stderr, "sync: block %d (statement %d, %s): %s\n", b, l->stmt, l->text, j < 0 ? "no block all its paths come to" : "its join has no label");
+            continue;
+        }
+        memset(row, 0, w * sizeof *row);
+        SSET(row, b);
+        stack[sp++] = b;
+        while (sp && ok) {
+            int u = stack[--sp], s[2], q;
+            s[0] = y.s0[u], s[1] = y.s1[u];
+            for (q = 0; q < 2 && ok; q++) {
+                int v = s[q];
+                if (v < 0 || v == j)
+                    continue;
+                if (v == b) {
+                    cyc = 1;
+                    continue;
+                }
+                if (v == X || !SBIT(dom + (size_t)v * w, b))
+                    ok = 0;
+                else if (!SBIT(row, v)) {
+                    SSET(row, v);
+                    stack[sp++] = v;
+                }
+            }
+        }
+        if (!ok || (!two && !cyc) || (cyc && o->i[y.bs[b]].label < 0)) {
+            if (two && getenv("PX_SYNCLOG"))
+                fprintf(stderr, "sync: block %d (statement %d, %s): between it and block %d something is reached from elsewhere\n", b, l->stmt, l->text, j);
+            continue;
+        }
+        y.regof[b] = y.nr;
+        y.rb[y.nr] = b;
+        y.rj[y.nr] = j;
+        y.rcyc[y.nr] = cyc;
+        y.nr++;
+    }
+    if (!y.nr)
+        goto done;
+    for (r = 0; r < y.nr; r++) {
+        int a, d = 0;
+        for (a = 0; a < y.nr; a++)
+            d += a != r && SBIT(y.rows + (size_t)a * w, y.rb[r]);
+        y.rdepth[r] = d;
+        y.ralive[r] = d < NBREG;
+        y.rpad[r] = o->nlab++;
+        y.rafter[r] = o->nlab++;
+        y.rpre[r] = o->nlab++;
+    }
+    /* the instructions again */
+    for (b = 0; b < nb; b++) {
+        char line[80];
+        int no = 0, j = b, lab = o->i[y.bs[b]].label, q;
+        for (r = 0; r < y.nr; r++)
+            if (y.ralive[r] && y.rj[r] == j) {
+                /* (the pads of this block, the deepest region's first) */
+                for (q = no++; q > 0 && y.rdepth[order[q - 1]] < y.rdepth[r]; q--)
+                    order[q] = order[q - 1];
+                order[q] = r;
+            }
+        r = y.regof[b];
+        if (no || (r >= 0 && y.ralive[r] && y.rcyc[r])) {
+            int pre = r >= 0 && y.ralive[r] && y.rcyc[r], first = no ? y.rpad[order[0]] : y.rpre[r];
+            if (b > 0 && (y.s0[b - 1] == b || y.s1[b - 1] == b)) {
+                const struct px_minsn *pl = &o->i[y.be[b - 1]];
+                int falls = !(pl->target >= 0 && pl->guard < 0 && !pl->fall) && !(!strcmp(pl->text, "EXIT") && pl->guard < 0);
+                int d = sy_dest(&y, b - 1, b, -1);
+                if (falls && d != first)
+                    sy_new(&y, "BRA", o->i[y.bs[b]].stmt)->target = d;
+            }
+            for (q = 0; q < no; q++) {
+                int x = order[q], d = sy_dest(&y, y.rb[x], j, x), next = q + 1 < no ? y.rpad[order[q + 1]] : pre ? y.rpre[r] : lab;
+                sy_new(&y, "", o->i[y.bs[b]].stmt)->label = y.rpad[x];
+                sprintf(line, "BSYNC.RECONVERGENT B%d", y.rdepth[x]);
+                sy_new(&y, line, o->i[y.bs[b]].stmt);
+                sy_new(&y, "", o->i[y.bs[b]].stmt)->label = y.rafter[x];
+                if (d != next)
+                    sy_new(&y, "BRA", o->i[y.bs[b]].stmt)->target = d;
+            }
+            if (pre) {
+                struct px_minsn *m;
+                sy_new(&y, "", o->i[y.bs[b]].stmt)->label = y.rpre[r];
+                sprintf(line, "BSSY.RECONVERGENT B%d,", y.rdepth[r]);
+                m = sy_new(&y, line, o->i[y.bs[b]].stmt);
+                m->target = y.rafter[r];
+                m->fall = 1;
+            }
+        }
+        for (i = y.bs[b]; i <= y.be[b]; i++) {
+            struct px_minsn *m;
+            if (i == y.be[b] && r >= 0 && y.ralive[r] && !y.rcyc[r]) {
+                sprintf(line, "BSSY.RECONVERGENT B%d,", y.rdepth[r]);
+                m = sy_new(&y, line, o->i[i].stmt);
+                m->target = y.rafter[r];
+                m->fall = 1;
+            }
+            m = sy_new(&y, "", 0);
+            *m = o->i[i];
+            if (m->target >= 0 && strncmp(m->text, "WARPSYNC", 8))
+                m->target = sy_dest(&y, b, y.lab2blk[m->target], -1);
+        }
+    }
+    free(o->i);
+    o->i = y.out;
+    o->ni = y.nout;
+done:
+    free(y.bs);
+    free(y.be);
+    free(y.lab2blk);
+    free(y.s0);
+    free(y.s1);
+    free(y.regof);
+    free(y.rb);
+    free(stack);
+    free(dom);
+    free(y.rows);
+}
+
 int px_ra(struct px_mfunc *o, const char **err)
 {
     unsigned char *nospill = 0;
@@ -292,6 +587,7 @@ int px_ra(struct px_mfunc *o, const char **err)
     long *slot = 0; /* of a register in memory: its place from R1, else -1 */
     long top = o->frame;
     o->phys = 0;
+    sync_points(o);
     for (round = 0; round < 4000; round++) {
         struct px_minsn *ni;
         int i, k, n = 0, x, nv0 = o->nv;

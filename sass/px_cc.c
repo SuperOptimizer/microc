@@ -352,6 +352,12 @@ int px_install_texts(const char *const *text, int ntext, const unsigned char *im
                 }
         if (!f)
             continue;
+        /* (PX_ONLY / PX_SKIP: a part of a kernel's name; the others, or those, stay ptxas's) */
+        if ((getenv("PX_ONLY") && !strstr(f->name, getenv("PX_ONLY"))) || (getenv("PX_SKIP") && strstr(f->name, getenv("PX_SKIP")))) {
+            if (log)
+                fprintf(log, "px: %s: kept (PX_ONLY / PX_SKIP)\n", f->name);
+            continue;
+        }
         if (!px_compile(m, f, &code, &err)) {
             if (log)
                 fprintf(log, "px: %s: kept (%.200s)\n", f->name, err);

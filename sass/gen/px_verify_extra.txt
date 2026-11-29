@@ -53,3 +53,13 @@
        1 cos.approx.ftz.f32 f32,f32	cos.approx.ftz.f32 %f8, %f7;
        1 cvt.rzi.ftz.s32.f32 r32,f32	cvt.rzi.ftz.s32.f32 %r8, %f7;
        1 abs.s32 r32,r32	abs.s32 %r8, %r7;
+       1 add.rz.f32 f32,f32,f32	add.rz.f32 %f8, %f7, %f9;
+       1 add.rz.f32 f32,f32,fi	add.rz.f32 %f8, %f7, 0f4B000000;
+       1 sub.rm.f32 f32,f32,f32	sub.rm.f32 %f8, %f7, %f9;
+       1 mul.rp.f32 f32,f32,f32	mul.rp.f32 %f8, %f7, %f9;
+       1 mul.rz.ftz.f32 f32,f32,f32	mul.rz.ftz.f32 %f8, %f7, %f9;
+       1 add.rm.ftz.f32 f32,f32,f32	add.rm.ftz.f32 %f8, %f7, %f9;
+       1 fma.rz.f32 f32,f32,f32,f32	fma.rz.f32 %f8, %f7, %f9, %f6;
+       1 fma.rm.ftz.f32 f32,f32,f32,f32	fma.rm.ftz.f32 %f8, %f7, %f9, %f6;
+       1 add.rz.f64 f64,f64,f64	add.rz.f64 %fd8, %fd7, %fd9;
+       1 mul.rz.f64 f64,f64,f64	mul.rz.f64 %fd8, %fd7, %fd9;

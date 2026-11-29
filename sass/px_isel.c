@@ -1172,12 +1172,14 @@ static void sel(struct is *s, const struct px_stmt *st)
         return;
     }
     if (na == 3 && (!strcmp(op, "add") || !strcmp(op, "sub") || !strcmp(op, "mul")) && !strcmp(t, "f32")) {
-        sprintf(fmt, "%s%s @0, $1, %s$2", op[0] == 'm' ? "FMUL" : "FADD", ftz ? ".FTZ" : "", op[0] == 's' ? "-" : "");
+        /* (a rounding other than to the nearest is part of the instruction) */
+        const char *rnd = has(&o, "rz") ? ".RZ" : has(&o, "rm") ? ".RM" : has(&o, "rp") ? ".RP" : "";
+        sprintf(fmt, "%s%s%s @0, $1, %s$2", op[0] == 'm' ? "FMUL" : "FADD", ftz ? ".FTZ" : "", rnd, op[0] == 's' ? "-" : "");
         E(s, fmt, 3, V(s, st, 0), VR(s, st, 1, PX_R_F32), VR(s, st, 2, PX_R_F32));
         return;
     }
     if (na == 4 && !strcmp(op, "fma") && !strcmp(t, "f32")) {
-        sprintf(fmt, "FFMA%s @0, $1, $2, $3", ftz ? ".FTZ" : "");
+        sprintf(fmt, "FFMA%s%s @0, $1, $2, $3", ftz ? ".FTZ" : "", has(&o, "rz") ? ".RZ" : has(&o, "rm") ? ".RM" : has(&o, "rp") ? ".RP" : "");
         E(s, fmt, 4, V(s, st, 0), VR(s, st, 1, PX_R_F32), VR(s, st, 2, PX_R_F32), VR(s, st, 3, PX_R_F32));
         return;
     }

@@ -430,6 +430,20 @@ int du_main(int argc, char **argv)
             case 'h': d.human = 1; break;
             case 'c': d.total = 1; break;
             case 'x': case 'L': case 'P': break;
+            case 'B': { /* -B N / -BN, N[K|M|G]: units of N bytes (-sB1: bytes on disk; ufsm's test_dcache_cap) */
+                const char *v = a[1] ? a + 1 : i + 1 < argc ? argv[++i] : "";
+                char *end;
+                long long u = strtoll(v, &end, 10);
+                if (*end == 'K' || *end == 'k') u *= 1024;
+                else if (*end == 'M') u *= 1024 * 1024;
+                else if (*end == 'G') u *= 1024LL * 1024 * 1024;
+                else if (*end) u = 0;
+                if (u < 1)
+                    die("invalid -B size '%s'", v);
+                d.unit = u;
+                a += strlen(a) - 1; /* (the rest of this argument was the size) */
+                break;
+            }
             default: die("invalid option -- '%c'", *a);
             }
     }

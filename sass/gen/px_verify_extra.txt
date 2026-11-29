@@ -38,3 +38,10 @@
        1 mul.hi.u64 r64,r64,r64	mul.hi.u64 %rd8, %rd7, %rd9;
        1 mul.hi.s64 r64,r64,r64	mul.hi.s64 %rd8, %rd7, %rd9;
        1 mma.sync	mma.sync.aligned.m16n8k64.row.col.kind::mxf4.block_scale.scale_vec::2X.f32.e2m1.e2m1.f32.ue8m0 {%f0, %f1, %f2, %f3}, {%r2, %r3, %r4, %r5}, {%r6, %r7}, {%f0, %f1, %f2, %f3}, %r8, {2, 1}, %r9, {0, 1};
+       1 div.approx.ftz.f32 f32,f32,f32	div.approx.ftz.f32 %f8, %f7, %f9;
+       1 div.approx.ftz.f32 f32,f32,i	div.approx.ftz.f32 %f8, %f7, 0f42400000;
+       1 div.approx.ftz.f32 f32,f32,i	div.approx.ftz.f32 %f8, %f7, 0f40490FDB;
+       1 min.s64 r64,r64,r64	min.s64 %rd8, %rd7, %rd9;
+       1 max.s64 r64,r64,r64	max.s64 %rd8, %rd7, %rd9;
+       1 min.u64 r64,r64,r64	min.u64 %rd8, %rd7, %rd9;
+       1 max.u64 r64,r64,r64	max.u64 %rd8, %rd7, %rd9;

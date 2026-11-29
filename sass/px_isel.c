@@ -949,6 +949,32 @@ static void sel(struct is *s, const struct px_stmt *st)
         E(s, fmt, 3, V(s, st, 0), VR(s, st, 1, PX_R_B32), V(s, st, 2));
         return;
     }
+    if (na == 3 && (!strcmp(op, "min") || !strcmp(op, "max")) && (!strcmp(t, "s64") || !strcmp(t, "u64"))) {
+        /* (a compare and a choice; ptxas has one instruction for it that our tables do not know yet) */
+        struct val p = R(newv(s, PX_R_PRED)), a = VR(s, st, 1, PX_R_B64), b = VR(s, st, 2, PX_R_B64);
+        sprintf(fmt, "ISETP.%s.%s.AND @0, PT, $1, $2, PT", op[1] == 'i' ? "LT" : "GT", t[0] == 'u' ? "U64" : "S64");
+        E(s, fmt, 3, p, a, b);
+        E(s, "SEL.64 @0, $1, $2, $3", 4, V(s, st, 0), a, b, p);
+        return;
+    }
+    /* a / b by the reciprocal with small results flushed to zero: no scaling (as ptxas has it); a divisor that
+       is written out is turned over here */
+    if (na == 3 && !strcmp(st->name, "div.approx.ftz.f32")) {
+        const struct px_opnd *bo = arg(s, st, 2);
+        if (bo && bo->kind == PX_O_FIMM && bo->w == 4) {
+            union { float f; unsigned u; } c;
+            struct val k;
+            c.u = (unsigned)bo->v;
+            c.f = 1.0f / c.f;
+            k = I((px_u64)c.u);
+            E(s, "FMUL.FTZ @0, $1, $2", 3, V(s, st, 0), VR(s, st, 1, PX_R_B32), k);
+        } else {
+            struct val tt = R(newv(s, PX_R_B32));
+            E(s, "MUFU.RCP @0, $1", 2, tt, VR(s, st, 2, PX_R_B32));
+            E(s, "FMUL.FTZ @0, $1, $2", 3, V(s, st, 0), tt, VR(s, st, 1, PX_R_B32));
+        }
+        return;
+    }
     if (na == 3 && !strcmp(op, "setp") && o.n == 3 && (!strcmp(t, "s32") || !strcmp(t, "u32") || !strcmp(t, "b32"))) {
         static const char *const cc[][3] = {{"eq", "EQ", "EQ"}, {"ne", "NE", "NE"}, {"lt", "LT", "LT.U32"}, {"le", "LE", "LE.U32"},
                                             {"gt", "GT", "GT.U32"}, {"ge", "GE", "GE.U32"}, {"lo", "LT.U32", "LT.U32"},
@@ -1565,7 +1591,13 @@ static void sel(struct is *s, const struct px_stmt *st)
         E(s, "LDGDEPBAR", 0);
         return;
     }
-    if (!strcmp(st->name, "cp.async.wait_group") && na == 1 && isimm(s, st, 0) && V(s, st, 0).imm == 0) {
+    if (!strcmp(st->name, "cp.async.wait_group") && na == 1 && isimm(s, st, 0) && V(s, st, 0).imm < 8) {
+        sprintf(fmt, "DEPBAR.LE SB0, 0x%lx", (unsigned long)V(s, st, 0).imm);
+        E(s, fmt, 0);
+        return;
+    }
+    if (!strcmp(st->name, "cp.async.wait_all") && na == 0) {
+        E(s, "LDGDEPBAR", 0);
         E(s, "DEPBAR.LE SB0, 0x0", 0);
         return;
     }

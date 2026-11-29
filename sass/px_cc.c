@@ -12,6 +12,7 @@
 #include "px.h"
 #include "px_isel.h"
 #include "px_asm.h"
+#include "sched.h"
 #include "px_cc.h"
 #include "cubin.h"
 #include "pass.h"
@@ -386,6 +387,14 @@ int px_install_texts(const char *const *text, int ntext, const unsigned char *im
             if (code.tgt[j] >= 0)
                 sf.v[j].tgt = ids[code.tgt[j]];
         free(ids);
+        if (getenv("PX_SCHED")) {
+            /* (stall counts for arithmetic, sched.c, where everything drains otherwise) */
+            long ns = 0;
+            int nid = sf.nextid;
+            sf.nextid = sf.n;
+            ss_schedule(&sf, &ns);
+            sf.nextid = nid;
+        }
         r = sp_emit(&sf, why);
         sp_free(&sf);
         if (r) {

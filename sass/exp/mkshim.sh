@@ -23,5 +23,5 @@ names=$(cat "$@" | grep -o '"cu[A-Za-z_0-9]*"' | tr -d '"' | sort -u)
     echo "void *sassshim_slots[$(echo $names | wc -w) + 1];"
 } > $T/names.c
 gcc -O2 -fno-stack-protector -U_FORTIFY_SOURCE -shared -fPIC -Wl,-Bsymbolic -o "$OUT" $H/shim.c $T/fwd.S $T/names.c \
-    ${PASS_C:-$H/../pass.c} -I$H/.. $H/../sass.c $H/../sasstab.c $H/../cubin.c $H/../roles.c $H/../flow.c \
+    ${PASS_C:-$H/../pass.c} -I$H/.. $H/../sass.c $H/../sasstab.c $H/../cubin.c $H/../roles.c $H/../flow.c $H/../sched.c $H/../schedtab.c \
     $H/../pxpass.c $H/../px_parse.c $H/../px_isel.c $H/../px_ra.c $H/../px_asm.c -ldl

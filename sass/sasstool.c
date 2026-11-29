@@ -13,6 +13,7 @@
  */
 #include "cubin.h"
 #include "pass.h"
+#include "sched.h"
 #include "roles.h"
 #include "sass.h"
 
@@ -668,6 +669,67 @@ static int do_pass(int argc, char **argv)
     return bad != 0;
 }
 
+/* lat FILE...: schedtab.c on standard output, from ptxas's cubins (sched.h) */
+static int do_lat(int argc, char **argv)
+{
+    struct ss_stat st;
+    int i, a, b, t, nfiles = 0;
+    long npairs = 0, ninsn = 0;
+    ss_stat_init(&st);
+    for (i = 0; i < argc; i++) {
+        size_t len;
+        cu_u8 *buf = slurp(argv[i], &len);
+        struct cubin c;
+        char why[256];
+        int k;
+        if (!buf) continue;
+        if (cubin_read(buf, len, &c, why)) {
+            free(buf);
+            continue;
+        }
+        for (k = 1; k < c.nsec; k++) {
+            struct cu_sec *s = &c.sec[k];
+            struct sp_func f;
+            if (s->type != CU_SHT_PROGBITS || !(s->flags & CU_SHF_EXEC) || (s->flags & CU_SHF_MERC) || !s->size) continue;
+            if (!sp_lift(&c, k, &f, why)) {
+                ss_collect(&f, &st);
+                ninsn += f.n;
+            }
+            sp_free(&f);
+        }
+        cubin_free(&c);
+        free(buf);
+        nfiles++;
+    }
+    printf("/* schedtab.c - what ptxas does between a producer and a reader, by instruction class.\n"
+           " * Written by `sasstool lat` from %d cubins of ptxas (%ld instructions); see sched.h. */\n"
+           "#include \"sched.h\"\n\nconst char *const ss_tab_names[] = {\n", nfiles, ninsn);
+    for (a = 0; a < sass_nclasses; a++) printf("    \"%s\",\n", sass_classes[a].name);
+    printf("};\nconst int ss_tab_nnames = %d;\nconst unsigned char ss_tab_pure[] = {", sass_nclasses);
+    for (a = 0; a < sass_nclasses; a++)
+        printf("%s%d,", a % 32 ? "" : "\n    ", st.n[a] >= 20 && st.nbar[a] == 0 && st.ndef[a] == st.n[a] && !strstr(sass_classes[a].name, "MMA"));
+    printf("\n};\nconst struct ss_pair ss_tab_pairs[] = {\n");
+    for (a = 0; a < sass_nclasses; a++)
+        for (b = 0; b < sass_nclasses; b++)
+            for (t = 0; t < SS_NT; t++) {
+                size_t k = ((size_t)a * (size_t)sass_nclasses + (size_t)b) * SS_NT + (size_t)t;
+                if (!st.cnt[k]) continue;
+                printf("{%d,%d,%d,%d},%s", a, b, t, st.min[k], ++npairs % 8 ? "" : "\n");
+            }
+    printf("\n};\nconst long ss_tab_npairs = %ld;\n", npairs);
+    if (getenv("SASS_V")) {
+        for (a = 0; a < sass_nclasses; a++)
+            for (b = 0; b < sass_nclasses; b++)
+                for (t = 0; t < SS_NT; t++) {
+                    size_t k = ((size_t)a * (size_t)sass_nclasses + (size_t)b) * SS_NT + (size_t)t;
+                    if (st.cnt[k]) fprintf(stderr, "%s %s %d %d %u\n", sass_classes[a].name, sass_classes[b].name, t, st.min[k], st.cnt[k]);
+                }
+        for (a = 0; a < sass_nclasses; a++) fprintf(stderr, "class %s n %ld bar %ld def %ld\n", sass_classes[a].name, st.n[a], st.nbar[a], st.ndef[a]);
+    }
+    ss_stat_free(&st);
+    return 0;
+}
+
 /* px OUT CUBIN PTX...: the cubin with our own code for the kernels of the PTX texts (pxpass.c) */
 static int do_px(int argc, char **argv)
 {
@@ -712,6 +774,7 @@ static int do_px(int argc, char **argv)
 int main(int argc, char **argv)
 {
     if (argc >= 5 && strcmp(argv[1], "px") == 0) return do_px(argc - 2, argv + 2);
+    if (argc >= 3 && strcmp(argv[1], "lat") == 0) return do_lat(argc - 2, argv + 2);
     if (argc >= 4 && strcmp(argv[1], "pass") == 0) return do_pass(argc - 2, argv + 2);
     if (argc == 3 && strcmp(argv[1], "roles") == 0) return do_roles(argv[2]);
     if (argc >= 3 && strcmp(argv[1], "spill") == 0) return do_spill(argc - 2, argv + 2);

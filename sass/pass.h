@@ -60,6 +60,8 @@ int sp_frame_access(const struct sass_insn *in, long *off, int *reg, int *width)
  *   nopk1     the same, reuse flags left alone
  *   promote   frame slots an innermost loop only reads are loaded once in
  *             front of it into a free register (pass.c, promote)
+ *   resched   every scheduling field made again by rule (sched.h): arithmetic
+ *             gets stall counts from schedtab.c, everything else drains
  *   clob      before every instruction, a MOV of junk into a register that
  *             nothing wants there (the check of roles.c / flow.c); clobd:
  *             the instruction before it drains as well */

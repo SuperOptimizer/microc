@@ -24,6 +24,7 @@
  * instruction with no class that might be pc-relative, a pc-relative operand
  * that leaves the section, an attribute this file does not know. */
 #include "pass.h"
+#include "sched.h"
 #include "cubin.h"
 #include "roles.h"
 #include "sass.h"
@@ -945,6 +946,10 @@ static int pass_func(const char *pass, struct sp_func *f, char *why)
         f->cap = k + 1;
         f->nput += nput;
         return 0;
+    }
+    if (!strcmp(pass, "resched")) {
+        /* ptxas's scheduling thrown away and made again by rule (sched.c) */
+        return ss_schedule(f, &f->nput);
     }
     sprintf(why, "no pass called %.60s", pass);
     return 1;

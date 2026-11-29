@@ -17,6 +17,7 @@
  * ptxas's code (indirect branch targets, annotations, unused load bytes) go, and so do the relocations that
  * applied to it.  The rest of the container (parameters, constants, shared memory, frame size) is ptxas's. */
 #include "pass.h"
+#include "sched.h"
 #include "px.h"
 #include "px_isel.h"
 #include "px_asm.h"
@@ -342,6 +343,13 @@ int sp_run_px(const char *const *text, int ntext, const unsigned char *img, size
                 continue;
             }
             f.nextid = f.n > f.oldn ? f.n : f.oldn;
+            if (getenv("SASS_PX_SCHED")) {
+                /* stall counts for arithmetic (sched.c) instead of the drain everywhere */
+                long ns = 0;
+                f.nextid = f.n;
+                ss_schedule(&f, &ns);
+                f.nextid = f.n > f.oldn ? f.n : f.oldn;
+            }
             old = sp_regcount(&f);
             rc = o->nregs + 3;
             if (rc < old) rc = old;

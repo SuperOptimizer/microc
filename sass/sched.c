@@ -722,6 +722,8 @@ static int listed(const char *list, const char *mn)
     return hit != (list[0] == '!');
 }
 
+int ss_sched_bar = -1;
+
 int ss_schedule(struct sp_func *f, long *nstalled)
 {
     struct sched c;
@@ -733,7 +735,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
     unsigned orphan = 0;        /* those of them that stand for no register (FENCE, a store's memory) */
     unsigned lastset = 0;       /* those the instruction before set */
     long bar_age[6];
-    int nobar = getenv("SASS_SCHED_NOBAR") != 0; /* (the scheduler without the scoreboard) */
+    int nobar = ss_sched_bar < 0 ? getenv("SASS_SCHED_NOBAR") != 0 : !ss_sched_bar; /* (the scheduler without the scoreboard) */
     unsigned resv = 0;          /* barriers that are not given out */
     /* Control flow that gets ptxas's common smallest stall count instead of the drain, once everything on its
        way has had its time and every barrier has been waited for.  BSSY may not (a test fails: it writes a B

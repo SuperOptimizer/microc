@@ -67,6 +67,9 @@ extern const int ss_tab_anti; /* the gap between a reader and a writer of its re
  * that got a stall count instead of the drain. */
 int ss_schedule(struct sp_func *f, long *nstalled);
 /* The same for n instructions outside a cubin; tgt[i]: the index of the instruction i branches to, or -1. */
+/* The scoreboard: -1 (as set here) it is used unless SASS_SCHED_NOBAR is in the environment,
+   0 never, 1 always.  For a caller that wants its choice not to depend on the environment. */
+extern int ss_sched_bar;
 int ss_schedule_insns(struct sass_insn *in, const int *tgt, int n, long *nstalled);
 
 #endif

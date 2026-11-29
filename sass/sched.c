@@ -519,7 +519,8 @@ static void grp_init(void)
             tg[g].pad = 0;
         }
         if (what > tg[g].what) tg[g].what = what;
-        if (b & 16) tg[g].pad = 1;
+        if (b & 16) tg[g].pad |= 1;
+        if ((b & 6) == 6) tg[g].pad |= 2; /* (often with a read barrier) */
     }
 }
 
@@ -954,7 +955,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
         struct sass_insn *in = &f->v[j].in;
         struct sass_ru ru;
         int isp = 0, isb = 0, ctl = 1, key = -1, nop = 0, need[3], nneed = 0, what = 0, ismma = 0;
-        int carry = 0, tix = -1, cstall = 0;
+        int carry = 0, tix = -1, cstall = 0, rres = 0;
         unsigned w = 0, set = 0;
         c.j = j;
         ru = rus[j];
@@ -983,6 +984,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
                gap for every reader the table does not have.  What is not known at all drains. */
             isb = !nobar && !isp && !ctl && !nop && j >= rlo && j < rhi;
             /* (the table's mark for NOPs behind an instruction is not used: one rare shape of LDG.E.U8 has it) */
+            rres = what >> 5 & 1;
             what &= 15;
             if (is_double(in) || hidden_reg(in)) what |= 16;
             if (what & 16) {
@@ -1001,6 +1003,12 @@ int ss_schedule(struct sp_func *f, long *nstalled)
                    does not have; one the table does not know drains. */
                 isb = 0;
                 if (key >= 0 && kmax[key] && !getenv("SASS_SCHED_NOMMA")) isp = ismma = 1;
+            } else if (isb && ru.nd && what == 1 && rres) {
+                /* A result and no write barrier ever, but a read barrier often: the atomic addition that says
+                   in a predicate whether it could be done (ATOM.E.ADD.F32 P0, RZ).  ptxas has the branch on
+                   the predicate wait for the read barrier; counted as arithmetic with 15 cycles the
+                   predicate was read too early (probe rd1).  The read barrier stands for the result. */
+                rres = 2;
             } else if (isb && ru.nd && what == 1) {
                 isb = 0;
                 isp = !slow || listed(slow, sass_classes[in->cls].name);
@@ -1113,9 +1121,10 @@ int ss_schedule(struct sp_func *f, long *nstalled)
                 need[nneed++] = 1; /* (what drains reads late too: a barrier named by a register, a sum of doubles) */
             if (isb) {
                 int kb = key >= 0 ? ss_tab_keys[key].bar : 0;
-                if (ru.nd) need[nneed++] = 0;                                     /* its result */
+                if (rres == 2) need[nneed++] = 1;
+                else if (ru.nd) need[nneed++] = 0;                                /* its result */
                 else if (kb & 1) need[nneed++] = 2;                               /* a write barrier for no register */
-                if (late_writer(f, j, rus, ctls)) need[nneed++] = 1;
+                if (rres != 2 && late_writer(f, j, rus, ctls)) need[nneed++] = 1;
             }
             for (i = 0; i < nneed; i++) {
                 int b = 0;
@@ -1227,7 +1236,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
                     q->told = -1;
                 }
                 if (isb) {
-                    wmask[slot_of(&ru.def[u], k)] = (unsigned char)(1u << in->wbar);
+                    wmask[slot_of(&ru.def[u], k)] = (unsigned char)(1u << (rres == 2 ? in->rbar : in->wbar));
                     continue;
                 }
                 if (q->n == NPEND) {

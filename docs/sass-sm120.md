@@ -742,6 +742,15 @@ and by mnemonic; the switches are `SASS_MODS`, `SASS_SCHED_RANGE`,
   every run, 8 the right one. A load may follow at once.
 - *`HMMA` to the `HMMA` that adds to it needs 29 cycles*; ptxas puts two
   instructions that do nothing in between.
+- *An atomic's predicate comes with its read barrier.*
+  `ATOM.E.ADD.F32 P0, RZ, ...` (the addition that says whether it could
+  be done) never has a write barrier in ptxas's code, so it was taken
+  for arithmetic and its predicate given 15 cycles: the branch on it
+  read it too early (probe `rd1`, once the `BSSY` between them no longer
+  drained). ptxas gives it a read barrier and has the branch wait for
+  that. An instruction with a result whose kind has read barriers often
+  and write barriers never holds a read barrier that stands for the
+  result.
 - *`BSSY` needs 4 cycles before the next `BRA`.* With stall 1 on it and
   a `BRA` behind it one test failed; ptxas gives it 4 there.
 - Three errors of the roles showed only now, because a drain had hidden

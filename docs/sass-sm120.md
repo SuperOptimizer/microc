@@ -21,7 +21,7 @@ scheduling fields are understood, and section 4 keeps the two apart.
 |---|---|
 | `cubin.h`, `cubin.c` | ELF64 cubin reader, layout engine, writer; symbol, rela and `.nv.info` record access |
 | `sass.h`, `sass.c` | table-driven decode, encode, print of one 128-bit instruction |
-| `sm120.def` | the instruction classes, as data (329 classes) |
+| `sm120.def` | the instruction classes, as data (337 classes) |
 | `sasstab.c` | C tables generated from `sm120.def` by `gen/mktab.py` |
 | `sm120.hints` | the hand-written input of the class deriver (value-dependent aliases) |
 | `eiattr.h` | `.nv.info` attribute codes seen, with nvdisasm's names |
@@ -563,18 +563,18 @@ was one small kernel.
 
 - An instruction is known by a *key*: its class, its mnemonic with all
   modifiers and the shape of its operands (`IMAD_224_0 IMAD R, R, #, RZ`,
-  `CS2R_805 CS2R R, SRZ`). 1,638 keys in the 485 ptxas cubins.
+  `CS2R_805 CS2R R, SRZ`).
 - The table (`schedtab.c`, written by `sasstool lat`) has, for pairs of
   keys, the smallest sum of stall counts ptxas ever left between them
   when nothing in between waited on a barrier or drained. A pair is also
   about which operand of the second instruction meets the register, which
   register of a 64-bit operand or result, and the relation: a read of
   what the first wrote, a second write of it, or a write of what the
-  first read. 36,616 pairs.
+  first read.
 - *Counted* instructions get a stall count instead of the drain: keys
   that write a register, never have a barrier in the corpus, are no
   control flow or tensor operation, and whose result has at least three
-  kinds of reader seen 30 times (202 keys). A counted instruction gets
+  kinds of reader seen 30 times. A counted instruction gets
   stall 1. Its result is followed until the register is written again or
   control flow comes; draining instructions in between change nothing
   about it (each is taken to add one cycle). When a later instruction
@@ -632,26 +632,33 @@ to 700 KB; the GPU was shared while these ran, so the times are rough):
 |---|---|---|
 | ptxas's | 46 of 46 | 479 ms |
 | every instruction drains | 46 of 46 | 2632 ms (5.5x) |
-| counted arithmetic, the rest drains | 46 of 46 | 1837 ms (3.8x) |
-| the same with barriers on loads | 46 of 46 | 1783 ms (3.7x) |
+| counted arithmetic, the rest drains | 46 of 46 | 1257 ms (2.6x) |
+| the same with barriers on loads | 46 of 46 | 1200 ms (2.5x) |
 
-Barriers gain little because little is barred: of the 19,045 draining
-instructions left in the largest of these cubins (43,000 instructions),
-765 became barred loads. Most of the rest is arithmetic whose key is not
-counted: `FFMA.FTZ`, `FADD.FTZ`, `FMNMX.FTZ`, `FMUL.FTZ`, `LOP3.LUT` in
-operand shapes with too few samples (about 6,600), then control flow
-(about 3,800: `BRA`, `BSSY`, `BSYNC`, `WARPSYNC`), `MUFU` and
-conversions. The keys were made finer for safety, which costs coverage.
-The next step is a fallback from a shape that is not counted to the
-slowest counted shape of the same class and mnemonic.
+(The stem kernel: 2.8 ms, 14.2 ms draining, 7.1 ms with counts and
+barriers.) The table these two rows use was collected from 5,035 ptxas
+cubins, 33.2 million instructions: the 485 of the corpus and the ptxas
+cache of the ufsm build on the test machine. It has 2,116 keys, 76,859
+pairs, 714 counted keys. With the table of the 485 cubins alone the sums
+were 1837 and 1783 ms: the operand shapes of the current ufsm kernels
+were not in it often enough to be counted (`FFMA.FTZ R, R, R, R` had two
+kinds of well-sampled reader). Two things were added for coverage: a
+key that has a barrier at most one time in 20 may be counted (ptxas
+gives arithmetic a read barrier now and then), and a shape seen too
+seldom is counted like the slowest counted shape of its class and
+mnemonic.
 
-**Missing classes.** The cubins of the current ufsm build have
-instructions the tables have no class for (they were derived from an
-older build): opcode 0x291 `ULEA` / `ULEA.HI.X`, 0x352 and 0x353
-`RPCMOV.32`, 0x47f `OMMA.SF.16864.F32.E2M1.E2M1.E8.4X`, 0x8a4 `UIMAD`,
-0xc87 `USEL.64`, 0xe24 `IMAD` (names from nvdisasm; 126 instructions in
-the 26 modules `bench_f4conv` loads). They are carried as raw words, so
-every pass still works, but nothing is known about what they read.
+What still separates this from ptxas: control flow drains and closes
+everything before it, loads overlap with arithmetic but not with stores,
+no reuse flags, and stall counts that are the table's smallest plus the
+allowances.
+
+**Classes the first tables lacked.** The cubins of the current ufsm
+build had 126 instructions in 26 modules without a class (opcode 0x291
+`ULEA` / `ULEA.HI.X`, 0x352 and 0x353 `RPCMOV.32`, a form of 0x47f
+`OMMA`, 0x8a4 `UIMAD`, 0xc87 `USEL.64`, 0xe24 `IMAD`). The tables were
+derived again with nine of those cubins in the corpus: 337 classes,
+nothing opaque in the 586 cubins at hand.
 
 **What this is and is not.** It passes everything here. It rests on the
 table being fine enough (three rounds of making the key finer were

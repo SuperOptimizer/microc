@@ -774,12 +774,89 @@ int px_ra(struct px_mfunc *o, const char **err)
             slot[vict[x]] = top;
             top += sz;
         }
+        if (getenv("PX_SPILLLOG")) /* (what goes to the frame: its first writer, the writes and reads) */
+            for (x = 0; x < nvict; x++) {
+                int nd_ = 0, nu_ = 0, fd = -1, q;
+                for (i = 0; i < o->ni; i++)
+                    for (q = 0; q < o->i[i].nop; q++)
+                        if (o->i[i].op[q].v == vict[x]) {
+                            if (o->i[i].op[q].def) {
+                                nd_++;
+                                if (fd < 0)
+                                    fd = i;
+                            } else
+                                nu_++;
+                        }
+                fprintf(stderr, "spill v%d %d defs %d uses first %d: %.40s\n", vict[x], nd_, nu_, fd, fd >= 0 ? o->i[fd].text : "");
+            }
         /* every instruction that names one: a register of its own, loaded before and stored after */
         ni = (struct px_minsn *)malloc(((size_t)o->ni * 3 + 16) * sizeof *ni);
         for (i = 0; i < o->ni; i++) {
             struct px_minsn cur = o->i[i];
             int nafter = 0, done[PX_MAXOPS], nd = 0;
             struct px_minsn post[PX_MAXOPS];
+            /* (a MOV to or from one of them, a half of it too, is the store or the load itself: of the 32 bits
+               it moves, at their place in the slot) */
+            if (!getenv("PX_RA0") && cur.guard < 0 && cur.label < 0 && cur.target < 0 && cur.nop >= 1 && cur.nop <= 2 && cur.op[0].def &&
+                o->vkind[cur.op[0].v] != PX_R_PRED &&
+                (!strncmp(cur.text, "MOV \1" "0, ", 8) || !strcmp(cur.text, "MOV.64 \1" "0, \1" "1")) &&
+                (cur.nop == 1 ? !strchr(cur.text + 6, '\1') : !strcmp(strchr(cur.text, ',') + 2, "\1" "1") && !cur.op[1].def && o->vkind[cur.op[1].v] != PX_R_PRED)) {
+                int all = cur.text[3] == '.', d = cur.op[0].v, sv = cur.nop == 2 ? cur.op[1].v : -1;
+                int dv = d < nv0 && slot[d] >= 0, ss = sv >= 0 && sv < nv0 && slot[sv] >= 0;
+                const char *w6 = all ? ".64" : "";
+                if ((dv || ss) && (!all || (width(o->vkind[d]) == 2 && width(o->vkind[sv]) == 2 && !cur.op[0].half && !cur.op[1].half))) {
+                    struct px_mop src;
+                    struct px_minsn *m;
+                    long at;
+                    memset(&src, 0, sizeof src);
+                    if (ss) { /* the load: into the copy's own register, or one for the store */
+                        at = slot[sv] + 4 * cur.op[1].half;
+                        m = &ni[n++];
+                        memset(m, 0, sizeof *m);
+                        if (at)
+                            sprintf(m->text, "LDL%s \1%d, [R1+0x%lx]", w6, 0, at);
+                        else
+                            sprintf(m->text, "LDL%s \1%d, [R1]", w6, 0);
+                        if (dv) {
+                            m->op[0].v = newvreg(o, all ? PX_R_B64 : PX_R_B32, &capv);
+                            m->op[0].def = 1;
+                        } else {
+                            m->op[0] = cur.op[0];
+                            if (!all && wide(o->vkind[d]) && cur.op[0].def == 1)
+                                m->op[0].def = 3;
+                        }
+                        src = m->op[0];
+                        src.def = 0;
+                        m->nop = 1;
+                        m->guard = m->label = m->target = -1;
+                        m->stmt = cur.stmt;
+                    } else if (sv >= 0)
+                        src = cur.op[1];
+                    else { /* (a constant: into a register first) */
+                        m = &ni[n++];
+                        *m = cur;
+                        m->op[0].v = newvreg(o, PX_R_B32, &capv);
+                        m->op[0].def = 1;
+                        m->op[0].half = 0;
+                        src = m->op[0];
+                        src.def = 0;
+                    }
+                    if (dv) {
+                        at = slot[d] + 4 * cur.op[0].half;
+                        m = &ni[n++];
+                        memset(m, 0, sizeof *m);
+                        if (at)
+                            sprintf(m->text, "STL%s [R1+0x%lx], \1%d", w6, at, 0);
+                        else
+                            sprintf(m->text, "STL%s [R1], \1%d", w6, 0);
+                        m->op[0] = src;
+                        m->nop = 1;
+                        m->guard = m->label = m->target = -1;
+                        m->stmt = cur.stmt;
+                    }
+                    continue;
+                }
+            }
             for (k = 0; k < cur.nop; k++) {
                 int v = cur.op[k].v, q, rd = 0, wr = 0, t, wd64;
                 if (v >= nv0 || slot[v] < 0)

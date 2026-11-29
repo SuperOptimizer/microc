@@ -3593,7 +3593,8 @@ static void cl_unroll(struct px_mfunc *o)
    (only with PX_LICM set: the stem kernel gains nothing by it). The loops are the natural ones: a block that every way to the source of a branch back
    to it passes, with what reaches that source without passing it; of 600 instructions at most (what is
    taken out stays alive through the loop: not out of the long ones; PX_LICMMAX). Taken out is an instruction
-   that only computes, without a guard, into a register of 32 bits that nothing else writes, from registers
+   that only computes, without a guard, into a register of 32 bits (no predicate: the machine has seven, and
+   the fp4 wgrad kernel was refused for more alive at once) that nothing else writes, from registers
    that nothing in the loop writes; then the ones that read only such. They go before the loop's first block
    if the block before it runs into it from outside, else to the function's end with a branch to the loop;
    a branch to the loop from outside goes to them. */
@@ -3769,7 +3770,7 @@ static void cl_licm(struct px_mfunc *o)
                                 if (taken[j] || !mi->text[0] || !plain(mi) || mi->guard >= 0 || mi->label >= 0 || mi->target >= 0 || mi->nop < 1 || !mi->op[0].def)
                                     continue;
                                 v = mi->op[0].v;
-                                if (ndef[v] != 1 || pk[v] || mi->op[0].half || (o->vkind[v] != PX_R_B32 && o->vkind[v] != PX_R_F32 && o->vkind[v] != PX_R_PRED))
+                                if (ndef[v] != 1 || pk[v] || mi->op[0].half || (o->vkind[v] != PX_R_B32 && o->vkind[v] != PX_R_F32))
                                     continue;
                                 for (k = 1; k < mi->nop; k++)
                                     if (mi->op[k].def || inl[mi->op[k].v] == b + 1)

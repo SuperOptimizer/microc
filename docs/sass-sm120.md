@@ -417,8 +417,8 @@ mcudahw loads, so the repo's GPU tests (`tests/x64cuda.sh` with `GPU=1`,
 results below are on the RTX PRO 4000 Blackwell.
 
 What has to be repaired when a function changes length (**confirmed**: the
-`id` pass gives back 480 of 485 cubins byte for byte, the other 5 are
-refused, and the passes below run):
+`id` pass gives back all 485 cubins byte for byte, and the passes below
+run):
 
 - pc-relative fields (`BRA`, `BSSY`, `CALL.REL`, `WARPSYNC`);
 - `.nv.info.<fn>`: `EXIT_INSTR_OFFSETS`, `COOP_GROUP_INSTR_OFFSETS`,
@@ -436,9 +436,16 @@ Two kinds of offset are kept apart: an offset that names an instruction
 symbol, a branch target) goes to whatever was inserted in front of it as
 part of its block.
 
-Refused, with the reason said: functions with `BRX` (the jump table in the
-constants is not rewritten yet: 4 files), an attribute not in the list
-above, a control instruction with no class.
+Indirect branches: `BRX` / `BRXU` take their targets from a table of
+32-bit code offsets in `.nv.constant2.<fn>` (the same offsets
+`INDIRECT_BRANCH_TARGETS` lists) and add them to a base that the
+instruction holds as a pc-relative immediate (it names the function's
+start). Both are rewritten; a table with a word that is not a listed target,
+or with relocations, is refused.
+
+Refused, with the reason said: an attribute not in the list above, a
+control instruction with no class, a pc-relative operand that leaves the
+section. None of the 485 cubins is refused now.
 
 The driver's own linker output (what `cuLinkComplete` returns, which is
 what mcudahw loads) differs from ptxas's files: no Mercury sections, a
@@ -448,7 +455,7 @@ instead of assuming ptxas's arrangement; both kinds round-trip.
 
 | pass | what it does | GPU tests |
 |---|---|---|
-| `id` | lift, emit | 52 pass, 91 modules edited, 1 refused (`BRX`) |
+| `id` | lift, emit | 52 pass, 92 modules edited |
 | `drain` | `usched` 0 and no reuse flags on every instruction | 52 pass |
 | `nop1` | a `NOP` (stall 1) before every instruction | 52 pass |
 | `nopk1` | the same, reuse flags of the instruction before left set | 52 pass |

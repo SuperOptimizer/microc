@@ -6,6 +6,7 @@
  * everything in the file that holds a code offset:
  *
  *   pc-relative fields                      (BRA, BSSY, CALL.REL, ...)
+ *   jump tables                             (.nv.constant2.<fn>, for BRX)
  *   .nv.info.<fn>  EXIT_INSTR_OFFSETS, COOP_GROUP_INSTR_OFFSETS,
  *                  INT_WARP_WIDE_INSTR_OFFSETS, ANNOTATIONS,
  *                  UNUSED_LOAD_BYTE_OFFSET, INDIRECT_BRANCH_TARGETS
@@ -68,6 +69,54 @@ int sp_is_nop(const struct sass_insn *in) { return name_is(in, "NOP_"); }
 
 /* ---- lifting ---- */
 
+/* The jump tables of an indirect branch (BRX, BRXU): 32-bit code offsets
+ * in .nv.constant2.<fn>, the same offsets EIATTR_INDIRECT_BRANCH_TARGETS
+ * lists.  Returns the section's index if every word of it is one of the
+ * listed targets and nothing relocates it, -1 otherwise.  With m, the
+ * words are rewritten. */
+struct map;
+static long map_lab(const struct map *m, long old);
+
+static int jump_table(struct cubin *cu, int sec, const struct map *m)
+{
+    int k, tab = -1, info = -1;
+    cu_u64 o, q;
+    for (k = 1; k < cu->nsec; k++) {
+        const struct cu_sec *t = &cu->sec[k];
+        if ((int)t->info != sec || !(t->flags & CU_SHF_INFO_LINK) || !t->data) continue;
+        if (t->type == CU_SHT_PROGBITS && strncmp(t->name, ".nv.constant2.", 14) == 0) tab = k;
+        if (t->type == CU_SHT_CUDA_INFO) info = k;
+    }
+    if (tab < 0 || info < 0 || cu->sec[tab].size % 4) return -1;
+    for (k = 1; k < cu->nsec; k++)
+        if ((cu->sec[k].type == CU_SHT_RELA || cu->sec[k].type == CU_SHT_REL) && (int)cu->sec[k].info == tab && cu->sec[k].size) return -1;
+    for (q = 0; q + 4 <= cu->sec[tab].size; q += 4) {
+        cu_u32 v = r32(cu->sec[tab].data + q);
+        int found = 0;
+        const struct cu_sec *t = &cu->sec[info];
+        for (o = 0; o + 4 <= t->size && !found;) {
+            const cu_u8 *p = t->data + o;
+            unsigned fmt = p[0], attr = p[1], val = p[2] | p[3] << 8, x;
+            o += 4;
+            if (fmt != 4) continue;
+            if (attr == 0x34)
+                for (x = 0; x + 12 <= val && !found;) {
+                    unsigned cnt = r32(p + 4 + x + 8), y;
+                    x += 12;
+                    for (y = 0; y < cnt && x + 4 <= val; y++, x += 4)
+                        if (r32(p + 4 + x) == v) found = 1;
+                }
+            o += val;
+        }
+        if (!found) return -1;
+    }
+    if (m)
+        for (q = 0; q + 4 <= cu->sec[tab].size; q += 4)
+            w32(cu->sec[tab].data + q, (cu_u32)map_lab(m, (long)r32(cu->sec[tab].data + q)));
+    return tab;
+}
+
+
 int sp_lift(struct cubin *cu, int sec, struct sp_func *f, char *why)
 {
     const struct cu_sec *s = &cu->sec[sec];
@@ -107,10 +156,18 @@ int sp_lift(struct cubin *cu, int sec, struct sp_func *f, char *why)
             continue;
         }
         if (name_is(&p->in, "BRX") || name_is(&p->in, "JMX")) {
-            sprintf(why, "%.100s+0x%lx: an indirect branch (its table is not rewritten yet)", s->name, i * 16);
-            return 1;
+            if (jump_table(cu, sec, 0) < 0) {
+                sprintf(why, "%.100s+0x%lx: an indirect branch whose table is not understood", s->name, i * 16);
+                return 1;
+            }
         }
         p->relf = rel_field(&p->in);
+        if (p->relf < 0 && (name_is(&p->in, "BRX") || name_is(&p->in, "JMX"))) {
+            /* the base the table's offsets are added to: a signed immediate, pc-relative like a branch's */
+            int q;
+            for (q = 0; q < sass_classes[p->in.cls].nf; q++)
+                if (sass_classes[p->in.cls].f[q].kind == SASS_K_SHEX) p->relf = q;
+        }
         if (p->relf >= 0) {
             const struct sass_field *fd = &sass_classes[p->in.cls].f[p->relf];
             sass_u64 v = p->in.f[p->relf];
@@ -328,6 +385,12 @@ int sp_emit(struct sp_func *f, char *why)
         w64(data + i * 16 + 8, hi);
     }
 
+    /* jump tables: before the attributes, which say what is one */
+    {
+        int has = 0;
+        for (i = 0; i < n && !has; i++) has = name_is(&f->v[i].in, "BRX") || name_is(&f->v[i].in, "JMX");
+        if (has) jump_table(cu, f->sec, &m);
+    }
     /* the function's attributes */
     for (k = 1; k < cu->nsec; k++) {
         struct cu_sec *t = &cu->sec[k];

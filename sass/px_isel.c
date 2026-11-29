@@ -49,12 +49,13 @@ struct is {
     int surveyed; /* (the statement being selected has been reported) */
     /* the function being selected: the kernel, or a function called from it, whose statements stand in
        place of the call (its registers from rb, its labels from lb, its local variables from fb in the frame) */
+#define PX_NBIND 2048
     int rb, lb, depth, retlab, tmp0;
     long fb, top;
     struct bind {
         const char *name;
         long off;
-    } bind[96]; /* .param variables and the function's own parameters: their places in the frame */
+    } bind[PX_NBIND]; /* .param variables and the function's own parameters: their places in the frame */
     int nbind;
     const struct px_func *stack[12];
     int *pkof; /* of each register of f: the pack it is in + 1, or 0 (packs) */
@@ -1094,11 +1095,22 @@ static void sel(struct is *s, const struct px_stmt *st)
             fail(s, "a call too deep, or with other parameters than the function has", st);
             return;
         }
-        for (i = 0; i <= s->depth; i++)
-            if (s->stack[i] == cf) {
+        /* A function that calls itself (through others too) stands in itself, as any call does, up to three
+           deep; a call deeper than that is a trap, since there is no stack of return addresses here. (ufsm's
+           __math_scale calls itself once, with the sign changed.) PX_NORECUR: such a kernel is refused. */
+        {
+            int seen = 0;
+            for (i = 0; i <= s->depth; i++)
+                seen += s->stack[i] == cf;
+            if (seen && (getenv("PX_NORECUR") || s->depth >= 9)) {
                 fail(s, "a function that calls itself: not selected yet", st);
                 return;
             }
+            if (seen >= 3) {
+                E(s, "BPT.TRAP 0x1", 0);
+                return;
+            }
+        }
         for (i = 0; i < cf->nret + cf->npar; i++) {
             const struct px_opnd *q = i < cf->nret ? &rets[1 + i] : &args[1 + i - cf->nret];
             offs[i] = q->kind == PX_O_SYM ? bound(s, q->sym) : -1;
@@ -1107,7 +1119,7 @@ static void sel(struct is *s, const struct px_stmt *st)
                 return;
             }
         }
-        if (s->nbind + cf->nret + cf->npar > 90) {
+        if (s->nbind + cf->nret + cf->npar > PX_NBIND - 6) {
             fail(s, "too many parameter variables alive", st);
             return;
         }
@@ -2856,7 +2868,11 @@ static void body(struct is *s)
             const char *nm;
             size_t nl = 0;
             long sz = param_decl(st->name, &nm, &nl);
-            if (sz && s->nbind < 96) {
+            if (sz && s->nbind >= PX_NBIND) {
+                fail(s, "too many parameter variables alive", st);
+                return;
+            }
+            if (sz) {
                 /* (the name may be declared again further on, for another call: the last one counts) */
                 long al = sz >= 8 ? 8 : 4;
                 char *copy = (char *)malloc(nl + 1);

@@ -59,6 +59,8 @@ struct px_stmt {
 
 /* register kinds, by their .reg type */
 enum { PX_R_B8, PX_R_B16, PX_R_B32, PX_R_B64, PX_R_F32, PX_R_F64, PX_R_PRED, PX_R_B128, PX_R_OTHER };
+/* (PX_R_B128 is also what instruction selection keeps a vector of four 32-bit values in: four machine
+   registers that follow each other, the first a multiple of 4) */
 
 struct px_reg {
     const char *name; /* "%r12" */

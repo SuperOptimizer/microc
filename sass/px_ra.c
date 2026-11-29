@@ -19,9 +19,15 @@ static int ends_block(const struct px_minsn *mi)
     return mi->target >= 0 || !strcmp(mi->text, "EXIT");
 }
 
+/* how many machine registers a virtual one takes */
+static int width(int kind)
+{
+    return kind == PX_R_B128 ? 4 : kind == PX_R_B64 || kind == PX_R_F64 ? 2 : 1;
+}
+
 static int wide(int kind)
 {
-    return kind == PX_R_B64 || kind == PX_R_F64;
+    return width(kind) > 1;
 }
 
 struct iv {
@@ -76,7 +82,8 @@ int px_ra(struct px_mfunc *o, const char **err)
             SET(gen, b, mi->guard);
         /* (what is read first; a 64-bit register written by halves, or anything written under a guard, is read too) */
         for (k = 0; k < mi->nop; k++) {
-            int v = mi->op[k].v, partial = mi->op[k].def && (mi->guard >= 0 || (wide(o->vkind[v]) && mi->op[k].half));
+            /* (a write of one part of a wider register by a MOV keeps the rest: it is read too) */
+            int v = mi->op[k].v, partial = mi->op[k].def && (mi->guard >= 0 || (wide(o->vkind[v]) && (mi->op[k].half || !strncmp(mi->text, "MOV \1", 5))));
             if ((!mi->op[k].def || partial) && !BIT(kill, b, v))
                 SET(gen, b, v);
         }
@@ -151,9 +158,9 @@ int px_ra(struct px_mfunc *o, const char **err)
                 if (o->vkind[u] == PX_R_PRED)
                     usedp[o->phys[u]] = 0;
                 else {
-                    usedr[o->phys[u]] = 0;
-                    if (wide(o->vkind[u]))
-                        usedr[o->phys[u] + 1] = 0;
+                    int q;
+                    for (q = 0; q < width(o->vkind[u]); q++)
+                        usedr[o->phys[u] + q] = 0;
                 }
             } else
                 act[k++] = act[j];
@@ -166,13 +173,18 @@ int px_ra(struct px_mfunc *o, const char **err)
             if (r >= 0)
                 usedp[r] = 1;
         } else if (wide(kind)) {
-            for (j = 2; j + 1 < NREG && r < 0; j += 2)
-                if (!usedr[j] && !usedr[j + 1])
+            int wd = width(kind), q;
+            for (j = wd == 4 ? 4 : 2; j + wd <= NREG && r < 0; j += wd) {
+                for (q = 0; q < wd && !usedr[j + q]; q++)
+                    ;
+                if (q == wd)
                     r = j;
+            }
             if (r >= 0) {
-                usedr[r] = usedr[r + 1] = 1;
-                if (r + 2 > o->nregs)
-                    o->nregs = r + 2;
+                for (q = 0; q < wd; q++)
+                    usedr[r + q] = 1;
+                if (r + wd > o->nregs)
+                    o->nregs = r + wd;
             }
         } else {
             for (j = 0; j < NREG && r < 0; j++)
@@ -224,7 +236,7 @@ int px_mprint_phys(const struct px_mfunc *o, const struct px_minsn *mi, char *b)
             if (o->vkind[q->v] == PX_R_PRED)
                 n += sprintf(b + n, "P%d", o->phys[q->v]);
             else
-                n += sprintf(b + n, "R%d", o->phys[q->v] + (q->half ? 1 : 0));
+                n += sprintf(b + n, "R%d", o->phys[q->v] + q->half);
         } else
             b[n++] = *p;
     }

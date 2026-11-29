@@ -10,7 +10,7 @@
 struct px_mop {
     int v;              /* the virtual register */
     unsigned char def;  /* written by the instruction */
-    unsigned char half; /* the upper half of a 64-bit register */
+    unsigned char half; /* which 32 bits of a wider register: 1 the upper half of a 64-bit one, 0 to 3 of a vector of four */
 };
 
 struct px_minsn {

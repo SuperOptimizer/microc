@@ -122,6 +122,9 @@ static struct px_minsn *E(struct is *s, const char *fmt, int nv, ...)
             if (p[1] == 'h') {
                 half = 1;
                 p++;
+            } else if (p[1] == 'x' || p[1] == 'y' || p[1] == 'z') { /* members 1 to 3 of a vector of four */
+                half = p[1] - 'x' + 1;
+                p++;
             }
             if (idx >= nv) {
                 fail(s, "px_isel: a format names a value it was not given", 0);
@@ -669,6 +672,44 @@ static void sel(struct is *s, const struct px_stmt *st)
         else
             sprintf(fmt, "STS%s [$1%s], $0", sfx_ld(t), offs);
         E(s, fmt, 2, x, R(a->reg));
+        return;
+    }
+    /* vectors: loads into, and stores from, registers that follow each other */
+    if ((!strcmp(op, "ld") || !strcmp(op, "st") || !strcmp(op, "ldmatrix")) && (has(&o, "v2") || has(&o, "v4") || op[2] == 'm') && na == 2) {
+        int ld = op[0] == 'l', mat = op[2] == 'm', n4 = mat || has(&o, "v4"), shared = has(&o, "shared"), k;
+        const struct px_opnd *a = arg(s, st, ld ? 1 : 0), *vec = arg(s, st, ld ? 0 : 1);
+        struct val q = R(newv(s, n4 ? PX_R_B128 : PX_R_B64));
+        static const char *const out4[] = {"MOV @0, $1", "MOV @0, $1x", "MOV @0, $1y", "MOV @0, $1z"};
+        static const char *const in4[] = {"MOV @0, $1", "MOV @0x, $1", "MOV @0y, $1", "MOV @0z, $1"};
+        char offs[40];
+        if (!a || a->kind != PX_O_MEM || a->reg < 0 || !vec || vec->kind != PX_O_VEC || vec->n != (n4 ? 4 : 2) ||
+            (mat && strcmp(st->name, "ldmatrix.sync.aligned.m8n8.x4.shared.b16")) || (!mat && strcmp(t, "b32") && strcmp(t, "f32") && strcmp(t, "u32"))) {
+            fail(s, "a vector load or store of a kind not selected yet", st);
+            return;
+        }
+        for (k = 1; k <= vec->n; k++)
+            if (vec[k].kind != PX_O_REG) {
+                fail(s, "a vector with a member that is not a register", st);
+                return;
+            }
+        offs[0] = 0;
+        if (a->off)
+            sprintf(offs, a->off < 0 ? "-0x%lx" : "+0x%lx", a->off < 0 ? -a->off : a->off);
+        if (!shared)
+            s->o->uses_desc = 1;
+        if (!ld)
+            for (k = 0; k < vec->n; k++)
+                E(s, n4 ? in4[k] : k ? "MOV @0h, $1" : "MOV @0, $1", 2, q, R(vec[k + 1].reg));
+        if (mat)
+            sprintf(fmt, "LDSM.16.M88.4 @0, [$1%s]", offs);
+        else if (shared)
+            sprintf(fmt, ld ? "LDS%s @0, [$1%s]" : "STS%s [$1%s], $0", n4 ? ".128" : ".64", offs);
+        else
+            sprintf(fmt, ld ? "LD%s.E%s @0, desc[UR4][$1.64%s]" : "ST%s.E%s desc[UR4][$1.64%s], $0", has(&o, "global") ? "G" : "", n4 ? ".128" : ".64", offs);
+        E(s, fmt, 2, q, R(a->reg));
+        if (ld)
+            for (k = 0; k < vec->n; k++)
+                E(s, n4 ? out4[k] : k ? "MOV @0, $1h" : "MOV @0, $1", 2, R(vec[k + 1].reg), q);
         return;
     }
     fail(s, "not selected yet", st);

@@ -5,11 +5,13 @@
  *                            file, compare bytes; print coverage totals
  *   sasstool dis FILE        disassemble the code sections
  *   sasstool info FILE       sections, segments, symbols, .nv.info records
+ *   sasstool pass NAME [-o OUT] FILE...   run an edit pass (pass.h)
  *   sasstool check DB        DB lines are "hi lo pc count text" (hex words,
  *                            nvdisasm raw-mode text): decode, re-encode and
  *                            print each; report every difference
  */
 #include "cubin.h"
+#include "pass.h"
 #include "sass.h"
 
 #include <stdio.h>
@@ -373,13 +375,54 @@ static int do_check(const char *path, int verbose)
     return 0;
 }
 
+/* pass NAME IN... : run a pass (pass.h) over each cubin; with -o OUT after
+ * NAME, write the one result there; otherwise only say what happened */
+static int do_pass(int argc, char **argv)
+{
+    const char *name = argv[0], *outfn = 0;
+    int i = 1, bad = 0, n = 0;
+    if (argc > 2 && strcmp(argv[1], "-o") == 0) {
+        outfn = argv[2];
+        i = 3;
+    }
+    for (; i < argc; i++) {
+        size_t len, olen;
+        cu_u8 *buf = slurp(argv[i], &len), *out;
+        char why[256];
+        if (!buf) {
+            fprintf(stderr, "%s: cannot read\n", argv[i]);
+            return 1;
+        }
+        n++;
+        why[0] = 0;
+        if (sp_run(name, buf, len, &out, &olen, why)) {
+            printf("%s: %s\n", argv[i], why);
+            bad++;
+        } else {
+            if (outfn) {
+                FILE *f = fopen(outfn, "wb");
+                if (!f || fwrite(out, 1, olen, f) != olen) {
+                    fprintf(stderr, "%s: cannot write\n", outfn);
+                    return 1;
+                }
+                fclose(f);
+            }
+            free(out);
+        }
+        free(buf);
+    }
+    printf("pass %s: %d files, %d refused\n", name, n, bad);
+    return bad != 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc >= 4 && strcmp(argv[1], "pass") == 0) return do_pass(argc - 2, argv + 2);
     if (argc >= 3 && strcmp(argv[1], "rt") == 0) return do_rt(argc - 2, argv + 2);
     if (argc == 3 && strcmp(argv[1], "dis") == 0) return do_dis(argv[2]);
     if (argc == 3 && strcmp(argv[1], "info") == 0) return do_info(argv[2]);
     if (argc >= 3 && strcmp(argv[1], "check") == 0)
         return do_check(argv[2], argc > 3 ? atoi(argv[3]) : 3);
-    fprintf(stderr, "usage: sasstool rt FILE... | dis FILE | info FILE | check DB [N]\n");
+    fprintf(stderr, "usage: sasstool rt FILE... | dis FILE | info FILE | check DB [N] | pass NAME [-o OUT] FILE...\n");
     return 2;
 }

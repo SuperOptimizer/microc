@@ -13,8 +13,8 @@
 CC ?= cc
 CFLAGS = -std=c89 -pedantic -Wall -Wextra -Werror -O2
 
-sasstool: sasstool.c sass.c sasstab.c cubin.c sass.h cubin.h eiattr.h
-	$(CC) $(CFLAGS) -o $@ sasstool.c sass.c sasstab.c cubin.c
+sasstool: sasstool.c sass.c sasstab.c cubin.c pass.c sass.h cubin.h pass.h eiattr.h
+	$(CC) $(CFLAGS) -o $@ sasstool.c sass.c sasstab.c cubin.c pass.c
 
 tables:
 	python3 gen/mktab.py sm120.def sasstab.c

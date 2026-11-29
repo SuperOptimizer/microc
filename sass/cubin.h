@@ -65,6 +65,8 @@ struct cu_seg {
     cu_u64 filesz;
     cu_u64 memsz;
     cu_u64 align;
+    int first, last; /* the sections it covers; first -1: the program header table; 0: not known */
+    int own;         /* of first..last: 0 all, 1 those of its own protection, 2 those with file bytes */
 };
 
 struct cu_sym {

@@ -60,6 +60,43 @@ void cubin_free(struct cubin *c)
     c->nsec = c->nseg = 0;
 }
 
+static cu_u32 sec_class(const struct cu_sec *s)
+{
+    if (!(s->flags & CU_SHF_ALLOC)) return 0;
+    if (s->flags & CU_SHF_MERC) return 0;
+    if (s->flags & CU_SHF_EXEC) return 5;
+    if (s->flags & CU_SHF_WRITE) return 6;
+    return 4;
+}
+
+/* The file range and memory size of a segment over sections first..last
+ * (own 1: only those of the segment's protection; 2: only those with file bytes). */
+static void seg_span(const struct cubin *c, const struct cu_seg *g, int own, cu_u64 *off, cu_u64 *filesz, cu_u64 *memsz)
+{
+    cu_u64 lo = 0, fend = 0, mem = 0;
+    int k, any = 0;
+    for (k = g->first; k <= g->last; k++) {
+        const struct cu_sec *s = &c->sec[k];
+        cu_u32 cl = sec_class(s);
+        if (!cl || (own == 1 && cl != g->flags) || (own == 2 && s->type == CU_SHT_NOBITS)) continue;
+        if (!any) {
+            lo = s->off;
+            any = 1;
+        }
+        if (s->type == CU_SHT_NOBITS) {
+            if (s->off > lo && s->off - lo > mem) mem = s->off - lo;
+            if (s->off > fend) fend = s->off;
+            mem = align_up(mem, s->align) + s->size;
+        } else {
+            fend = s->off + s->size;
+            mem = fend - lo;
+        }
+    }
+    *off = lo;
+    *filesz = fend > lo ? fend - lo : 0;
+    *memsz = mem;
+}
+
 int cubin_read(const cu_u8 *buf, size_t len, struct cubin *c, char *err)
 {
     int i;
@@ -188,6 +225,35 @@ int cubin_read(const cu_u8 *buf, size_t len, struct cubin *c, char *err)
         g->filesz = g64(h + 32);
         g->memsz = g64(h + 40);
         g->align = g64(h + 48);
+        g->first = g->last = 0;
+        if (g->off == c->phoff) {
+            g->first = g->last = -1;
+        } else {
+            /* the allocated sections inside it: all of them (the driver's
+             * linker puts constants and code in one segment), or those of
+             * its own protection (ptxas: one segment a class), or all that
+             * have file bytes, whichever gives the segment back */
+            cu_u64 span = g->filesz > g->memsz ? g->filesz : g->memsz;
+            int pass, k;
+            for (pass = 0; pass < 3; pass++) {
+                cu_u64 o, fs, ms;
+                g->first = g->last = 0;
+                for (k = 1; k < c->nsec; k++) {
+                    const struct cu_sec *s = &c->sec[k];
+                    cu_u64 sz = s->type == CU_SHT_NOBITS ? 0 : s->size;
+                    cu_u32 cl = sec_class(s);
+                    if (!cl || (pass == 1 && cl != g->flags) || (pass == 2 && s->type == CU_SHT_NOBITS)) continue;
+                    if (s->off < g->off || s->off + sz > g->off + span) continue;
+                    if (!g->first) g->first = k;
+                    g->last = k;
+                }
+                if (!g->first) continue;
+                seg_span(c, g, pass, &o, &fs, &ms);
+                if (o == g->off && fs == g->filesz && ms == g->memsz) break;
+                g->first = g->last = 0;
+            }
+            g->own = pass;
+        }
     }
     return 0;
 }
@@ -202,15 +268,6 @@ int cubin_find(const struct cubin *c, const char *name)
 
 /* Which loadable segment a section belongs to: 0 none, else the p_flags
  * of the segment (5 = R+X code, 6 = R+W data, 4 = read-only data). */
-static cu_u32 seg_class(const struct cu_sec *s)
-{
-    if (!(s->flags & CU_SHF_ALLOC)) return 0;
-    if (s->flags & CU_SHF_MERC) return 0;
-    if (s->flags & CU_SHF_EXEC) return 5;
-    if (s->flags & CU_SHF_WRITE) return 6;
-    return 4;
-}
-
 int cubin_layout(struct cubin *c, char *err)
 {
     cu_u64 off = EHSIZE;
@@ -237,7 +294,7 @@ int cubin_layout(struct cubin *c, char *err)
     for (j = 0; j < c->nseg; j++) {
         struct cu_seg *g = &c->seg[j];
         cu_u64 lo, fend = 0, mem = 0;
-        if (g->type == 6 || (g->type == 1 && !seen4)) {
+        if (g->first < 0 || (!g->first && (g->type == 6 || (g->type == 1 && !seen4)))) {
             if (g->type == 1) seen4 = 1;
             g->off = c->phoff;
             g->filesz = g->memsz = (cu_u64)c->nseg * PHSIZE;
@@ -247,13 +304,17 @@ int cubin_layout(struct cubin *c, char *err)
             sprintf(err, "segment %d: type %u not handled", j, g->type);
             return -1;
         }
-        while (i < c->nsec && seg_class(&c->sec[i]) == 0) i++;
-        if (i >= c->nsec || seg_class(&c->sec[i]) != g->flags) {
+        if (g->first > 0) {
+            seg_span(c, g, g->own, &g->off, &g->filesz, &g->memsz);
+            continue;
+        }
+        while (i < c->nsec && sec_class(&c->sec[i]) == 0) i++;
+        if (i >= c->nsec || sec_class(&c->sec[i]) != g->flags) {
             sprintf(err, "segment %d: no run of sections for flags %u", j, g->flags);
             return -1;
         }
         lo = c->sec[i].off;
-        for (; i < c->nsec && seg_class(&c->sec[i]) == g->flags; i++) {
+        for (; i < c->nsec && sec_class(&c->sec[i]) == g->flags; i++) {
             struct cu_sec *s = &c->sec[i];
             if (s->type == CU_SHT_NOBITS) {
                 if (s->off > lo && s->off - lo > mem) mem = s->off - lo;

@@ -262,6 +262,50 @@ static void survey(const struct px_func *f, const struct px_stmt *st, const char
     nmiss++;
 }
 
+/* the other modules of the program (PX_LIB: files, colons between): where a call finds what its module lacks */
+static struct px_module *libs[64];
+static int nlibs;
+
+static const struct px_func *find_fn(const char *name, const struct px_module **m)
+{
+    int i, k;
+    char alt[300];
+    /* (the device library as it is built: mcdw_<name>, mangled; the run time hands it out as __mcuda_<name>) */
+    alt[0] = 0;
+    if (!strncmp(name, "__mcuda_", 8) && strlen(name) < 200)
+        sprintf(alt, "_Z%dmcdw_%s", (int)strlen(name + 8) + 5, name + 8);
+    for (i = 0; i < nlibs; i++)
+        for (k = 0; k < libs[i]->nfn; k++)
+            if (libs[i]->fn[k].defined &&
+                (!strcmp(libs[i]->fn[k].name, name) || (alt[0] && !strncmp(libs[i]->fn[k].name, alt, strlen(alt))))) {
+                *m = libs[i];
+                return &libs[i]->fn[k];
+            }
+    return 0;
+}
+
+static void read_libs(void)
+{
+    const char *e = getenv("PX_LIB");
+    char name[1024];
+    while (e && *e && nlibs < 64) {
+        size_t n = strcspn(e, ":"), len;
+        const char *err;
+        char *text;
+        if (n < sizeof name) {
+            memcpy(name, e, n);
+            name[n] = 0;
+            text = slurp(name, &len);
+            if (!text || !(libs[nlibs] = px_parse(text, len, &err)))
+                fprintf(stderr, "pxtool: %s: %s\n", name, text ? err : "cannot read");
+            else
+                nlibs++;
+        }
+        e += n + (e[n] == ':');
+    }
+    px_isel_find = find_fn;
+}
+
 static int isel_main(int argc, char **argv)
 {
     int a, i, j, quiet = getenv("PX_QUIET") != 0, sv = !strcmp(argv[1], "missing");
@@ -270,6 +314,7 @@ static int isel_main(int argc, char **argv)
         px_isel_survey = survey;
         quiet = 1;
     }
+    read_libs();
     for (a = 2; a < argc; a++) {
         size_t n;
         char *text = slurp(argv[a], &n), line[PX_MTEXT + 80];
@@ -281,7 +326,7 @@ static int isel_main(int argc, char **argv)
         }
         for (i = 0; i < m->nfn; i++) {
             struct px_mfunc *o;
-            if (!m->fn[i].defined)
+            if (!m->fn[i].defined || !m->fn[i].entry)
                 continue;
             nfn++;
             for (j = 0; j < m->fn[i].nst; j++)
@@ -342,6 +387,7 @@ int main(int argc, char **argv)
             fprintf(stderr, "pxtool: cannot read the cubin or the PTX\n");
             return 2;
         }
+        read_libs();
         r = px_install((const unsigned char *)img, n, ptx, pn, &o, &on, stdout, why);
         if (r < 0) {
             fprintf(stderr, "pxtool: %s\n", why);

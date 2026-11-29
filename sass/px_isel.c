@@ -47,9 +47,19 @@ struct is {
     char err[400];
     int bad;
     int surveyed; /* (the statement being selected has been reported) */
-    int *lab; /* PTX label (statement index) -> our label number; by name through labname */
-    int ntid_v[3]; /* (unused yet) */
+    /* the function being selected: the kernel, or a function called from it, whose statements stand in
+       place of the call (its registers from rb, its labels from lb, its local variables from fb in the frame) */
+    int rb, lb, depth, retlab, tmp0;
+    long fb, top;
+    struct bind {
+        const char *name;
+        long off;
+    } bind[96]; /* .param variables and the function's own parameters: their places in the frame */
+    int nbind;
+    const struct px_func *stack[12];
 };
+
+static void body(struct is *s);
 
 /* a value handed to the emitter */
 struct val {
@@ -218,7 +228,7 @@ static struct val V(struct is *s, const struct px_stmt *st, int k)
         return I(0);
     }
     if (o->kind == PX_O_REG && o->reg2 < 0 && !o->neg)
-        return R(o->reg);
+        return R(s->rb + o->reg);
     if (o->kind == PX_O_IMM || o->kind == PX_O_FIMM)
         return I(o->v);
     fail(s, "an operand of a kind not selected yet", st);
@@ -307,8 +317,57 @@ static int label_of(struct is *s, const char *name)
     int i;
     for (i = 0; i < s->f->nst; i++)
         if (s->f->st[i].kind == PX_S_LABEL && !strcmp(s->f->st[i].name, name))
-            return i;
+            return s->lb + i;
     return -1;
+}
+
+static long bound(struct is *s, const char *name)
+{
+    int i;
+    for (i = s->nbind; i-- > 0;)
+        if (!strcmp(s->bind[i].name, name))
+            return s->bind[i].off;
+    return -1;
+}
+
+/* a declaration ".param [.align N] .type name[count]": the name's length and place in d, the bytes; 0: not one */
+static long param_decl(const char *d, const char **name, size_t *nl)
+{
+    const char *p = d, *q;
+    long esz, cnt = 1;
+    if (strncmp(p, ".param", 6))
+        return 0;
+    p += 6;
+    if ((q = strstr(p, ".align")) != 0)
+        (void)strtol(q + 6, (char **)&p, 10);
+    while (*p == ' ' || *p == '\t')
+        p++;
+    if (*p != '.')
+        return 0;
+    esz = strstr(p, "64") == p + 2 ? 8 : strstr(p, "32") == p + 2 ? 4 : strstr(p, "16") == p + 2 ? 2 : 1;
+    while (*p && *p != ' ' && *p != '\t')
+        p++;
+    while (*p == ' ' || *p == '\t')
+        p++;
+    *nl = strcspn(p, "[; \t");
+    *name = p;
+    if (p[*nl] == '[')
+        cnt = strtol(p + *nl + 1, 0, 10);
+    return esz * (cnt ? cnt : 1);
+}
+
+const struct px_func *(*px_isel_find)(const char *name, const struct px_module **m);
+
+/* the function a call names: in this module, or wherever the caller of px_isel knows one */
+static const struct px_func *callee(struct is *s, const char *name, const struct px_module **m)
+{
+    int i;
+    for (i = 0; i < s->m->nfn; i++)
+        if (s->m->fn[i].defined && !strcmp(s->m->fn[i].name, name)) {
+            *m = s->m;
+            return &s->m->fn[i];
+        }
+    return px_isel_find ? px_isel_find(name, m) : 0;
 }
 
 /* the place of a parameter in the kernel's block of constants: parameters stand from 0x380 on, each at a
@@ -428,7 +487,7 @@ static struct val gather(struct is *s, const struct px_stmt *st, int k, int n)
     for (i = 0; i < n; i++) {
         struct val m;
         if (vec[i + 1].kind == PX_O_REG)
-            m = R(vec[i + 1].reg);
+            m = R(s->rb + vec[i + 1].reg);
         else if (vec[i + 1].kind == PX_O_IMM || vec[i + 1].kind == PX_O_FIMM)
             m = I(vec[i + 1].v & 0xffffffffUL);
         else {
@@ -447,7 +506,7 @@ static void scatter(struct is *s, const struct px_stmt *st, int k, struct val q)
     const struct px_opnd *vec = arg(s, st, k);
     int i;
     for (i = 0; i < vec->n; i++)
-        E(s, vec->n == 4 ? out4[i] : i ? "MOV @0, $1h" : "MOV @0, $1", 2, R(vec[i + 1].reg), q);
+        E(s, vec->n == 4 ? out4[i] : i ? "MOV @0, $1h" : "MOV @0, $1", 2, R(s->rb + vec[i + 1].reg), q);
 }
 
 /* A scale's selector, vector operand k: {byte, thread} as constants; byte + 4 * thread, or -1. */
@@ -530,12 +589,115 @@ static void sel(struct is *s, const struct px_stmt *st)
     ftz = has(&o, "ftz");
 
     if (!strcmp(op, "ret")) {
+        if (s->depth) {
+            struct px_minsn *mi = E(s, "BRA", 0);
+            mi->target = s->retlab;
+            return;
+        }
         if (!s->f->entry) {
-            fail(s, "ret in a function that is not a kernel: not selected yet", st);
+            fail(s, "ret in a function that is not a kernel and not called from one", st);
             return;
         }
         E(s, "EXIT", 0);
         return;
+    }
+    /* A call: the function's statements here, with registers and labels of their own. What the caller put in
+       its .param variables is in the frame, and the function's parameters and results are those places. */
+    if (!strcmp(op, "call") && !st->guard) {
+        const struct px_opnd *a0 = arg(s, st, 0), *fn = a0 && a0->kind == PX_O_LIST ? arg(s, st, 1) : a0;
+        const struct px_opnd *rets = a0 && a0->kind == PX_O_LIST ? a0 : 0, *args = arg(s, st, rets ? 2 : 1);
+        const struct px_module *cm = 0;
+        const struct px_func *cf = fn && fn->kind == PX_O_SYM ? callee(s, fn->sym, &cm) : 0;
+        struct is sv;
+        struct px_minsn *mi;
+        long tot;
+        int i, nb0 = s->nbind;
+        long offs[40];
+        if (!cf || (args && args->kind != PX_O_LIST)) {
+            fail(s, "a call of a function that is not defined here", st);
+            return;
+        }
+        if (s->depth >= 11 || (rets ? rets->n : 0) != cf->nret || (args ? args->n : 0) != cf->npar || cf->nret + cf->npar > 40) {
+            fail(s, "a call too deep, or with other parameters than the function has", st);
+            return;
+        }
+        for (i = 0; i <= s->depth; i++)
+            if (s->stack[i] == cf) {
+                fail(s, "a function that calls itself: not selected yet", st);
+                return;
+            }
+        for (i = 0; i < cf->nret + cf->npar; i++) {
+            const struct px_opnd *q = i < cf->nret ? &rets[1 + i] : &args[1 + i - cf->nret];
+            offs[i] = q->kind == PX_O_SYM ? bound(s, q->sym) : -1;
+            if (offs[i] < 0) {
+                fail(s, "a call's operand that is not a .param variable declared before it", st);
+                return;
+            }
+        }
+        if (s->nbind + cf->nret + cf->npar > 90) {
+            fail(s, "too many parameter variables alive", st);
+            return;
+        }
+        sv = *s;
+        for (i = 0; i < cf->nret + cf->npar; i++) {
+            s->bind[s->nbind].name = i < cf->nret ? cf->ret[i].name : cf->par[i - cf->nret].name;
+            s->bind[s->nbind++].off = offs[i];
+        }
+        s->f = cf;
+        s->m = cm;
+        s->depth++;
+        s->stack[s->depth] = cf;
+        s->rb = s->o->nv;
+        for (i = 0; i < cf->nreg; i++)
+            (void)newv(s, cf->reg[i].kind);
+        s->lb = s->o->nlab;
+        s->o->nlab += cf->nst;
+        s->retlab = s->o->nlab++;
+        (void)local_off(s, "", &tot);
+        s->fb = s->top;
+        s->top += tot;
+        body(s);
+        mi = newi(s);
+        mi->label = s->retlab;
+        /* back in the caller (what was made stays: instructions, registers, labels, the frame's top, a failure) */
+        s->f = sv.f;
+        s->m = sv.m;
+        s->depth = sv.depth;
+        s->rb = sv.rb;
+        s->lb = sv.lb;
+        s->retlab = sv.retlab;
+        s->fb = sv.fb;
+        s->nbind = nb0;
+        return;
+    }
+    /* the .param variables of a call, and a called function's parameters: in the frame */
+    if ((!strcmp(op, "ld") || !strcmp(op, "st")) && has(&o, "param") && o.n == 3) {
+        int ld = op[0] == 'l';
+        const struct px_opnd *a = arg(s, st, ld ? 1 : 0);
+        long off = a && a->kind == PX_O_MEM && a->reg < 0 && a->sym ? bound(s, a->sym) : -1;
+        if (off >= 0 || (a && a->kind == PX_O_MEM && a->reg >= 0 && s->depth)) {
+            struct val x = ld ? V(s, st, 0) : VR(s, st, 1, is64(t) ? PX_R_B64 : PX_R_B32);
+            if (!ld && x.kind == 2 && is64(t)) {
+                x = R(newv(s, PX_R_B64));
+                E(s, "MOV ^0, RZ", 1, x);
+                E(s, "MOV @0h, RZ", 1, x);
+            }
+            if (off >= 0) {
+                if (off + a->off)
+                    sprintf(fmt, ld ? "LDL%s @0, [R1+0x%lx]" : "STL%s [R1+0x%lx], $0", sfx_ld(t), off + a->off);
+                else
+                    sprintf(fmt, ld ? "LDL%s @0, [R1]" : "STL%s [R1], $0", sfx_ld(t));
+                E(s, fmt, 1, x);
+            } else {
+                char offs2[40];
+                offs2[0] = 0;
+                if (a->off)
+                    sprintf(offs2, a->off < 0 ? "-0x%lx" : "+0x%lx", a->off < 0 ? -a->off : a->off);
+                sprintf(fmt, ld ? "LDL%s @0, [$1%s]" : "STL%s [$1%s], $0", sfx_ld(t), offs2);
+                E(s, fmt, 2, x, R(s->rb + a->reg));
+            }
+            return;
+        }
     }
     if (!strcmp(op, "bra")) {
         const struct px_opnd *a = arg(s, st, 0);
@@ -547,6 +709,13 @@ static void sel(struct is *s, const struct px_stmt *st)
         }
         mi = E(s, "BRA", 0);
         mi->target = l;
+        return;
+    }
+    if (!strcmp(op, "ld") && has(&o, "param") && !s->depth && arg(s, st, 1) && arg(s, st, 1)->kind == PX_O_MEM && arg(s, st, 1)->reg >= 0) {
+        /* (through the address of a kernel's parameter: its place among the parameters) */
+        const struct px_opnd *a = arg(s, st, 1);
+        sprintf(fmt, "LDC%s @0, c[0x0][$1+0x%lx]", sfx_ld(t), 0x380 + a->off);
+        E(s, fmt, 2, V(s, st, 0), R(s->rb + a->reg));
         return;
     }
     if (!strcmp(op, "ld") && has(&o, "param")) {
@@ -579,7 +748,7 @@ static void sel(struct is *s, const struct px_stmt *st)
             sprintf(fmt, "LD%s.E%s @0, desc[UR4][$1.64%s]", glob ? "G" : "", sfx_ld(t), offs);
         else
             sprintf(fmt, "ST%s.E%s desc[UR4][$1.64%s], $0", glob ? "G" : "", sfx_ld(t), offs);
-        E(s, fmt, 2, x, R(a->reg));
+        E(s, fmt, 2, x, R(s->rb + a->reg));
         return;
     }
     if (!strcmp(op, "mov")) {
@@ -617,9 +786,22 @@ static void sel(struct is *s, const struct px_stmt *st)
             /* the address of a variable in shared memory: its place, and the block's number in the upper byte */
             long off = shared_off(s, a->sym), tot, loff = local_off(s, a->sym, &tot);
             struct val tmp, d = V(s, st, 0);
+            if (loff < 0 && bound(s, a->sym) < 0 && !s->depth && is64(t)) {
+                long psz = 0, po = param_off(s, a->sym, &psz);
+                if (po >= 0) {
+                    /* the address of a kernel's parameter: its place among the parameters (ld.param adds the rest) */
+                    E(s, "MOV ^0, $1", 2, d, I((px_u64)(po + a->off)));
+                    E(s, "MOV @0h, RZ", 1, d);
+                    return;
+                }
+            }
+            if (loff < 0 && bound(s, a->sym) >= 0) {
+                /* (the address of a parameter in the frame) */
+                loff = bound(s, a->sym) - s->fb;
+            }
             if (loff >= 0) {
                 /* a local variable: R1 is the frame's lowest address (in local memory: 32 bits) */
-                s->o->frame = tot;
+                loff += s->fb;
                 if (loff + a->off)
                     E(s, "IADD @0, R1, $1", 2, d, I((px_u64)(loff + a->off)));
                 else
@@ -973,7 +1155,7 @@ static void sel(struct is *s, const struct px_stmt *st)
             sprintf(fmt, "LDL%s @0, [$1%s]", sfx_ld(t), offs);
         else
             sprintf(fmt, "STL%s [$1%s], $0", sfx_ld(t), offs);
-        E(s, fmt, 2, x, R(a->reg));
+        E(s, fmt, 2, x, R(s->rb + a->reg));
         return;
     }
     if ((!strcmp(op, "ld") || !strcmp(op, "st")) && has(&o, "shared") && o.n == 3) {
@@ -992,7 +1174,7 @@ static void sel(struct is *s, const struct px_stmt *st)
             sprintf(fmt, "LDS%s @0, [$1%s]", sfx_ld(t), offs);
         else
             sprintf(fmt, "STS%s [$1%s], $0", sfx_ld(t), offs);
-        E(s, fmt, 2, x, R(a->reg));
+        E(s, fmt, 2, x, R(s->rb + a->reg));
         return;
     }
     /* 32-bit division and remainder. By 0 the result is ~0 (what ptxas's code gives; PTX leaves it open). */
@@ -1326,7 +1508,7 @@ static void sel(struct is *s, const struct px_stmt *st)
         if (a->off)
             sprintf(offs, a->off < 0 ? "-0x%lx" : "+0x%lx", a->off < 0 ? -a->off : a->off);
         sprintf(fmt, "LDC%s @0, c[0x3][$1%s]", sfx_ld(t), offs);
-        E(s, fmt, 2, V(s, st, 0), R(a->reg));
+        E(s, fmt, 2, V(s, st, 0), R(s->rb + a->reg));
         return;
     }
     if (na == 2 && !strcmp(st->name, "cvta.const.u64")) {
@@ -1339,7 +1521,7 @@ static void sel(struct is *s, const struct px_stmt *st)
         const struct px_opnd *a = arg(s, st, 0);
         if (a && a->kind == PX_O_MEM && a->reg >= 0 && !a->off) {
             s->o->uses_desc = 1;
-            E(s, "ATOM.E.ADD.STRONG.GPU PT, RZ, desc[UR4][$1.64], $0", 2, VR(s, st, 1, PX_R_B32), R(a->reg));
+            E(s, "ATOM.E.ADD.STRONG.GPU PT, RZ, desc[UR4][$1.64], $0", 2, VR(s, st, 1, PX_R_B32), R(s->rb + a->reg));
             return;
         }
     }
@@ -1366,7 +1548,7 @@ static void sel(struct is *s, const struct px_stmt *st)
             sprintf(offs, a->off < 0 ? "-0x%lx" : "+0x%lx", a->off < 0 ? -a->off : a->off);
         s->o->uses_desc = 1;
         sprintf(fmt, "REDG.E.%s%s.STRONG.GPU desc[UR4][$1.64%s], $0", up, sf, offs);
-        E(s, fmt, 2, VR(s, st, 1, is64(t) ? PX_R_B64 : PX_R_B32), R(a->reg));
+        E(s, fmt, 2, VR(s, st, 1, is64(t) ? PX_R_B64 : PX_R_B32), R(s->rb + a->reg));
         return;
     }
     if (!strcmp(st->name, "cp.async.commit_group") && na == 0) {
@@ -1406,10 +1588,10 @@ static void sel(struct is *s, const struct px_stmt *st)
             }
             if (d->reg2 >= 0) {
                 sprintf(fmt, "SHFL.%s @0, @1, $2, $3, $4", mn);
-                E(s, fmt, 5, R(d->reg2), R(d->reg), VR(s, st, 1, PX_R_B32), V(s, st, 2), V(s, st, 3));
+                E(s, fmt, 5, R(s->rb + d->reg2), R(s->rb + d->reg), VR(s, st, 1, PX_R_B32), V(s, st, 2), V(s, st, 3));
             } else {
                 sprintf(fmt, "SHFL.%s PT, @0, $1, $2, $3", mn);
-                E(s, fmt, 4, R(d->reg), VR(s, st, 1, PX_R_B32), V(s, st, 2), V(s, st, 3));
+                E(s, fmt, 4, R(s->rb + d->reg), VR(s, st, 1, PX_R_B32), V(s, st, 2), V(s, st, 3));
             }
         } else if (!strcmp(op, "redux")) {
             const char *ro = o.n > 2 ? o.w[2] : "", *form = 0;
@@ -1429,11 +1611,11 @@ static void sel(struct is *s, const struct px_stmt *st)
                 return;
             }
             if (!strcmp(st->name, "vote.sync.ballot.b32"))
-                E(s, "VOTE.ANY @0, PT, $1", 2, V(s, st, 0), R(ps->reg));
+                E(s, "VOTE.ANY @0, PT, $1", 2, V(s, st, 0), R(s->rb + ps->reg));
             else if (!strcmp(st->name, "vote.sync.any.pred"))
-                E(s, "VOTE.ANY @0, $1", 2, V(s, st, 0), R(ps->reg));
+                E(s, "VOTE.ANY @0, $1", 2, V(s, st, 0), R(s->rb + ps->reg));
             else if (!strcmp(st->name, "vote.sync.all.pred"))
-                E(s, "VOTE.ALL @0, $1", 2, V(s, st, 0), R(ps->reg));
+                E(s, "VOTE.ALL @0, $1", 2, V(s, st, 0), R(s->rb + ps->reg));
             else {
                 fail(s, "a vote of a kind not selected yet", st);
                 return;
@@ -1570,9 +1752,9 @@ static void sel(struct is *s, const struct px_stmt *st)
             int again = s->o->nlab++;
             struct px_minsn *mi;
             if (a->off)
-                E(s, "IADD @0, $1, $2", 3, ad, R(a->reg), I((px_u64)a->off & 0xffffffffUL));
+                E(s, "IADD @0, $1, $2", 3, ad, R(s->rb + a->reg), I((px_u64)a->off & 0xffffffffUL));
             else
-                E(s, "MOV @0, $1", 2, ad, R(a->reg));
+                E(s, "MOV @0, $1", 2, ad, R(s->rb + a->reg));
             mi = newi(s);
             mi->label = again;
             E(s, "LDS @0, [$1]", 2, old, ad);
@@ -1586,7 +1768,7 @@ static void sel(struct is *s, const struct px_stmt *st)
         }
         if ((!strcmp(ro, "max") && !strcmp(t, "u32")) || (!strcmp(ro, "add") && (!strcmp(t, "s32") || !strcmp(t, "u32")))) {
             sprintf(fmt, "ATOMS.%s RZ, [$1%s], $0", ro[0] == 'm' ? "MAX" : !strcmp(t, "s32") ? "ADD.S32" : "ADD", offs);
-            E(s, fmt, 2, VR(s, st, 1, PX_R_B32), R(a->reg));
+            E(s, fmt, 2, VR(s, st, 1, PX_R_B32), R(s->rb + a->reg));
             return;
         }
     }
@@ -1602,7 +1784,7 @@ static void sel(struct is *s, const struct px_stmt *st)
             sprintf(offs, a->off < 0 ? "-0x%lx" : "+0x%lx", a->off < 0 ? -a->off : a->off);
         s->o->uses_desc = 1;
         sprintf(fmt, "ATOMG.E.ADD.64.STRONG.GPU PT, @0, desc[UR4][$1.64%s], $2", offs);
-        E(s, fmt, 3, V(s, st, 0), R(a->reg), VR(s, st, 2, PX_R_B64));
+        E(s, fmt, 3, V(s, st, 0), R(s->rb + a->reg), VR(s, st, 2, PX_R_B64));
         return;
     }
     /* A copy from global to shared memory that the thread does not wait for (cp.async dst, src, bytes [, valid]):
@@ -1623,7 +1805,7 @@ static void sel(struct is *s, const struct px_stmt *st)
         if (da->off)
             sprintf(doff, da->off < 0 ? "-0x%lx" : "+0x%lx", da->off < 0 ? -da->off : da->off);
         s->o->uses_desc = 1;
-        E(s, "IADD.64 @0, $1, $2", 3, src, R(sa->reg), I((px_u64)sa->off));
+        E(s, "IADD.64 @0, $1, $2", 3, src, R(s->rb + sa->reg), I((px_u64)sa->off));
         if (na == 4) {
             struct val v = VR(s, st, 3, PX_R_B32);
             E(s, "ISETP.EQ.U32.AND @0, PT, $1, RZ, PT", 2, p, v);
@@ -1639,10 +1821,10 @@ static void sel(struct is *s, const struct px_stmt *st)
         E(s, "@!PT LDS RZ, [RZ]", 0);
         if (na == 4) {
             sprintf(fmt, "LDGSTS.E%s%s.ZFILL [$0%s], desc[UR4][$1.64], !$2", by, sz, doff);
-            E(s, fmt, 3, R(da->reg), src, p);
+            E(s, fmt, 3, R(s->rb + da->reg), src, p);
         } else {
             sprintf(fmt, "LDGSTS.E%s%s [$0%s], desc[UR4][$1.64]", by, sz, doff);
-            E(s, fmt, 2, R(da->reg), src);
+            E(s, fmt, 2, R(s->rb + da->reg), src);
         }
         return;
     }
@@ -1664,11 +1846,11 @@ static void sel(struct is *s, const struct px_stmt *st)
         offs[0] = 0;
         if (a->off)
             sprintf(offs, a->off < 0 ? "-0x%lx" : "+0x%lx", a->off < 0 ? -a->off : a->off);
-        E(s, "PRMT @0, $1, 0x5410, $2", 3, w, R(vec[1].reg), R(vec[2].reg));
+        E(s, "PRMT @0, $1, 0x5410, $2", 3, w, R(s->rb + vec[1].reg), R(s->rb + vec[2].reg));
         if (n == 4)
-            E(s, "PRMT @0h, $1, 0x5410, $2", 3, w, R(vec[3].reg), R(vec[4].reg));
+            E(s, "PRMT @0h, $1, 0x5410, $2", 3, w, R(s->rb + vec[3].reg), R(s->rb + vec[4].reg));
         sprintf(fmt, n == 4 ? "STS.64 [$1%s], $0" : "STS [$1%s], $0", offs);
-        E(s, fmt, 2, w, R(a->reg));
+        E(s, fmt, 2, w, R(s->rb + a->reg));
         return;
     }
     /* vectors: loads into, and stores from, registers that follow each other */
@@ -1698,95 +1880,126 @@ static void sel(struct is *s, const struct px_stmt *st)
             s->o->uses_desc = 1;
         if (!ld && w64) {
             /* (two 64-bit values in the four registers) */
-            E(s, "MOV ^0, $1", 2, q, R(vec[1].reg));
-            E(s, "MOV @0x, $1h", 2, q, R(vec[1].reg));
-            E(s, "MOV @0y, $1", 2, q, R(vec[2].reg));
-            E(s, "MOV @0z, $1h", 2, q, R(vec[2].reg));
+            E(s, "MOV ^0, $1", 2, q, R(s->rb + vec[1].reg));
+            E(s, "MOV @0x, $1h", 2, q, R(s->rb + vec[1].reg));
+            E(s, "MOV @0y, $1", 2, q, R(s->rb + vec[2].reg));
+            E(s, "MOV @0z, $1h", 2, q, R(s->rb + vec[2].reg));
         } else if (!ld)
             for (k = 0; k < vec->n; k++)
-                E(s, n4 ? in4[k] : k ? "MOV @0h, $1" : "MOV ^0, $1", 2, q, R(vec[k + 1].reg));
+                E(s, n4 ? in4[k] : k ? "MOV @0h, $1" : "MOV ^0, $1", 2, q, R(s->rb + vec[k + 1].reg));
         if (mat)
             sprintf(fmt, "LDSM.16.M88.4 @0, [$1%s]", offs);
         else if (shared)
             sprintf(fmt, ld ? "LDS%s @0, [$1%s]" : "STS%s [$1%s], $0", n4 ? ".128" : ".64", offs);
         else
             sprintf(fmt, ld ? "LD%s.E%s @0, desc[UR4][$1.64%s]" : "ST%s.E%s desc[UR4][$1.64%s], $0", has(&o, "global") ? "G" : "", n4 ? ".128" : ".64", offs);
-        E(s, fmt, 2, q, R(a->reg));
+        E(s, fmt, 2, q, R(s->rb + a->reg));
         if (ld && w64) {
-            E(s, "MOV ^0, $1", 2, R(vec[1].reg), q);
-            E(s, "MOV @0h, $1x", 2, R(vec[1].reg), q);
-            E(s, "MOV ^0, $1y", 2, R(vec[2].reg), q);
-            E(s, "MOV @0h, $1z", 2, R(vec[2].reg), q);
+            E(s, "MOV ^0, $1", 2, R(s->rb + vec[1].reg), q);
+            E(s, "MOV @0h, $1x", 2, R(s->rb + vec[1].reg), q);
+            E(s, "MOV ^0, $1y", 2, R(s->rb + vec[2].reg), q);
+            E(s, "MOV @0h, $1z", 2, R(s->rb + vec[2].reg), q);
         } else if (ld)
             for (k = 0; k < vec->n; k++)
-                E(s, n4 ? out4[k] : k ? "MOV @0, $1h" : "MOV @0, $1", 2, R(vec[k + 1].reg), q);
+                E(s, n4 ? out4[k] : k ? "MOV @0, $1h" : "MOV @0, $1", 2, R(s->rb + vec[k + 1].reg), q);
         return;
     }
     fail(s, "not selected yet", st);
 }
 
+/* the statements of s->f */
+static void body(struct is *s)
+{
+    const struct px_func *f = s->f;
+    int i;
+    for (i = 0; i < f->nst && !s->bad; i++) {
+        const struct px_stmt *st = &f->st[i];
+        int first = s->o->ni, rb = s->rb;
+        if (st->kind == PX_S_LABEL) {
+            /* the label goes to the next instruction */
+            struct px_minsn *mi = newi(s);
+            mi->label = s->lb + i;
+            mi->text[0] = 0; /* (a place only) */
+            continue;
+        }
+        if (st->kind == PX_S_DECL) {
+            const char *nm;
+            size_t nl = 0;
+            long sz = param_decl(st->name, &nm, &nl);
+            if (sz && s->nbind < 96) {
+                /* (the name may be declared again further on, for another call: the last one counts) */
+                long al = sz >= 8 ? 8 : 4;
+                char *copy = (char *)malloc(nl + 1);
+                memcpy(copy, nm, nl);
+                copy[nl] = 0;
+                s->top = (s->top + al - 1) / al * al;
+                s->bind[s->nbind].name = copy; /* (kept until the module goes: small) */
+                s->bind[s->nbind++].off = s->top;
+                s->top += (sz + 3) / 4 * 4;
+            }
+            continue;
+        }
+        if (st->kind != PX_S_INSN)
+            continue;
+        s->surveyed = 0;
+        s->tmp0 = s->o->nv;
+        sel(s, st);
+        if (s->surveyed)
+            continue;
+        if (st->guard) {
+            /* Of the statement's instructions, those run under the guard that write a register of the PTX,
+               write nothing (a store), or touch memory; what only computes into our own temporaries runs
+               always (its results are read by the guarded ones alone). */
+            int k, bad = 0, g = rb + st->greg;
+            for (k = first; k < s->o->ni && !bad; k++) {
+                struct px_minsn *mi = &s->o->i[k];
+                int q, own = 0, ndef = 0;
+                if (s->o->ni - first > 1 && (mi->guard >= 0 || mi->target >= 0 || mi->label >= 0))
+                    bad = 1;
+                for (q = 0; q < mi->nop; q++)
+                    if (mi->op[q].def) {
+                        ndef++;
+                        own |= mi->op[q].v < s->tmp0;
+                        if (mi->op[q].v == g && k != s->o->ni - 1)
+                            bad = 1;
+                    }
+                if (own || !ndef || !strncmp(mi->text, "LD", 2) || !strncmp(mi->text, "ST", 2) || !strncmp(mi->text, "RED", 3) ||
+                    !strncmp(mi->text, "ATOM", 4)) {
+                    mi->guard = g;
+                    mi->gneg = (unsigned char)(st->guard < 0);
+                }
+            }
+            if (bad) {
+                fail(s, "a guard on a statement with branches or guards of its own: not selected yet", st);
+                if (s->surveyed)
+                    continue;
+                break;
+            }
+        }
+        for (; first < s->o->ni; first++)
+            s->o->i[first].stmt = i;
+    }
+}
+
 struct px_mfunc *px_isel(const struct px_module *m, const struct px_func *f, const char **err)
 {
     static char errbuf[400];
-    struct is s;
+    static struct is s;
     int i;
+    long tot;
     memset(&s, 0, sizeof s);
     s.m = m;
     s.f = f;
     s.o = (struct px_mfunc *)calloc(1, sizeof *s.o);
     s.o->f = f;
     s.o->nlab = f->nst;
+    s.stack[0] = f;
     for (i = 0; i < f->nreg; i++)
         (void)newv(&s, f->reg[i].kind);
-    for (i = 0; i < f->nst && !s.bad; i++) {
-        const struct px_stmt *st = &f->st[i];
-        int first = s.o->ni;
-        if (st->kind == PX_S_LABEL) {
-            /* the label goes to the next instruction */
-            struct px_minsn *mi = newi(&s);
-            mi->label = i;
-            mi->text[0] = 0; /* (a place only) */
-            continue;
-        }
-        if (st->kind != PX_S_INSN)
-            continue;
-        s.surveyed = 0;
-        sel(&s, st);
-        if (s.surveyed)
-            continue;
-        if (st->guard) {
-            /* Of the statement's instructions, those run under the guard that write a register of the PTX,
-               write nothing (a store), or touch memory; what only computes into our own temporaries runs
-               always (its results are read by the guarded ones alone). */
-            int k, bad = 0;
-            for (k = first; k < s.o->ni && !bad; k++) {
-                struct px_minsn *mi = &s.o->i[k];
-                int q, own = 0, ndef = 0;
-                if (s.o->ni - first > 1 && (mi->guard >= 0 || mi->target >= 0 || mi->label >= 0))
-                    bad = 1;
-                for (q = 0; q < mi->nop; q++)
-                    if (mi->op[q].def) {
-                        ndef++;
-                        own |= mi->op[q].v < f->nreg;
-                        if (mi->op[q].v == st->greg && k != s.o->ni - 1)
-                            bad = 1;
-                    }
-                if (own || !ndef || !strncmp(mi->text, "LD", 2) || !strncmp(mi->text, "ST", 2) || !strncmp(mi->text, "RED", 3) ||
-                    !strncmp(mi->text, "ATOM", 4)) {
-                    mi->guard = st->greg;
-                    mi->gneg = (unsigned char)(st->guard < 0);
-                }
-            }
-            if (bad) {
-                fail(&s, "a guard on a statement with branches or guards of its own: not selected yet", st);
-                if (s.surveyed)
-                    continue;
-                break;
-            }
-        }
-        for (; first < s.o->ni; first++)
-            s.o->i[first].stmt = i;
-    }
+    (void)local_off(&s, "", &tot);
+    s.top = tot;
+    body(&s);
+    s.o->frame = (s.top + 15) / 16 * 16;
     if (s.bad) {
         strcpy(errbuf, s.err);
         *err = errbuf;

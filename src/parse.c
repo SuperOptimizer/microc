@@ -10576,6 +10576,12 @@ static int unroll_writes(u32 name, const Token *t, u32 n)
             continue;
         if (k && (t[k - 1].kind == T_INC || t[k - 1].kind == T_DEC))
             return 1;
+        /* &name: its address taken (dropbear's for (n = 32; n <= MAX; n *= 2) getgrouplist(.., &n) unrolled to &32); a
+           binary & follows an operand */
+        if (k && t[k - 1].kind == T_AMP &&
+            (k == 1 || (t[k - 2].kind != T_IDENT && t[k - 2].kind != T_NUM && t[k - 2].kind != T_CHAR && t[k - 2].kind != T_STR &&
+                        t[k - 2].kind != T_RPAREN && t[k - 2].kind != T_RBRACK && t[k - 2].kind != T_INC && t[k - 2].kind != T_DEC)))
+            return 1;
         if (k + 1 < n && (t[k + 1].kind == T_INC || t[k + 1].kind == T_DEC || (t[k + 1].kind >= T_ASSIGN && t[k + 1].kind <= T_OREQ)))
             return 1;
     }

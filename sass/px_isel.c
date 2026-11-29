@@ -2469,19 +2469,27 @@ static void sel(struct is *s, const struct px_stmt *st)
        warp, which is not tried here). */
     if (!strcmp(op, "shfl") || !strcmp(op, "redux") || !strcmp(op, "match") || !strcmp(op, "vote") || !strcmp(st->name, "bar.warp.sync")) {
         int nm = !strcmp(op, "shfl") ? 4 : op[0] == 'b' ? 0 : 2, lend = s->o->nlab++;
-        struct val m = VR(s, st, nm, PX_R_B32);
+        struct val m;
         struct px_minsn *mi;
+        /* (a shuffle or a reduction whose mask is written as the whole warp stands bare, as ptxas -O3 has
+           it; PX_COLLWRAP: wrapped like the others) */
+        int bare = (!strcmp(op, "shfl") || !strcmp(op, "redux")) && na == nm + 1 && isimm(s, st, nm) &&
+                   (V(s, st, nm).imm & 0xfffffffful) == 0xfffffffful &&
+                   !getenv("PX_COLLWRAP");
         if (st->guard || na != nm + 1) {
             fail(s, "a collective under a guard, or of a form not selected yet", st);
             return;
         }
-        if (m.kind != 0) {
-            m = R(newv(s, PX_R_B32));
-            E(s, "MOV @0, RZ", 1, m);
+        if (!bare) {
+            m = VR(s, st, nm, PX_R_B32);
+            if (m.kind != 0) {
+                m = R(newv(s, PX_R_B32));
+                E(s, "MOV @0, RZ", 1, m);
+            }
+            mi = E(s, "WARPSYNC.COLLECTIVE $0,", 1, m);
+            mi->target = lend;
+            mi->fall = 1;
         }
-        mi = E(s, "WARPSYNC.COLLECTIVE $0,", 1, m);
-        mi->target = lend;
-        mi->fall = 1;
         if (!strcmp(op, "shfl")) {
             const struct px_opnd *d = arg(s, st, 0);
             const char *mode = o.n > 2 ? o.w[2] : "";
@@ -2537,6 +2545,8 @@ static void sel(struct is *s, const struct px_stmt *st)
             }
             E(s, "MATCH.ANY @0, $1", 2, V(s, st, 0), VR(s, st, 1, PX_R_B32));
         }
+        if (bare)
+            return;
         E(s, "ENDCOLLECTIVE", 0);
         mi = newi(s);
         mi->label = lend;
@@ -3365,6 +3375,11 @@ static int plain(const struct px_minsn *mi)
     m[n] = 0;
     if (strchr(mi->text, '%') || strchr(mi->text, '['))
         return 0;
+    /* (what reads a uniform register reads what the text does not show the writer of: MOV R, UR79 after
+       each REDUX is another value each time) */
+    for (p = mi->text; (p = strstr(p, "UR")) != 0; p += 2)
+        if (p[2] >= '0' && p[2] <= '9')
+            return 0;
     if (strstr(m, "WIDE") || (strstr(m, "64") && strncmp(m, "SHF.", 4)))
         return 0;
     for (k = 0; m[k] && m[k] != '.'; k++)
@@ -3427,6 +3442,131 @@ static void cl_begin(struct px_mfunc *o, const int *blk, int i, int ni)
                         found = 1;
                     }
         }
+}
+
+/* A loop of one block that counts a register from a constant by a constant to a constant runs as that many
+   copies of its body one after the other, without the test and the branch (PX_NOUNROLL: as a loop): what
+   the body computes from what does not change is then computed once (the copies are one block), and no
+   branch waits. The loop is: a label that only its own last instruction and at most one branch without a
+   guard name, that branch standing right after MOV c, <first>, or that MOV right before the label; ...;
+   IADD c, c, <step>; ISETP.LT.AND p, PT, c, <end>, PT; @p BRA label - with c written nowhere else. 16 times
+   at most, 1024 instructions at most (PX_UNROLLMAX). */
+static int cl_imm(const char *p, long *v)
+{
+    char *e;
+    if (p[0] != '0' || p[1] != 'x')
+        return 0;
+    *v = strtol(p + 2, &e, 16);
+    return e > p + 2 ? (int)(e - p) : 0;
+}
+
+static void cl_unroll(struct px_mfunc *o)
+{
+    int nv = o->nv, i, j, k, h, again;
+    int *ndef, *refs;
+    long lim = getenv("PX_UNROLLMAX") ? atol(getenv("PX_UNROLLMAX")) : 1024;
+    if (getenv("PX_NOUNROLL") || o->ni < 4)
+        return;
+    ndef = (int *)calloc((size_t)nv + 1, sizeof(int));
+    for (i = 0; i < o->ni; i++)
+        for (k = 0; k < o->i[i].nop; k++)
+            if (o->i[i].op[k].def)
+                ndef[o->i[i].op[k].v]++;
+    do {
+        int ni = o->ni;
+        again = 0;
+        refs = (int *)calloc((size_t)o->nlab + 1, sizeof(int));
+        for (i = 0; i < ni; i++)
+            if (o->i[i].target >= 0 && o->i[i].target < o->nlab)
+                refs[o->i[i].target]++;
+        for (h = 1; h < ni && !again; h++) {
+            int L = o->i[h].label, t, c, ent = -1, n, len;
+            long first, step, end, x;
+            const struct px_minsn *br, *cm, *ad, *mv;
+            char want[40];
+            if (L < 0 || L >= o->nlab || o->i[h].text[0])
+                continue;
+            for (t = h + 1; t < ni; t++)
+                if (o->i[t].label >= 0 || o->i[t].target >= 0 || o->i[t].fall || !strcmp(o->i[t].text, "EXIT"))
+                    break;
+            if (t >= ni || t < h + 4)
+                continue;
+            br = &o->i[t], cm = &o->i[t - 1], ad = &o->i[t - 2];
+            if (strcmp(br->text, "BRA") || br->target != L || br->guard < 0 || br->gneg || br->fall || br->label >= 0)
+                continue;
+            if (cm->nop != 2 || cm->guard >= 0 || !cm->op[0].def || cm->op[0].v != br->guard || cm->op[1].def || cm->op[1].half ||
+                strncmp(cm->text, "ISETP.LT.AND \1" "0, PT, \1" "1, ", 25) || !(k = cl_imm(cm->text + 25, &end)) || strcmp(cm->text + 25 + k, ", PT"))
+                continue;
+            c = cm->op[1].v;
+            if (o->vkind[c] != PX_R_B32 || ndef[c] != 2 || end > 0x7fffffffl)
+                continue;
+            if (ad->nop != 2 || ad->guard >= 0 || ad->op[0].def != 1 || ad->op[0].v != c || ad->op[1].v != c || ad->op[1].def || ad->op[0].half || ad->op[1].half ||
+                strncmp(ad->text, "IADD \1" "0, \1" "1, ", 13) || !(k = cl_imm(ad->text + 13, &step)) || ad->text[13 + k] || step < 1 || step > 0x10000)
+                continue;
+            for (j = h + 1; j < t - 2; j++)
+                for (k = 0; k < o->i[j].nop; k++)
+                    if (o->i[j].op[k].def && o->i[j].op[k].v == c)
+                        break;
+            /* (the other write of c is outside then: ndef is 2) */
+            /* how it is entered */
+            if (refs[L] == 1) {
+                const struct px_minsn *pm = &o->i[h - 1];
+                if (pm->target >= 0 || pm->fall || !strcmp(pm->text, "EXIT"))
+                    continue;
+                ent = h - 1;
+            } else if (refs[L] == 2) {
+                const struct px_minsn *pm = &o->i[h - 1];
+                if (!((pm->target >= 0 && pm->guard < 0 && !pm->fall) || (!strcmp(pm->text, "EXIT") && pm->guard < 0)))
+                    continue;
+                for (j = 1; j < ni; j++)
+                    if (j != t && o->i[j].target == L)
+                        break;
+                if (j >= ni || strcmp(o->i[j].text, "BRA") || o->i[j].guard >= 0 || o->i[j].fall || o->i[j].label >= 0)
+                    continue;
+                ent = j - 1;
+            } else
+                continue;
+            mv = &o->i[ent];
+            sprintf(want, "MOV \1" "0, ");
+            if (mv->nop != 1 || mv->guard >= 0 || mv->op[0].def != 1 || mv->op[0].v != c || mv->op[0].half || strncmp(mv->text, want, 8) ||
+                !(k = cl_imm(mv->text + 8, &first)) || mv->text[8 + k] || first > 0x7fffffffl)
+                continue;
+            n = 0;
+            x = first;
+            do {
+                n++;
+                x += step;
+            } while (x < end && n <= 16);
+            len = t - 2 - (h + 1); /* (the body without the count) */
+            if (n > 16 || (long)n * (len + 1) > lim)
+                continue;
+            {
+                struct px_minsn *nw = (struct px_minsn *)malloc((size_t)(ni + n * (len + 1) + 2) * sizeof *nw);
+                int n2 = 0, r;
+                for (j = 0; j <= h; j++)
+                    nw[n2++] = o->i[j];
+                for (r = 0; r < n; r++)
+                    for (j = h + 1; j <= t - 2; j++)
+                        nw[n2++] = o->i[j];
+                nw[n2++] = o->i[t - 1]; /* (the predicate as the last test leaves it) */
+                for (j = t + 1; j < ni; j++)
+                    nw[n2++] = o->i[j];
+                if (getenv("PX_UNROLLLOG"))
+                    fprintf(stderr, "unroll: the loop at %d (statement %d), %d instructions, %d times\n", h, o->i[h].stmt, len + 3, n);
+                ndef[c] = 1 + n; /* (not one of these again) */
+                for (j = h + 1; j < t - 2; j++)
+                    for (k = 0; k < o->i[j].nop; k++)
+                        if (o->i[j].op[k].def)
+                            ndef[o->i[j].op[k].v] += n - 1;
+                free(o->i);
+                o->i = nw;
+                o->ni = n2;
+                again = 1;
+            }
+        }
+        free(refs);
+    } while (again);
+    free(ndef);
 }
 
 /* What a loop computes anew each time round though nothing it reads changes there goes in front of the loop
@@ -3884,6 +4024,7 @@ static void cleanup(struct px_mfunc *o)
     unsigned char *gone;
     if (getenv("PX_NOOPT") || ni < 2)
         return;
+    cl_unroll(o);
     cl_licm(o);
     ni = o->ni;
     /* A branch on a condition over a branch ("if p goto A; goto B; A:") is one branch on the opposite

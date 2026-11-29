@@ -405,6 +405,13 @@ counts in section 4's encoding notes are over the 345-file corpus.
 These are observations of ptxas's output. They bound what ptxas considers
 safe; they do not say what the hardware needs.
 
+**`ptxas -O0`** (confirmed on 4 files, 14,600 instructions, sm_120a and
+sm_90): every instruction is `[B------:R-:W-:Y:S00]`: stall 0, yield, no
+barriers, no waits, no reuse. That is the drain form of section 4, so
+ptxas itself relies on it. For sm_86 `-O0` writes another uniform form:
+stall 15 and a wait on barriers 0 and 1 on every instruction, `W0` and
+`R1` set on loads (`S2R`, `LDC`, ...), `R1` on stores.
+
 ## 4a. Stage 2: editing ptxas output
 
 `sass/pass.c` lifts a code section into a list of instructions whose
@@ -536,6 +543,61 @@ Confirmed by these: `WARPSYNC.COLLECTIVE mask, label` falls through, the
 region up to `ENDCOLLECTIVE` always runs; `BSSY`'s target is reached from
 the `BSYNC`; uniform registers go beyond UR63 (UR79 occurs).
 
+## 4b. Our own code in ptxas's container: pass `px`
+
+The first whole path from PTX to running code that does not use ptxas's
+instructions (`sass/pxpass.c`; `SASS_PASS=px` in the shim, or
+`sasstool px OUT CUBIN PTX...`). The driver still compiles and links the
+PTX; its cubin is the container. For every kernel (`.entry`) that the
+front end takes (`px_parse`, `px_isel`, `px_ra`), the text it prints is
+assembled (`px_asm`) and replaces ptxas's code:
+
+    LDC R1, c[0x0][0x37c]            the frame pointer
+    LDCU.64 UR4, c[0x0][0x358]       if global memory is touched
+    ...                              the instructions selected
+    BRA to itself                    as ptxas ends every function
+
+Every instruction drains (stall 0, yield, no barriers, no waits, no
+reuse). What describes the code is made again, the rest of the container
+is ptxas's:
+
+| what | how |
+|---|---|
+| function symbol size, `.debug_frame` range, padding | as for an edit (section 4a) |
+| `EIATTR_REGCOUNT` | registers used + 3, or ptxas's count if larger |
+| `EIATTR_EXIT_INSTR_OFFSETS` | our `EXIT`s |
+| `EIATTR_COOP_GROUP_INSTR_OFFSETS`, `_MASK_REGIDS` | our `SHFL`, `REDUX`, `MATCH`, `VOTE` (mask ids all ones) |
+| `EIATTR_INT_WARP_WIDE_INSTR_OFFSETS` | our `REDUX`, `VOTEU` |
+| indirect branch targets, annotations, unused load bytes | dropped |
+| relocations that applied to ptxas's code | dropped (the section is left empty) |
+
+The two lists of collective instructions follow what ptxas lists in the
+92 driver-linked cubins of the GPU tests (`SHFL`, `REDUX`, `MATCH`, `VOTE`
+in the first; `REDUX`, `VOTEU` in the second). Whether the driver reads
+them is not known, and none of the kernels taken so far has such an
+instruction.
+
+A kernel the front end refuses keeps ptxas's code; the pass writes
+`px: NAME: ours, N instructions` or `px: NAME: kept (REASON)` for each
+(to stderr, and to the file `SASS_PXLOG` names). `SASS_PX_ONLY` and
+`SASS_PX_SKIP` take lists of kernel names.
+
+mcudahw links PTX with `cuLinkAddData_v2` / `cuLinkComplete` and loads
+the result with `cuModuleLoadData`, so the shim keeps the texts of every
+link and knows the cubin by its address; the run time's cache must be
+off (`MCUDA_CACHE=`), a cached cubin has no PTX and is loaded untouched.
+
+**Confirmed on the device** (RTX PRO 4000, 2026-11-28): the 52 GPU tests
+pass with 32 kernels running our code (60 kept). With `SASS_PX_EXIT=1`,
+which puts an `EXIT` after the prologue of every kernel of ours, every
+test that loads one of them fails (17 of 17 at the time, 27 kernels), so
+it is our code that produces the results. In the 32 kernels there is no
+`BSSY` / `BSYNC`: 368 plain `BRA`s (guarded for conditions, loops
+included), 23 `BAR` and 23 `WARPSYNC`. So control flow without
+reconvergence points gives right results for kernels whose warps do
+nothing together but `bar.sync`. Not tested: `SHFL`, `REDUX`, `VOTE`,
+`MATCH` after divergence without `BSSY` / `BSYNC`.
+
 ## 5. External sources: what they give
 
 **redplait/denvdis** (code LGPL-2.1).
@@ -564,6 +626,38 @@ the `BSYNC`; uniform registers go beyond UR63 (UR79 occurs).
   `nvdisasm` binary; the repository's licence cannot grant rights in them.
   They are not in this tree and nothing was copied from them. They were
   used for the comparisons above only.
+
+**blackwell-isa (`sm120.json`) and cubit** (both MIT; read 2026-11-28, one
+commit each, nothing of them is in this tree). What the repositories say
+about where their parts come from:
+- Probed from nvdisasm, like ours: the instruction field maps. Compared
+  for 71 mnemonics: 325 of 358 rows have an opcode we have a class for,
+  1,399 of 1,532 fields agree, no register operand sits at different
+  bits. Differences: the B register of `BSSY` / `BSYNC` / `BREAK` is 4
+  bits there and 6 here; the constant-bank offset is one field there and
+  two here. They name fields we pin to a value (carry predicates of
+  `IMAD` / `LEA` `.X` forms, `ISETP.EX`'s second predicate, half selects
+  of `HFMA2` / `HADD2`): candidates for our own probing.
+- Measured on hardware (RTX PRO 6000, RTX 5090): the stall floors
+  (`stallfix`). They agree with section 4: 4 between arithmetic
+  instructions, 13 from a compare to the guard that follows it directly
+  (11 and 9 with one and two instructions between, which is the "sums of
+  11 and 12 sometimes pass" seen here), stall 0 behaving as a wait for
+  everything. One finding we have not measured: an instruction that sets
+  a write barrier with stall 1 and bit 109 set, followed at once by the
+  instruction that waits on it, reads a stale register; stall 2 is clean.
+- Statistics of ptxas output: the producer / consumer pair table of
+  cubit (`dep_latency_sm120.json`), the same kind of thing as our
+  `gen/sched.py`.
+- Taken from inside NVIDIA's binaries, by the repositories' own words
+  ("ptxas Ghidra RE", "ptxas scheduler weights", "NVIDIA internal pattern
+  names", a table named after a switch case): `pipeline_config`,
+  `sched_only`, the per-instruction `opcode_id` / `pipe_class` /
+  `ptxas_raw` and latency fields outside the rows marked `hw_measured`,
+  the Mercury pattern names, the hardware configuration. Not to be
+  imported. cubit's `scheduling_pass.rs` says it is derived from a
+  "tungsten" back end that is explained nowhere: origin unknown.
+- Use here: an oracle for comparisons; the measured floors may be cited.
 
 **arXiv 2609.18662** (Ma and He, "Automated Instruction Encoding Synthesis
 for Modern GPU ISA Compression"). A paper about compressing the encoding,

@@ -102,11 +102,11 @@ bit 0 is the least significant bit of the first. (**confirmed**)
 | 15 | guard negated | confirmed |
 | 16..90, 92..101, 104 | operands and modifiers, per class | confirmed per class |
 | 102..103 | `pm_pred` | unknown meaning; 0 in every instruction of the corpus; nvdisasm accepts any value and prints nothing |
-| 105..108 | stall count | encoding confirmed, meaning inferred |
-| 109 | 1 = do not yield | encoding confirmed, meaning inferred |
-| 110..112 | write barrier, 7 = none | encoding confirmed, meaning inferred |
-| 113..115 | read barrier, 7 = none | encoding confirmed, meaning inferred |
-| 116..121 | wait mask over barriers 0..5 | encoding confirmed, meaning inferred |
+| 105..108 | stall count | confirmed, including on the device (section 4) |
+| 109 | 1 = do not yield | encoding confirmed; no effect on results on the device; meaning inferred |
+| 110..112 | write barrier, 7 = none | confirmed, including on the device |
+| 113..115 | read barrier, 7 = none | confirmed, including on the device |
+| 116..121 | wait mask over barriers 0..5 | confirmed, including on the device |
 | 122..124 | operand reuse flags (when bit 109 = 1) or batch code (when 0) | reuse confirmed (nvdisasm prints `.reuse`); batch inferred |
 | 125..127 | nothing | 0 everywhere |
 
@@ -281,7 +281,7 @@ a whole:
 So stall counts above 11 always come with bit 109 clear. In the corpus,
 stall 12..15 occur 446,449 times, all with bit 109 clear.
 
-### Meaning (inferred: from literature on Volta to Ampere, not tested on Blackwell)
+### Meaning (from literature on Volta to Ampere; the next subsection tests it)
 
 - **stall**: cycles before the same warp may issue its next instruction.
 - **bit 109**: clear lets the scheduler switch to another warp after this
@@ -293,8 +293,61 @@ stall 12..15 occur 446,449 times, all with bit 109 clear.
 - **reuse**: the operand's value is kept in the operand cache of that slot
   for the next instruction.
 
-None of this can be established without running code on a GPU, which this
-stage did not do.
+
+### What the hardware does (confirmed on the device)
+
+Run on an RTX PRO 4000 Blackwell (sm_120), driver 595.112, cubins from the
+CUDA 13.2 toolkit loaded with `cuModuleLoadData`; scripts in `sass/exp/`.
+The test kernel (`kb.cu`: a loop with float and integer chains, a guarded
+instruction, `MUFU`, local-memory stores and loads) has 57 instructions.
+`expb.py` changes one scheduling field of one instruction at a time (411
+variants), runs each 20 times over a million threads and compares the
+output with the unmodified kernel's.
+
+- **Stall counts are real and ptxas's are tight.** The hardware does not
+  check register dependencies. Lowering one stall by one gives wrong
+  results (usually different on every run) or a fault for 14 of the 57
+  instructions; e.g. `ISETP` S13 before `@P0 EXIT` fails at 12, `IADD R1`
+  S05 before its reader fails at 4. Lowering every stall by one faults.
+  Raising any stall, or all of them to 15, never changed a result (all at
+  15: 9% slower).
+- **Dependencies are met by the sum of stalls along the path**, not by
+  the producer's own stall: on the path `FSETP P0` -> 3 instructions ->
+  `@P0 FFMA`, where ptxas has 1+1+4+7 = 13, every redistribution summing to
+  13 or more that keeps the other dependencies passed (1,2,4,6; 1,1,5,6;
+  2,1,4,6; 1,1,10,1), and 1,1,4,6 and 1,1,4,5 failed. Some sums of 11 and
+  12 passed too (1,9,1,1; 1,8,1,1; 1,1,9,1), so the count is a lower bound
+  on the real gap and the real gap is sometimes larger; 13 was always
+  enough. This agrees with the smallest compare-to-guard sum ptxas uses
+  (13) and with its 4 / 5 for arithmetic.
+- **`usched` value 0 is not "stall 0".** It was correct wherever any
+  smaller-than-needed stall failed, it was correct on every instruction at
+  once (25% slower than ptxas's schedule, slower than stall 15 everywhere),
+  and it stayed correct with **every barrier and wait mask in the kernel
+  removed**, where stall 15 everywhere without barriers fails. It behaves
+  as "do not issue the next instruction until everything in flight has
+  completed". **inferred** from behaviour; it is the conservative setting.
+- **Write barriers are real.** Removing the write barrier from `LDC`,
+  `LDG`, `LDL`, `MUFU`, `I2F` gives a fault or wrong results and `S2R`
+  hangs, also with stall 15 on the same instruction: these latencies are
+  not bounded by 15. (`S2UR` and `LDCU` survived the removal in this
+  kernel.)
+- **Wait masks are real.** Clearing a wait that guards a pending result
+  gives wrong results or a fault. Setting all six wait bits on any
+  instruction, or on all, changes nothing, not even the time.
+- **Read barriers are real.** Removing the read barrier of an `STL`
+  whose source register is overwritten soon after gives wrong results,
+  also with stall 15; with `usched` 0 it is correct.
+- **Bit 109 (yield)** has no effect on results either way, on one
+  instruction or on all, and none on time in this kernel.
+- **Reuse flags are real and one-directional.** Clearing them (one or
+  all) never changes results or time. Setting one where ptxas had none
+  gives wrong results in some places (3 of 48 tried).
+
+So, on Blackwell: more stall, more waits, kept barriers, cleared reuse
+flags and either yield setting are safe; the opposite of each is not.
+An instruction with `usched` 0 and reuse flags cleared on it and on its
+predecessor needs no further analysis.
 
 ### What ptxas does (confirmed as statistics, `gen/sched.py`)
 
@@ -422,10 +475,12 @@ Encoding:
 Container:
 
 8. The Mercury sections (`.nv.capmerc.text.*`, `.nv.merc.*`) are carried
-   as bytes. Whether the driver reads them when loading a cubin is
-   **unknown**. If it does, any change to `.text` must be mirrored there
-   and we cannot do that yet. This is the largest risk for stage 2 and
-   needs one GPU experiment (below).
+   as bytes and not decoded. **The driver does not need them** (confirmed,
+   driver 595.112, `cuModuleLoadData`, `sass/exp/expa.py`): a cubin with
+   them dropped from the section table, zeroed, or filled with garbage
+   loads and gives the same results; a cubin whose `.text` was changed
+   (one immediate) with those sections left stale runs the changed
+   `.text`. Other loaders (a newer driver, `nvJitLink`) were not tried.
 9. The zero padding before `.strtab` / `.symtab`: reproduced, not explained.
 10. `.nv.compat`, the note sections, `.debug_frame`: carried.
 11. `.nv.rel.action` and relocations inside code (calls to external
@@ -435,8 +490,8 @@ Container:
 
 Scheduling:
 
-13. Every meaning in section 4 is inferred. No experiment has shown what a
-    too-small stall or a missing barrier does on this hardware.
+13. The device experiments used one kernel. They establish direction
+    (what is safe), not the latency of each instruction class.
 14. How ptxas picks a stall count is not known: the table model of
     section 5 does not reproduce it.
 15. When ptxas clears bit 109 is not characterised beyond "always for
@@ -451,10 +506,8 @@ Scheduling:
 Goal: take ptxas's cubin, change instructions, write a cubin the driver
 runs. In order:
 
-1. **Decide the Mercury question first** (needs a GPU, minutes): load a
-   cubin with the `.nv.capmerc.*` / `.nv.merc.*` sections removed, and one
-   with `.text` changed but those sections left alone, and see which code
-   runs. Everything after depends on the answer.
+1. The Mercury question is settled (section 7, item 8): edit `.text`,
+   leave or drop those sections.
 2. **Same-length edits**: change operands or swap one instruction for
    another in place, copy scheduling fields. Validates the encoder on the
    device with no layout change. A first real use: the register choice of

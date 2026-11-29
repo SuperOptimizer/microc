@@ -17,7 +17,7 @@ X=$D/linux/ext; O=$X/obj; I=$X/include; L=$X/lib
 CC="$MCC --target=aarch64-linux-gnu"
 if [ "$ARCH" = x86_64 ]; then # for x86-64 Linux, into DIR/linux-x64/ext
     X=$D/linux-x64/ext; O=$X/obj; I=$X/include; L=$X/lib
-    CC="$MCC --target=x86_64-linux-gnu"
+    CC="$MCC --target=x86_64-linux-gnu -mno-glibc" # (-mno-glibc: an mcc that runs on glibc builds against glibc otherwise)
 fi
 if [ -n "$GLIBC" ]; then # for x86-64 Linux with the GNU C library whose headers are under $GLIBC/usr/include, into DIR/glibc/ext
     X=$D/glibc/ext; O=$X/obj; I=$X/include; L=$X/lib

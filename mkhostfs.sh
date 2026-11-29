@@ -69,30 +69,47 @@ for a in gcc ld ar nm objcopy objdump strip nvcc; do
     printf '#!/bin/sh\nexec /usr/mcc elf %s "$@"\n' $a > $R/usr/bin/$a
     chmod 755 $R/usr/bin/$a
 done
-# pkg-config: every library there is lives under one prefix
+# pkg-config: every library there is lives under one prefix, found from where the script is (/usr/bin/../linux-x64/ext in the
+# image; the same from an unpacked rootfs on another machine, which is how ufsm's cmake/hostfs.cmake builds against it). It answers
+# what pkg-config's users ask, CMake's FindPkgConfig included: --exists, --modversion, --variable=, --cflags[-only-I|-only-other],
+# --libs[-only-l|-only-L|-only-other], --static (the same: everything is static), --version.
 cat > $R/usr/bin/pkg-config <<'XEOF'
 #!/bin/sh
-# pkg-config for the libraries under /usr/linux-x64/ext (the compiler looks there by itself)
-X=/usr/linux-x64/ext
-lib() { case $1 in libcurl) echo curl;; libzstd) echo zstd;; zlib) echo z;; libcrypto) echo crypto;; libjpeg) echo jpeg;; liblz4) echo lz4;; *) echo ${1#lib};; esac; }
-mode=; out=; st=0
+# pkg-config for the libraries under ../linux-x64/ext beside this script (mkhostfs.sh)
+case $0 in */*) b=${0%/*};; *) b=/usr/bin;; esac
+X=$(cd "$b/../linux-x64/ext" 2>/dev/null && pwd) || X=/usr/linux-x64/ext
+lib() { case $1 in libcurl) echo curl;; libzstd) echo zstd;; zlib) echo z;; libcrypto|openssl) echo crypto;; libjpeg) echo jpeg;; liblz4) echo lz4;; libxxhash) echo xxhash;; *) echo ${1#lib};; esac; }
+ver() { case $1 in curl) echo 8.11.0;; zstd) echo 1.5.7;; blosc) echo 1.21.6;; z) echo 1.4;; jpeg) echo 2.1.5.1;; lz4) echo 1.9.4;; xxhash) echo 0.8.3;; bearssl) echo 0.6;; crypto) echo 3.0.0;; *) echo 1.0;; esac; }
+mode=; var=; out=; st=0; mods=
 for a; do
     case $a in
-    --cflags|--libs|--modversion|--exists) mode=$a;;
+    --version) echo 0.29.2; exit 0;;
+    --cflags|--cflags-only-I|--cflags-only-other|--libs|--libs-only-l|--libs-only-L|--libs-only-other|--modversion|--exists) mode=$a;;
+    --variable=*) mode=--variable; var=${a#--variable=};;
     --*) ;;
+    *[\<\>=]*|[0-9]*) ;;   # (a version condition: every version here is the one there is)
     *)  l=$(lib $a)
-        [ -f $X/lib/lib$l.a ] || { echo "pkg-config: $a: not here" >&2; st=1; continue; }
-        case $mode in
-        --libs) out="$out -l$l";;
-        --modversion) echo 1.0;;
-        esac;;
+        [ -f $X/lib/lib$l.a ] || { echo "Package $a was not found in the pkg-config search path." >&2; st=1; continue; }
+        mods="$mods $l";;
     esac
 done
+[ $st = 0 ] || exit 1
+for l in $mods; do
+    case $mode in
+    --libs|--libs-only-l) out="$out -l$l";;
+    --modversion) ver $l;;
+    --variable) case $var in prefix) echo $X;; includedir) echo $X/include;; libdir) echo $X/lib;; pcfiledir) echo $X/lib/pkgconfig;; *) echo;; esac;;
+    esac
+done
+[ -n "$mods" ] || exit 0
 case $mode in
---cflags) echo "-I$X/include";;
+--cflags|--cflags-only-I) echo "-I$X/include";;
 --libs) echo "-L$X/lib$out";;
+--libs-only-L) echo "-L$X/lib";;
+--libs-only-l) echo "${out# }";;
+--cflags-only-other|--libs-only-other) echo;;
 esac
-exit $st
+exit 0
 XEOF
 chmod 755 $R/usr/bin/pkg-config
 # ssh: Dropbear, built by mcc from its source (mkssh.sh); not ours. Keys only; no key is in the image.

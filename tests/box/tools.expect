@@ -192,4 +192,13 @@ diff: t1: No such file or directory
  f
 -g
  h
+0 000000004 w|1 000000002 z|1 000000003 y|2 000000001 x|10 1 a|
+a:3:x|c:2:x|d:1:x|b:1:y|a:10:z|
+c 0|b 1|a 1|
+x 1|z 2|
+v1.2|v1.9|v1.10|
+sort: -:2: disorder: 1
+sort -c 1
+86400 000000000 000 %s 1970
+1 20
 exit 0

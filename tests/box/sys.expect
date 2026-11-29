@@ -66,4 +66,28 @@ setsid ran
 nohup survived
 nohup 0
 detached
+2
+pkill -P 0
+parent after 0
+pgrep none 1
+pkill -KILL 0
+killed 137
+pkill none 1
+lslocks WRITE
+PID TYPE
+       1.2500000      0.10000000             inf
+   -1    1 -128    0
+  255    1  128    0
+   ff   01   80   00
+0000000  25185  25699  26213  26727
+             64636261      68676665
+0000008
+0000000 61 62 63 64 65 66 67 68 61 62 63 64 65 66 67 68
+*
+0000040
+0000000   a   b  nl soh  sp
+        141 142 012 001 040
+0000005
+000001   e   l   l
+000004
 exit 0

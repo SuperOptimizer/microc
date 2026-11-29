@@ -52,3 +52,26 @@ setsid -w sh -c 'exit 6'; echo "setsid -w $?"
 setsid sh -c 'echo $$ > ss.pid; sleep 0.2'; echo "setsid $?"; sleep 0.5; [ -s ss.pid ] && echo "setsid ran"
 nohup sh -c 'kill -HUP $$; echo "nohup survived"'; echo "nohup $?"; ls nohup.out 2>/dev/null
 setsid -f nohup sh -c 'sleep 0.2; echo detached > det.out' > /dev/null 2>&1; sleep 0.6; cat det.out
+# pkill / pgrep -P alone (run_suite's lock cleanup: pkill -P $LP), lslocks, od -t f/d/u/x
+sh -c 'sleep 30 & sleep 30 & wait' &
+lp=$!
+sleep 0.3
+pgrep -P $lp | wc -l
+pkill -P $lp; echo "pkill -P $?"
+wait $lp; echo "parent after $?"
+pgrep -P $lp; echo "pgrep none $?"
+sleep 30 &
+q=$!
+sleep 0.2
+pkill -KILL -x sleep -P $$; echo "pkill -KILL $?"
+wait $q; echo "killed $?"
+pkill -x no-such-proc; echo "pkill none $?"
+flock -x lk3 sleep 2 &
+sleep 0.3
+lslocks -n -o PID,MODE,PATH | awk -v f="$W/lk3" '$3 == f { print "lslocks", $2 }'
+lslocks -o pid,type | head -1
+wait
+printf '\000\000\240\077\315\314\314\075\000\000\200\177' | od -An -tf4
+printf '\377\001\200\000' | od -An -td1 -tu1 -tx1
+printf 'abcdefgh' | od -t d2 -t x4 -A d
+printf 'abcdefghabcdefghabcdefghabcdefgh' | od -tx1; printf 'ab\n\001 ' | od -a -b; printf 'hello' | od -c -N 3 -j 1 -Ax

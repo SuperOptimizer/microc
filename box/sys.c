@@ -1012,15 +1012,41 @@ int ps_main(int argc, char **argv)
     return 0;
 }
 
+/* a signal named as pkill takes it (-9, -KILL, -SIGKILL, -kill), or -1 */
+static int sig_by_name(const char *s)
+{
+    int i;
+    char up[16];
+    if (isdigit((unsigned char)*s)) {
+        char *e;
+        long v = strtol(s, &e, 10);
+        return *e || v < 0 || v > 64 ? -1 : (int)v;
+    }
+    for (i = 0; s[i] && i < 15; i++)
+        up[i] = (char)toupper((unsigned char)s[i]);
+    up[i] = 0;
+    s = !strncmp(up, "SIG", 3) ? up + 3 : up;
+    for (i = 0; sigs[i].name; i++)
+        if (!strcmp(s, sigs[i].name))
+            return sigs[i].sig;
+    return -1;
+}
+
+/* pgrep / pkill: the processes whose name (-f: command line) matches PATTERN (ERE; -x: all of it), of the parents -P PPID,...
+   (PATTERN may then be left out). pkill sends them SIGNAL (-SIGNAL first, or --signal SIGNAL; TERM by default), -e names
+   each. Neither matches itself. */
 int pgrep_main(int argc, char **argv)
 {
-    int i = 1, exact = 0, full = 0, list = 0, listfull = 0, newest = 0, oldest = 0, ppid = -1, found = 0, self = getpid(), ic = 0;
-    int best = -1;
+    int i = 1, exact = 0, full = 0, list = 0, listfull = 0, newest = 0, oldest = 0, found = 0, self = getpid(), ic = 0, echo = 0;
+    int best = -1, kill_mode, sig = SIGTERM, nppid = 0, *ppids = 0, k;
     unsigned long long bstart = 0;
-    const char *delim = "\n", *pat = 0;
+    const char *delim = "\n", *pat = 0, *me = strrchr(argv[0], '/') ? strrchr(argv[0], '/') + 1 : argv[0];
     regex_t re;
     size_t np, j;
     int *pids;
+    kill_mode = !strcmp(me, "pkill");
+    if (kill_mode && argc > 1 && argv[1][0] == '-' && sig_by_name(argv[1] + 1) >= 0)
+        sig = sig_by_name(argv[i++] + 1);
     for (; i < argc; i++) {
         const char *a = argv[i];
         if (a[0] != '-' || !a[1]) {
@@ -1029,13 +1055,25 @@ int pgrep_main(int argc, char **argv)
             pat = a;
             continue;
         }
-        if (!strcmp(a, "-P") || !strcmp(a, "-d")) {
-            if (i + 1 >= argc)
-                die("option requires an argument -- %c", a[1]);
-            if (a[1] == 'P')
-                ppid = atoi(argv[++i]);
-            else
-                delim = argv[++i];
+        if (!strcmp(a, "-P") || !strcmp(a, "-d") || !strcmp(a, "--signal") || !strncmp(a, "-P", 2)) {
+            const char *v = a[1] == 'P' && a[2] ? a + 2 : i + 1 < argc ? argv[++i] : 0;
+            if (!v)
+                die("option %s needs an argument", a);
+            if (a[1] == 'P') {
+                char *c = xstrdup(v), *t;
+                for (t = strtok(c, ","); t; t = strtok(0, ",")) {
+                    ppids = xrealloc(ppids, (size_t)(nppid + 1) * sizeof *ppids);
+                    ppids[nppid++] = atoi(t);
+                }
+                free(c);
+            } else if (a[1] == 'd')
+                delim = v;
+            else if ((sig = sig_by_name(v)) < 0)
+                die("unknown signal '%s'", v);
+            continue;
+        }
+        if (!strcmp(a, "--exact") || !strcmp(a, "--full")) {
+            if (a[2] == 'e') exact = 1; else full = 1;
             continue;
         }
         for (a++; *a; a++)
@@ -1047,12 +1085,14 @@ int pgrep_main(int argc, char **argv)
             case 'n': newest = 1; break;
             case 'o': oldest = 1; break;
             case 'i': ic = 1; break;
+            case 'e': echo = 1; break;
             default: die("invalid option -- '%c'", *a);
             }
     }
-    if (!pat)
-        die("usage: pgrep [-x] [-f] [-l] [-a] [-n] [-o] [-P PPID] PATTERN");
-    {
+    if (!pat && !nppid)
+        die(kill_mode ? "usage: pkill [-SIGNAL] [-x] [-f] [-n] [-o] [-e] [-P PPID,...] [PATTERN]"
+                      : "usage: pgrep [-x] [-f] [-l] [-a] [-n] [-o] [-d DELIM] [-P PPID,...] [PATTERN]");
+    if (pat) {
         Buf b = {0};
         if (exact)
             bputc(&b, '^'), bputc(&b, '(');
@@ -1067,12 +1107,26 @@ int pgrep_main(int argc, char **argv)
     qsort(pids, np, sizeof *pids, cmp_int);
     for (j = 0; j < np; j++) {
         Proc p;
+        int ok = 1;
         if (pids[j] == self || proc_read(pids[j], &p) < 0)
             continue;
-        if ((ppid < 0 || p.ppid == ppid) && !regexec(&re, full ? p.args : p.comm, 0, 0, 0)) {
+        if (nppid) {
+            for (ok = 0, k = 0; k < nppid; k++)
+                ok |= p.ppid == ppids[k];
+        }
+        if (ok && pat)
+            ok = !regexec(&re, full ? p.args : p.comm, 0, 0, 0);
+        if (ok) {
             if (newest || oldest) {
                 if (best < 0 || (newest ? p.start >= bstart : p.start < bstart))
                     best = p.pid, bstart = p.start;
+            } else if (kill_mode) {
+                if (kill(p.pid, sig) == 0) {
+                    found = 1;
+                    if (echo)
+                        printf("%s killed (pid %d)\n", p.comm, p.pid);
+                } else
+                    warn("killing pid %d failed: %s", p.pid, strerror(errno));
             } else {
                 if (found)
                     fputs(delim, stdout);
@@ -1088,19 +1142,153 @@ int pgrep_main(int argc, char **argv)
         free(p.args);
     }
     if (best >= 0) {
-        printf("%d", best);
-        found = 1;
+        if (kill_mode) {
+            if (kill(best, sig) == 0) {
+                found = 1;
+                if (echo)
+                    printf("killed (pid %d)\n", best);
+            }
+        } else {
+            printf("%d", best);
+            found = 1;
+        }
     }
-    if (found)
+    if (found && !kill_mode)
         printf("\n");
-    regfree(&re);
+    if (pat)
+        regfree(&re);
     free(pids);
+    free(ppids);
     return found ? 0 : 1;
+}
+
+/* lslocks [-n] [-u] [-o COL,...] [-p PID]: the file locks of /proc/locks, the path found from the holder's open files
+   (/proc/PID/fd; a lock whose holder cannot be read has an empty path). Columns COMMAND PID TYPE SIZE MODE M START END PATH;
+   ufsm's run_suite asks lslocks -n -o PID,MODE,PATH to name a GPU lock's holder. */
+static void lock_path(int pid, unsigned long long ino, char *out, size_t n)
+{
+    char d[64], p[PATH_MAX], q[PATH_MAX];
+    DIR *dp;
+    struct dirent *e;
+    struct stat s;
+    out[0] = 0;
+    snprintf(d, sizeof d, "/proc/%d/fd", pid);
+    if (!(dp = opendir(d)))
+        return;
+    while ((e = readdir(dp)) != 0) {
+        long k;
+        if (e->d_name[0] == '.')
+            continue;
+        snprintf(p, sizeof p, "%s/%s", d, e->d_name);
+        if (stat(p, &s) < 0 || (unsigned long long)s.st_ino != ino)
+            continue;
+        k = readlink(p, q, sizeof q - 1);
+        if (k > 0) {
+            q[k] = 0;
+            snprintf(out, n, "%s", q);
+            break;
+        }
+    }
+    closedir(dp);
+}
+
+int lslocks_main(int argc, char **argv)
+{
+    static const char *const all[] = {"COMMAND", "PID", "TYPE", "SIZE", "MODE", "M", "START", "END", "PATH", 0};
+    int i, k, nc = 0, head = 1, only = -1, cols[16];
+    FILE *f;
+    Buf b = {0};
+    for (i = 1; i < argc; i++) {
+        const char *a = argv[i];
+        if (!strcmp(a, "-n") || !strcmp(a, "--noheadings"))
+            head = 0;
+        else if (!strcmp(a, "-u") || !strcmp(a, "--notruncate") || !strcmp(a, "-r") || !strcmp(a, "--raw"))
+            ;
+        else if (!strcmp(a, "-p") || !strcmp(a, "--pid")) {
+            if (++i >= argc)
+                die("-p needs a PID");
+            only = atoi(argv[i]);
+        } else if (!strcmp(a, "-o") || !strncmp(a, "--output=", 9)) {
+            char *c = xstrdup(a[1] == 'o' ? (++i < argc ? argv[i] : "") : a + 9), *t;
+            for (t = strtok(c, ","); t && nc < 16; t = strtok(0, ",")) {
+                char up[16];
+                for (k = 0; t[k] && k < 15; k++)
+                    up[k] = (char)toupper((unsigned char)t[k]);
+                up[k] = 0;
+                for (k = 0; all[k] && strcmp(all[k], up); k++)
+                    ;
+                if (!all[k])
+                    die("unknown column: %s", t);
+                cols[nc++] = k;
+            }
+            free(c);
+        } else
+            die("invalid option '%s'", a);
+    }
+    if (!nc)
+        for (; all[nc]; nc++)
+            cols[nc] = nc;
+    if (!(f = fopen("/proc/locks", "r")))
+        die("/proc/locks: %s", strerror(errno));
+    if (head) {
+        for (k = 0; k < nc; k++)
+            printf(k ? " %s" : "%s", all[cols[k]]);
+        printf("\n");
+    }
+    while (readline(f, &b)) {
+        /* "1: FLOCK  ADVISORY  WRITE 12345 08:02:1234567 0 EOF" ("->" lines are waiters: skipped) */
+        char type[16], adv[16], mode[16], devino[64], start[32], end[32], path[PATH_MAX], comm[64] = "", *ln = bstr(&b);
+        int pid;
+        unsigned long long ino = 0;
+        char *c;
+        if (strstr(ln, "->") || sscanf(ln, "%*s %15s %15s %15s %d %63s %31s %31s", type, adv, mode, &pid, devino, start, end) != 7) {
+            b.n = 0;
+            continue;
+        }
+        b.n = 0;
+        if (only >= 0 && pid != only)
+            continue;
+        if ((c = strrchr(devino, ':')) != 0)
+            ino = strtoull(c + 1, 0, 10);
+        {
+            char p[64];
+            size_t n;
+            char *s;
+            snprintf(p, sizeof p, "/proc/%d/comm", pid);
+            if ((s = readfile(p, &n)) != 0) {
+                while (n && s[n - 1] == '\n')
+                    s[--n] = 0;
+                snprintf(comm, sizeof comm, "%s", s);
+                free(s);
+            }
+        }
+        lock_path(pid, ino, path, sizeof path);
+        for (k = 0; k < nc; k++) {
+            if (k)
+                putchar(' ');
+            switch (cols[k]) {
+            case 0: printf("%s", comm); break;
+            case 1: printf("%d", pid); break;
+            case 2: printf("%s", type); break;
+            case 3: printf("-"); break;
+            case 4: printf("%s", mode); break;
+            case 5: printf("%d", !strcmp(adv, "MANDATORY")); break;
+            case 6: printf("%s", start); break;
+            case 7: printf("%s", !strcmp(end, "EOF") ? "0" : end); break;
+            default: printf("%s", path); break;
+            }
+        }
+        putchar('\n');
+    }
+    free(b.s);
+    fclose(f);
+    return 0;
 }
 #else
 int df_main(int argc, char **argv) { (void)argc; (void)argv; return not_here("df"); }
 int ps_main(int argc, char **argv) { (void)argc; (void)argv; return not_here("ps"); }
 int pgrep_main(int argc, char **argv) { (void)argc; (void)argv; return not_here("pgrep"); }
+int lslocks_main(int argc, char **argv) { (void)argc; (void)argv; return not_here("lslocks"); }
 #endif
 
 /* ---- MD5 (RFC 1321) ---- */

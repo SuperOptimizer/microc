@@ -708,32 +708,60 @@ static int scale_sel(struct is *s, const struct px_stmt *st, int k)
    reciprocal of b as a float rounded up, made exact by one step, then the quotient corrected twice */
 static void udiv32(struct is *s, struct val a, struct val b, struct val *q, struct val *r)
 {
-    struct val f = R(newv(s, PX_R_B32)), q0 = R(newv(s, PX_R_B32)), t = R(newv(s, PX_R_B32)), rr = R(newv(s, PX_R_B32));
+    /* (every step into a register of its own, and what comes of b alone first - 2^32 / b and -b: the same
+       divisor again, or one that does not change in a loop, is then found by cl_gvn and cl_licm; the
+       remainder is q * -b + a in one instruction. PX_DIVOLD: the steps as they were, in one register) */
+    struct val f0 = R(newv(s, PX_R_B32)), f1 = R(newv(s, PX_R_B32)), f2 = R(newv(s, PX_R_B32)), q0 = R(newv(s, PX_R_B32));
+    struct val nb = R(newv(s, PX_R_B32)), t = R(newv(s, PX_R_B32)), hi = R(newv(s, PX_R_B32)), rr = R(newv(s, PX_R_B32));
     struct val qq = R(newv(s, PX_R_B32)), rem = R(newv(s, PX_R_B32)), q1 = R(newv(s, PX_R_B32)), p = R(newv(s, PX_R_PRED));
-    struct val qa = R(newv(s, PX_R_B32)), ra = R(newv(s, PX_R_B32)), p2 = R(newv(s, PX_R_PRED));
+    struct val qa = R(newv(s, PX_R_B32)), ra = R(newv(s, PX_R_B32)), p2 = R(newv(s, PX_R_PRED)), r1 = R(newv(s, PX_R_B32));
+    struct val q2 = R(newv(s, PX_R_B32)), r2 = R(newv(s, PX_R_B32));
     *q = R(newv(s, PX_R_B32));
     *r = R(newv(s, PX_R_B32));
-    E(s, "I2F.U32.RP @0, $1", 2, f, b);
-    E(s, "MUFU.RCP @0, $0", 1, f);
-    E(s, "IADD @0, $0, 0xffffffe", 1, f);
-    E(s, "F2I.FTZ.U32.TRUNC.NTZ @0, $1", 2, q0, f);
-    E(s, "IMAD @0, $1, $2, RZ", 3, t, q0, b);
-    E(s, "IADD @0, RZ, -$0", 1, t);
-    E(s, "IMAD.HI.U32 @0, $1, $0, RZ", 2, t, q0);
-    E(s, "IADD @0, $1, $2", 3, rr, q0, t);
+    if (getenv("PX_DIVOLD")) {
+        E(s, "I2F.U32.RP @0, $1", 2, f0, b);
+        E(s, "MUFU.RCP @0, $0", 1, f0);
+        E(s, "IADD @0, $0, 0xffffffe", 1, f0);
+        E(s, "F2I.FTZ.U32.TRUNC.NTZ @0, $1", 2, q0, f0);
+        E(s, "IMAD @0, $1, $2, RZ", 3, t, q0, b);
+        E(s, "IADD @0, RZ, -$0", 1, t);
+        E(s, "IMAD.HI.U32 @0, $1, $0, RZ", 2, t, q0);
+        E(s, "IADD @0, $1, $2", 3, rr, q0, t);
+        E(s, "IMAD.HI.U32 @0, $1, $2, RZ", 3, qq, rr, a);
+        E(s, "IMAD @0, $1, $2, RZ", 3, rem, qq, b);
+        E(s, "IADD @0, $1, -$0", 2, rem, a);
+        E(s, "ISETP.GE.U32.AND @0, PT, $1, $2, PT", 3, p, rem, b);
+        E(s, "IADD @0, $1, 0x1", 2, q1, qq);
+        E(s, "SEL @0, $1, $2, $3", 4, qa, q1, qq, p);
+        E(s, "IADD @0, $1, -$2", 3, q1, rem, b);
+        E(s, "SEL @0, $1, $2, $3", 4, ra, q1, rem, p);
+        E(s, "ISETP.GE.U32.AND @0, PT, $1, $2, PT", 3, p2, ra, b);
+        E(s, "IADD @0, $1, 0x1", 2, q1, qa);
+        E(s, "SEL @0, $1, $2, $3", 4, *q, q1, qa, p2);
+        E(s, "IADD @0, $1, -$2", 3, q1, ra, b);
+        E(s, "SEL @0, $1, $2, $3", 4, *r, q1, ra, p2);
+        return;
+    }
+    E(s, "I2F.U32.RP @0, $1", 2, f0, b);
+    E(s, "MUFU.RCP @0, $1", 2, f1, f0);
+    E(s, "IADD @0, $1, 0xffffffe", 2, f2, f1);
+    E(s, "F2I.FTZ.U32.TRUNC.NTZ @0, $1", 2, q0, f2);
+    E(s, "IADD @0, RZ, -$1", 2, nb, b);
+    E(s, "IMAD @0, $1, $2, RZ", 3, t, q0, nb);
+    E(s, "IMAD.HI.U32 @0, $1, $2, RZ", 3, hi, q0, t);
+    E(s, "IADD @0, $1, $2", 3, rr, q0, hi);
     E(s, "IMAD.HI.U32 @0, $1, $2, RZ", 3, qq, rr, a);
-    E(s, "IMAD @0, $1, $2, RZ", 3, rem, qq, b);
-    E(s, "IADD @0, $1, -$0", 2, rem, a);
+    E(s, "IMAD @0, $1, $2, $3", 4, rem, qq, nb, a);
     E(s, "ISETP.GE.U32.AND @0, PT, $1, $2, PT", 3, p, rem, b);
     E(s, "IADD @0, $1, 0x1", 2, q1, qq);
     E(s, "SEL @0, $1, $2, $3", 4, qa, q1, qq, p);
-    E(s, "IADD @0, $1, -$2", 3, q1, rem, b);
-    E(s, "SEL @0, $1, $2, $3", 4, ra, q1, rem, p);
+    E(s, "IADD @0, $1, $2", 3, r1, rem, nb);
+    E(s, "SEL @0, $1, $2, $3", 4, ra, r1, rem, p);
     E(s, "ISETP.GE.U32.AND @0, PT, $1, $2, PT", 3, p2, ra, b);
-    E(s, "IADD @0, $1, 0x1", 2, q1, qa);
-    E(s, "SEL @0, $1, $2, $3", 4, *q, q1, qa, p2);
-    E(s, "IADD @0, $1, -$2", 3, q1, ra, b);
-    E(s, "SEL @0, $1, $2, $3", 4, *r, q1, ra, p2);
+    E(s, "IADD @0, $1, 0x1", 2, q2, qa);
+    E(s, "SEL @0, $1, $2, $3", 4, *q, q2, qa, p2);
+    E(s, "IADD @0, $1, $2", 3, r2, ra, nb);
+    E(s, "SEL @0, $1, $2, $3", 4, *r, r2, ra, p2);
 }
 
 /* d = the lower 64 bits of a * b (d is neither) */
@@ -1758,8 +1786,11 @@ static void sel(struct is *s, const struct px_stmt *st)
                 E(s, "ISETP.LT.AND @0, PT, $1, RZ, PT", 2, pn, sx);
             } else
                 E(s, "ISETP.LT.AND @0, PT, $1, RZ, PT", 2, pn, a);
-            E(s, "IADD @0, RZ, -$1", 2, n, x);
-            E(s, "SEL @0, $0, $1, $2", 3, n, x, pn);
+            {
+                struct val n0 = R(newv(s, PX_R_B32));
+                E(s, "IADD @0, RZ, -$1", 2, n0, x);
+                E(s, "SEL @0, $1, $2, $3", 4, n, n0, x, pn);
+            }
             x = n;
         } else {
             udiv32(s, a, b, &q, &r);
@@ -3957,7 +3988,7 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
         for (i = 0; i < ni; i++)
             if (o->i[i].text[0] && o->i[i].target < 0 && !strchr(o->i[i].text, '%')) {
                 px_mprint_phys(o, &o->i[i], line);
-                sok[i] = (unsigned char)(px_asm(line, 0, &si[i], &er) == 0);
+                sok[i] = (unsigned char)(px_asm(line, 0, &si[i], &er) != 0);
             }
         o->phys = keep;
         free(fake);
@@ -4053,6 +4084,8 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                         w = ss_gap_insn(&si[i], &si[j], &kd);
                         if (w < 1)
                             w = 1;
+                        if (getenv("PX_GAPLOG") && j - i <= 3)
+                            fprintf(stderr, "gap %d k%d | %s | %s\n", w, kd, o->i[i].text, o->i[j].text);
                     } else if (kind[i] == 2)
                         w = 20;
                     if (ne == cape) {
@@ -4693,6 +4726,218 @@ static void cl_coalesce(struct px_mfunc *o)
     free(in);
 }
 
+/* The same computation in a block that every way here has passed is not made again (PX_NOGVN: is): an
+   instruction that only computes, without a guard, into a register of 32 bits (no predicate: there are
+   seven, and one kept alive longer may be one too many) that nothing else writes, from registers that are each written once in the function, is the same as an earlier one with
+   the same text and the same registers in a block that dominates its own (or before it in its block) - its
+   register is then the earlier one's wherever it is read, and it goes. Until nothing changes: what read
+   two registers that are one now may be the same as another. Not across more than PX_GVNMAX instructions
+   (400): a value kept alive over a long way costs a register there. */
+static void cl_gvn(struct px_mfunc *o)
+{
+    int nv = o->nv, i, k, round, total = 0;
+    int far = getenv("PX_GVNMAX") ? atoi(getenv("PX_GVNMAX")) : 400;
+    int *ndef, *ren;
+    unsigned char *pk;
+    if (getenv("PX_NOGVN") || o->ni < 4)
+        return;
+    ndef = (int *)calloc((size_t)(nv + 1) * 2, sizeof(int));
+    ren = ndef + nv + 1;
+    pk = (unsigned char *)calloc((size_t)nv + 1, 1);
+    for (i = 0; i < o->npack; i++) {
+        pk[o->pack[i].g] = 1;
+        for (k = 0; k < o->pack[i].n; k++)
+            pk[o->pack[i].v[k]] = 1;
+    }
+    for (i = 0; i < o->ni; i++)
+        for (k = 0; k < o->i[i].nop; k++)
+            if (o->i[i].op[k].def) {
+                ndef[o->i[i].op[k].v]++;
+                if (o->i[i].op[k].half || o->i[i].op[k].def != 1 || o->i[i].guard >= 0)
+                    ndef[o->i[i].op[k].v] += 2;
+            }
+    for (round = 0; round < 6; round++) {
+        int ni = o->ni, nb = 0, b, again, nrm = 0, nh, *blk, *first, *last, *lab2blk, *pc, *pl, *fill, *head, *next;
+        unsigned char *reach;
+        unsigned long *dm, *td, *hv;
+        size_t W;
+        blk = (int *)malloc((size_t)(ni + 1) * sizeof(int));
+        for (i = 0; i < ni; i++) {
+            if (i && (o->i[i].label >= 0 || o->i[i - 1].target >= 0 || !strcmp(o->i[i - 1].text, "EXIT")))
+                nb++;
+            blk[i] = nb;
+        }
+        nb++;
+        W = ((size_t)nb + 63) / 64;
+        first = (int *)malloc((size_t)(6 * nb + 16) * sizeof(int));
+        last = first + nb + 1, pc = last + nb + 1, pl = pc + nb + 2, fill = pl + 2 * nb + 2;
+        lab2blk = (int *)malloc((size_t)(o->nlab + 1) * sizeof(int));
+        reach = (unsigned char *)calloc((size_t)nb + 1, 1);
+        dm = (unsigned long *)malloc(((size_t)nb + 2) * W * sizeof *dm);
+        td = dm + ((size_t)nb + 1) * W;
+        for (i = 0; i < o->nlab; i++)
+            lab2blk[i] = -1;
+        for (i = 0; i < ni; i++) {
+            if (!i || blk[i] != blk[i - 1])
+                first[blk[i]] = i;
+            last[blk[i]] = i;
+            if (o->i[i].label >= 0 && o->i[i].label < o->nlab)
+                lab2blk[o->i[i].label] = blk[i];
+        }
+#define GV_SUCC(b_, s0, s1) do { const struct px_minsn *m_ = &o->i[last[b_]]; int u_ = (m_->target >= 0 || !strcmp(m_->text, "EXIT")) && m_->guard < 0 && !m_->fall; \
+        s0 = !u_ && (b_) + 1 < nb ? (b_) + 1 : -1; s1 = m_->target >= 0 && m_->target < o->nlab ? lab2blk[m_->target] : -1; } while (0)
+        for (b = 0; b <= nb; b++)
+            pc[b] = 0;
+        for (b = 0; b < nb; b++) {
+            int s0, s1;
+            GV_SUCC(b, s0, s1);
+            if (s0 >= 0)
+                pc[s0 + 1]++;
+            if (s1 >= 0)
+                pc[s1 + 1]++;
+        }
+        for (b = 0; b < nb; b++)
+            pc[b + 1] += pc[b];
+        for (b = 0; b < nb; b++)
+            fill[b] = pc[b];
+        for (b = 0; b < nb; b++) {
+            int s0, s1;
+            GV_SUCC(b, s0, s1);
+            if (s0 >= 0)
+                pl[fill[s0]++] = b;
+            if (s1 >= 0)
+                pl[fill[s1]++] = b;
+        }
+        /* (reached: in the order of the blocks, by going round) */
+        reach[0] = 1;
+        do {
+            again = 0;
+            for (b = 0; b < nb; b++)
+                if (reach[b]) {
+                    int s0, s1;
+                    GV_SUCC(b, s0, s1);
+                    if (s0 >= 0 && !reach[s0])
+                        reach[s0] = 1, again = 1;
+                    if (s1 >= 0 && !reach[s1])
+                        reach[s1] = 1, again = 1;
+                }
+        } while (again);
+#undef GV_SUCC
+        memset(dm, 0xff, (size_t)nb * W * sizeof *dm);
+        memset(dm, 0, W * sizeof *dm);
+        dm[0] = 1;
+        do {
+            again = 0;
+            for (b = 1; b < nb; b++) {
+                size_t x;
+                int e;
+                if (!reach[b])
+                    continue;
+                memset(td, 0xff, W * sizeof *td);
+                for (e = pc[b]; e < pc[b + 1]; e++)
+                    if (reach[pl[e]])
+                        for (x = 0; x < W; x++)
+                            td[x] &= dm[(size_t)pl[e] * W + x];
+                td[(size_t)b / 64] |= 1ul << (b % 64);
+                if (memcmp(td, dm + (size_t)b * W, W * sizeof *td)) {
+                    memcpy(dm + (size_t)b * W, td, W * sizeof *td);
+                    again = 1;
+                }
+            }
+        } while (again);
+        /* by a hash of the text and the registers: the earlier ones with the same */
+        nh = 1;
+        while (nh < 2 * ni)
+            nh *= 2;
+        head = (int *)malloc((size_t)(nh + ni + 2) * sizeof(int));
+        next = head + nh;
+        hv = (unsigned long *)malloc((size_t)(ni + 1) * sizeof *hv);
+        for (i = 0; i < nh; i++)
+            head[i] = -1;
+        for (i = 0; i < nv; i++)
+            ren[i] = -1;
+        for (i = 0; i < ni; i++) {
+            struct px_minsn *mi = &o->i[i];
+            unsigned long h = 5381;
+            const char *q;
+            int v, ok = 1, j;
+            next[i] = -1;
+            /* (what an earlier one of this round was made the same as: by its new name) */
+            for (k = 0; k < mi->nop; k++)
+                if (!mi->op[k].def && ren[mi->op[k].v] >= 0)
+                    mi->op[k].v = ren[mi->op[k].v];
+            if (mi->guard >= 0 && ren[mi->guard] >= 0)
+                mi->guard = ren[mi->guard];
+            if (!reach[blk[i]] || !mi->text[0] || !plain(mi) || mi->guard >= 0 || mi->label >= 0 || mi->nop < 1 || !mi->op[0].def)
+                continue;
+            v = mi->op[0].v;
+            if (ndef[v] != 1 || pk[v] || (o->vkind[v] > PX_R_B32 && o->vkind[v] != PX_R_F32))
+                continue;
+            for (k = 1; k < mi->nop && ok; k++)
+                if (mi->op[k].def || mi->op[k].half || ndef[mi->op[k].v] != 1 || mi->op[k].v == v)
+                    ok = 0;
+            if (!ok)
+                continue;
+            for (q = mi->text; *q; q++)
+                h = h * 33 + (unsigned char)*q;
+            for (k = 1; k < mi->nop; k++)
+                h = h * 33 + (unsigned long)mi->op[k].v;
+            hv[i] = h;
+            for (j = head[h & (unsigned long)(nh - 1)]; j >= 0; j = next[j]) {
+                const struct px_minsn *mj = &o->i[j];
+                if (hv[j] != h || mj->nop != mi->nop || strcmp(mj->text, mi->text) || o->vkind[mj->op[0].v] != o->vkind[v] || i - j > far)
+                    continue;
+                for (k = 1; k < mi->nop; k++)
+                    if (mj->op[k].v != mi->op[k].v)
+                        break;
+                if (k < mi->nop)
+                    continue;
+                if (blk[j] != blk[i] && !(dm[(size_t)blk[i] * W + (size_t)blk[j] / 64] >> (blk[j] % 64) & 1))
+                    continue;
+                break;
+            }
+            if (j >= 0) {
+                ren[v] = o->i[j].op[0].v;
+                mi->text[0] = 0;
+                mi->nop = 0;
+                nrm++;
+            } else {
+                next[i] = head[h & (unsigned long)(nh - 1)];
+                head[h & (unsigned long)(nh - 1)] = i;
+            }
+        }
+        if (nrm) {
+            /* (the readers that stand before the one that went, in the order of the text: a loop's) */
+            for (i = 0; i < ni; i++) {
+                struct px_minsn *mi = &o->i[i];
+                for (k = 0; k < mi->nop; k++)
+                    if (!mi->op[k].def && ren[mi->op[k].v] >= 0)
+                        mi->op[k].v = ren[mi->op[k].v];
+                if (mi->guard >= 0 && ren[mi->guard] >= 0)
+                    mi->guard = ren[mi->guard];
+            }
+            for (i = 0, k = 0; i < ni; i++)
+                if (o->i[i].text[0] || o->i[i].label >= 0 || o->i[i].target >= 0)
+                    o->i[k++] = o->i[i];
+            o->ni = k;
+        }
+        total += nrm;
+        free(blk);
+        free(first);
+        free(lab2blk);
+        free(reach);
+        free(dm);
+        free(head);
+        free(hv);
+        if (!nrm)
+            break;
+    }
+    if (getenv("PX_GVNLOG"))
+        fprintf(stderr, "gvn: %d instructions were made before\n", total);
+    free(ndef);
+    free(pk);
+}
+
 #define CL_NAV 1024
 static void cleanup(struct px_mfunc *o)
 {
@@ -4711,6 +4956,7 @@ static void cleanup(struct px_mfunc *o)
     cl_unroll(o);
     cl_licm(o);
     cl_layout(o);
+    cl_gvn(o);
     ni = o->ni;
     /* A branch on a condition over a branch ("if p goto A; goto B; A:") is one branch on the opposite
        condition, and a label no branch names is none: the blocks are longer for what follows. */

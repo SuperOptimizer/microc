@@ -189,7 +189,8 @@ static void reg_ins(struct ps *s, int i)
 {
     const char *b = s->reg[i].name;
     unsigned h = hash(b, strlen(b)) & (unsigned)(s->rhn - 1);
-    while (s->rh[h])
+    /* (a name declared again takes the place of the earlier one: the later declaration is found) */
+    while (s->rh[h] && strcmp(s->reg[s->rh[h] - 1].name, b))
         h = (h + 1) & (unsigned)(s->rhn - 1);
     s->rh[h] = i + 1;
 }
@@ -197,7 +198,11 @@ static void reg_ins(struct ps *s, int i)
 static void reg_add(struct ps *s, const char *a, size_t n, int kind)
 {
     int i;
-    if (reg_find(s, a, n) >= 0)
+    /* A name declared again - "{ .reg .b64 t; ... }" after "{ .reg .b32 t; ... }" - is another register:
+       taken for the first, a t of 64 bits was one of 32, and what was moved into it went over the register
+       behind it as well. Declared again with the same kind it stays the one (PX_REGONE: always). */
+    i = reg_find(s, a, n);
+    if (i >= 0 && (s->reg[i].kind == (unsigned char)kind || getenv("PX_REGONE")))
         return;
     s->reg = (struct px_reg *)grow(s, s->reg, &s->capreg, s->nreg + 1, sizeof *s->reg);
     s->reg[s->nreg].name = str(s, a, n);

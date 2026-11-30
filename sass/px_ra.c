@@ -327,6 +327,31 @@ static int ur_rewrite(struct px_minsn **pi, int n)
 }
 
 /* one try; 0 with *nvict registers to put in memory (none: it cannot be helped) */
+/* What the uses of a register are divided by to say how well it can go to memory: its length (PX_RADN=1),
+   the root of it (2), nothing (0). */
+static double ra_lenw(double len)
+{
+    static int mode = -1;
+    double x = len, y;
+    int i;
+    if (mode < 0)
+        mode = getenv("PX_RADN") ? atoi(getenv("PX_RADN")) : 1;
+    if (mode == 1)
+        return len;
+    if (mode == 0)
+        return 1;
+    for (i = 0; i < 30; i++) {
+        y = 0.5 * (x + len / x);
+        x = y;
+    }
+    if (mode == 3) { /* (the fourth root) */
+        double l2 = x;
+        for (i = 0; i < 30; i++)
+            x = 0.5 * (x + l2 / x);
+    }
+    return x;
+}
+
 static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nospill, int nns, int **vict, int *nvict)
 {
     static char errbuf[200];
@@ -336,6 +361,9 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
     struct iv *ivs;
     double *cost;
     int *labpos, *depth;
+    unsigned char *cnd = 0;
+    int cndmax = getenv("PX_RACNDMAX") ? atoi(getenv("PX_RACNDMAX")) : 8;
+    double cndf = getenv("PX_RACNDF") ? atoi(getenv("PX_RACNDF")) / 100.0 : 0.5;
     unsigned char usedr[NREG + 1], usedp[NPRED];
     int nreg = reg_limit(o->f), *vl = 0, nvl = 0, capvl = 0;
     *nvict = 0;
@@ -389,6 +417,12 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
         for (b = nb; b-- > 0;) {
             const struct px_minsn *mi = &o->i[last[b]];
             int uncond = (mi->target >= 0 || !strcmp(mi->text, "EXIT")) && mi->guard < 0 && !mi->fall, t = mi->target >= 0 ? lab2blk[mi->target] : -1;
+            /* (BSSY names where the paths meet again and goes on to the next instruction: nothing gets
+               from it to there but by those paths. Taken for a way on, it made every register written on
+               both sides of a branch alive from the function's first instruction - 158 of them in the fp4
+               wgrad kernel, with 94 to be had. PX_BSSYEDGE: as it was) */
+            if (t >= 0 && !strncmp(mi->text, "BSSY", 4) && !getenv("PX_BSSYEDGE"))
+                t = -1, uncond = 0;
             if (!uncond && b + 1 < nb)
                 for (k = 0; k < w; k++)
                     out[(size_t)b * w + k] |= in[(size_t)(b + 1) * w + k];
@@ -543,6 +577,32 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
                     }
             }
         }
+        /* How many branches a block hangs on within its loops: a block x with two ways on, one of them to
+           a block s that only x leads to and that is no way out of x's loop, makes everything s dominates
+           run less often than x - counted half as often below (PX_RACND=0: not; the hot path of the fp4
+           wgrad kernel is the loop heads that skip their bodies, and their counters were in the frame). */
+        if (!getenv("PX_RACND") || atoi(getenv("PX_RACND")) > 0) {
+            int x;
+            cnd = (unsigned char *)calloc((size_t)ni + 1, 1);
+            for (x = 0; x < nb; x++) {
+                int s0, s1, sx[2], q, nx = 0;
+                if (!reach[x])
+                    continue;
+                SUCC(x, s0, s1);
+                if (s0 < 0 || s1 < 0 || s0 == s1)
+                    continue;
+                if (pc[s0 + 1] - pc[s0] == 1 && bd[s0] >= bd[x])
+                    sx[nx++] = s0;
+                if (pc[s1 + 1] - pc[s1] == 1 && bd[s1] >= bd[x])
+                    sx[nx++] = s1;
+                for (q = 0; q < nx; q++)
+                    for (b = 0; b < nb; b++)
+                        if (reach[b] && bd[b] >= bd[x] && (dm[(size_t)b * W + (size_t)sx[q] / 64] >> (sx[q] % 64) & 1) && cnd[first[b]] < 40)
+                            cnd[first[b]]++;
+            }
+            for (i = 0; i < ni; i++)
+                cnd[i] = cnd[first[blk[i]]];
+        }
         for (i = 0; i < ni; i++)
             depth[i] = bd[blk[i]] - (i ? bd[blk[i - 1]] : 0); /* (as differences: summed below) */
         free(dm);
@@ -564,6 +624,8 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
             depth[i] += depth[i - 1];
         for (d = 0; d < depth[i] && d < 6; d++)
             wt *= 8;
+        for (d = 0; cnd && d < cnd[i] && d < cndmax; d++)
+            wt *= cndf;
         if (o->i[i].guard >= 0)
             cost[o->i[i].guard] += wt;
         for (k = 0; k < o->i[i].nop; k++)
@@ -575,6 +637,7 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
            ends. In the order they begin; where none is free, the registers that are in the way at the place
            cheapest to clear go to memory, or this one if it is cheaper (uses for the length alive). */
         struct sg *sg = 0, *g2;
+        int rlast[260], rhi = 0, ragap = getenv("PX_RAGAP") ? atoi(getenv("PX_RAGAP")) : 24;
         int nsg = 0, capsg = 0, *end = (int *)malloc((size_t)(3 * nv + 3) * sizeof(int)), *lst = 0, capl = 0, *six = end + nv + 1, *sct = six + nv + 1, nl, npl = 2 * ni + 2;
         int *map = (int *)malloc((size_t)(nv + 1) * sizeof(int)), nord = 0, x, y, fail = 0;
         size_t W = ((size_t)npl + 63) / 64;
@@ -670,11 +733,68 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
         for (i = 0; i < nv; i++)
             if (map[i] != i)
                 cost[map[i]] += cost[i];
+        if (getenv("PX_PRESSLOG")) {
+            /* (how many registers are alive at each place, before any goes to memory: the most, and at
+               the statement on line PX_PRESSLOG - or where the most are - which, with the uses counted and
+               the length) */
+            static int once;
+            if (!once) {
+                int *pr = (int *)calloc((size_t)npl + 2, sizeof(int)), mx = 0, at = 0, want = atoi(getenv("PX_PRESSLOG")), q, hist[8];
+                once = 1;
+                memset(hist, 0, sizeof hist);
+                for (i = 0; i < nsg; i++)
+                    if (o->vkind[sg[i].v] != PX_R_PRED) {
+                        pr[sg[i].s] += width(o->vkind[sg[i].v]);
+                        pr[sg[i].e + 1] -= width(o->vkind[sg[i].v]);
+                    }
+                for (i = 1; i <= npl; i++)
+                    pr[i] += pr[i - 1];
+                for (i = 0; i < npl; i++) {
+                    if (pr[i] > mx)
+                        mx = pr[i], at = i;
+                    if (!(i & 1))
+                        hist[pr[i] >= nreg + 40 ? 7 : pr[i] >= nreg + 20 ? 6 : pr[i] >= nreg + 10 ? 5 : pr[i] >= nreg ? 4 : pr[i] >= nreg - 10 ? 3 : pr[i] >= nreg - 30 ? 2 : 1]++;
+                }
+                if (want > 0)
+                    for (i = 0; i < ni; i++)
+                        if (o->i[i].stmt >= 0 && o->i[i].stmt < o->f->nst && o->f->st[o->i[i].stmt].line >= want) {
+                            at = 2 * i;
+                            break;
+                        }
+                fprintf(stderr, "pressure: limit %d, most %d; instructions with < limit-30: %d, -30..-10: %d, -10..0: %d, 0..10 over: %d, 10..20: %d, 20..40: %d, more: %d\n", nreg, mx, hist[1], hist[2],
+                        hist[3], hist[4], hist[5], hist[6], hist[7]);
+                fprintf(stderr, "at instruction %d (%d alive, line %ld):\n", at / 2, pr[at],
+                        at / 2 < ni && o->i[at / 2].stmt >= 0 && o->i[at / 2].stmt < o->f->nst ? o->f->st[o->i[at / 2].stmt].line : -1L);
+                for (i = 0; i < nsg; i++)
+                    if (sg[i].s <= at && sg[i].e >= at) {
+                        int v = sg[i].v, fd = -1, nu_ = 0, nd_ = 0;
+                        for (q = 0; q < ni; q++)
+                            for (k = 0; k < o->i[q].nop; k++)
+                                if (map[o->i[q].op[k].v] == v) {
+                                    if (o->i[q].op[k].def) {
+                                        nd_++;
+                                        if (fd < 0)
+                                            fd = q;
+                                        if (getenv("PX_PRESSDEFS"))
+                                            fprintf(stderr, "    def v%d at %d%s%s def%d: %.40s\n", v, q, o->i[q].guard >= 0 ? " guarded" : "", o->i[q].op[k].half ? " half" : "",
+                                                    o->i[q].op[k].def, o->i[q].text);
+                                    } else
+                                        nu_++;
+                                }
+                        fprintf(stderr, "  v%d w%d cost %.0f len %d defs %d uses %d seg %d-%d: %.44s\n", v, width(o->vkind[v]), (double)cost[v], (int)len[v], nd_, nu_, sg[i].s / 2,
+                                sg[i].e / 2, fd >= 0 ? o->i[fd].text : "");
+                    }
+                free(pr);
+            }
+        }
         qsort(ord, (size_t)nord, sizeof *ord, cmp_ord);
         bm_put(occ + W, 0, npl - 1, 1); /* (R1: the stack pointer) */
 #define OCC(r_) (occ + (size_t)(r_) * W)
-#define DN(v_) (cost[v_] / (len[v_] > 0 ? len[v_] : 1))
+#define DN(v_) (cost[v_] / ra_lenw((double)(len[v_] > 0 ? len[v_] : 1)))
 #define CANT(v_) (o->vkind[v_] == PX_R_PRED || o->vkind[v_] == PX_R_B128 || ((v_) < nns && nospill[v_]))
+        for (i = 0; i < 260; i++)
+            rlast[i] = -(1 << 20);
+        rhi = 0;
         for (i = 0; i < nord && !fail; i++) {
             int v = ord[i].v, kind = o->vkind[v], wd = width(kind), r = -1, j, q;
             g2 = sg + six[v];
@@ -700,6 +820,28 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
                         ;
                     if (q == wd)
                         r = o->phys[src];
+                }
+                /* Of the registers in use so far that are free for it: the lowest one that nothing has held
+                   for ragap places before it begins, or else the one free the longest - a register written
+                   again right after its last reader makes the scheduler wait for that reader (a matrix
+                   product reads late: it drained, 15 cycles each). PX_RAGAP=0: the lowest free one. */
+                if (r < 0 && ragap > 0) {
+                    int bj = -1, bg = -1;
+                    for (j = from; j + wd <= rhi && j + wd <= nreg; j += step) {
+                        int gp = 1 << 30;
+                        for (q = 0; q < wd && !sg_any(OCC(j + q), g2, sct[v]); q++)
+                            if (g2[0].s - rlast[j + q] < gp)
+                                gp = g2[0].s - rlast[j + q];
+                        if (q < wd)
+                            continue;
+                        if (gp >= 2 * ragap) {
+                            bj = j;
+                            break;
+                        }
+                        if (gp > bg)
+                            bg = gp, bj = j;
+                    }
+                    r = bj;
                 }
                 for (j = from; j + wd <= nreg && r < 0; j += step) {
                     for (q = 0; q < wd && !sg_any(OCC(j + q), g2, sct[v]); q++)
@@ -772,6 +914,10 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
                     r = bp;
                 }
                 for (q = 0; q < wd; q++) {
+                    if (g2[sct[v] - 1].e > rlast[r + q])
+                        rlast[r + q] = g2[sct[v] - 1].e;
+                    if (r + q + 1 > rhi)
+                        rhi = r + q + 1;
                     for (j = 0; j < sct[v]; j++)
                         bm_put(OCC(r + q), g2[j].s, g2[j].e, 1);
                     if (nown[r + q] == cown[r + q]) {
@@ -808,6 +954,7 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
         free(lo);
         free(cost);
         free(labpos);
+        free(cnd);
         *vict = vl;
         *nvict = nvl;
         if (fail == 2) {
@@ -989,6 +1136,7 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
                 free(act);
                 free(cost);
                 free(labpos);
+                free(cnd);
                 *vict = vl;
                 *nvict = nvl;
                 return 0;
@@ -1022,6 +1170,7 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
     free(act);
     free(cost);
     free(labpos);
+    free(cnd);
     for (i = 0; i < o->npack; i++)
         for (k = 0; k < o->pack[i].n; k++)
             o->phys[o->pack[i].v[k]] = o->phys[o->pack[i].g] >= 0 ? o->phys[o->pack[i].g] + k : -1;
@@ -1395,6 +1544,15 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
         if (ra_try(o, err, nospill, nns, &vict, &nvict)) {
             /* copies of a register to itself go */
             int j, n2 = 0;
+            if (getenv("PX_DBGODD"))
+                for (j = 0; j < o->ni; j++) {
+                    int q_;
+                    for (q_ = 0; q_ < o->i[j].nop; q_++) {
+                        int v_ = o->i[j].op[q_].v;
+                        if (width(o->vkind[v_]) >= 2 && o->vkind[v_] != PX_R_PRED && (o->phys[v_] % 2 || o->phys[v_] < 2))
+                            fprintf(stderr, "odd: insn %d op %d v%d kind %d phys %d: %s\n", j, q_, v_, o->vkind[v_], o->phys[v_], o->i[j].text);
+                    }
+                }
             for (j = 0; j < o->ni; j++) {
                 const struct px_minsn *mi = &o->i[j];
                 int src = mi->nop == 2 ? copy_of(mi, mi->op[0].v) : -1;
@@ -1411,11 +1569,70 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
             o->ni = n2;
             if (getenv("PX_NOPS")) {
                 /* (a NOP after every instruction: the time it adds counts the instructions that run) */
-                struct px_minsn *w = (struct px_minsn *)malloc(((size_t)n2 * 2 + 1) * sizeof *w);
-                int n3 = 0;
+                struct px_minsn *w = (struct px_minsn *)malloc(((size_t)n2 * 2 + 1 + 70000) * sizeof *w);
+                int n3 = 0, nfo = 0;
                 for (j = 0; j < n2; j++) {
                     w[n3++] = o->i[j];
                     /* (PX_NOPS=a-b: only after the instructions of the statements on lines a to b) */
+                    /* (PX_NOPF: only in front of what reads or writes the frame - behind a load the NOP's
+                       cycle is one the next instruction waits anyway) */
+                    if (getenv("PX_NOPF")) {
+                        /* (PX_NOPF=a-b: only the frame operations a to b - 1 of the kernel, counted from 0;
+                           PX_NOPK: so many NOPs for one) */
+                        const char *fr = getenv("PX_NOPF");
+                        int kx, kn = getenv("PX_NOPK") ? atoi(getenv("PX_NOPK")) : 1;
+                        /* (PX_NOPB=text: in front of the instructions that begin so instead, or of those under
+                           a guard that branch for "@"; PX_NOPBRA: a branch to the NOP for the first NOP) */
+                        const char *pb = getenv("PX_NOPB");
+                        if (j + 1 >= n2)
+                            continue;
+                        if (pb ? (pb[0] == '@' ? !(o->i[j + 1].guard >= 0 && o->i[j + 1].target >= 0) : strncmp(o->i[j + 1].text, pb, strlen(pb)) != 0)
+                               : (strncmp(o->i[j + 1].text, "LDL", 3) && strncmp(o->i[j + 1].text, "STL", 3)))
+                            continue;
+                        nfo++;
+                        if (strchr(fr, '-') && (nfo - 1 < atoi(fr) || nfo - 1 >= atoi(strchr(fr, '-') + 1)))
+                            continue;
+                        if (getenv("PX_NOPLOG"))
+                            fprintf(stderr, "frame op %d line %ld: %s\n", nfo - 1, o->i[j + 1].stmt >= 0 && o->i[j + 1].stmt < o->f->nst ? o->f->st[o->i[j + 1].stmt].line : -1L, o->i[j + 1].text);
+                        for (kx = 0; kx < kn && n3 < n2 + j + 69000; kx++) {
+                            memset(&w[n3], 0, sizeof *w);
+                            strcpy(w[n3].text, "NOP");
+                            w[n3].guard = w[n3].label = w[n3].target = -1;
+                            w[n3].stmt = o->i[j].stmt;
+                            /* (PX_NOPSY: an empty region, BSSY to the BSYNC behind it, for the two) */
+                            if (getenv("PX_NOPSY") && kx == 0 && kn > 1) {
+                                strcpy(w[n3].text, "BSSY.RECONVERGENT B6,");
+                                w[n3].target = o->nlab;
+                                n3++;
+                                memset(&w[n3], 0, sizeof *w);
+                                strcpy(w[n3].text, "BSYNC.RECONVERGENT B6");
+                                w[n3].guard = w[n3].target = -1;
+                                w[n3].label = o->nlab++;
+                                w[n3].stmt = o->i[j].stmt;
+                                n3++;
+                                kx++;
+                                continue;
+                            }
+                            if (getenv("PX_NOPBRA") && kx == 0 && kn > 1) {
+                                strcpy(w[n3].text, "BRA");
+                                w[n3].target = o->nlab;
+                                n3++;
+                                memset(&w[n3], 0, sizeof *w);
+                                strcpy(w[n3].text, "NOP");
+                                w[n3].guard = w[n3].target = -1;
+                                w[n3].label = o->nlab++;
+                                w[n3].stmt = o->i[j].stmt;
+                                n3++;
+                                kx++;
+                                continue;
+                            }
+                            /* (PX_NOPDUP: the frame operation itself once more, where it has no label) */
+                            if (getenv("PX_NOPDUP") && o->i[j + 1].label < 0 && (getenv("PX_NOPDUP")[0] == '2' || !strncmp(o->i[j + 1].text, "LDL", 3)))
+                                w[n3] = o->i[j + 1];
+                            n3++;
+                        }
+                        continue;
+                    }
                     if (o->i[j].text[0] && (!strchr(getenv("PX_NOPS"), '-') ||
                                             (o->i[j].stmt >= 0 && o->i[j].stmt < o->f->nst && o->f->st[o->i[j].stmt].line >= atol(getenv("PX_NOPS")) &&
                                              o->f->st[o->i[j].stmt].line <= atol(strchr(getenv("PX_NOPS"), '-') + 1)))) {

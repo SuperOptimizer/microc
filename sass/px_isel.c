@@ -855,6 +855,49 @@ static int fuse_edge(const struct px_stmt *st)
 
 /* the statement whose value register reg holds at statement a: the nearest one before it in its straight
    line that writes it, else the only one of the function that does; -1: not known */
+/* Whether operand k of a statement is a register that holds a 32-bit value extended to 64 bits wherever it is
+   written: 1 with its sign (each write is cvt.s64.s32), 2 with zeros (cvt.u64.u32), 0 neither. */
+static const struct px_func *sx_f;
+static unsigned char *sx_tab;
+static int sx_kind(struct is *s, const struct px_stmt *st, int k)
+{
+    const struct px_func *f = s->f;
+    const struct px_opnd *a = arg(s, st, k);
+    int i, j;
+    if (getenv("PX_NOSXMUL") || !a || a->kind != PX_O_REG || a->reg < 0 || a->reg >= f->nreg)
+        return 0;
+    if (sx_f != f) {
+        sx_f = f;
+        sx_tab = (unsigned char *)realloc(sx_tab, (size_t)f->nreg + 1);
+        memset(sx_tab, 0, (size_t)f->nreg + 1);
+        for (i = 0; i < f->nst; i++) {
+            const struct px_stmt *q = &f->st[i];
+            int defs = 0, nodef, kind;
+            if (q->kind != PX_S_INSN)
+                continue;
+            nodef = !strncmp(q->name, "st", 2) || !strncmp(q->name, "br", 2) || !strncmp(q->name, "bar", 3) || !strncmp(q->name, "red", 3) ||
+                    !strncmp(q->name, "cp.", 3) || !strncmp(q->name, "prefetch", 8) || !strncmp(q->name, "ret", 3) || !strncmp(q->name, "trap", 4);
+            kind = !strcmp(q->name, "cvt.s64.s32") ? 1 : !strcmp(q->name, "cvt.u64.u32") ? 2 : 3;
+            for (j = q->op0; j < q->op0 + q->nop; j++) {
+                const struct px_opnd *x = &f->op[j];
+                int isdef = !nodef && (j == q->op0 || defs > 0);
+                if (x->kind == PX_O_VEC || x->kind == PX_O_LIST) {
+                    if (j == q->op0 && !nodef)
+                        defs = x->n + 1;
+                } else if (x->kind == PX_O_REG && x->reg >= 0 && x->reg < f->nreg) {
+                    if (isdef)
+                        sx_tab[x->reg] = (unsigned char)(!sx_tab[x->reg] || sx_tab[x->reg] == kind ? kind : 3);
+                    if (x->reg2 >= 0 && x->reg2 < f->nreg)
+                        sx_tab[x->reg2] = 3;
+                }
+                if (defs > 0)
+                    defs--;
+            }
+        }
+    }
+    return sx_tab[a->reg] == 1 ? 1 : sx_tab[a->reg] == 2 ? 2 : 0;
+}
+
 static int fuse_reach(const struct px_func *f, int a, int reg, const int *ndef, const int *defst)
 {
     int k;
@@ -1607,11 +1650,32 @@ static void sel(struct is *s, const struct px_stmt *st)
         E(s, fmt, 3, V(s, st, 0), VR(s, st, 1, PX_R_B32), V(s, st, 2));
         return;
     }
+    /* (a 64-bit product with a number of 31 bits: its upper half is nothing, two instructions and no register
+       for the number. PX_NOSXMUL) */
+    if (na == 3 && !strcmp(op, "mul") && has(&o, "lo") && is64(t) && isimm(s, st, 2) && !isimm(s, st, 1) && !getenv("PX_NOSXMUL") &&
+        V(s, st, 2).imm < 0x7fffffffUL) {
+        unsigned long k = (unsigned long)V(s, st, 2).imm;
+        struct val a = VR(s, st, 1, PX_R_B64), tmp = R(newv(s, PX_R_B64));
+        if (a.kind == 0) {
+            sprintf(fmt, "IMAD.WIDE.U32 @0, $1, 0x%lx, RZ", k);
+            E(s, fmt, 2, tmp, a);
+            sprintf(fmt, "IMAD @0h, $1h, 0x%lx, $0h", k);
+            E(s, fmt, 2, tmp, a);
+            E(s, "MOV.64 @0, $1", 2, V(s, st, 0), tmp);
+            return;
+        }
+    }
     if (na == 3 && !strcmp(op, "mul") && has(&o, "lo") && is64(t)) {
         /* (a 64-bit product from three 32-bit ones) */
         struct val a = VR(s, st, 1, PX_R_B64), b = VR(s, st, 2, PX_R_B64), tmp = R(newv(s, PX_R_B64));
         if (a.kind != 0 || b.kind != 0) {
             fail(s, "a 64-bit product with a zero: not selected yet", st);
+            return;
+        }
+        /* (of two 32-bit values extended the same way - every write of either register is cvt.s64.s32, or
+           every one cvt.u64.u32: the product of their lower halves, one instruction for three. PX_NOSXMUL) */
+        if (sx_kind(s, st, 1) && sx_kind(s, st, 1) == sx_kind(s, st, 2)) {
+            E(s, sx_kind(s, st, 1) == 1 ? "IMAD.WIDE @0, $1, $2, RZ" : "IMAD.WIDE.U32 @0, $1, $2, RZ", 3, V(s, st, 0), a, b);
             return;
         }
         E(s, "IMAD.WIDE.U32 @0, $1, $2, RZ", 3, tmp, a, b);
@@ -6166,6 +6230,7 @@ struct px_mfunc *px_isel(const struct px_module *m, const struct px_func *f, con
     static struct is s;
     int i;
     long tot;
+    sx_f = 0;
     memset(&s, 0, sizeof s);
     s.m = m;
     s.f = f;

@@ -81,6 +81,32 @@ int px_compile(const struct px_module *m, const struct px_func *f, struct px_cod
             return 0;
         }
     }
+    /* The order of a straight line again with a longer look ahead (16 for 3): the instructions that wait for
+       each other stand further apart, and more registers are alive at once. Kept when the frame gets no more
+       loads and stores by it, a thirty-second at most - the stem wgrad kernel has the same either way and is
+       3% faster (6.01 to 5.83 ms), the fp4 one has 219 for 148 and would be 6% slower. PX_NOWIDE: not tried;
+       PX_SCHEDVW=n: that look ahead and no other. */
+    if (!px_isel_safe && !getenv("PX_NOWIDE") && !getenv("PX_SCHEDVW") && !getenv("PX_NOSCHEDV")) {
+        struct px_mfunc *o2;
+        const char *e2 = 0;
+        int f1 = 0, f2 = 0;
+        px_isel_reach = 16;
+        o2 = px_isel(m, f, &e2);
+        px_isel_reach = 0;
+        if (o2 && px_ra(o2, &e2)) {
+            for (j = 0; j < o->ni; j++)
+                f1 += !strncmp(o->i[j].text, "LDL", 3) || !strncmp(o->i[j].text, "STL", 3);
+            for (j = 0; j < o2->ni; j++)
+                f2 += !strncmp(o2->i[j].text, "LDL", 3) || !strncmp(o2->i[j].text, "STL", 3);
+            if (f2 <= f1 + f1 / 32) {
+                px_mfree(o);
+                o = o2;
+                o2 = 0;
+            }
+        }
+        if (o2)
+            px_mfree(o2);
+    }
     pre = 1 + (o->frame != 0) + (o->uses_desc != 0);
     out->frame = o->frame;
     pos = (int *)malloc((size_t)(o->ni + 1) * sizeof *pos);

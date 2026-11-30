@@ -80,6 +80,7 @@ struct val {
 void (*px_isel_survey)(const struct px_func *f, const struct px_stmt *st, const char *why);
 long (*px_isel_gslot)(const char *name);
 long (*px_isel_xslot)(const char *name);
+int px_isel_reach;
 int px_isel_nopack;
 int px_isel_safe;
 long (*px_isel_cplace)(const char *name);
@@ -4409,7 +4410,7 @@ static int cl_conv(const struct px_minsn *mi, int g)
 static int cl_reach(const struct px_mfunc *o, int a)
 {
     const char *e = getenv("PX_SCHEDVWR");
-    int win = getenv("PX_SCHEDVW") ? atoi(getenv("PX_SCHEDVW")) : 3;
+    int win = getenv("PX_SCHEDVW") ? atoi(getenv("PX_SCHEDVW")) : px_isel_reach ? px_isel_reach : 3;
     if (e && strchr(e, '-') && strchr(e, ':')) {
         int st = o->i[a].stmt;
         long ln = st >= 0 && st < o->f->nst ? o->f->st[st].line : -1;

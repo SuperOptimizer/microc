@@ -63,6 +63,9 @@ extern long (*px_isel_xslot)(const char *name);
 extern int px_isel_nopack;
 /* (selected a second time after the registers or predicates did not suffice: nothing that keeps more alive) */
 extern int px_isel_safe;
+/* How far cleanup looks ahead when it orders a straight line (0: 3, or PX_SCHEDVW). px_compile tries a kernel
+   with 16 too and keeps that when it puts no more in the frame. */
+extern int px_isel_reach;
 /* Where a .const variable stands in constant bank 3 when the code goes into a cubin that has placed it (ptxas
    does not keep the order of the declarations); -1 or unset: in the order they are declared. */
 extern long (*px_isel_cplace)(const char *name);

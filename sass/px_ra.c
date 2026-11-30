@@ -1252,7 +1252,7 @@ static int sy_dest(const struct sy *y, int u, int j, int x)
 static void sync_points(struct px_mfunc *o)
 {
     struct sy y;
-    int ni = o->ni, nb = 0, i, b, r, X, changed, *stack, *cnt, *order, nsame = 0;
+    int ni = o->ni, nb = 0, i, b, r, X, changed, *stack, *cnt, *order, nsame = 0, ndup = 0;
     unsigned long *dom, *pd, *tmp;
     unsigned char *syu = getenv("PX_SYNCALL") ? 0 : uniform(o);
     size_t w, k;
@@ -1434,10 +1434,30 @@ static void sync_points(struct px_mfunc *o)
         fprintf(stderr, "sync: %d regions, %d branches on what is the same in every thread\n", y.nr, nsame);
     if (!y.nr)
         goto done;
+    /* A region inside another that ends where it ends needs no BSSY of its own: its threads meet at the
+       outer one's BSYNC, which is the same place (PX_SYNCDUP: each has its own - 241 regions in the fp4
+       wgrad kernel where ptxas has 87, and a chain of BSYNC at many a join). */
+    for (r = 0; r < y.nr; r++) {
+        int a;
+        y.ralive[r] = 1;
+        for (a = 0; a < y.nr && !getenv("PX_SYNCDUP"); a++)
+            if (a != r && y.rj[a] == y.rj[r] && SBIT(y.rows + (size_t)a * w, y.rb[r]) && (!SBIT(y.rows + (size_t)r * w, y.rb[a]) || a < r)) {
+                y.ralive[r] = 0;
+                ndup++;
+                break;
+            }
+    }
+    if (getenv("PX_SYNCLOG"))
+        fprintf(stderr, "sync: %d regions end where one around them ends\n", ndup);
     for (r = 0; r < y.nr; r++) {
         int a, d = 0;
+        if (!y.ralive[r]) {
+            y.rdepth[r] = 0;
+            y.rpad[r] = y.rafter[r] = y.rpre[r] = -1;
+            continue;
+        }
         for (a = 0; a < y.nr; a++)
-            d += a != r && SBIT(y.rows + (size_t)a * w, y.rb[r]);
+            d += a != r && y.ralive[a] && SBIT(y.rows + (size_t)a * w, y.rb[r]);
         y.rdepth[r] = d;
         y.ralive[r] = d < NBREG;
         y.rpad[r] = o->nlab++;
@@ -1647,6 +1667,10 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
                 o->i = w;
                 o->ni = n3;
             }
+            if (getenv("PX_LINELOG")) /* (of each instruction, in the order they are written: its statement's line) */
+                for (j = 0; j < o->ni; j++)
+                    if (o->i[j].text[0])
+                        fprintf(stderr, "L %ld %.12s\n", o->i[j].stmt >= 0 && o->i[j].stmt < o->f->nst ? o->f->st[o->i[j].stmt].line : -1L, o->i[j].text);
             o->frame = (top + 15) / 16 * 16;
             if (getenv("PX_RACHECK"))
                 ra_check(o);

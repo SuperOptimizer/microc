@@ -5736,6 +5736,190 @@ static void cl_selfold(struct px_mfunc *o)
     free(touched);
 }
 
+/* An address that is a number, or a register and a number, stands in the load or store itself: the front end
+   writes "mov.u64 %rd, table; add.u64 %rd, %rd, 0x494; ld.const.f32 %f, [%rd]" for each of a table's values,
+   and that was "MOV R, 0x0; MOV R+1, RZ; IADD.64 R, R, 0x494; LDC F, c[0x3][R]" where ptxas has
+   "c[0x3][0x494]" - 727 loads from the bank in ufsm's head kernel, three quarters of its MOVs and adds. For
+   LDC of bank 3 and LDS / STS (32 bits of address), along each straight line: what the lower half of a
+   register is - a number (MOV), or a register as it stands plus a number (IADD, IADD.64 of a number, copies)
+   - until it or that register is written again; the new form is asked of px_asm. The instructions that made
+   the address go with cleanup's dead ones. PX_NOCADDR; PX_CADDRLOG. */
+static void cl_addr(struct px_mfunc *o)
+{
+    int ni = o->ni, nv = o->nv, i, k, n = 0, epoch = 1;
+    int *se, *sroot, *sver, *ver, *fake, *keep = o->phys;
+    unsigned long *soff;
+    if (getenv("PX_NOCADDR") || ni < 2)
+        return;
+    /* (of each register: se the stretch its state is of, sroot the register it is a number more than or -2
+       for a number alone, sver that register's count of writes then, soff the number) */
+    se = (int *)calloc(((size_t)nv + 1) * 5, sizeof(int));
+    sroot = se + nv + 1, sver = sroot + nv + 1, ver = sver + nv + 1, fake = ver + nv + 1;
+    soff = (unsigned long *)calloc((size_t)nv + 1, sizeof *soff);
+    for (i = 0; i < nv; i++)
+        fake[i] = o->vkind[i] == PX_R_PRED ? i % 6 : 8 + 4 * (i % 58);
+#define AD_OK(v_) (se[v_] == epoch && (sroot[v_] == -2 || sver[v_] == ver[sroot[v_]]))
+    for (i = 0; i < ni; i++) {
+        struct px_minsn *mi = &o->i[i];
+        char *br = strstr(mi->text, "[\1");
+        int ldc = !strncmp(mi->text, "LDC", 3) && strstr(mi->text, "c[0x3][\1") != 0;
+        if (mi->label >= 0)
+            epoch++;
+        if (br && (ldc || !strncmp(mi->text, "LDS", 3) || !strncmp(mi->text, "STS", 3)) && strncmp(mi->text, "LDSM", 4)) {
+            char *end = br + 3, line[PX_MTEXT + 80], tail[PX_MTEXT], nt[2 * PX_MTEXT + 64];
+            const char *er;
+            struct sass_insn si;
+            struct px_minsn m2;
+            unsigned long off, off0 = 0;
+            int pos = (int)(br - mi->text) + 1, a, good = 1;
+            k = br[2] - '0';
+            if (k < 0 || k >= mi->nop || mi->op[k].def || mi->op[k].half)
+                good = 0;
+            if (good && *end == '+') {
+                if (end[1] != '0' || end[2] != 'x')
+                    good = 0;
+                else
+                    off0 = strtoul(end + 1, &end, 16);
+            }
+            if (good && *end != ']')
+                good = 0;
+            a = good ? mi->op[k].v : -1;
+            if (good && AD_OK(a) && !(sroot[a] == -2 && (!ldc || k != mi->nop - 1))) {
+                off = (soff[a] + off0) & 0xffffffffUL;
+                if (off < 0x1000000UL) {
+                    m2 = *mi;
+                    strcpy(tail, end);
+                    memcpy(nt, mi->text, (size_t)pos);
+                    if (sroot[a] == -2)
+                        sprintf(nt + pos, "0x%lx", off);
+                    else if (off)
+                        sprintf(nt + pos, "\1%d+0x%lx", k, off);
+                    else
+                        sprintf(nt + pos, "\1%d", k);
+                    strcat(nt, tail);
+                    if (strlen(nt) < PX_MTEXT - 1) {
+                        strcpy(m2.text, nt);
+                        if (sroot[a] == -2)
+                            m2.nop--;
+                        else
+                            m2.op[k].v = sroot[a];
+                        o->phys = fake;
+                        px_mprint_phys(o, &m2, line);
+                        o->phys = keep;
+                        if (px_asm(line, 0, &si, &er)) {
+                            *mi = m2;
+                            n++;
+                        }
+                    }
+                }
+            }
+        }
+        /* what this instruction makes known, and what it ends */
+        {
+            int d = mi->nop >= 1 && mi->op[0].def && !mi->op[0].half ? mi->op[0].v : -1, nroot = -1, src;
+            unsigned long noff = 0;
+            if (d >= 0 && mi->guard < 0 && mi->op[0].def != 3 && o->vkind[d] != PX_R_PRED) {
+                if (mi->nop == 1 && !strncmp(mi->text, "MOV \1" "0, 0x", 10) && !strchr(mi->text + 10, ' ')) {
+                    nroot = -2;
+                    noff = strtoul(mi->text + 8, 0, 16) & 0xffffffffUL;
+                } else if (mi->nop == 1 && !strcmp(mi->text, "MOV \1" "0, RZ"))
+                    nroot = -2;
+                else if (mi->nop == 2 && !mi->op[1].def && !mi->op[1].half && o->vkind[mi->op[1].v] != PX_R_PRED) {
+                    const char *q = strstr(mi->text, ", 0x");
+                    int add = (!strncmp(mi->text, "IADD.64 \1" "0, \1" "1, 0x", 18) || !strncmp(mi->text, "IADD \1" "0, \1" "1, 0x", 15)) && q &&
+                              !strchr(q + 2, ' ') && !strchr(q + 2, ',');
+                    int cpy = !strcmp(mi->text, "MOV.64 \1" "0, \1" "1") || !strcmp(mi->text, "MOV \1" "0, \1" "1");
+                    src = mi->op[1].v;
+                    if (add || cpy) {
+                        unsigned long kk = add ? strtoul(q + 2, 0, 16) : 0;
+                        if (AD_OK(src)) {
+                            nroot = sroot[src];
+                            noff = (soff[src] + kk) & 0xffffffffUL;
+                            if (nroot >= 0)
+                                sver[d] = sver[src];
+                        } else if (src != d) {
+                            nroot = src;
+                            noff = kk & 0xffffffffUL;
+                            sver[d] = ver[src];
+                        }
+                    }
+                }
+            }
+            /* (every register this writes any part of the lower half of: what leaned on it is gone) */
+            for (k = 0; k < mi->nop; k++)
+                if (mi->op[k].def && !mi->op[k].half) {
+                    ver[mi->op[k].v]++;
+                    se[mi->op[k].v] = 0;
+                }
+            if (nroot != -1 && !(nroot >= 0 && nroot == d)) {
+                se[d] = epoch;
+                sroot[d] = nroot;
+                soff[d] = noff;
+                if (nroot >= 0 && sver[d] != ver[nroot])
+                    se[d] = 0;
+            }
+        }
+        if (mi->target >= 0 || !strcmp(mi->text, "EXIT"))
+            epoch++;
+    }
+#undef AD_OK
+    /* What made those addresses and is read by nothing else now: a register all of whose writers only
+       compute, and whose every reader is one of those writers (the add that reads what the MOV wrote), goes
+       with all of them - cleanup's own step does not see through a 64-bit register written by halves. */
+    if (n) {
+        unsigned char *cand = (unsigned char *)calloc((size_t)nv + 1, 3), *bad = cand + nv + 1, *any = bad + nv + 1;
+        int ch, ngone = 0;
+        for (i = 0; i < ni; i++) /* (candidates: what a MOV of a number or an add of a number writes) */
+            if (o->i[i].nop >= 1 && o->i[i].op[0].def && (!strncmp(o->i[i].text, "MOV \1" "0, 0x", 10) || !strncmp(o->i[i].text, "IADD", 4)))
+                cand[o->i[i].op[0].v] = 1;
+        for (i = 0; i < o->npack; i++) {
+            cand[o->pack[i].g] = 0;
+            for (k = 0; k < o->pack[i].n; k++)
+                cand[o->pack[i].v[k]] = 0;
+        }
+        do {
+            ch = 0;
+            memset(bad, 0, (size_t)nv + 1);
+            memset(any, 0, (size_t)nv + 1);
+            for (i = 0; i < ni; i++) {
+                const struct px_minsn *mi = &o->i[i];
+                int d = mi->nop >= 1 && mi->op[0].def ? mi->op[0].v : -1;
+                int simple = d >= 0 && mi->guard < 0 && mi->target < 0 && mi->label < 0 && cl_pure(mi) && (!strncmp(mi->text, "MOV", 3) || !strncmp(mi->text, "IADD", 4));
+                if (mi->guard >= 0)
+                    bad[mi->guard] = 1;
+                for (k = 0; k < mi->nop; k++) {
+                    int v = mi->op[k].v;
+                    if (mi->op[k].def) {
+                        any[v] = 1;
+                        if (!simple || k != 0)
+                            bad[v] = 1;
+                    } else if (!simple || v != d)
+                        bad[v] = 1;
+                }
+            }
+            for (i = 0; i < ni; i++) {
+                struct px_minsn *mi = &o->i[i];
+                int d = mi->nop >= 1 && mi->op[0].def ? mi->op[0].v : -1;
+                if (d < 0 || !cand[d] || bad[d] || !any[d] || !mi->text[0])
+                    continue;
+                mi->text[0] = 0;
+                mi->nop = 0;
+                ngone++;
+                ch = 1;
+            }
+        } while (ch);
+        for (i = 0, k = 0; i < ni; i++)
+            if (o->i[i].text[0] || o->i[i].label >= 0)
+                o->i[k++] = o->i[i];
+        o->ni = k;
+        free(cand);
+        if (getenv("PX_CADDRLOG"))
+            fprintf(stderr, "caddr: %d loads and stores have their address's number, %d instructions go\n", n, ngone);
+    }
+    free(se);
+    free(soff);
+}
+
 static void cleanup(struct px_mfunc *o)
 {
     int navmax = getenv("PX_CSEWIN") ? atoi(getenv("PX_CSEWIN")) : 200;
@@ -5750,6 +5934,10 @@ static void cleanup(struct px_mfunc *o)
         navmax = CL_NAV;
     if (navmax < 2)
         navmax = 2;
+    cl_addr(o);
+    ni = o->ni;
+    if (ni < 2)
+        return;
     cl_unroll(o);
     cl_licm(o);
     cl_layout(o);

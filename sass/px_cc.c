@@ -119,13 +119,27 @@ int px_compile(const struct px_module *m, const struct px_func *f, struct px_cod
        for 792, the same code with 66 registers stated and with 58). PX_NOTIGHT: the first count; not after
        PX_MAXREG or PX_REGLIM; PX_TIGHTLOG. */
     if (!getenv("PX_NOTIGHT") && !getenv("PX_MAXREG") && !getenv("PX_REGLIM")) {
-        int f1 = 0, lim, n1 = o->ni;
-        for (j = 0; j < o->ni; j++)
+        int f1 = 0, l1 = 0, lim, n1 = o->ni, own = 0;
+        for (j = 0; j < o->ni; j++) {
             f1 += !strncmp(o->i[j].text, "LDL", 3) || !strncmp(o->i[j].text, "STL", 3);
-        for (lim = ((o->nregs < 2 ? 2 : o->nregs) + 2 + 7) / 8 * 8 - 8; lim >= 24 && !f1; lim -= 8) {
+            l1 += !strncmp(o->i[j].text, "LDL", 3);
+        }
+        /* A kernel that keeps registers in the frame: eight fewer while it has no more than a tenth more
+           loads from the frame than at first (the stores are not waited for). The stem wgrad kernel has 225
+           with 110 registers, 243 with 94 and 316 with 86: 6.0 ms, 4.9 and 5.2 - ptxas states 96 for it and
+           for 18 more of its kind, where the directives allow 112; the head's backward kernel has 14 with
+           124 and 33 with 100 and is 15% slower so. Not a kernel with local variables of its own (.local):
+           that is the kron kernel above, whose frame is its array. PX_NOTIGHTF: only kernels without. */
+        for (j = 0; j < f->nst; j++)
+            own |= f->st[j].kind == PX_S_DECL && !strncmp(f->st[j].name, ".local", 6);
+        /* (nor one of more than 20000 instructions, PX_TIGHTMAX: ufsm's largest, 70000, take 23 s to make
+           once, and all 81 kernels of bench_f4conv 212 s for 155) */
+        if (getenv("PX_NOTIGHTF") || o->ni > (getenv("PX_TIGHTMAX") ? atoi(getenv("PX_TIGHTMAX")) : 20000))
+            own = 1;
+        for (lim = ((o->nregs < 2 ? 2 : o->nregs) + 2 + 7) / 8 * 8 - 8; lim >= 24 && (!f1 || !own); lim -= 8) {
             struct px_mfunc *o2;
             const char *e2 = 0;
-            int f2 = 0;
+            int f2 = 0, l2 = 0;
             px_ra_maxreg = lim - 2;
             px_isel_reach = reach;
             o2 = px_isel(m, f, &e2);
@@ -137,11 +151,13 @@ int px_compile(const struct px_module *m, const struct px_func *f, struct px_cod
             px_ra_maxreg = 0;
             if (!o2)
                 break;
-            for (j = 0; j < o2->ni; j++)
+            for (j = 0; j < o2->ni; j++) {
                 f2 += !strncmp(o2->i[j].text, "LDL", 3) || !strncmp(o2->i[j].text, "STL", 3);
+                l2 += !strncmp(o2->i[j].text, "LDL", 3);
+            }
             if (getenv("PX_TIGHTLOG"))
                 fprintf(stderr, "tight: %s: limit %d: %d registers, %d instructions (%d), frame %d (%d)\n", f->name, lim, o2->nregs, o2->ni, n1, f2, f1);
-            if (f2 > f1 || o2->ni > n1 + (getenv("PX_TIGHTN") ? atoi(getenv("PX_TIGHTN")) : n1 / 25)) {
+            if ((f1 ? l2 > l1 + l1 / 10 : f2 > 0) || o2->ni > n1 + (getenv("PX_TIGHTN") ? atoi(getenv("PX_TIGHTN")) : n1 / 25)) {
                 px_mfree(o2);
                 break;
             }
@@ -486,7 +502,7 @@ int px_install_texts(const char *const *text, int ntext, const unsigned char *im
         const struct px_func *f = 0;
         struct px_code code;
         struct sp_func sf;
-        int info, fa, symidx = -1, *ids, j;
+        int info, fa, symidx = -1, *ids, j, preg = 0;
         if (s->type != CU_SHT_PROGBITS || !(s->flags & CU_SHF_EXEC) || (s->flags & CU_SHF_MERC) || !s->size)
             continue;
         if (strncmp(s->name, ".text.", 6))
@@ -582,6 +598,8 @@ int px_install_texts(const char *const *text, int ntext, const unsigned char *im
             n = cubin_attrs(t, a, max);
             for (q = 0; q < n; q++)
                 if (a[q].fmt == 4 && a[q].val >= 8 && (int)rd32(a[q].payload) == symidx) {
+                    if (a[q].attr == 0x2f)
+                        preg = (int)rd32(a[q].payload + 4);
                     if (a[q].attr == 0x2f && (int)rd32(a[q].payload + 4) < code.nregs + 2)
                         wr32(t->data + a[q].off + 8, (unsigned)code.nregs + 2);
                     /* FRAME_SIZE, MIN_STACK_SIZE: ptxas may have done without the frame */
@@ -592,7 +610,7 @@ int px_install_texts(const char *const *text, int ntext, const unsigned char *im
         }
         put_places(&c.sec[info], &code);
         if (log)
-            fprintf(log, "px: %s: ours, %d instructions, %d registers\n", f->name, code.n, code.nregs);
+            fprintf(log, "px: %s: ours, %d instructions, %d registers (ptxas states %d, we %d)\n", f->name, code.n, code.nregs, preg, code.nregs + 2);
         px_code_free(&code);
         done++;
     }

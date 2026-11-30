@@ -2355,6 +2355,348 @@ static void ra_urfold(struct px_mfunc *o)
 /* A load from the frame goes up its straight line as far as its register is not named and the slot not
    stored: what reads it then waits the less of the 150 cycles it takes. At most PX_LDLUP instructions (24;
    0: not). */
+/* What is computed once and read far away need not be kept at all: a register that goes to the frame, with one
+   write of the whole of it by an instruction that only computes (rm_ok), whose sources are written once too
+   and are at hand wherever it is read - in a register of their own up to its last reader at least, in a
+   uniform register or the constant bank, or made again themselves - is made again in front of every reader,
+   in a register for that reader alone, and its own instruction goes. A load from the frame is waited for some
+   150 cycles; the instruction made again is one cycle, and the store goes too. (ptxas's code for the fp4
+   wgrad kernel has not one load from the frame, with the same 94 registers.) One write that is not under a
+   guard is before all its readers, so the sources are still what they were. PX_REMATMAX: so many
+   instructions at most for one reader (2); PX_NOREMAT; PX_REMATLOG. */
+static int rm_ok(const struct px_minsn *mi)
+{
+    static const char *const ok[] = {"MOV", "SEL", "LOP3", "IADD", "SHF", "IMAD", "LEA", "VIMNMX", "IABS", 0};
+    char m[40];
+    int k, n = 0;
+    const char *p = mi->text;
+    if (!*p || mi->guard >= 0 || mi->target >= 0 || mi->nop < 1 || mi->nop > 4 || strchr(p, '%') || strchr(p, '['))
+        return 0;
+    while (*p && *p != ' ' && *p != '.' && n < 39)
+        m[n++] = *p++;
+    m[n] = 0;
+    if (!strcmp(m, "S2R"))
+        return strstr(mi->text, "SR_TID") || strstr(mi->text, "SR_CTAID");
+    for (k = 0; ok[k]; k++)
+        if (!strcmp(m, ok[k]))
+            return 1;
+    return 0;
+}
+
+struct rm {
+    struct px_mfunc *o;
+    const struct px_minsn *in; /* the instructions as they were */
+    struct px_minsn *out;
+    const long *slot;
+    const unsigned char *nd;
+    unsigned char *helped; /* made again for another's sake: its own instruction goes if nothing reads it any more */
+    int n, nv, *capv, *di, *lu, *cost, stmt;
+    int cv[8], ct[8], cb[8], nc;
+};
+
+/* (a source is at hand: in a uniform register or the bank, or in a register of its own as far as lim) */
+static int rm_athand(const struct rm *r, int y, int lim)
+{
+    return r->slot[y] >= LDC_BASE || (r->slot[y] < 0 && r->lu[y] >= lim);
+}
+
+/* how many instructions make v again where what is read up to instruction lim is at hand; 99: more than budget,
+   or not at all */
+static int rm_cost(const struct rm *r, int v, int lim, int budget)
+{
+    const struct px_minsn *d = &r->in[r->di[v]];
+    int c = 1, k;
+    if (budget < 1 || r->nd[v] != 1 || r->o->vkind[v] == PX_R_PRED || !rm_ok(d) || d->op[0].v != v)
+        return 99;
+    for (k = 1; k < d->nop; k++) {
+        int y = d->op[k].v;
+        if (d->op[k].def || y == v || r->nd[y] != 1)
+            return 99;
+        if (rm_athand(r, y, lim))
+            continue;
+        c += rm_cost(r, y, lim, budget - c);
+        if (c > budget)
+            return 99;
+    }
+    return c;
+}
+
+static int rm_get(struct rm *r, int v, int lim)
+{
+    struct px_minsn m;
+    int k, t;
+    for (k = 0; k < r->nc; k++)
+        if (r->cv[k] == v && r->n - r->cb[k] <= 12)
+            return r->ct[k];
+    m = r->in[r->di[v]];
+    m.label = -1;
+    m.stmt = r->stmt;
+    for (k = 1; k < m.nop; k++)
+        if (!rm_athand(r, m.op[k].v, lim)) {
+            r->helped[m.op[k].v] = 1;
+            m.op[k].v = rm_get(r, m.op[k].v, lim);
+        }
+    t = newvreg(r->o, r->o->vkind[v], r->capv);
+    m.op[0].v = t;
+    r->out[r->n++] = m;
+    for (k = 0; k < r->nc; k++)
+        if (r->cv[k] == v)
+            break;
+    if (k == r->nc && r->nc == 8) {
+        memmove(r->cv, r->cv + 1, 7 * sizeof(int));
+        memmove(r->ct, r->ct + 1, 7 * sizeof(int));
+        memmove(r->cb, r->cb + 1, 7 * sizeof(int));
+        k = --r->nc;
+    }
+    r->cv[k] = v, r->ct[k] = t, r->cb[k] = r->n;
+    if (k == r->nc)
+        r->nc++;
+    return t;
+}
+
+static int ra_remat(struct px_mfunc *o, int *vict, int nvict, long *slot, int nv0, int *capv)
+{
+    int ni = o->ni, nv = o->nv, i, k, q, x, nrm = 0, extra = 0, maxc = getenv("PX_REMATMAX") ? atoi(getenv("PX_REMATMAX")) : 2;
+    unsigned char *nd, *helped;
+    int *di, *lu, *cost, *nu;
+    struct rm r;
+    if (getenv("PX_NOREMAT") || maxc <= 0 || !nvict || nv != nv0)
+        return nvict;
+    nd = (unsigned char *)calloc((size_t)nv + 1, 1);
+    helped = (unsigned char *)calloc((size_t)nv + 1, 1);
+    di = (int *)calloc((size_t)nv + 1, sizeof(int));
+    lu = (int *)calloc((size_t)nv + 1, sizeof(int));
+    cost = (int *)calloc((size_t)nv + 1, sizeof(int));
+    nu = (int *)calloc((size_t)nv + 1, sizeof(int));
+    for (i = 0; i < ni; i++) {
+        const struct px_minsn *mi = &o->i[i];
+        if (mi->guard >= 0)
+            lu[mi->guard] = i;
+        for (k = 0; k < mi->nop; k++) {
+            int v = mi->op[k].v;
+            lu[v] = i;
+            if (mi->op[k].def) {
+                if (nd[v] < 2)
+                    nd[v]++;
+                di[v] = i;
+                if (mi->op[k].half || mi->op[k].def != 1 || k != 0 || mi->guard >= 0 ||
+                    (wide(o->vkind[v]) && !strstr(mi->text, "64") && !strstr(mi->text, "WIDE")) || o->vkind[v] == PX_R_B128)
+                    nd[v] = 2;
+            }
+        }
+    }
+    for (i = 0; i < o->npack; i++) {
+        nd[o->pack[i].g] = 2;
+        for (k = 0; k < o->pack[i].n; k++)
+            nd[o->pack[i].v[k]] = 2;
+    }
+    memset(&r, 0, sizeof r);
+    r.o = o, r.in = o->i, r.nv = nv, r.capv = capv, r.di = di, r.cost = cost, r.lu = lu, r.slot = slot, r.nd = nd, r.helped = helped;
+    for (x = 0; x < nvict; x++) {
+        int v = vict[x], c;
+        if (slot[v] < 0 || slot[v] >= LDC_BASE)
+            continue;
+        c = rm_cost(&r, v, lu[v], maxc);
+        if (c <= maxc) {
+            cost[v] = c;
+            nrm++;
+        }
+    }
+    if (getenv("PX_REMATLOG") && atoi(getenv("PX_REMATLOG")) > 1)
+        for (x = 0; x < nvict; x++) {
+            int v = vict[x];
+            const struct px_minsn *d = &o->i[di[v]];
+            if (slot[v] < 0 || slot[v] >= LDC_BASE)
+                continue;
+            fprintf(stderr, "remat v%d: %d writes %d last %d: %.30s |", v, cost[v], nd[v], lu[v], d->text);
+            for (k = 1; k < d->nop; k++) {
+                int y = d->op[k].v;
+                fprintf(stderr, " v%d(writes %d, %s, last %d)", y, nd[y], slot[y] >= LDC_BASE ? "uniform" : slot[y] >= 0 ? "frame" : "register", lu[y]);
+            }
+            fprintf(stderr, "\n");
+            for (k = 1; k < d->nop; k++) {
+                int y = d->op[k].v, q2;
+                const struct px_minsn *e = &o->i[di[y]];
+                if (rm_athand(&r, y, lu[v]))
+                    continue;
+                fprintf(stderr, "    v%d: %.30s |", y, nd[y] ? e->text : "(never written)");
+                for (q2 = 1; nd[y] && q2 < e->nop; q2++)
+                    fprintf(stderr, " v%d(writes %d, %s, last %d)", e->op[q2].v, nd[e->op[q2].v], slot[e->op[q2].v] >= LDC_BASE ? "uniform" : slot[e->op[q2].v] >= 0 ? "frame" : "register", lu[e->op[q2].v]);
+                fprintf(stderr, "\n");
+            }
+        }
+    if (!nrm) {
+        free(nd), free(di), free(lu), free(cost), free(nu), free(helped);
+        return nvict;
+    }
+    for (i = 0; i < ni; i++)
+        for (k = 0; k < o->i[i].nop; k++)
+            if (!o->i[i].op[k].def)
+                extra += cost[o->i[i].op[k].v];
+    r.out = (struct px_minsn *)malloc(((size_t)ni + (size_t)extra + 16) * sizeof *r.out);
+    for (i = 0; i < ni; i++) {
+        struct px_minsn cur = o->i[i];
+        int first;
+        if (cur.label >= 0)
+            r.nc = 0;
+        if (cur.nop && cur.op[0].def && cost[cur.op[0].v] && di[cur.op[0].v] == i) {
+            if (cur.label >= 0) { /* (the label's place stays) */
+                struct px_minsn *m = &r.out[r.n++];
+                memset(m, 0, sizeof *m);
+                m->guard = m->target = -1;
+                m->label = cur.label;
+                m->stmt = cur.stmt;
+            }
+            continue;
+        }
+        first = r.n;
+        r.stmt = cur.stmt;
+        for (k = 0; k < cur.nop; k++) {
+            int v = cur.op[k].v, t;
+            if (cur.op[k].def || v >= nv || !cost[v])
+                continue;
+            t = rm_get(&r, v, lu[v]);
+            for (q = 0; q < cur.nop; q++)
+                if (cur.op[q].v == v && !cur.op[q].def)
+                    cur.op[q].v = t;
+        }
+        if (r.n > first && cur.label >= 0) {
+            r.out[first].label = cur.label;
+            cur.label = -1;
+        }
+        r.out[r.n++] = cur;
+        if (cur.target >= 0)
+            r.nc = 0;
+    }
+    /* (what was made again for another's sake and is read by nothing now: its instruction goes, and so on back) */
+    for (i = 0; i < r.n; i++) {
+        if (r.out[i].guard >= 0 && r.out[i].guard < nv)
+            nu[r.out[i].guard]++;
+        for (k = 0; k < r.out[i].nop; k++)
+            if (!r.out[i].op[k].def && r.out[i].op[k].v < nv)
+                nu[r.out[i].op[k].v]++;
+    }
+    for (i = r.n - 1; i >= 0; i--) {
+        struct px_minsn *m = &r.out[i];
+        int v = m->nop ? m->op[0].v : -1;
+        if (v < 0 || v >= nv || !m->op[0].def || !helped[v] || nu[v] || nd[v] != 1 || slot[v] >= 0 || !rm_ok(m))
+            continue;
+        for (k = 1; k < m->nop; k++)
+            if (m->op[k].v < nv)
+                nu[m->op[k].v]--;
+        m->text[0] = 0;
+        m->nop = 0;
+        extra++;
+    }
+    for (i = 0, k = 0; i < r.n; i++)
+        if (r.out[i].text[0] || r.out[i].label >= 0)
+            r.out[k++] = r.out[i];
+    if (getenv("PX_REMATLOG"))
+        fprintf(stderr, "remat: %d of %d registers for the frame are made again where they are read: %d instructions were %d\n", nrm, nvict, k, ni);
+    free(o->i);
+    o->i = r.out;
+    o->ni = k;
+    for (x = 0, k = 0; x < nvict; x++) {
+        if (cost[vict[x]])
+            slot[vict[x]] = -1;
+        else
+            vict[k++] = vict[x];
+    }
+    free(nd), free(di), free(lu), free(cost), free(nu), free(helped);
+    return k;
+}
+
+static char *xc_at;
+static int xc_emit(struct px_minsn *ni, int *n, int stmt)
+{
+    memset(&ni[*n], 0, sizeof ni[*n]);
+    ni[*n].guard = -1, ni[*n].label = -1, ni[*n].target = -1, ni[*n].stmt = stmt;
+    xc_at = ni[*n].text;
+    return (*n)++;
+}
+
+static void xc_text(const char *fmt, long a, long b)
+{
+    sprintf(xc_at, fmt, a, b);
+}
+
+/* The call of a function that is the driver's (vprintf; px_isel's "XCALL result, format, arguments, place"), now
+   that the registers are known. As ptxas calls it: the two arguments in R4:R5 and R6:R7, the address from bank
+   4 in R8, the address to come back to in R20:R21 (LEPC), CALL.ABS.NOINC R8, the result in R4 - those two
+   instructions as the words ptxas has for them, the tables have no class for either. What the function leaves
+   as it was is not known here, so nothing is taken for kept: R0 and R2 to R15, R20 and R21, the predicates and
+   all uniform registers go into the frame in front and come back behind (some 370 instructions for one call,
+   of something that prints). */
+static void ra_xcall(struct px_mfunc *o, long *top)
+{
+    static const int sv[] = {0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 20, 21};
+    enum { NSV = 17, NUR = 64, PER = 4 + NSV + 2 + 2 * NUR + 4 + 2 + 3 + 1 + 2 * NUR + 2 + NSV + 1 + 4 };
+    int i, k, nx = 0, n = 0;
+    long base, a0, rt, pd, rg, ur;
+    struct px_minsn *ni;
+    for (i = 0; i < o->ni; i++)
+        nx += !strncmp(o->i[i].text, "XCALL ", 6);
+    if (!nx)
+        return;
+    base = (*top + 7) / 8 * 8;
+    if (base < 8)
+        base = 8;
+    a0 = base, rt = a0 + 16, pd = rt + 4, rg = pd + 4, ur = rg + 4 * NSV;
+    *top = ur + 4 * NUR;
+    ni = (struct px_minsn *)malloc(((size_t)o->ni + (size_t)nx * PER + 1) * sizeof *ni);
+#define XI xc_emit(ni, &n, o->i[i].stmt), xc_text
+    for (i = 0; i < o->ni; i++) {
+        const struct px_minsn *mi = &o->i[i];
+        int pr, pf, pa, first = n;
+        long slot;
+        if (strncmp(mi->text, "XCALL ", 6) || mi->nop != 3) {
+            ni[n++] = *mi;
+            continue;
+        }
+        pr = o->phys[mi->op[0].v] + mi->op[0].half, pf = o->phys[mi->op[1].v], pa = o->phys[mi->op[2].v];
+        slot = strtol(strrchr(mi->text, ' ') + 1, 0, 16);
+        XI("STL [R1+0x%lx], R%ld", a0, (long)pf);
+        XI("STL [R1+0x%lx], R%ld", a0 + 4, (long)pf + 1);
+        XI("STL [R1+0x%lx], R%ld", a0 + 8, (long)pa);
+        XI("STL [R1+0x%lx], R%ld", a0 + 12, (long)pa + 1);
+        for (k = 0; k < NSV; k++)
+            XI("STL [R1+0x%lx], R%ld", rg + 4 * k, (long)sv[k]);
+        XI("P2R R0, PR, RZ, 0x7f", 0L, 0L);
+        XI("STL [R1+0x%lx], R0", pd, 0L);
+        for (k = 0; k < NUR; k++) {
+            XI("MOV R0, UR%ld", (long)k, 0L);
+            XI("STL [R1+0x%lx], R0", ur + 4 * k, 0L);
+        }
+        for (k = 0; k < 4; k++)
+            XI("LDL R%ld, [R1+0x%lx]", 4L + k, a0 + 4 * k);
+        if (slot)
+            XI("LDC.64 R8, c[0x4][0x%lx]", slot, 0L);
+        else {
+            XI("MOV R8, 0x0", 0L, 0L);
+            XI("LDC.64 R8, c[0x4][R8]", 0L, 0L);
+        }
+        XI(".word128 0x000fce0000000000000000001014794e", 0L, 0L);
+        XI(".word128 0x023fea0003c000000000000008007343", 0L, 0L);
+        XI("STL [R1+0x%lx], R4", rt, 0L);
+        for (k = 0; k < NUR; k++) {
+            XI("LDL R0, [R1+0x%lx]", ur + 4 * k, 0L);
+            XI("R2UR UR%ld, R0", (long)k, 0L);
+        }
+        XI("LDL R0, [R1+0x%lx]", pd, 0L);
+        XI("R2P PR, R0, 0x7f", 0L, 0L);
+        for (k = 0; k < NSV; k++)
+            XI("LDL R%ld, [R1+0x%lx]", (long)sv[k], rg + 4 * k);
+        XI("LDL R%ld, [R1+0x%lx]", (long)pr, rt);
+        ni[first].label = mi->label;
+    }
+#undef XI
+    free(o->i);
+    o->i = ni;
+    o->ni = n;
+    if (o->nregs < 22)
+        o->nregs = 22;
+}
+
 static void ra_ldlup(struct px_mfunc *o)
 {
     int ni = o->ni, i, j, k, nmv = 0, far = 0, maxup = getenv("PX_LDLUP") ? atoi(getenv("PX_LDLUP")) : 24;
@@ -2455,6 +2797,7 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
             ra_hoist(o, &capv, &top);
             ra_urfold(o);
             ra_ldlup(o);
+            ra_xcall(o, &top);
             if (getenv("PX_DBGODD"))
                 for (j = 0; j < o->ni; j++) {
                     int q_;
@@ -2611,6 +2954,7 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
             slot[vict[x]] = top;
             top += sz;
         }
+        nvict = ra_remat(o, vict, nvict, slot, nv0, &capv);
         if (getenv("PX_URLOG")) {
             int nu_ = 0, nf_ = 0, nuf = 0;
             for (x = 0; x < nvict; x++) {

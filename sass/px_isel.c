@@ -79,6 +79,7 @@ struct val {
 
 void (*px_isel_survey)(const struct px_func *f, const struct px_stmt *st, const char *why);
 long (*px_isel_gslot)(const char *name);
+long (*px_isel_xslot)(const char *name);
 int px_isel_nopack;
 int px_isel_safe;
 long (*px_isel_cplace)(const char *name);
@@ -1041,6 +1042,42 @@ static void sel(struct is *s, const struct px_stmt *st)
         long tot;
         int i, nb0 = s->nbind;
         long offs[40];
+        /* vprintf, which is the driver's: what the caller stored in the two .param variables goes into two
+           registers, and "XCALL result, format, arguments, <the place of the address in bank 4>" is made the
+           call itself by px_ra, when the machine registers are known (ra_xcall). PX_NOXCALL: refused. */
+        if (!cf && fn && fn->kind == PX_O_SYM && !strcmp(fn->sym, "vprintf") && px_isel_xslot && args && args->kind == PX_O_LIST && args->n == 2 &&
+            (!rets || rets->n <= 1) && !getenv("PX_NOXCALL")) {
+            long slot = px_isel_xslot(fn->sym), po[3];
+            struct val pv[3];
+            po[0] = rets && rets->n == 1 && rets[1].kind == PX_O_SYM ? bound(s, rets[1].sym) : -1;
+            po[1] = args[1].kind == PX_O_SYM ? bound(s, args[1].sym) : -1;
+            po[2] = args[2].kind == PX_O_SYM ? bound(s, args[2].sym) : -1;
+            if (slot >= 0 && po[1] >= 0 && po[2] >= 0 && (po[0] >= 0 || !rets || !rets->n)) {
+                pv[0] = R(newv(s, PX_R_B32));
+                for (i = 1; i < 3; i++) {
+                    char f2[60];
+                    pv[i] = R(newv(s, PX_R_B64));
+                    if (po[i])
+                        sprintf(f2, "LDL.64 @0, [R1+0x%lx]", po[i]);
+                    else
+                        sprintf(f2, "LDL.64 @0, [R1]");
+                    E(s, f2, 1, pv[i]);
+                }
+                {
+                    char f2[60];
+                    sprintf(f2, "XCALL @0, $1, $2, 0x%lx", slot);
+                    E(s, f2, 3, pv[0], pv[1], pv[2]);
+                    if (po[0] >= 0) {
+                        if (po[0])
+                            sprintf(f2, "STL [R1+0x%lx], $0", po[0]);
+                        else
+                            sprintf(f2, "STL [R1], $0");
+                        E(s, f2, 1, pv[0]);
+                    }
+                }
+                return;
+            }
+        }
         if (!cf || (args && args->kind != PX_O_LIST)) {
             fail(s, "a call of a function that is not defined here", st);
             return;
@@ -5432,6 +5469,208 @@ static void cl_gvn(struct px_mfunc *o)
 }
 
 #define CL_NAV 1024
+/* "t = a + b; d = SEL(t, a, P)" is "@P a = a + b" with a for d everywhere after, as ptxas has the two
+   corrections of a division and its sign: one instruction for two and one register for three. For any
+   instruction that only computes the register t, read by the SEL alone, in the SEL's straight line; it moves
+   to the SEL's place (what it reads is not written between). d is written here alone, so every reader of it
+   comes after this SEL on every way. And a must be free for it: either a is written and read in this
+   straight line only, before the SEL - then it is written again only by running the line, which ends in the
+   SEL once more - or (registers of 32 bits) a is dead behind the SEL and d is dead wherever a is written
+   (cl_livein; what a round has changed waits for the next). FSEL the same, and SEL.64 for an instruction
+   that writes both halves, the first way only. PX_NOSELFOLD; PX_SELFOLDB=0: the first way only;
+   PX_SELFOLDLOG. */
+static int sf_live(const struct px_mfunc *o, const unsigned *lin, const int *blk, int w, const int *labpos, int x, int v)
+{
+    int ni = o->ni, i, k;
+    const struct px_minsn *mi = 0;
+    for (i = x + 1; i < ni && blk[i] == blk[x]; i++) {
+        int wr = 0;
+        mi = &o->i[i];
+        if (mi->guard == v)
+            return 1;
+        for (k = 0; k < mi->nop; k++)
+            if (mi->op[k].v == v) {
+                if (!mi->op[k].def || mi->op[k].def != 1 || mi->op[k].half || mi->guard >= 0)
+                    return 1;
+                wr = 1;
+            }
+        if (wr)
+            return 0;
+    }
+    mi = &o->i[i - 1];
+    if (mi->target >= 0) {
+        if (mi->target >= o->nlab || labpos[mi->target] < 0)
+            return 1;
+        if (lin[(size_t)blk[labpos[mi->target]] * (size_t)w + (size_t)(v >> 5)] >> (v & 31) & 1)
+            return 1;
+    }
+    if (((mi->target >= 0 || !strcmp(mi->text, "EXIT")) && mi->guard < 0 && !mi->fall) || i >= ni)
+        return 0;
+    return (int)(lin[(size_t)blk[i] * (size_t)w + (size_t)(v >> 5)] >> (v & 31) & 1);
+}
+
+static void cl_selfold(struct px_mfunc *o)
+{
+    int ni = o->ni, nv = o->nv, i, j, k, q, n = 0, nb_ = 0, round, wayb = getenv("PX_SELFOLDB") ? atoi(getenv("PX_SELFOLDB")) : 1;
+    int *nd, *nu, *labpos;
+    unsigned char *touched;
+    if (getenv("PX_NOSELFOLD") || ni < 2)
+        return;
+    nd = (int *)malloc(((size_t)nv + 1) * 2 * sizeof(int));
+    nu = nd + nv + 1;
+    labpos = (int *)malloc(((size_t)o->nlab + 1) * sizeof(int));
+    touched = (unsigned char *)malloc((size_t)nv + 1);
+    for (round = 0; round < 8; round++) {
+        int *blk, w, did = 0;
+        unsigned *lin = cl_livein(o, &blk, &w);
+        memset(touched, 0, (size_t)nv + 1);
+        for (i = 0; i < o->nlab; i++)
+            labpos[i] = -1;
+        for (i = 0; i < ni; i++)
+            if (o->i[i].label >= 0 && o->i[i].label < o->nlab)
+                labpos[o->i[i].label] = i;
+        for (j = 1; j < ni; j++) {
+            struct px_minsn *sel = &o->i[j];
+            int inv, side, done = 0, wd = 1;
+            const char *rest = !strncmp(sel->text, "SEL ", 4) ? sel->text + 4 : !strncmp(sel->text, "FSEL ", 5) ? sel->text + 5 : 0;
+            if (!rest && !strncmp(sel->text, "SEL.64 ", 7))
+                rest = sel->text + 7, wd = 2;
+            if (!rest || strncmp(rest, "\1" "0, \1" "1, \1" "2, ", 12) || sel->nop != 4 || sel->guard >= 0 || sel->label >= 0 || !sel->op[0].def || sel->op[0].half)
+                continue;
+            if (!strcmp(rest + 12, "\1" "3"))
+                inv = 0;
+            else if (!strcmp(rest + 12, "!\1" "3"))
+                inv = 1;
+            else
+                continue;
+            if (o->vkind[sel->op[3].v] != PX_R_PRED)
+                continue;
+            memset(nd, 0, ((size_t)nv + 1) * 2 * sizeof(int));
+            for (i = 0; i < ni; i++) {
+                if (o->i[i].guard >= 0)
+                    nu[o->i[i].guard]++;
+                for (k = 0; k < o->i[i].nop; k++) {
+                    if (o->i[i].op[k].def)
+                        nd[o->i[i].op[k].v]++;
+                    else
+                        nu[o->i[i].op[k].v]++;
+                }
+            }
+            for (side = 0; side < 2 && !done; side++) {
+                int d = sel->op[0].v, t = sel->op[1 + side].v, a = sel->op[2 - side].v, P = sel->op[3].v, b0 = j, di = -1, da = 0, ua = 0, ok = 1, waya = 1;
+                struct px_minsn m;
+                if (getenv("PX_SELFOLDLOG") && atoi(getenv("PX_SELFOLDLOG")) > 2 && !round)
+                    fprintf(stderr, "selfold: %d: side %d %.5s same %d writes of d %d of t %d reads of t %d kinds %d %d %d\n", j, side, sel->text, d == a || d == t || a == t, nd[d], nd[t], nu[t],
+                            o->vkind[d], o->vkind[a], o->vkind[t]);
+                if (sel->op[1].half || sel->op[2].half || d == a || d == t || a == t || nd[d] != 1 || nd[t] != 1 || nu[t] != 1)
+                    continue;
+                if (o->vkind[d] != o->vkind[a] || o->vkind[d] != o->vkind[t] || cl_width(o->vkind[d]) != wd || o->vkind[d] == PX_R_PRED)
+                    continue;
+                for (i = 0; i < o->npack && ok; i++) {
+                    if (o->pack[i].g == d || o->pack[i].g == a || o->pack[i].g == t)
+                        ok = 0;
+                    for (k = 0; k < o->pack[i].n; k++)
+                        if (o->pack[i].v[k] == d || o->pack[i].v[k] == a || o->pack[i].v[k] == t)
+                            ok = 0;
+                }
+                if (!ok)
+                    continue;
+                /* the straight line back from the SEL */
+                while (b0 > 0 && o->i[b0].label < 0 && o->i[b0 - 1].target < 0 && strcmp(o->i[b0 - 1].text, "EXIT") && strncmp(o->i[b0 - 1].text, "BPT", 3))
+                    b0--;
+                for (i = b0; i <= j; i++) {
+                    const struct px_minsn *mi = &o->i[i];
+                    for (k = 0; k < mi->nop; k++) {
+                        if (mi->op[k].v == a) {
+                            if (mi->op[k].def) {
+                                /* (the first write of a: all of it, under no guard) */
+                                if (!da && (mi->guard >= 0 || mi->op[k].def != 1 || mi->op[k].half || k != 0))
+                                    waya = 0;
+                                if (mi->op[k].half)
+                                    waya = 0;
+                                da++;
+                            } else {
+                                if (!da || mi->op[k].half)
+                                    waya = 0;
+                                ua++;
+                            }
+                        }
+                        if (mi->op[k].v == t && mi->op[k].def)
+                            di = i;
+                    }
+                }
+                if (di < 0)
+                    continue;
+                if (da != nd[a] || ua != nu[a])
+                    waya = 0;
+                m = o->i[di];
+                if (m.guard >= 0 || m.target >= 0 || m.op[0].v != t || m.op[0].def != 1 || m.op[0].half || m.nop > 5 || !cl_pure(&m) || !cl_conv(&m, -1) ||
+                    (wd == 2 && !strstr(m.text, "64") && !strstr(m.text, "WIDE")))
+                    continue;
+                for (k = 1; k < m.nop && ok; k++) {
+                    if (m.op[k].def || m.op[k].v == t)
+                        ok = 0;
+                    for (i = di + 1; i < j && ok; i++)
+                        for (q = 0; q < o->i[i].nop; q++)
+                            if (o->i[i].op[q].def && o->i[i].op[q].v == m.op[k].v)
+                                ok = 0;
+                }
+                if (!ok)
+                    continue;
+                if (!waya) {
+                    /* the second way: a is dead behind the SEL, d wherever a is written */
+                    if (getenv("PX_SELFOLDLOG") && atoi(getenv("PX_SELFOLDLOG")) > 1 && !round)
+                        fprintf(stderr, "selfold: %d: wd %d touched %d a alive behind %d (writes of a %d here %d, reads %d here %d)\n", j, wd, touched[a] || touched[d] || touched[t] || touched[P],
+                                sf_live(o, lin, blk, w, labpos, j, a), nd[a], da, nu[a], ua);
+                    if (!wayb || wd != 1 || touched[a] || touched[d] || touched[t] || touched[P] || sf_live(o, lin, blk, w, labpos, j, a))
+                        continue;
+                    for (k = 1; k < m.nop && ok; k++)
+                        if (touched[m.op[k].v])
+                            ok = 0;
+                    for (i = 0; i < ni && ok; i++)
+                        for (k = 0; k < o->i[i].nop && ok; k++)
+                            if (i != j && o->i[i].op[k].def && o->i[i].op[k].v == a && sf_live(o, lin, blk, w, labpos, i, d))
+                                ok = 0;
+                    if (!ok)
+                        continue;
+                    nb_++;
+                }
+                touched[a] = touched[d] = touched[t] = touched[P] = 1;
+                for (k = 1; k < m.nop; k++)
+                    touched[m.op[k].v] = 1;
+                m.op[0].v = a;
+                m.guard = P;
+                m.gneg = (unsigned char)((inv ^ side) != 0);
+                m.label = -1;
+                m.stmt = sel->stmt;
+                o->i[di].text[0] = 0;
+                o->i[di].nop = 0;
+                o->i[di].guard = -1;
+                *sel = m;
+                for (i = 0; i < ni; i++)
+                    for (k = 0; k < o->i[i].nop; k++)
+                        if (o->i[i].op[k].v == d)
+                            o->i[i].op[k].v = a;
+                n++;
+                done = did = 1;
+            }
+        }
+        free(lin);
+        free(blk);
+        if (!did)
+            break;
+    }
+    for (i = 0, j = 0; i < ni; i++)
+        if (o->i[i].text[0] || o->i[i].label >= 0)
+            o->i[j++] = o->i[i];
+    o->ni = j;
+    if (getenv("PX_SELFOLDLOG"))
+        fprintf(stderr, "selfold: %d SELs are their instruction under a guard (%d of them the second way)\n", n, nb_);
+    free(nd);
+    free(labpos);
+    free(touched);
+}
+
 static void cleanup(struct px_mfunc *o)
 {
     int navmax = getenv("PX_CSEWIN") ? atoi(getenv("PX_CSEWIN")) : 200;
@@ -5907,6 +6146,7 @@ static void cleanup(struct px_mfunc *o)
         j++;
     }
     o->ni = ni = j;
+    cl_selfold(o);
     cl_reorder(o, &c);
     free(gone);
     free(refs);

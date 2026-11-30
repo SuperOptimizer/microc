@@ -56,6 +56,9 @@ struct px_mfunc {
    set to the cubin's own table when the code goes into one (px_cc.c); -1: the variable has no place there.
    0: the variables in the order they are declared. */
 extern long (*px_isel_gslot)(const char *name);
+/* Where the address of a function that is the driver's (vprintf) stands in constant bank 4, or -1; unset: such
+   a call is not selected. */
+extern long (*px_isel_xslot)(const char *name);
 /* Set: no packs (px_compile tries so when the registers do not suffice with them). */
 extern int px_isel_nopack;
 /* (selected a second time after the registers or predicates did not suffice: nothing that keeps more alive) */

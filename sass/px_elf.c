@@ -132,8 +132,22 @@ struct kern {
     struct px_code code;
     int text, info, c0, shared; /* sections */
     int stext, sfn, sc0;        /* symbols */
+    int ncall;                  /* calls of a function that is the driver's (vprintf) */
     long psize, shsize;
 };
+
+/* a function that is the driver's: its address stands in bank 4 behind those of the global variables */
+static long xslot_at;
+static long xslot(const char *name)
+{
+    return strcmp(name, "vprintf") ? -1 : xslot_at;
+}
+
+/* (the two instructions of such a call, which the tables have no class for: LEPC and CALL.ABS by a register) */
+static int raw_is(const struct sass_insn *in, unsigned op)
+{
+    return in->cls < 0 && (in->raw_lo & 0xfff) == op;
+}
 
 /* The values of a variable (after "=" in its declaration: a number or a list in braces; 0f / 0d: bits) into
    size bytes of d, each of esz bytes. 0 when one is not a number. */
@@ -218,7 +232,7 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
     u64 off, shoff, phoff;
     int segfirst[4], seglast[4], segfl[4], nseg = 0, nload = 0;
     struct var *va = 0;
-    int nva = 0, ng = 0, rela4 = 0, c4 = 0, c3 = 0, gi = 0, gb = 0;
+    int nva = 0, ng = 0, nx = 0, sx = 0, rela4 = 0, c4 = 0, c3 = 0, gi = 0, gb = 0;
     long sz3 = 0, szi = 0, szb = 0;
     memset(&e, 0, sizeof e);
     memset(&o, 0, sizeof o);
@@ -269,6 +283,8 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
     if (nmod > 1)
         px_isel_find = xfind;
     px_isel_gslot = 0;
+    xslot_at = 8L * ng;
+    px_isel_xslot = xslot;
     k = (struct kern *)calloc((size_t)nk, sizeof *k);
     nk = 0;
     for (t = 0; t < nmod; t++)
@@ -295,6 +311,9 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
                     po = (po + al - 1) / al * al + sz * (f->par[j].count ? (long)f->par[j].count : 1);
                 }
                 k[nk].psize = po;
+                for (j = 0; j < k[nk].code.n; j++)
+                    k[nk].ncall += raw_is(&k[nk].code.in[j], 0x343);
+                nx += k[nk].ncall;
                 /* (the shared variables of the module, as px_isel places them; ones sized at launch add nothing) */
                 for (j = 0; j < mod[t]->nvar; j++) {
                     const struct px_var *v = &mod[t]->var[j];
@@ -322,7 +341,7 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
     for (i = 0; i < nk; i++)
         k[i].info = new_sec(&e, ".nv.info.", k[i].f->name, 0x70000000, 0x40, 4);
     cg = new_sec(&e, "", ".nv.callgraph", 0x70000001, 0, 4);
-    if (ng) {
+    if (ng || nx) {
         rela4 = new_sec(&e, "", ".rela.nv.constant4", 4, 0x40, 8);
         c4 = new_sec(&e, "", ".nv.constant4", 1, 2, 8);
         e.s[rela4].link = 3;
@@ -416,6 +435,13 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
             j++;
         }
     }
+    if (nx) {
+        sx = new_sym(&e, "vprintf", 0x12, 0, 0, 0, 0);
+        putn(&e.s[c4].d, 0, 8);
+        putn(&e.s[rela4].d, (u64)xslot_at, 8);
+        putn(&e.s[rela4].d, (u64)sx << 32 | 2, 8);
+        putn(&e.s[rela4].d, 0, 8);
+    }
     for (i = 0; i < nk; i++)
         k[i].sfn = new_sym(&e, k[i].f->name, 0x12, 0x10, (unsigned)k[i].text, 0, 0); /* (the size below) */
     for (i = 0; i < nk; i++)
@@ -458,13 +484,19 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
     for (i = 1; i <= 4; i++) {
         putn(&e.s[cg].d, 0, 4);
         putn(&e.s[cg].d, (u64)(unsigned)-i, 4);
+        /* (who calls what is not here) */
+        for (j = 0; i == 1 && j < nk; j++)
+            if (k[j].ncall) {
+                putn(&e.s[cg].d, (u64)k[j].sfn, 4);
+                putn(&e.s[cg].d, (u64)sx, 4);
+            }
     }
     for (i = 0; i < nk; i++) {
         const struct px_func *f = k[i].f;
         struct buf *b = &e.s[k[i].info].d, *tx = &e.s[k[i].text].d;
         unsigned w[3], *ex, *s2, *co, *on, *ww;
-        int nex = 0, ns2 = 0, nco = 0, nww = 0, bar = 0, arv = -1, nsy = 0, async = 0;
-        unsigned *sy = (unsigned *)malloc(((size_t)k[i].code.n + 1) * 4 * sizeof *sy);
+        int nex = 0, ns2 = 0, nco = 0, nww = 0, bar = 0, arv = -1, nsy = 0, async = 0, ncs = 0;
+        unsigned *sy = (unsigned *)malloc(((size_t)k[i].code.n + 1) * 5 * sizeof *sy);
         long po = 0;
         char line[320];
         struct sass_insn nop;
@@ -489,6 +521,14 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
             }
             if (!own)
                 ss_schedule_insns(k[i].code.in, k[i].code.tgt, k[i].code.n, &ns);
+            /* (the call of the driver's function: nothing is in flight when it goes, and it and the return
+               address in front of it stall as ptxas has them, 5 and 7) */
+            for (j = 0; j < k[i].code.n; j++)
+                if (raw_is(&k[i].code.in[j], 0x343) || raw_is(&k[i].code.in[j], 0x94e)) {
+                    struct sass_insn *xi = &k[i].code.in[j];
+                    xi->raw_hi &= ~((((u64)1 << 20) - 1) << 41);
+                    xi->raw_hi |= (u64)(raw_is(xi, 0x343) ? 0x1fff5 : 0x7e7) << 41;
+                }
         }
         for (j = 0; j < k[i].code.n; j++) {
             sass_u64 lo, hi;
@@ -498,6 +538,8 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
             sass_print(&k[i].code.in[j], (sass_u64)j * 16, line);
             if (starts(line, "EXIT"))
                 ex[nex++] = (unsigned)j * 16;
+            if (raw_is(&k[i].code.in[j], 0x343))
+                sy[ncs++ + 4 * k[i].code.n + 4] = (unsigned)j * 16;
             if (starts(line, "S2R ") && strstr(line, "SR_CgaCtaId"))
                 s2[ns2++] = (unsigned)j * 16;
             if (starts(line, "SHFL") || starts(line, "REDUX") || starts(line, "MATCH") || (starts(line, "VOTE") && !starts(line, "VOTEU"))) {
@@ -603,6 +645,10 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
         }
         if (bar)
             attr_val(b, 2, 0x4c, (unsigned)bar);
+        if (ncs) {
+            w[0] = (unsigned)sx;
+            attr_words(b, 0x0f, w, 1);
+        }
         attr_val(b, 3, 0x5f, 0x101);
         if (nww)
             attr_words(b, 0x31, ww, nww);
@@ -611,6 +657,8 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
             attr_words(b, 0x28, co, nco);
         }
         attr_val(b, 2, 0x4a, 0);
+        if (ncs)
+            attr_words(b, 0x46, sy + 4 * k[i].code.n + 4, ncs);
         if (nsy) {
             attr_words(b, 0x39, sy, nsy * 4);
             attr_val(b, 3, 0x38, async ? 2 : 1);
@@ -751,6 +799,7 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
 done:
     px_isel_find = find0;
     px_isel_gslot = gslot0;
+    px_isel_xslot = 0;
     for (i = 0; i < nk && k; i++)
         if (k[i].code.in)
             px_code_free(&k[i].code);

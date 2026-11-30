@@ -499,6 +499,27 @@ int px_asm(const char *line, sass_u64 pc, struct sass_insn *out, const char **er
         n -= 4;
         text[n] = 0;
     }
+    /* (".word128 0x" and 32 hexadecimal digits: the two words as they are, for an instruction the tables have
+       no class for - the call of a function by its address, and the return address in front of it) */
+    if (!strncmp(text, ".word128 0x", 11) && n == 43) {
+        sass_u64 lo = 0, hi = 0;
+        int k;
+        for (k = 0; k < 32; k++) {
+            int c = text[11 + k], d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+            if (d < 0) {
+                *err = "px_asm: .word128 with something that is not a digit";
+                return 0;
+            }
+            if (k < 16)
+                hi = hi << 4 | (sass_u64)d;
+            else
+                lo = lo << 4 | (sass_u64)d;
+        }
+        (void)pc;
+        memset(out, 0, sizeof *out);
+        (void)sass_decode(lo, hi, out);
+        return 1;
+    }
     body = text;
     if (text[0] == '@') {
         const char *p = text + 1;

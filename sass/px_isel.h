@@ -83,6 +83,8 @@ int px_mprint(const struct px_mfunc *o, const struct px_minsn *mi, char *b);
 
 /* px_ra.c: machine registers for the virtual ones. 0 and *err when there are not enough. */
 int px_ra(struct px_mfunc *o, const char **err);
+/* (not 0: no more registers than this, R0 ... R<n-1>; px_compile's, to try with fewer) */
+extern int px_ra_maxreg;
 int px_mprint_phys(const struct px_mfunc *o, const struct px_minsn *mi, char *b);
 
 #endif

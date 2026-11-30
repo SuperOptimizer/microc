@@ -122,6 +122,8 @@ static int cmp_ord(const void *x, const void *y)
    how many blocks must fit a multiprocessor at once (.minnctapersm): the multiprocessor's 65536 registers are
    shared out among those threads, whole warps of them, and the count the cubin states is two more than are
    named. .maxnreg is a limit by itself. */
+int px_ra_maxreg;
+
 static int reg_limit(const struct px_func *f)
 {
     long lim = NREG - 2, thr = 1, k; /* (the count the cubin states, two more, is at most 255) */
@@ -137,6 +139,9 @@ static int reg_limit(const struct px_func *f)
         if (65536 / thr / 8 * 8 - 2 < lim)
             lim = 65536 / thr / 8 * 8 - 2;
     }
+    /* (px_compile tries with fewer) */
+    if (px_ra_maxreg && px_ra_maxreg < lim)
+        lim = px_ra_maxreg;
     /* (PX_MAXREG: a lower limit, to try what is put in the frame) */
     if (getenv("PX_MAXREG") && atol(getenv("PX_MAXREG")) < lim)
         lim = atol(getenv("PX_MAXREG"));
@@ -2188,8 +2193,15 @@ static int uf_try(const struct px_mfunc *o, struct px_minsn *u, int t, int ur)
             cnt++;
             p = k;
         }
-    if (cnt != 1 || u->op[p].def || u->op[p].half || p > 9)
+    /* (a pair of uniform registers, "MOV.64 t, UR6": the upper half of t is the second of them; an
+       instruction that reads t's 64 bits - IADD.64 - names the first. PX_NOURFOLD64: the copy stays) */
+    if (cnt != 1 || u->op[p].def || p > 9)
         return 0;
+    if (u->op[p].half) {
+        if (u->op[p].half != 1 || width(o->vkind[t]) != 2)
+            return 0;
+        ur++;
+    }
     e = strchr(q, ' ');
     if (!e || e - q >= (int)sizeof mn)
         return 0;
@@ -2213,7 +2225,7 @@ static int uf_try(const struct px_mfunc *o, struct px_minsn *u, int t, int ur)
         return 0; /* (negated, or within something) */
     if (!strncmp(mn, "ISETP.", 6))
         bi = 3, ai = 2, iset = 1;
-    else if (!strcmp(mn, "IADD") || !strcmp(mn, "IMAD") || !strcmp(mn, "IMAD.WIDE") || !strcmp(mn, "IMAD.WIDE.U32") || !strcmp(mn, "IMAD.HI") || !strcmp(mn, "IMAD.HI.U32") ||
+    else if (!strcmp(mn, "IADD") || (!strcmp(mn, "IADD.64") && width(o->vkind[t]) == 2) || !strcmp(mn, "IMAD") || !strcmp(mn, "IMAD.WIDE") || !strcmp(mn, "IMAD.WIDE.U32") || !strcmp(mn, "IMAD.HI") || !strcmp(mn, "IMAD.HI.U32") ||
              !strcmp(mn, "VIMNMX.S32") || !strcmp(mn, "VIMNMX.U32"))
         bi = 2, ai = 1, comm = 1;
     else if (!strcmp(mn, "SEL"))
@@ -2306,12 +2318,13 @@ static void ra_urfold(struct px_mfunc *o)
     for (i = 0; i < ni; i++) {
         struct px_minsn *mi = &o->i[i], sav[8];
         int t, ur, at[8], n = 0, ok = 1;
-        if (strncmp(mi->text, "MOV \1" "0, UR", 10) || mi->nop != 1 || mi->guard >= 0 || !mi->op[0].def || mi->op[0].half || width(o->vkind[mi->op[0].v]) != 1 ||
-            mi->text[10] < '0' || mi->text[10] > '9')
+        int w64 = !strncmp(mi->text, "MOV.64 \1" "0, UR", 13) && !getenv("PX_NOURFOLD64"), tx = w64 ? 13 : 10;
+        if ((!w64 && strncmp(mi->text, "MOV \1" "0, UR", 10)) || mi->nop != 1 || mi->guard >= 0 || !mi->op[0].def || mi->op[0].half ||
+            width(o->vkind[mi->op[0].v]) != (w64 ? 2 : 1) || mi->text[tx] < '0' || mi->text[tx] > '9')
             continue;
         nm++;
         t = mi->op[0].v;
-        ur = atoi(mi->text + 10);
+        ur = atoi(mi->text + tx);
         if (uses[t] >> 16 != 1 || !(uses[t] & 0xffff) || (uses[t] & 0xffff) > 8)
             continue;
         for (j = i + 1; j < ni && ok && n < (uses[t] & 0xffff); j++) {
@@ -2323,7 +2336,7 @@ static void ra_urfold(struct px_mfunc *o)
             for (k = 0; k < o->i[j].nop; k++)
                 has += o->i[j].op[k].v == t;
             /* (the uniform register written again before the reader: not the value the copy took) */
-            if (!strncmp(o->i[j].text, "R2UR UR", 7) && atoi(o->i[j].text + 7) == ur)
+            if (!strncmp(o->i[j].text, "R2UR UR", 7) && (atoi(o->i[j].text + 7) == ur || (w64 && atoi(o->i[j].text + 7) == ur + 1)))
                 ok = 0;
             if (!has)
                 continue;

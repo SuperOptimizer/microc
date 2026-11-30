@@ -29,7 +29,7 @@ int px_compile(const struct px_module *m, const struct px_func *f, struct px_cod
 {
     static char errbuf[400];
     struct px_mfunc *o;
-    int j, n = 0, pre, *pos, *labpos, ok = 0;
+    int j, n = 0, pre, *pos, *labpos, ok = 0, reach = 0;
     char line[PX_MTEXT + 80];
     memset(out, 0, sizeof *out);
     if (!f->entry) {
@@ -102,10 +102,52 @@ int px_compile(const struct px_module *m, const struct px_func *f, struct px_cod
                 px_mfree(o);
                 o = o2;
                 o2 = 0;
+                reach = 16;
             }
         }
         if (o2)
             px_mfree(o2);
+    }
+    /* With fewer registers: the multiprocessor's 65536 are shared out among the threads it runs at once, by
+       the count the cubin states in eights, and the allocator takes a new register while there is one - ufsm's
+       loss kernel named 88 where ptxas has 54, and so many fewer threads ran at once: 7.2 ms for 5.7 with 68.
+       How many whole blocks fit is what counts: that kernel's time is the same with 90 and with 120 stated
+       (PX_REGPAD), 5.5 ms with 76 and 4.7 with 64. The limit goes down by eight while the kernel does without
+       the frame and gets no more than a twenty-fifth more instructions (what waits in a uniform register
+       or is made again where it is read; PX_TIGHTN: so many). Not for a kernel that reads and writes the
+       frame: the kron kernel, 56 such, is a fifth slower with a fourth block on the multiprocessor (940 ms
+       for 792, the same code with 66 registers stated and with 58). PX_NOTIGHT: the first count; not after
+       PX_MAXREG or PX_REGLIM; PX_TIGHTLOG. */
+    if (!getenv("PX_NOTIGHT") && !getenv("PX_MAXREG") && !getenv("PX_REGLIM")) {
+        int f1 = 0, lim, n1 = o->ni;
+        for (j = 0; j < o->ni; j++)
+            f1 += !strncmp(o->i[j].text, "LDL", 3) || !strncmp(o->i[j].text, "STL", 3);
+        for (lim = ((o->nregs < 2 ? 2 : o->nregs) + 2 + 7) / 8 * 8 - 8; lim >= 24 && !f1; lim -= 8) {
+            struct px_mfunc *o2;
+            const char *e2 = 0;
+            int f2 = 0;
+            px_ra_maxreg = lim - 2;
+            px_isel_reach = reach;
+            o2 = px_isel(m, f, &e2);
+            px_isel_reach = 0;
+            if (o2 && !px_ra(o2, &e2)) {
+                px_mfree(o2);
+                o2 = 0;
+            }
+            px_ra_maxreg = 0;
+            if (!o2)
+                break;
+            for (j = 0; j < o2->ni; j++)
+                f2 += !strncmp(o2->i[j].text, "LDL", 3) || !strncmp(o2->i[j].text, "STL", 3);
+            if (getenv("PX_TIGHTLOG"))
+                fprintf(stderr, "tight: %s: limit %d: %d registers, %d instructions (%d), frame %d (%d)\n", f->name, lim, o2->nregs, o2->ni, n1, f2, f1);
+            if (f2 > f1 || o2->ni > n1 + (getenv("PX_TIGHTN") ? atoi(getenv("PX_TIGHTN")) : n1 / 25)) {
+                px_mfree(o2);
+                break;
+            }
+            px_mfree(o);
+            o = o2;
+        }
     }
     pre = 1 + (o->frame != 0) + (o->uses_desc != 0);
     out->frame = o->frame;
@@ -121,6 +163,10 @@ int px_compile(const struct px_module *m, const struct px_func *f, struct px_cod
     }
     out->n = pre + n;
     out->nregs = o->nregs < 2 ? 2 : o->nregs;
+    /* (PX_REGPAD=n: n more registers stated than are named - to measure what the count alone does to the
+       number of threads that run at once) */
+    if (getenv("PX_REGPAD") && out->nregs + atoi(getenv("PX_REGPAD")) <= 253)
+        out->nregs += atoi(getenv("PX_REGPAD"));
     out->in = (struct sass_insn *)calloc((size_t)out->n, sizeof *out->in);
     out->tgt = (int *)malloc((size_t)out->n * sizeof *out->tgt);
     for (j = 0; j < out->n; j++)

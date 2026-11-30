@@ -4303,6 +4303,21 @@ static int cl_conv(const struct px_minsn *mi, int g)
     return 1;
 }
 
+/* How far ahead of the first instruction not placed cl_reorder looks, for the stretch that begins at
+   instruction a: 3 (PX_SCHEDVW; PX_SCHEDVWR=a-b:w - w for the stretches that begin on lines a to b). */
+static int cl_reach(const struct px_mfunc *o, int a)
+{
+    const char *e = getenv("PX_SCHEDVWR");
+    int win = getenv("PX_SCHEDVW") ? atoi(getenv("PX_SCHEDVW")) : 3;
+    if (e && strchr(e, '-') && strchr(e, ':')) {
+        int st = o->i[a].stmt;
+        long ln = st >= 0 && st < o->f->nst ? o->f->st[st].line : -1;
+        if (ln >= atol(e) && ln <= atol(strchr(e, '-') + 1))
+            win = atoi(strchr(e, ':') + 1);
+    }
+    return win;
+}
+
 /* The order within a straight line, before the registers are assigned (no machine register is in the way
    yet): an instruction that only computes is put as long after the ones whose results it reads as the
    stretch allows, with other chains' instructions in between; loads and stores keep their order among
@@ -4456,7 +4471,7 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
             int blim = getenv("PX_SCHEDVB") ? atoi(getenv("PX_SCHEDVB")) : 3;
             /* (how far ahead of the first one not placed a candidate may stand: 3. More opens more values at
                once and the frame takes them: the fp4 wgrad kernel is 17% slower with 40, 2% faster with 3) */
-            int win = getenv("PX_SCHEDVW") ? atoi(getenv("PX_SCHEDVW")) : 3;
+            int win = cl_reach(o, a);
             ne = 0;
             if (blim > 15)
                 blim = 15;

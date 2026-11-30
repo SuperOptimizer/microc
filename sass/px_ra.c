@@ -326,6 +326,15 @@ static int ur_rewrite(struct px_minsn **pi, int n)
     return m;
 }
 
+/* What is the same for every thread - a parameter, or computed from such alone - goes out of the machine's
+   registers before anything else does: it comes back from a uniform register or the parameters' bank, where
+   another value comes back from the frame and is waited for some 150 cycles. Its uses count a tenth
+   (PX_RACHEAP: so many hundredths; 100: as any other). ra_cheap: which, of the first ra_ncheap. */
+static const unsigned char *ra_cheap;
+static int ra_ncheap;
+static double ra_cheapf = 1;
+#define RA_CHEAP(v_) ((v_) < ra_ncheap && ra_cheap[v_] ? ra_cheapf : 1.0)
+
 /* one try; 0 with *nvict registers to put in memory (none: it cannot be helped) */
 /* What the uses of a register are divided by to say how well it can go to memory: its length (PX_RADN=1),
    the root of it (2), nothing (0). */
@@ -790,7 +799,7 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
         qsort(ord, (size_t)nord, sizeof *ord, cmp_ord);
         bm_put(occ + W, 0, npl - 1, 1); /* (R1: the stack pointer) */
 #define OCC(r_) (occ + (size_t)(r_) * W)
-#define DN(v_) (cost[v_] / ra_lenw((double)(len[v_] > 0 ? len[v_] : 1)))
+#define DN(v_) (cost[v_] * RA_CHEAP(v_) / ra_lenw((double)(len[v_] > 0 ? len[v_] : 1)))
 #define CANT(v_) (o->vkind[v_] == PX_R_PRED || o->vkind[v_] == PX_R_B128 || ((v_) < nns && nospill[v_]))
         for (i = 0; i < 260; i++)
             rlast[i] = -(1 << 20);
@@ -1055,7 +1064,7 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
                are found in one pass. */
             int bj = -1, self;
             double bd = 0;
-#define DENS(x) (getenv("PX_RA0") ? -(double)ivs[x].b : cost[ivs[x].v] / (double)(ivs[x].b - ivs[i].a + 1))
+#define DENS(x) (getenv("PX_RA0") ? -(double)ivs[x].b : cost[ivs[x].v] * RA_CHEAP(ivs[x].v) / (double)(ivs[x].b - ivs[i].a + 1))
             for (j = 0; kind != PX_R_PRED && j < nact; j++) {
                 int u = ivs[act[j]].v;
                 if (o->vkind[u] == PX_R_PRED || o->vkind[u] == PX_R_B128 || (u < nns && nospill[u]))
@@ -1535,13 +1544,637 @@ done:
 }
 
 static void ra_check(const struct px_mfunc *o);
+/* A value in the frame that a loop only reads is loaded once in front of the loop, into a machine register
+   the loop does not touch, and the loop's own loads of it are copies from there: what reads a load from
+   the frame waits some 150 cycles for it, and the registers run short elsewhere than in the loop (the fp4
+   wgrad kernel's innermost loop loaded 20 values each time round, and has 28 registers it never names).
+   After the registers are given. A loop: the blocks from which a branch back to an earlier label is
+   reached without passing that label, entered there only; the largest first, so that a value is loaded as
+   seldom as can be. (PX_NOHOIST; PX_HOISTLOG; PX_HOISTMAX: so many values at most, to find one that
+   goes wrong.) */
+struct ra_ho {
+    int hb, t, r, n; /* the loop's first block, the register (virtual, machine), how many loads it serves */
+    long off, sz;
+};
+
+static int ho_ldl(const struct px_minsn *mi, const char *what, long *off, long *sz)
+{
+    const char *m;
+    if (strncmp(mi->text, what, 3) || !(m = strstr(mi->text, "[R1")) || (m[3] != '+' && m[3] != ']'))
+        return 0;
+    *off = m[3] == '+' ? strtol(m + 4, 0, 16) : 0;
+    *sz = mi->text[3] == '.' ? (!strncmp(mi->text + 3, ".64", 3) ? 8 : -1) : 4;
+    return *sz > 0 && *off < LDC_BASE;
+}
+
+struct ho_it {
+    int at, cls; /* in front of instruction at (0), with the loop's loads there (1) or apart (2), or behind the function for the branch at (3) */
+    struct px_minsn m;
+};
+
+static struct px_minsn *ho_item(struct ho_it **it, int *nit, int *capit, int at, int cls, const char *op, long off, int v, int def, int stmt)
+{
+    struct px_minsn *m;
+    if (*nit >= *capit) {
+        *capit = *capit * 2 + 64;
+        *it = (struct ho_it *)realloc(*it, (size_t)*capit * sizeof **it);
+    }
+    (*it)[*nit].at = at;
+    (*it)[*nit].cls = cls;
+    m = &(*it)[(*nit)++].m;
+    memset(m, 0, sizeof *m);
+    if (!strncmp(op, "LDL", 3)) {
+        if (off)
+            sprintf(m->text, "%s \1%d, [R1+0x%lx]", op, 0, off);
+        else
+            sprintf(m->text, "%s \1%d, [R1]", op, 0);
+    } else if (off)
+        sprintf(m->text, "%s [R1+0x%lx], \1%d", op, off, 0);
+    else
+        sprintf(m->text, "%s [R1], \1%d", op, 0);
+    m->op[0].v = v;
+    m->op[0].def = (unsigned char)def;
+    m->nop = 1;
+    m->guard = m->target = m->label = -1;
+    m->stmt = stmt;
+    return m;
+}
+
+static void ra_hoist(struct px_mfunc *o, int *capv, long *top)
+{
+    enum { NR = 256, RW = NR / 32 };
+    int ni = o->ni, nb = 0, i, j, k, b, ch, nho = 0, capho = 0, nl = 0, nreg = reg_limit(o->f), ntot = 0;
+    int maxho = getenv("PX_HOISTMAX") ? atoi(getenv("PX_HOISTMAX")) : 1 << 30;
+    int *blk, *first, *last, *lab2blk, *labpos, *p0, *pl, *loops, *stk, *repl, *rhalf, *newlab, *lord, DW, jj, endok;
+    unsigned *in, *out, *gen, *kill, *ref, any[RW], resv[RW], *dom, *lbody;
+    unsigned char *body, *ool;
+    struct ra_ho *ho = 0;
+    struct px_minsn *w;
+    struct ho_it *it = 0;
+    int nit = 0, capit = 0, *stublab, nstub = 0, evmax = getenv("PX_NOEVICT") ? 0 : getenv("PX_EVICTMAX") ? atoi(getenv("PX_EVICTMAX")) : 24, nevtot = 0;
+    if (getenv("PX_NOHOIST") || ni < 8)
+        return;
+    for (i = 0; i < ni && strncmp(o->i[i].text, "LDL", 3); i++)
+        ;
+    if (i == ni)
+        return;
+    blk = (int *)malloc(((size_t)ni + 1) * sizeof(int));
+    for (i = 0; i < ni; i++) {
+        if (i && (o->i[i].label >= 0 || ends_block(&o->i[i - 1])))
+            nb++;
+        blk[i] = nb;
+    }
+    nb++;
+    first = (int *)malloc(((size_t)2 * nb + 2) * sizeof(int));
+    last = first + nb + 1;
+    lab2blk = (int *)malloc(((size_t)2 * o->nlab + 2) * sizeof(int));
+    labpos = lab2blk + o->nlab + 1;
+    for (i = 0; i < o->nlab; i++)
+        lab2blk[i] = labpos[i] = -1;
+    for (i = 0; i < ni; i++) {
+        if (!i || blk[i] != blk[i - 1])
+            first[blk[i]] = i;
+        last[blk[i]] = i;
+        if (o->i[i].label >= 0 && o->i[i].label < o->nlab) {
+            lab2blk[o->i[i].label] = blk[i];
+            labpos[o->i[i].label] = i;
+        }
+    }
+    /* which machine registers each block names, reads before it writes them, and writes whole */
+    in = (unsigned *)calloc(((size_t)5 * nb + 1) * RW, sizeof(unsigned));
+    out = in + (size_t)nb * RW, gen = out + (size_t)nb * RW, kill = gen + (size_t)nb * RW, ref = kill + (size_t)nb * RW;
+    memset(any, 0, sizeof any);
+    memset(resv, 0, sizeof resv);
+    resv[0] |= 3; /* (R0 and R1: the frame is at R1) */
+#define HO_BIT(set, r) ((set)[(r) >> 5] >> ((r) & 31) & 1)
+#define HO_SET(set, r) ((set)[(r) >> 5] |= 1u << ((r) & 31))
+    for (i = 0; i < ni; i++) {
+        const struct px_minsn *mi = &o->i[i];
+        unsigned *g = gen + (size_t)blk[i] * RW, *kl = kill + (size_t)blk[i] * RW, *rf = ref + (size_t)blk[i] * RW;
+        const char *q;
+        int pass;
+        /* (a register written as such in the text is nobody's) */
+        for (q = mi->text; *q; q++)
+            if (*q == 'R' && q[1] >= '0' && q[1] <= '9' && (q == mi->text || !(q[-1] >= 'A' && q[-1] <= 'Z'))) {
+                int r = atoi(q + 1);
+                if (r >= 0 && r < NR)
+                    HO_SET(resv, r);
+            }
+        for (pass = 0; pass < 2; pass++)
+            for (k = 0; k < mi->nop; k++) {
+                int v = mi->op[k].v, kd = o->vkind[v], wd = width(kd), r, df = mi->op[k].def;
+                if (kd == PX_R_PRED || o->phys[v] < 0)
+                    continue;
+                for (r = o->phys[v]; r < o->phys[v] + wd && r < NR; r++) {
+                    /* (which of a wide one's registers a write is of: the upper for its upper half, the
+                       lower for a MOV of 32 bits, else both - as the frame's stores take it; all four of
+                       128 bits count as read) */
+                    int wr = df && (wd == 1 || (wd == 2 && (mi->op[k].half ? r == o->phys[v] + 1 : strncmp(mi->text, "MOV \1", 5) ? 1 : r == o->phys[v])));
+                    int whole = wr && (df == 4 || (df == 1 && mi->guard < 0));
+                    if (!pass) {
+                        HO_SET(rf, r);
+                        HO_SET(any, r);
+                        if ((!df || wd > 2 || (wr && !whole)) && !HO_BIT(kl, r))
+                            HO_SET(g, r);
+                    } else if (whole)
+                        HO_SET(kl, r);
+                }
+            }
+    }
+    do {
+        ch = 0;
+        for (b = nb; b-- > 0;) {
+            const struct px_minsn *mi = &o->i[last[b]];
+            int bssy = !strncmp(mi->text, "BSSY", 4);
+            int uncond = !bssy && ends_block(mi) && mi->guard < 0 && !mi->fall;
+            int t = !bssy && mi->target >= 0 && mi->target < o->nlab ? lab2blk[mi->target] : -1;
+            for (k = 0; k < RW; k++) {
+                unsigned x = 0;
+                if (!uncond && b + 1 < nb)
+                    x |= in[(size_t)(b + 1) * RW + k];
+                if (t >= 0)
+                    x |= in[(size_t)t * RW + k];
+                out[(size_t)b * RW + k] |= x;
+                x = gen[(size_t)b * RW + k] | (out[(size_t)b * RW + k] & ~kill[(size_t)b * RW + k]);
+                if (x != in[(size_t)b * RW + k]) {
+                    in[(size_t)b * RW + k] = x;
+                    ch = 1;
+                }
+            }
+        }
+    } while (ch);
+    /* who comes before each block: p0[b] .. p0[b + 1] in pl */
+    p0 = (int *)calloc((size_t)3 * nb + 4, sizeof(int));
+    pl = p0 + nb + 2;
+    for (k = 0; k < 2; k++) {
+        for (b = 0; b < nb; b++) {
+            const struct px_minsn *mi = &o->i[last[b]];
+            int bssy = !strncmp(mi->text, "BSSY", 4);
+            int uncond = !bssy && ends_block(mi) && mi->guard < 0 && !mi->fall;
+            int t = !bssy && mi->target >= 0 && mi->target < o->nlab ? lab2blk[mi->target] : -1;
+            if (!uncond && b + 1 < nb) {
+                if (k)
+                    pl[p0[b + 1]++] = b;
+                else
+                    p0[b + 1]++;
+            }
+            if (t >= 0 && !(t == b + 1 && !uncond)) {
+                if (k)
+                    pl[p0[t]++] = b;
+                else
+                    p0[t]++;
+            }
+        }
+        if (!k) {
+            int a = 0;
+            for (b = 0; b <= nb; b++) {
+                int c = p0[b];
+                p0[b] = a;
+                a += c;
+            }
+        } else {
+            for (b = nb; b > 0; b--)
+                p0[b] = p0[b - 1];
+            p0[0] = 0;
+        }
+    }
+    /* dom: the blocks that every way to a block passes (a bit for each, DW words a block) */
+    DW = (nb + 31) / 32;
+    dom = (unsigned *)malloc(((size_t)nb + 1) * (size_t)DW * sizeof(unsigned));
+    memset(dom, 0xff, ((size_t)nb + 1) * (size_t)DW * sizeof(unsigned));
+    memset(dom, 0, (size_t)DW * sizeof(unsigned));
+    dom[0] = 1;
+    do {
+        unsigned *t = dom + (size_t)nb * DW;
+        ch = 0;
+        for (b = 1; b < nb; b++) {
+            if (p0[b] == p0[b + 1])
+                continue;
+            memset(t, 0xff, (size_t)DW * sizeof(unsigned));
+            for (k = p0[b]; k < p0[b + 1]; k++)
+                for (i = 0; i < DW; i++)
+                    t[i] &= dom[(size_t)pl[k] * DW + i];
+            t[b >> 5] |= 1u << (b & 31);
+            if (memcmp(t, dom + (size_t)b * DW, (size_t)DW * sizeof(unsigned))) {
+                memcpy(dom + (size_t)b * DW, t, (size_t)DW * sizeof(unsigned));
+                ch = 1;
+            }
+        }
+    } while (ch);
+#define HO_DOM(b_, h_) (dom[(size_t)(b_) * DW + ((h_) >> 5)] >> ((h_) & 31) & 1)
+    /* the loops: a block that one it comes before of all ways branches back to, and the blocks from which
+       that branch is reached without passing it; those with the fewest blocks first, so that the registers
+       go to what runs most often (what such a loop loads in front of itself, the loop around it may load
+       in front of itself in turn) */
+    loops = (int *)malloc(((size_t)3 * nb + 3) * sizeof(int));
+    stk = loops + 2 * nb + 2;
+    lbody = 0;
+    for (b = 1; b < nb; b++) {
+        int isl = 0;
+        for (k = p0[b]; k < p0[b + 1] && !isl; k++)
+            if (p0[pl[k]] != p0[pl[k] + 1] || pl[k] == 0)
+                isl = HO_DOM(pl[k], b);
+        if (isl) {
+            loops[2 * nl] = b;
+            loops[2 * nl + 1] = 0;
+            nl++;
+        }
+    }
+    lbody = (unsigned *)calloc((size_t)nl * (size_t)DW + 1, sizeof(unsigned));
+    for (j = 0; j < nl; j++) {
+        unsigned *lb = lbody + (size_t)j * DW;
+        int hb = loops[2 * j], ns = 0, cnt = 1;
+        lb[hb >> 5] |= 1u << (hb & 31);
+        for (k = p0[hb]; k < p0[hb + 1]; k++)
+            if ((p0[pl[k]] != p0[pl[k] + 1] || pl[k] == 0) && HO_DOM(pl[k], hb) && !(lb[pl[k] >> 5] >> (pl[k] & 31) & 1)) {
+                lb[pl[k] >> 5] |= 1u << (pl[k] & 31);
+                stk[ns++] = pl[k];
+                cnt++;
+            }
+        while (ns) {
+            b = stk[--ns];
+            for (k = p0[b]; k < p0[b + 1]; k++)
+                if (!(lb[pl[k] >> 5] >> (pl[k] & 31) & 1)) {
+                    lb[pl[k] >> 5] |= 1u << (pl[k] & 31);
+                    stk[ns++] = pl[k];
+                    cnt++;
+                }
+        }
+        loops[2 * j + 1] = cnt;
+    }
+    /* (insertion sort: few loops; lord: the order) */
+    lord = (int *)malloc(((size_t)nl + 1) * sizeof(int));
+    for (i = 0; i < nl; i++) {
+        for (j = i; j > 0 && loops[2 * lord[j - 1] + 1] > loops[2 * i + 1]; j--)
+            lord[j] = lord[j - 1];
+        lord[j] = i;
+    }
+    ool = (unsigned char *)calloc((size_t)ni + 1, 1);
+    endok = ni > 0 && ends_block(&o->i[ni - 1]) && o->i[ni - 1].guard < 0 && !o->i[ni - 1].fall && strncmp(o->i[ni - 1].text, "BSSY", 4);
+    body = (unsigned char *)malloc((size_t)nb + 1);
+    repl = (int *)malloc(((size_t)3 * ni + 3) * sizeof(int));
+    rhalf = repl + ni + 1;
+    newlab = rhalf + ni + 1;
+    stublab = (int *)malloc(((size_t)ni + 1) * sizeof(int));
+    for (i = 0; i < ni; i++) {
+        repl[i] = newlab[i] = stublab[i] = -1;
+        rhalf[i] = 0;
+    }
+    for (jj = 0; jj < nl && ntot < maxho; jj++) {
+        int hb, ok = 1, nf = 0, ho0 = nho, far = 0, hl, evok = evmax > 0, nev = 0, evr[64], nevb = 0;
+        unsigned fr[RW], rfb[RW], rfo[RW], evb[RW];
+        long coff[64], csz[64];
+        int ccnt[64], ncand = 0;
+        j = lord[jj];
+        hb = loops[2 * j];
+        hl = o->i[first[hb]].label;
+        for (b = 0; b < nb; b++)
+            body[b] = (unsigned char)(lbody[(size_t)j * DW + (b >> 5)] >> (b & 31) & 1);
+        if (body[0])
+            ok = 0;
+        /* (what comes to its first block from outside: by running into it, or by a branch that can be
+           sent to the loads) */
+        for (k = p0[hb]; k < p0[hb + 1] && ok; k++)
+            if (!body[pl[k]]) {
+                const struct px_minsn *mi = &o->i[last[pl[k]]];
+                if (mi->target >= 0 && mi->target == hl && strcmp(mi->text, "BRA"))
+                    ok = 0;
+            }
+        /* (where the block before it is the loop's own and runs into it, the loads stand apart, behind
+           the function's last instruction, with a branch to the loop) */
+        if (ok && body[hb - 1]) {
+            const struct px_minsn *mi = &o->i[last[hb - 1]];
+            if (!(ends_block(mi) && mi->guard < 0 && !mi->fall && strncmp(mi->text, "BSSY", 4))) {
+                far = 1;
+                if (hl < 0 || !endok)
+                    ok = 0;
+            }
+        }
+        if (getenv("PX_HOISTLOG") && getenv("PX_HOISTLOG")[0] == '2') {
+            int nbb = 0, nld = 0, nst = 0;
+            for (b = 0; b < nb; b++)
+                if (body[b]) {
+                    nbb++;
+                    for (i = first[b]; i <= last[b]; i++)
+                        nld += !strncmp(o->i[i].text, "LDL", 3), nst += !strncmp(o->i[i].text, "STL", 3);
+                }
+            fprintf(stderr, "hoist: loop at %d: %d blocks, %d loads, %d stores%s%s\n", first[hb], nbb, nld, nst, ok ? "" : ": no place for the loads", far ? " (apart)" : "");
+        }
+        if (!ok)
+            continue;
+        /* the registers it does not name and that hold nothing where it begins; not those taken for a
+           loop around it */
+        memset(rfb, 0, sizeof rfb);
+        memset(rfo, 0, sizeof rfo);
+        for (b = 0; b < nb; b++)
+            if (body[b])
+                for (k = 0; k < RW; k++) {
+                    rfb[k] |= ref[(size_t)b * RW + k] | in[(size_t)b * RW + k] | out[(size_t)b * RW + k];
+                    rfo[k] |= ref[(size_t)b * RW + k];
+                }
+        /* Those that hold something the loop does not name can be had too: stored in front of the loop
+           and loaded where it is left - where every way out is by running on or by a BRA, which then goes
+           by loads put behind the function's last instruction. (PX_NOEVICT; PX_EVICTMAX: so many a loop.) */
+        for (b = 0; b < nb && evok; b++)
+            if (body[b]) {
+                const struct px_minsn *mi = &o->i[last[b]];
+                int bssy = !strncmp(mi->text, "BSSY", 4);
+                int t = !bssy && mi->target >= 0 && mi->target < o->nlab ? lab2blk[mi->target] : -1;
+                if (t >= 0 && !body[t] && (strcmp(mi->text, "BRA") || !endok)) {
+                    evok = 0;
+                    if (getenv("PX_HOISTLOG") && getenv("PX_HOISTLOG")[0] == '2')
+                        fprintf(stderr, "hoist:   a way out that is no BRA: %.30s (the function ends %s)\n", mi->text, endok ? "with a branch" : "running on");
+                }
+            }
+        for (k = 0; k < RW; k++) {
+            fr[k] = any[k] & ~rfb[k] & ~resv[k];
+            evb[k] = evok ? any[k] & ~rfo[k] & ~resv[k] & ~fr[k] : 0;
+        }
+        for (i = 2; i < NR && i < nreg; i++) {
+            nf += HO_BIT(fr, i);
+            nevb += HO_BIT(evb, i);
+        }
+        if (getenv("PX_HOISTLOG") && getenv("PX_HOISTLOG")[0] == '2')
+            fprintf(stderr, "hoist:   %d registers free, %d hold what the loop does not name\n", nf, nevb);
+        if (!nf && !nevb)
+            continue;
+        /* what it loads and never stores */
+        for (b = 0; b < nb; b++) {
+            if (!body[b])
+                continue;
+            for (i = first[b]; i <= last[b]; i++) {
+                long off, sz;
+                if (repl[i] >= 0 || !ho_ldl(&o->i[i], "LDL", &off, &sz) || o->i[i].nop != 1)
+                    continue;
+                for (k = 0; k < ncand && !(coff[k] == off && csz[k] == sz); k++)
+                    ;
+                if (k == ncand) {
+                    if (ncand == 64)
+                        continue;
+                    coff[k] = off, csz[k] = sz, ccnt[k] = 0;
+                    ncand++;
+                }
+                ccnt[k]++;
+            }
+        }
+        for (b = 0; b < nb && ncand; b++) {
+            if (!body[b])
+                continue;
+            for (i = first[b]; i <= last[b]; i++) {
+                long off, sz;
+                if (!strncmp(o->i[i].text, "STL", 3)) {
+                    if (!ho_ldl(&o->i[i], "STL", &off, &sz)) {
+                        ncand = 0; /* (a store that cannot be read: nothing is known) */
+                        break;
+                    }
+                    for (k = 0; k < ncand; k++)
+                        if (off < coff[k] + csz[k] && off + sz > coff[k])
+                            ccnt[k] = 0;
+                }
+            }
+        }
+        /* (the wide ones first, then by how many loads) */
+        for (;;) {
+            int best = -1, r = -1, t, half;
+            for (k = 0; k < ncand; k++)
+                if (ccnt[k] > 0 && (best < 0 || csz[k] > csz[best] || (csz[k] == csz[best] && ccnt[k] > ccnt[best])))
+                    best = k;
+            if (best < 0 || ntot >= maxho)
+                break;
+            ccnt[best] = -ccnt[best];
+#define HO_AV(i_) (HO_BIT(fr, i_) || HO_BIT(evb, i_))
+            if (csz[best] == 8) {
+                int bc = 3;
+                for (i = (nreg < NR ? nreg : NR) - 2; i >= 2; i--)
+                    if (!(i & 1) && HO_AV(i) && HO_AV(i + 1)) {
+                        int c = !HO_BIT(fr, i) + !HO_BIT(fr, i + 1);
+                        if (c < bc) {
+                            bc = c;
+                            r = i;
+                        }
+                    }
+            } else {
+                /* (one whose neighbour is not free first: the pairs stay for the wide) */
+                for (i = (nreg < NR ? nreg : NR) - 1; i >= 2 && r < 0; i--)
+                    if (HO_BIT(fr, i) && !HO_BIT(fr, i ^ 1))
+                        r = i;
+                for (i = (nreg < NR ? nreg : NR) - 1; i >= 2 && r < 0; i--)
+                    if (HO_BIT(fr, i))
+                        r = i;
+                for (i = (nreg < NR ? nreg : NR) - 1; i >= 2 && r < 0; i--)
+                    if (HO_BIT(evb, i))
+                        r = i;
+            }
+#undef HO_AV
+            if (r < 0)
+                continue;
+            {
+                int q, c = 0;
+                for (q = r; q < r + csz[best] / 4; q++)
+                    c += !HO_BIT(fr, q);
+                if (nev + c > evmax || nev + c > 64)
+                    continue;
+                for (q = r; q < r + csz[best] / 4; q++) {
+                    if (!HO_BIT(fr, q))
+                        evr[nev++] = q;
+                    fr[q >> 5] &= ~(1u << (q & 31));
+                    evb[q >> 5] &= ~(1u << (q & 31));
+                }
+            }
+            t = newvreg(o, csz[best] == 8 ? PX_R_B64 : PX_R_B32, capv);
+            o->phys = (int *)realloc(o->phys, ((size_t)o->nv + 1) * sizeof(int));
+            o->phys[t] = r;
+            if (nho >= capho) {
+                capho = capho * 2 + 16;
+                ho = (struct ra_ho *)realloc(ho, (size_t)capho * sizeof *ho);
+            }
+            ho[nho].hb = hb;
+            ho[nho].t = t;
+            ho[nho].r = r;
+            ho[nho].off = coff[best];
+            ho[nho].sz = csz[best];
+            ho[nho].n = 0;
+            /* the loop's loads of it, and of its halves */
+            for (b = 0; b < nb; b++) {
+                if (!body[b])
+                    continue;
+                for (i = first[b]; i <= last[b]; i++) {
+                    long off, sz;
+                    if (repl[i] >= 0 || !ho_ldl(&o->i[i], "LDL", &off, &sz) || o->i[i].nop != 1)
+                        continue;
+                    if (off == coff[best] && sz == csz[best])
+                        half = sz == 8 ? -1 : 0;
+                    else if (csz[best] == 8 && sz == 4 && (off == coff[best] || off == coff[best] + 4))
+                        half = off == coff[best] ? 0 : 1;
+                    else
+                        continue;
+                    if (sz == 8 && o->i[i].op[0].half)
+                        continue;
+                    repl[i] = nho;
+                    rhalf[i] = half;
+                    ho[nho].n++;
+                }
+            }
+            /* (a load of a half is no candidate of its own any more) */
+            for (k = 0; k < ncand; k++)
+                if (ccnt[k] > 0 && csz[best] == 8 && csz[k] == 4 && (coff[k] == coff[best] || coff[k] == coff[best] + 4))
+                    ccnt[k] = 0;
+            if (getenv("PX_HOISTLOG"))
+                fprintf(stderr, "hoist: [R1+0x%lx] of %ld bytes into R%d in front of instruction %d (line %ld), for %d loads\n", ho[nho].off, ho[nho].sz, r, first[hb],
+                        o->i[first[hb]].stmt >= 0 && o->i[first[hb]].stmt < o->f->nst ? (long)o->f->st[o->i[first[hb]].stmt].line : -1L, ho[nho].n);
+            nho++;
+            ntot++;
+        }
+        /* (the registers taken are named in the loop now: for the loops within) */
+        for (k = ho0; k < nho; k++) {
+            int q;
+            for (b = 0; b < nb; b++)
+                if (body[b])
+                    for (q = ho[k].r; q < ho[k].r + ho[k].sz / 4; q++)
+                        HO_SET(ref + (size_t)b * RW, q);
+        }
+        if (nho > ho0 && newlab[first[hb]] < 0) {
+            newlab[first[hb]] = o->nlab++;
+            ool[first[hb]] = (unsigned char)far;
+        }
+        /* (the branches to its first instruction from outside go to the loads: marked by their block) */
+        if (nho > ho0)
+            for (i = 0; i < ni; i++)
+                if (!body[blk[i]] && o->i[i].target >= 0 && !strcmp(o->i[i].text, "BRA") && o->i[i].target == hl)
+                    rhalf[i] = -2 - newlab[first[hb]];
+        if (nho > ho0) {
+            int at = first[hb], cls = far ? 2 : 1, st = o->i[at].stmt, te[64];
+            long es[64];
+            /* (the stores of what is put aside first: the loads then go over those registers) */
+            for (k = 0; k < nev; k++) {
+                te[k] = newvreg(o, PX_R_B32, capv);
+                o->phys = (int *)realloc(o->phys, ((size_t)o->nv + 1) * sizeof(int));
+                o->phys[te[k]] = evr[k];
+                *top = (*top + 3) / 4 * 4;
+                es[k] = *top;
+                *top += 4;
+                HO_SET(resv, evr[k]);
+                ho_item(&it, &nit, &capit, at, cls, "STL", es[k], te[k], 0, st);
+                if (getenv("PX_HOISTLOG"))
+                    fprintf(stderr, "hoist: R%d is kept at [R1+0x%lx] over the loop at instruction %d\n", evr[k], es[k], at);
+            }
+            nevtot += nev;
+            for (k = ho0; k < nho; k++)
+                ho_item(&it, &nit, &capit, at, cls, ho[k].sz == 8 ? "LDL.64" : "LDL", ho[k].off, ho[k].t, 1, st);
+            for (b = 0; b < nb && nev; b++)
+                if (body[b]) {
+                    const struct px_minsn *mi = &o->i[last[b]];
+                    int bssy = !strncmp(mi->text, "BSSY", 4);
+                    int uncond = !bssy && ends_block(mi) && mi->guard < 0 && !mi->fall;
+                    int t = !bssy && mi->target >= 0 && mi->target < o->nlab ? lab2blk[mi->target] : -1;
+                    if (!uncond && b + 1 < nb && !body[b + 1])
+                        for (k = 0; k < nev; k++)
+                            ho_item(&it, &nit, &capit, first[b + 1], 0, "LDL", es[k], te[k], 1, mi->stmt);
+                    if (t >= 0 && !body[t]) {
+                        if (stublab[last[b]] < 0) {
+                            stublab[last[b]] = o->nlab++;
+                            nstub++;
+                        }
+                        for (k = 0; k < nev; k++)
+                            ho_item(&it, &nit, &capit, last[b], 3, "LDL", es[k], te[k], 1, mi->stmt);
+                    }
+                }
+        }
+    }
+    if (nho) {
+        int x, f1;
+        w = (struct px_minsn *)malloc(((size_t)ni * 2 + (size_t)nit + 2 * (size_t)nho + 2 * (size_t)nstub + 8) * sizeof *w);
+        k = 0;
+        for (i = 0; i < ni; i++) {
+            struct px_minsn cur = o->i[i];
+            for (x = 0; x < nit; x++)
+                if (it[x].at == i && it[x].cls == 0)
+                    w[k++] = it[x].m;
+            for (x = 0, f1 = 1; x < nit; x++)
+                if (it[x].at == i && it[x].cls == 1) {
+                    w[k] = it[x].m;
+                    w[k++].label = f1 ? newlab[i] : -1;
+                    f1 = 0;
+                }
+            if (cur.target >= 0 && stublab[i] >= 0)
+                cur.target = stublab[i];
+            else if (repl[i] < 0 && rhalf[i] <= -2 && cur.target >= 0)
+                cur.target = -2 - rhalf[i];
+            if (repl[i] >= 0) {
+                int nm = rhalf[i] < 0 ? 2 : 1;
+                for (x = 0; x < nm; x++) {
+                    struct px_minsn *m = &w[k++];
+                    *m = cur;
+                    strcpy(m->text, "MOV \1" "0, \1" "1");
+                    m->nop = 2;
+                    m->op[1] = cur.op[0];
+                    m->op[1].def = 0;
+                    m->op[1].v = ho[repl[i]].t;
+                    m->op[1].half = (unsigned char)(rhalf[i] < 0 ? x : rhalf[i]);
+                    if (rhalf[i] < 0)
+                        m->op[0].half = (unsigned char)x;
+                    if (x)
+                        m->label = -1;
+                }
+                continue;
+            }
+            w[k++] = cur;
+        }
+        /* behind the function: the loads that stand apart, each lot with its branch on */
+        for (i = 0; i < ni; i++) {
+            int tg = -1;
+            for (j = 2; j <= 3; j++) {
+                if (j == 2 ? !(newlab[i] >= 0 && ool[i]) : stublab[i] < 0)
+                    continue;
+                for (x = 0, f1 = 1; x < nit; x++)
+                    if (it[x].at == i && it[x].cls == j) {
+                        w[k] = it[x].m;
+                        w[k++].label = f1 ? (j == 2 ? newlab[i] : stublab[i]) : -1;
+                        f1 = 0;
+                    }
+                tg = j == 2 ? o->i[i].label : rhalf[i] <= -2 ? -2 - rhalf[i] : o->i[i].target;
+                memset(&w[k], 0, sizeof *w);
+                strcpy(w[k].text, "BRA");
+                w[k].guard = -1;
+                w[k].label = f1 ? (j == 2 ? newlab[i] : stublab[i]) : -1;
+                w[k].target = tg;
+                w[k].stmt = o->i[i].stmt;
+                k++;
+            }
+        }
+        free(o->i);
+        o->i = w;
+        o->ni = k;
+        if (getenv("PX_HOISTLOG"))
+            fprintf(stderr, "hoist: %d values are loaded in front of a loop, %d registers kept in the frame over one\n", nho, nevtot);
+    }
+    free(it);
+    free(stublab);
+#undef HO_BIT
+#undef HO_SET
+    free(blk);
+    free(first);
+    free(lab2blk);
+    free(in);
+    free(p0);
+    free(loops);
+    free(body);
+    free(repl);
+    free(ho);
+    free(dom);
+    free(lbody);
+    free(lord);
+    free(ool);
+#undef HO_DOM
+}
+
 static int ra_run(struct px_mfunc *o, const char **err, int ncache)
 {
     unsigned char *nospill = 0;
     int nns = 0, *vict = 0, nvict, round, capv = 0;
     long *slot = 0; /* of a register in memory: its place from R1, else -1 */
     long top = o->frame;
-    unsigned char *unif;
+    unsigned char *unif, *cheap;
     long *b0;
     int nunif, nextur = UR_FIRST;
     o->phys = 0;
@@ -1549,6 +2182,16 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
     unif = uniform(o);
     b0 = bank0(o);
     nunif = o->nv;
+    {
+        unsigned char *ch_ = (unsigned char *)calloc((size_t)nunif + 1, 1);
+        int v_;
+        for (v_ = 0; v_ < nunif; v_++)
+            ch_[v_] = (unsigned char)((unif[v_] && !getenv("PX_NOUR")) || (b0[v_] >= 0 && !getenv("PX_NOLDCR")));
+        cheap = ch_;
+        ra_cheap = ch_;
+        ra_ncheap = nunif;
+        ra_cheapf = (getenv("PX_RACHEAP") ? atoi(getenv("PX_RACHEAP")) : 10) / 100.0;
+    }
     /* (the register of a pack stays out of the frame, and so do the pack's own) */
     nns = o->nv;
     nospill = (unsigned char *)calloc((size_t)nns + 1, 1);
@@ -1564,6 +2207,7 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
         if (ra_try(o, err, nospill, nns, &vict, &nvict)) {
             /* copies of a register to itself go */
             int j, n2 = 0;
+            ra_hoist(o, &capv, &top);
             if (getenv("PX_DBGODD"))
                 for (j = 0; j < o->ni; j++) {
                     int q_;
@@ -1603,10 +2247,12 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
                         int kx, kn = getenv("PX_NOPK") ? atoi(getenv("PX_NOPK")) : 1;
                         /* (PX_NOPB=text: in front of the instructions that begin so instead, or of those under
                            a guard that branch for "@"; PX_NOPBRA: a branch to the NOP for the first NOP) */
-                        const char *pb = getenv("PX_NOPB");
+                        const char *pb = getenv("PX_NOPB"), *pa = getenv("PX_NOPA");
                         if (j + 1 >= n2)
                             continue;
-                        if (pb ? (pb[0] == '@' ? !(o->i[j + 1].guard >= 0 && o->i[j + 1].target >= 0) : strncmp(o->i[j + 1].text, pb, strlen(pb)) != 0)
+                        /* (PX_NOPA=text: behind the instructions that begin so - where the next one waits for
+                           what such a one loads or computes, the NOPs cost nothing, and that is how long it waits) */
+                        if (pa ? strncmp(o->i[j].text, pa, strlen(pa)) != 0 : pb ? (pb[0] == '@' ? !(o->i[j + 1].guard >= 0 && o->i[j + 1].target >= 0) : strncmp(o->i[j + 1].text, pb, strlen(pb)) != 0)
                                : (strncmp(o->i[j + 1].text, "LDL", 3) && strncmp(o->i[j + 1].text, "STL", 3)))
                             continue;
                         /* (PX_NOPS=a-b with it: only in front of the statements on lines a to b) */
@@ -1681,6 +2327,9 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
                 ra_check(o);
             free(b0);
             free(unif);
+            free(cheap);
+            ra_cheap = 0;
+            ra_ncheap = 0;
             free(nospill);
             free(slot);
             free(vict);
@@ -1693,7 +2342,9 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
             slot[i] = -1;
         for (x = 0; x < nvict; x++) {
             long sz = width(o->vkind[vict[x]]) * 4;
-            if (!getenv("PX_NOLDCR") && vict[x] < nunif && b0[vict[x]] >= 0) {
+            /* (a parameter that finds no uniform register is read from the bank again: a load that is
+               waited for, where the uniform register is a MOV away. PX_LDCFIRST: the bank first) */
+            if (getenv("PX_LDCFIRST") && !getenv("PX_NOLDCR") && vict[x] < nunif && b0[vict[x]] >= 0) {
                 slot[vict[x]] = LDC_BASE + b0[vict[x]];
                 continue;
             }
@@ -1703,6 +2354,10 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
                     nextur += nextur & 1;
                 slot[vict[x]] = UR_BASE + 4 * nextur;
                 nextur += width(o->vkind[vict[x]]);
+                continue;
+            }
+            if (!getenv("PX_NOLDCR") && vict[x] < nunif && b0[vict[x]] >= 0) {
+                slot[vict[x]] = LDC_BASE + b0[vict[x]];
                 continue;
             }
             top = (top + sz - 1) / sz * sz;
@@ -1905,6 +2560,9 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
     }
     free(b0);
     free(unif);
+    free(cheap);
+    ra_cheap = 0;
+    ra_ncheap = 0;
     free(nospill);
     free(slot);
     free(vict);

@@ -214,6 +214,45 @@ static int ur_pure(const struct px_minsn *mi)
     return 0;
 }
 
+/* A predicate that many instructions write (the front end has one, %p0, for nearly every condition) is the
+   same in every thread where it is read at instruction at, if the writes that reach there stand in the same
+   straight line - no label between - without a guard and compute from uniform registers only; a write that
+   reads the predicate itself ("ISETP.NE.OR p, PT, b, RZ, p") sends the look further up, one that reads
+   another such predicate to that one's writes. So "setp.ne p, a, 0;
+   setp.ne q, b, 0; or.pred p, p, q; selp r, 1, 0, p" of two parameters is a uniform r, as it must be to wait
+   in a uniform register: ufsm's stem wgrad kernel keeps such flags, read 16 to 33 times each, and they went to
+   the frame. PX_NOUPRED. */
+static int upred_at(const struct px_mfunc *o, const unsigned char *u, int at, int p, int deep)
+{
+    int j, k;
+    if (getenv("PX_NOUPRED") || deep > 4)
+        return 0;
+    for (j = at - 1; j >= 0 && at - j < 64; j--) {
+        const struct px_minsn *mi = &o->i[j];
+        int writes = 0, reads = mi->guard == p;
+        for (k = 0; k < mi->nop; k++)
+            if (mi->op[k].v == p) {
+                if (mi->op[k].def)
+                    writes = 1;
+                else
+                    reads = 1;
+            }
+        if (writes) {
+            if (mi->guard >= 0 || !ur_pure(mi) || mi->op[0].v != p || !mi->op[0].def)
+                return 0;
+            for (k = 1; k < mi->nop; k++)
+                if (mi->op[k].def || (mi->op[k].v != p && !u[mi->op[k].v] &&
+                                      !(o->vkind[mi->op[k].v] == PX_R_PRED && upred_at(o, u, j, mi->op[k].v, deep + 1))))
+                    return 0;
+            if (!reads)
+                return 1;
+        }
+        if (mi->label >= 0)
+            return 0;
+    }
+    return 0;
+}
+
 static unsigned char *uniform(const struct px_mfunc *o)
 {
     int nv = o->nv, i, k, ch;
@@ -243,7 +282,7 @@ static unsigned char *uniform(const struct px_mfunc *o)
                 const struct px_minsn *mi = &o->i[di[i]];
                 int ok = ur_pure(mi);
                 for (k = 1; k < mi->nop && ok; k++)
-                    if (mi->op[k].def || !u[mi->op[k].v])
+                    if (mi->op[k].def || (!u[mi->op[k].v] && !(o->vkind[mi->op[k].v] == PX_R_PRED && upred_at(o, u, di[i], mi->op[k].v, 0))))
                         ok = 0;
                 if (ok) {
                     u[i] = 1;

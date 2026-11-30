@@ -137,30 +137,41 @@ int px_compile(const struct px_module *m, const struct px_func *f, struct px_cod
         if (getenv("PX_NOTIGHTF") || o->ni > (getenv("PX_TIGHTMAX") ? atoi(getenv("PX_TIGHTMAX")) : 20000))
             own = 1;
         for (lim = ((o->nregs < 2 ? 2 : o->nregs) + 2 + 7) / 8 * 8 - 8; lim >= 24 && (!f1 || !own); lim -= 8) {
-            struct px_mfunc *o2;
+            struct px_mfunc *o2 = 0;
             const char *e2 = 0;
-            int f2 = 0, l2 = 0;
-            px_ra_maxreg = lim - 2;
-            px_isel_reach = reach;
-            o2 = px_isel(m, f, &e2);
-            px_isel_reach = 0;
-            if (o2 && !px_ra(o2, &e2)) {
-                px_mfree(o2);
-                o2 = 0;
+            int f2 = 0, l2 = 0, tr;
+            /* (with the long look ahead the kernel was made with, and where that does not do for a kernel
+               that keeps registers in the frame, with the short one: fewer are alive at once so - the stem
+               kernel has 273 frame operations for 238 with 102 registers one way and 239 the other. A
+               kernel without the frame keeps its order: bench_attn's forward kernel with 172 registers for
+               188 in the short order is 12% slower, 37.5 ms for 33.6) */
+            for (tr = 0; tr < (reach && f1 ? 2 : 1) && !o2; tr++) {
+                px_ra_maxreg = lim - 2;
+                px_isel_reach = tr ? 0 : reach;
+                o2 = px_isel(m, f, &e2);
+                px_isel_reach = 0;
+                if (o2 && !px_ra(o2, &e2)) {
+                    px_mfree(o2);
+                    o2 = 0;
+                }
+                px_ra_maxreg = 0;
+                if (!o2)
+                    continue;
+                f2 = l2 = 0;
+                for (j = 0; j < o2->ni; j++) {
+                    f2 += !strncmp(o2->i[j].text, "LDL", 3) || !strncmp(o2->i[j].text, "STL", 3);
+                    l2 += !strncmp(o2->i[j].text, "LDL", 3);
+                }
+                if (getenv("PX_TIGHTLOG"))
+                    fprintf(stderr, "tight: %s: limit %d: %d registers, %d instructions (%d), frame %d (%d)\n", f->name, lim, o2->nregs, o2->ni, n1, f2, f1);
+                if ((f1 ? l2 > l1 + l1 / 10 : f2 > 0) || o2->ni > n1 + (getenv("PX_TIGHTN") ? atoi(getenv("PX_TIGHTN")) : n1 / 25)) {
+                    px_mfree(o2);
+                    o2 = 0;
+                } else if (tr)
+                    reach = 0;
             }
-            px_ra_maxreg = 0;
             if (!o2)
                 break;
-            for (j = 0; j < o2->ni; j++) {
-                f2 += !strncmp(o2->i[j].text, "LDL", 3) || !strncmp(o2->i[j].text, "STL", 3);
-                l2 += !strncmp(o2->i[j].text, "LDL", 3);
-            }
-            if (getenv("PX_TIGHTLOG"))
-                fprintf(stderr, "tight: %s: limit %d: %d registers, %d instructions (%d), frame %d (%d)\n", f->name, lim, o2->nregs, o2->ni, n1, f2, f1);
-            if ((f1 ? l2 > l1 + l1 / 10 : f2 > 0) || o2->ni > n1 + (getenv("PX_TIGHTN") ? atoi(getenv("PX_TIGHTN")) : n1 / 25)) {
-                px_mfree(o2);
-                break;
-            }
             px_mfree(o);
             o = o2;
         }

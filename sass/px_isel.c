@@ -899,6 +899,55 @@ static int sx_kind(struct is *s, const struct px_stmt *st, int k)
     return sx_tab[a->reg] == 1 ? 1 : sx_tab[a->reg] == 2 ? 2 : 0;
 }
 
+/* The statement that writes register reg last before statement st, in the same straight line - no label
+   between, no guard on it, the register its first operand alone; 0 if there is none such. */
+static const struct px_stmt *line_def(const struct px_func *f, const struct px_stmt *st, int reg)
+{
+    const struct px_stmt *q;
+    int j, n = 0;
+    for (q = st - 1; q >= f->st && n < 48; q--, n++) {
+        if (q->kind != PX_S_INSN)
+            return 0;
+        for (j = q->op0; j < q->op0 + q->nop; j++) {
+            const struct px_opnd *x = &f->op[j];
+            if (x->kind == PX_O_VEC || x->kind == PX_O_LIST)
+                return 0;
+            if (x->kind == PX_O_REG && (x->reg == reg || x->reg2 == reg) && j == q->op0)
+                return q->guard || x->reg2 >= 0 || !strncmp(q->name, "st", 2) ? 0 : q;
+        }
+    }
+    return 0;
+}
+
+/* Whether the register that is operand k of st is, there, at least the smallest normal number or not a number
+   at all: "add.f32 d, c, e" in the same straight line, c a number written out that is so (as it stands or
+   by a mov.f32), e the result of ex2.approx (nothing below zero comes from that). PX_NODIVRNG: never. */
+static int f_normal(struct is *s, const struct px_stmt *st, int k)
+{
+    const struct px_func *f = s->f;
+    const struct px_opnd *a = arg(s, st, k);
+    const struct px_stmt *d, *q;
+    int i, big = 0, pos = 0;
+    if (getenv("PX_NODIVRNG") || !a || a->kind != PX_O_REG)
+        return 0;
+    d = line_def(f, st, a->reg);
+    if (!d || d->nop != 3 || (strcmp(d->name, "add.f32") && strcmp(d->name, "add.ftz.f32")))
+        return 0;
+    for (i = 1; i < 3; i++) {
+        const struct px_opnd *x = &f->op[d->op0 + i];
+        if (x->kind == PX_O_REG && (q = line_def(f, d, x->reg)) != 0) {
+            if (!strcmp(q->name, "mov.f32") && q->nop == 2)
+                x = &f->op[q->op0 + 1];
+            else if (!strncmp(q->name, "ex2.approx", 10))
+                pos++;
+        }
+        /* (a number of 32 bits, above zero and normal; not infinite - that and minus infinity are no number) */
+        if (x->kind == PX_O_FIMM && x->w == 4 && (x->v & 0xffffffffUL) >= 0x00800000UL && (x->v & 0xffffffffUL) < 0x7f800000UL)
+            big++;
+    }
+    return big == 1 && pos == 1;
+}
+
 static int fuse_reach(const struct px_func *f, int a, int reg, const int *ndef, const int *defst)
 {
     int k;
@@ -2291,6 +2340,13 @@ static void sel(struct is *s, const struct px_stmt *st)
     if (na == 3 && !strcmp(st->name, "div.approx.f32")) {
         struct val a = VR(s, st, 1, PX_R_B32), b = VR(s, st, 2, PX_R_B32), tt = R(newv(s, PX_R_B32)), p = R(newv(s, PX_R_PRED));
         struct val bs = R(newv(s, PX_R_B32)), as = R(newv(s, PX_R_B32));
+        /* (a divisor that cannot be so small - 1 + 2^x, as ufsm's tanh has it - is not asked: two
+           instructions for eight, as ptxas has it) */
+        if (f_normal(s, st, 2)) {
+            E(s, "MUFU.RCP @0, $1", 2, bs, b);
+            E(s, "FMUL @0, $1, $2", 3, V(s, st, 0), a, bs);
+            return;
+        }
         E(s, "FADD @0, -RZ, |$1|", 2, tt, b);
         E(s, "FSETP.LT.AND @0, PT, $1, 0x800000, PT", 2, p, tt);
         E(s, "FMUL @0, $1, 0x4b800000", 2, bs, b);
@@ -6557,6 +6613,21 @@ static void cleanup(struct px_mfunc *o)
         }
         if (na[0] + na[1] == 0)
             continue;
+        /* (a MUFU counts for four: ufsm's tanh has 2^x and a reciprocal in a stretch of nine that is
+           mostly not run, and with the branch gone "up2 fwd" is 31.8 ms for 27.2. PX_IFCMUFU=n: for n) */
+        {
+            int mw = getenv("PX_IFCMUFU") ? atoi(getenv("PX_IFCMUFU")) : 4, tooheavy = 0;
+            for (arm = 0; arm < 2; arm++) {
+                int wsum = na[arm];
+                for (x = 0; x < na[arm]; x++)
+                    if (!strncmp(o->i[ia[arm][x]].text, "MUFU", 4))
+                        wsum += mw - 1;
+                if (wsum > armmax)
+                    tooheavy = 1;
+            }
+            if (tooheavy)
+                continue;
+        }
         /* (of each arm: the units it writes before it reads them, 1, and those it reads first, 2) */
         for (arm = 0; arm < 2 && ok; arm++)
             for (x = 0; x < na[arm] && ok; x++) {

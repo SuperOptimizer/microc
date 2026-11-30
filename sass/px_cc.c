@@ -140,14 +140,15 @@ int px_compile(const struct px_module *m, const struct px_func *f, struct px_cod
             struct px_mfunc *o2 = 0;
             const char *e2 = 0;
             int f2 = 0, l2 = 0, tr;
-            /* (with the long look ahead the kernel was made with, and where that does not do for a kernel
-               that keeps registers in the frame, with the short one: fewer are alive at once so - the stem
-               kernel has 273 frame operations for 238 with 102 registers one way and 239 the other. A
-               kernel without the frame keeps its order: bench_attn's forward kernel with 172 registers for
-               188 in the short order is 12% slower, 37.5 ms for 33.6) */
-            for (tr = 0; tr < (reach && f1 ? 2 : 1) && !o2; tr++) {
+            /* (with the look ahead the kernel was made with, and where that does not do for a kernel that
+               keeps registers in the frame, with the other one: the stem kernel has 273 frame operations
+               for 238 with 102 registers with the long one and 239 with the short; bench_head's forward
+               kernel 101 for 17 with 68 registers with the short one and 22 with the long. A kernel
+               without the frame keeps its order: bench_attn's forward kernel with 172 registers for 188
+               in the short order is 12% slower, 37.5 ms for 33.6) */
+            for (tr = 0; tr < (f1 && !getenv("PX_NOWIDE") && !getenv("PX_SCHEDVW") && !getenv("PX_NOSCHEDV") ? 2 : 1) && !o2; tr++) {
                 px_ra_maxreg = lim - 2;
-                px_isel_reach = tr ? 0 : reach;
+                px_isel_reach = tr ? (reach ? 0 : 16) : reach;
                 o2 = px_isel(m, f, &e2);
                 px_isel_reach = 0;
                 if (o2 && !px_ra(o2, &e2)) {
@@ -168,7 +169,7 @@ int px_compile(const struct px_module *m, const struct px_func *f, struct px_cod
                     px_mfree(o2);
                     o2 = 0;
                 } else if (tr)
-                    reach = 0;
+                    reach = reach ? 0 : 16;
             }
             if (!o2)
                 break;

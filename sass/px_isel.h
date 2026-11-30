@@ -58,6 +58,8 @@ struct px_mfunc {
 extern long (*px_isel_gslot)(const char *name);
 /* Set: no packs (px_compile tries so when the registers do not suffice with them). */
 extern int px_isel_nopack;
+/* (selected a second time after the registers or predicates did not suffice: nothing that keeps more alive) */
+extern int px_isel_safe;
 /* Where a .const variable stands in constant bank 3 when the code goes into a cubin that has placed it (ptxas
    does not keep the order of the declarations); -1 or unset: in the order they are declared. */
 extern long (*px_isel_cplace)(const char *name);

@@ -38,8 +38,29 @@ int px_compile(const struct px_module *m, const struct px_func *f, struct px_cod
     }
     if (!(o = px_isel(m, f, err)))
         return 0;
-    if (!px_ra(o, err)) {
-        /* (with packs the registers may not suffice: without them, then) */
+    if (!px_ra(o, err) && !px_isel_safe) {
+        /* (what puts stretches under guards keeps predicates alive longer, and there are seven: without it) */
+        px_mfree(o);
+        px_isel_safe = 1;
+        o = px_isel(m, f, err);
+        if (o && !px_ra(o, err)) {
+            int again = o->npack > 0;
+            px_mfree(o);
+            o = 0;
+            if (again) {
+                px_isel_nopack = 1;
+                o = px_isel(m, f, err);
+                px_isel_nopack = 0;
+                if (o && !px_ra(o, err)) {
+                    px_mfree(o);
+                    o = 0;
+                }
+            }
+        }
+        px_isel_safe = 0;
+        if (!o)
+            return 0;
+    } else if (0) {
         int again = o->npack > 0;
         px_mfree(o);
         if (!again)

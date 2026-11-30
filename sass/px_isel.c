@@ -80,6 +80,7 @@ struct val {
 void (*px_isel_survey)(const struct px_func *f, const struct px_stmt *st, const char *why);
 long (*px_isel_gslot)(const char *name);
 int px_isel_nopack;
+int px_isel_safe;
 long (*px_isel_cplace)(const char *name);
 
 static void fail(struct is *s, const char *why, const struct px_stmt *st)
@@ -3903,13 +3904,154 @@ static void cl_licm(struct px_mfunc *o)
     free(pk);
 }
 
+#define CL_ARM 32
+#define CL_ARMU 320
+/* An instruction that only computes, of any width: plain()'s kinds with the wide forms (IADD.64, SEL.64,
+   ISETP.*.S64, IMAD.WIDE, SHF.*.U64, MOV.64). */
+static int cl_pure(const struct px_minsn *mi)
+{
+    static const char *const ok[] = {"MOV", "SEL", "LOP3", "IADD", "SHF", "IMAD", "PRMT", "LEA", "ISETP", "FSETP", "FADD", "FMUL", "FFMA",
+                                     "FSEL", "FMNMX", "VIMNMX", "IABS", "POPC", "BREV", "FLO", "PLOP3", "I2FP", "HADD2", "HMUL2", "HFMA2", "F2FP",
+                                     "F2F", "F2I", "I2F", "FRND", "MUFU", "DADD", "DMUL", "DFMA", "DSETP", 0};
+    char m[40];
+    int k, n = 0;
+    const char *p = mi->text;
+    if (!*p || mi->target >= 0 || mi->nop > 9 || strchr(mi->text, '%') || strchr(mi->text, '['))
+        return 0;
+    for (p = mi->text; (p = strstr(p, "UR")) != 0; p += 2)
+        if (p[2] >= '0' && p[2] <= '9')
+            return 0;
+    for (p = mi->text; *p && *p != ' ' && *p != '.' && n < 39; p++)
+        m[n++] = *p;
+    m[n] = 0;
+    for (k = 0; ok[k]; k++)
+        if (!strcmp(m, ok[k]))
+            return 1;
+    return 0;
+}
+
+/* A branch over a stretch that writes the branch's own predicate - "setp p0; @!p0 bra L; ...; setp p0, ..." as
+   PTX has it everywhere, one predicate for all - cannot give the stretch its condition as a guard. The
+   branch gets a predicate of its own, a copy (p AND p), where the stretch is otherwise one that
+   cleanup's last step can put under a guard: short, without labels but the second arm's. (PX_NOPSPLIT;
+   not when selecting again after the predicates did not suffice.) */
+static int cl_conv(const struct px_minsn *mi, int g);
+static void cl_predsplit(struct px_mfunc *o)
+{
+    int ni = o->ni, i, j, k, nnew = 0, *at, armmax = getenv("PX_IFCARM") ? atoi(getenv("PX_IFCARM")) : 12;
+    int *refs;
+    struct px_minsn *nw;
+    if (px_isel_safe || getenv("PX_NOPSPLIT") || getenv("PX_NOIFC") || ni < 3)
+        return;
+    at = (int *)calloc((size_t)ni + 1, sizeof(int));
+    refs = (int *)calloc((size_t)o->nlab + 1, sizeof(int));
+    for (i = 0; i < ni; i++)
+        if (o->i[i].target >= 0 && o->i[i].target < o->nlab)
+            refs[o->i[i].target]++;
+    for (i = 0; i < ni; i++) {
+        const struct px_minsn *br = &o->i[i];
+        int g = br->guard, wr = 0, n = 0, e = -1, ok = 1, join = 0;
+        if (strcmp(br->text, "BRA") || g < 0 || br->target < 0 || br->target >= o->nlab || br->fall)
+            continue;
+        for (j = i + 1; j < ni && ok; j++) {
+            const struct px_minsn *mi = &o->i[j];
+            if (mi->label == br->target) {
+                join = 1;
+                break;
+            }
+            if (mi->label >= 0)
+                ok = 0;
+            else if (!mi->text[0])
+                continue;
+            else if (!strcmp(mi->text, "BRA") && mi->guard < 0 && mi->target >= 0 && mi->target < o->nlab && !mi->fall) {
+                e = j;
+                break;
+            } else if (!cl_conv(mi, -1) || ++n > armmax)
+                ok = 0;
+            else
+                for (k = 0; k < mi->nop; k++)
+                    if (mi->op[k].v == g && mi->op[k].def)
+                        wr = 1;
+        }
+        if (!ok || (!join && e < 0))
+            continue;
+        if (e >= 0) {
+            n = 0;
+            for (j = e + 1; j < ni && !o->i[j].text[0] && o->i[j].label < 0; j++)
+                ;
+            if (j >= ni || o->i[j].label != br->target || refs[br->target] != 1 || o->i[e].target == br->target)
+                continue;
+            join = 0;
+            for (k = j; j < ni && ok; j++) {
+                const struct px_minsn *mi = &o->i[j];
+                int q;
+                if (j != k && mi->label == o->i[e].target) {
+                    join = 1;
+                    break;
+                }
+                if (j != k && mi->label >= 0)
+                    ok = 0;
+                else if (!mi->text[0])
+                    continue;
+                else if (!cl_conv(mi, -1) || ++n > armmax)
+                    ok = 0;
+                else
+                    for (q = 0; q < mi->nop; q++)
+                        if (mi->op[q].v == g && mi->op[q].def)
+                            wr = 1;
+            }
+            if (!ok || !join)
+                continue;
+        }
+        if (wr) {
+            at[i] = 1;
+            nnew++;
+        }
+    }
+    if (nnew) {
+        o->vkind = (unsigned char *)realloc(o->vkind, (size_t)(o->nv + nnew + 1));
+        nw = (struct px_minsn *)malloc(((size_t)ni + (size_t)nnew + 1) * sizeof *nw);
+        for (i = 0, j = 0; i < ni; i++) {
+            if (at[i]) {
+                struct px_minsn *m = &nw[j++], *br;
+                int c = o->nv++;
+                o->vkind[c] = PX_R_PRED;
+                memset(m, 0, sizeof *m);
+                strcpy(m->text, "PLOP3.LUT \1" "0, PT, \1" "1, \1" "2, PT, 0x80, 0x8");
+                m->nop = 3;
+                m->op[0].v = c;
+                m->op[0].def = 1;
+                m->op[1].v = m->op[2].v = o->i[i].guard;
+                m->guard = m->target = -1;
+                /* (the branch's label, if it has one, stands on the copy) */
+                m->label = o->i[i].label;
+                m->stmt = o->i[i].stmt;
+                br = &nw[j++];
+                *br = o->i[i];
+                br->label = -1;
+                br->guard = c;
+                continue;
+            }
+            nw[j++] = o->i[i];
+        }
+        free(o->i);
+        o->i = nw;
+        o->ni = j;
+    }
+    if (getenv("PX_IFCLOG"))
+        fprintf(stderr, "ifc: %d branches with a predicate of their own\n", nnew);
+    free(at);
+    free(refs);
+}
+
 /* May the instruction stand under a guard g in place of a branch over it? */
 static int cl_conv(const struct px_minsn *mi, int g)
 {
     int k;
     if (mi->guard >= 0 || mi->target >= 0 || mi->label >= 0 || strchr(mi->text, '%'))
         return 0;
-    if (!(plain(mi) || (!strncmp(mi->text, "LD", 2) && strncmp(mi->text, "LDSM", 4)) || (!strncmp(mi->text, "ST", 2) && strncmp(mi->text, "STAS", 4))))
+    if (!(plain(mi) || (!px_isel_safe && !getenv("PX_IFCPLAIN") && cl_pure(mi)) || (!strncmp(mi->text, "LD", 2) && strncmp(mi->text, "LDSM", 4)) ||
+          (!strncmp(mi->text, "ST", 2) && strncmp(mi->text, "STAS", 4))))
         return 0;
     for (k = 0; k < mi->nop; k++)
         if (mi->op[k].v == g && mi->op[k].def)
@@ -4957,6 +5099,7 @@ static void cleanup(struct px_mfunc *o)
     cl_licm(o);
     cl_layout(o);
     cl_gvn(o);
+    cl_predsplit(o);
     ni = o->ni;
     /* A branch on a condition over a branch ("if p goto A; goto B; A:") is one branch on the opposite
        condition, and a label no branch names is none: the blocks are longer for what follows. */
@@ -5243,8 +5386,11 @@ static void cleanup(struct px_mfunc *o)
        the guarded stretch alone (4: it begins there). */
     for (i = 0; i < ni && !getenv("PX_NOIFC"); i++) {
         struct px_minsn *br = &o->i[i];
-        int ia[2][8], na[2], e = -1, join = -1, lt = -1, ok = 1, g = br->guard, arm, x, q;
-        int un[2][96], us[2][96], nun[2];
+        int ifclog = getenv("PX_IFCLOG") != 0, armmax = px_isel_safe ? 8 : getenv("PX_IFCARM") ? atoi(getenv("PX_IFCARM")) : 12;
+        int ia[2][CL_ARM], na[2], e = -1, join = -1, lt = -1, ok = 1, g = br->guard, arm, x, q;
+        int un[2][CL_ARMU], us[2][CL_ARMU], nun[2];
+        if (armmax > CL_ARM)
+            armmax = CL_ARM;
         na[0] = na[1] = nun[0] = nun[1] = 0;
         if (gone[i] || strcmp(br->text, "BRA") || g < 0 || br->target < 0 || br->target >= o->nlab || br->fall)
             continue;
@@ -5256,6 +5402,8 @@ static void cleanup(struct px_mfunc *o)
             }
             if (mi->label >= 0) {
                 ok = 0;
+                if (ifclog)
+                    fprintf(stderr, "ifc: %d: a label in the first arm after %d\n", i, na[0]);
                 break;
             }
             if (gone[j] || !mi->text[0])
@@ -5264,9 +5412,11 @@ static void cleanup(struct px_mfunc *o)
                 e = j;
                 break;
             }
-            if (!cl_conv(mi, g) || na[0] == 8)
+            if (!cl_conv(mi, g) || na[0] == armmax) {
                 ok = 0;
-            else
+                if (ifclog)
+                    fprintf(stderr, "ifc: %d: first arm, %s: %.30s\n", i, na[0] == armmax ? "too long" : cl_conv(mi, -1) ? "writes the guard" : "not to be guarded", mi->text);
+            } else
                 ia[0][na[0]++] = j;
         }
         if (!ok || (join < 0 && e < 0))
@@ -5274,8 +5424,11 @@ static void cleanup(struct px_mfunc *o)
         if (e >= 0) {
             for (j = e + 1; j < ni && (gone[j] || (!o->i[j].text[0] && o->i[j].label < 0)); j++)
                 ;
-            if (j >= ni || o->i[j].label != br->target || refs[br->target] != 1 || o->i[e].target == br->target)
+            if (j >= ni || o->i[j].label != br->target || refs[br->target] != 1 || o->i[e].target == br->target) {
+                if (ifclog)
+                    fprintf(stderr, "ifc: %d: the second arm is elsewhere or reached by others (%d instructions in the first)\n", i, na[0]);
                 continue;
+            }
             lt = j;
             for (; j < ni && ok; j++) {
                 const struct px_minsn *mi = &o->i[j];
@@ -5285,13 +5438,17 @@ static void cleanup(struct px_mfunc *o)
                 }
                 if (j != lt && mi->label >= 0) {
                     ok = 0;
+                    if (ifclog)
+                        fprintf(stderr, "ifc: %d: a label in the second arm after %d\n", i, na[1]);
                     break;
                 }
                 if (gone[j] || !mi->text[0])
                     continue;
-                if (!cl_conv(mi, g) || na[1] == 8)
+                if (!cl_conv(mi, g) || na[1] == armmax) {
                     ok = 0;
-                else
+                    if (ifclog)
+                        fprintf(stderr, "ifc: %d: second arm, %s: %.30s\n", i, na[1] == armmax ? "too long" : cl_conv(mi, -1) ? "writes the guard" : "not to be guarded", mi->text);
+                } else
                     ia[1][na[1]++] = j;
             }
             if (!ok || join < 0)
@@ -5315,7 +5472,7 @@ static void cleanup(struct px_mfunc *o)
                             for (q = 0; q < nun[arm] && un[arm][q] != u; q++)
                                 ;
                             if (q == nun[arm]) {
-                                if (q == 96) {
+                                if (q == CL_ARMU) {
                                     ok = 0;
                                     break;
                                 }

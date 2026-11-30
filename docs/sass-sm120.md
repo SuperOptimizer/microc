@@ -698,6 +698,21 @@ as ptxas uses them, by these rules:
   waited for behind a branch. Branches backwards, `BSYNC`, `WARPSYNC`
   and `ENDCOLLECTIVE` close everything as above (ptxas has
   `ENDCOLLECTIVE` wait 4,357 times in 4,512).
+- A read pair the table does not have is taken, in this order, from
+  the smallest gap of the same producer to another operand shape of the
+  reader (same class, mnemonic and operand); of another shape of the
+  producer to this reader; of other shapes of both; of the two
+  mnemonics with their modifiers in whatever class (the forms with a
+  constant or a uniform register). Only then come the producer's
+  longest gap and the 15. Matrix products are left out. The time a
+  result takes does not go by the operands beside it: `ISETP` against
+  the constant 0 in front of a `SEL` got 15 where the table has 5 for
+  the form with `RZ`. On the code of our own front end a third of the
+  unseen pairs remain (pairs ptxas does not write at all, as `MOV.64`
+  into `SEL.64`), the stall counts of the stem kernel sum to 12% less
+  and it runs 1% quicker, the other bench 1.4%; ptxas's own code hardly
+  has such pairs. `SASS_SCHED_FB=n` stops after n of the four steps,
+  `SASS_SCHED_LOG` prints the pairs still unseen.
 - A shape whose class and mnemonic were never seen often is counted
   like unsampled arithmetic if no shape of its mnemonic without the
   modifiers has a barrier anywhere (`FSETP.LT` with a constant, which
@@ -980,6 +995,19 @@ other members as operands after those of its text, which is why
 `PX_MAXOPS` is 24 while a text names 10 at most. `PX_NOPACK` (or
 `px_isel_nopack`, which `px_compile` sets for a second try when the
 registers do not suffice) turns it off.
+
+**Switches.** The front end reads its switches from the environment;
+each is described in a comment where it is read, and this list (from
+the tree at the time of writing) only says where to look. The `NO...`
+ones turn a step off, the `...LOG` ones print what a step did, the
+`...MAX` ones bound it.
+
+- `px_parse.c`: `PX_REGONE`.
+- `px_isel.c`: `PX_COAL`, `PX_COALLOG`, `PX_COLLWRAP`, `PX_CSEWIN`, `PX_DIVOLD`, `PX_FOLDLOG`, `PX_GAPLOG`, `PX_GVNLOG`, `PX_GVNMAX`, `PX_IFCARM`, `PX_IFCGUARDALL`, `PX_IFCLOG`, `PX_IFCPLAIN`, `PX_LAYOUTLOG`, `PX_LICM`, `PX_LICMLOG`, `PX_LICMMAX`, `PX_NOCPSEL`, `PX_NOFIMM`, `PX_NOFOLD`, `PX_NOFUSE`, `PX_NOGVN`, `PX_NOIFC`, `PX_NOLAYINV`, `PX_NOLAYOUT`, `PX_NOMASKS`, `PX_NOOPT`, `PX_NOPACK`, `PX_NOPAND`, `PX_NOPSPLIT`, `PX_NORECUR`, `PX_NORN`, `PX_NOSCHEDV`, `PX_NOSHB`, `PX_NOSHFI`, `PX_NOSHORTC`, `PX_NOUNROLL`, `PX_PSPLITCOPY`, `PX_SCHEDV`, `PX_SCHEDVB`, `PX_SCHEDVLOG`, `PX_SCHEDVMAX`, `PX_SCHEDVP`, `PX_SCHEDVR`, `PX_SCHEDVTRY`, `PX_SCHEDVW`, `PX_SCHEDVWR`, `PX_SHORTCMAX`, `PX_UNROLLLOG`, `PX_UNROLLMAX`.
+- `px_ra.c`: `PX_BSSYEDGE`, `PX_DBGODD`, `PX_EVICTMAX`, `PX_HOISTLOG`, `PX_HOISTMAX`, `PX_LDCACHE`, `PX_LDCFIRST`, `PX_LDLUP`, `PX_LINELOG`, `PX_MAXREG`, `PX_NOEVICT`, `PX_NOHOIST`, `PX_NOLDCR`, `PX_NOPA`, `PX_NOPB`, `PX_NOPBRA`, `PX_NOPDUP`, `PX_NOPF`, `PX_NOPK`, `PX_NOPLOG`, `PX_NOPS`, `PX_NOPSY`, `PX_NOSYNC`, `PX_NOUR`, `PX_NOURFOLD`, `PX_PRESSDEFS`, `PX_PRESSLOG`, `PX_RA0`, `PX_RACHEAP`, `PX_RACHECK`, `PX_RACND`, `PX_RACNDF`, `PX_RACNDMAX`, `PX_RADN`, `PX_RAGAP`, `PX_RAHULL`, `PX_REGLIM`, `PX_SPILLLOG`, `PX_SYNCALL`, `PX_SYNCDUP`, `PX_SYNCLOG`, `PX_URFOLDLOG`, `PX_URLOG`.
+- `px_cc.c`: `PX_ONLY`, `PX_SCHED`, `PX_SKIP`.
+- `px_elf.c`: `PX_ELF_PARTIAL`, `PX_NOSCHED`, `PX_NOSCHEDBAR`.
+- `pxtool.c`: `PX_LIB`, `PX_QUIET`.
 
 **Division and roots.** The correctly rounded division, square root
 and reciprocal (`div.rn`, `sqrt.rn`, `rcp.rn`) are routines of the

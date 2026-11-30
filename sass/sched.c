@@ -543,6 +543,8 @@ static void kmax_init(void)
     }
 }
 
+static void fb_init(void);
+
 static void tab_init(void)
 {
     int i;
@@ -558,6 +560,7 @@ static void tab_init(void)
     }
     grp_init();
     kmax_init();
+    fb_init();
 }
 
 static int tab_key(const struct sass_insn *in, int *what)
@@ -601,6 +604,129 @@ static int gap_of(int p, int c, int type)
     return -1;
 }
 
+/* A read pair the table does not have.  ptxas's code has the pair of another shape of the same two
+   instructions more often than not (ISETP against a constant where the table has it against RZ, an IADD
+   with a constant in front of a load whose address the table has computed by one of registers), and
+   the time a result takes does not go by the operands beside it.  So, in this order: the smallest gap of
+   the same producer to another shape of the reader (its class and mnemonic, the same operand); of
+   another shape of the producer to this reader; of other shapes of both; of the two mnemonics with their
+   modifiers in whatever class (the forms with a constant or a uniform register).  Matrix products are
+   left out (the roles take their operands for four registers).  -1: nothing like it was seen. */
+static struct grp *tm; /* by mnemonic and modifiers, whatever the class */
+static int ntm;
+static int *kg1, *kg2; /* of each key: its group in tg and in tm */
+static struct fbe {
+    sass_u64 k;
+    unsigned char gap, used;
+} *fbt;
+static unsigned long fbcap;
+
+static const char *mnem_of(const char *name, size_t *len)
+{
+    const char *sp = strchr(name, ' '), *e;
+    if (!sp) {
+        *len = 0;
+        return name;
+    }
+    for (e = sp + 1; *e && *e != ' '; e++)
+        ;
+    *len = (size_t)(e - sp - 1);
+    return sp + 1;
+}
+
+static int mnem_find(const char *name)
+{
+    size_t l;
+    const char *b = mnem_of(name, &l);
+    int i;
+    for (i = 0; i < ntm; i++)
+        if (tm[i].len == l && !memcmp(tm[i].name, b, l)) return i;
+    return -1;
+}
+
+static sass_u64 fb_key(int level, int a, int b, int type)
+{
+    return (sass_u64)level << 56 | (sass_u64)(a & 0xfffff) << 36 | (sass_u64)(b & 0xfffff) << 16 | (sass_u64)(type & 0xffff);
+}
+
+static struct fbe *fb_slot(sass_u64 k)
+{
+    unsigned long h = (unsigned long)((k ^ k >> 29) * 0x9e3779b97f4a7c15ul >> 20) & (fbcap - 1);
+    while (fbt[h].used && fbt[h].k != k) h = (h + 1) & (fbcap - 1);
+    return &fbt[h];
+}
+
+static void fb_put(int level, int a, int b, int type, int gap)
+{
+    struct fbe *e;
+    if (a < 0 || b < 0) return;
+    e = fb_slot(fb_key(level, a, b, type));
+    if (!e->used || gap < e->gap) e->gap = (unsigned char)gap;
+    e->used = 1;
+    e->k = fb_key(level, a, b, type);
+}
+
+static void fb_init(void)
+{
+    long q;
+    int i;
+    tm = (struct grp *)calloc((size_t)ss_tab_nkeys + 1, sizeof *tm);
+    kg1 = (int *)malloc(((size_t)ss_tab_nkeys + 1) * sizeof(int));
+    kg2 = (int *)malloc(((size_t)ss_tab_nkeys + 1) * sizeof(int));
+    for (i = 0; i < ss_tab_nkeys; i++) {
+        kg1[i] = grp_find(ss_tab_keys[i].name);
+        kg2[i] = mnem_find(ss_tab_keys[i].name);
+        if (kg2[i] < 0) {
+            kg2[i] = ntm++;
+            tm[kg2[i]].name = mnem_of(ss_tab_keys[i].name, &tm[kg2[i]].len);
+        }
+    }
+    fbcap = 1ul << 16;
+    while (fbcap < (unsigned long)ss_tab_npairs * 8) fbcap *= 2;
+    fbt = (struct fbe *)calloc(fbcap, sizeof *fbt);
+    for (q = 0; q < ss_tab_npairs; q++) {
+        const struct ss_pair *p = &ss_tab_pairs[q];
+        if ((p->type & 3) != SS_T_R || kmma[p->p] || kmma[p->c]) continue;
+        fb_put(1, p->p, kg1[p->c], p->type, p->gap);
+        fb_put(2, kg1[p->p], p->c, p->type, p->gap);
+        fb_put(3, kg1[p->p], kg1[p->c], p->type, p->gap);
+        fb_put(4, kg2[p->p], kg2[p->c], p->type, p->gap);
+    }
+}
+
+static int fb_max = 4;
+static long fb_n[6];
+
+/* pg, rg: the groups of the two instructions, tg's index in the low 16 bits and tm's above, 0xffff: none */
+static int gap_fb(int p, int pg, int c, int rg, int type)
+{
+    struct fbe *e;
+    int l;
+    for (l = 1; l <= fb_max; l++) {
+        int a = l == 1 ? p : l == 4 ? (pg >> 16 & 0xffff) : (pg & 0xffff);
+        int b = l == 2 ? c : l == 4 ? (rg >> 16 & 0xffff) : (rg & 0xffff);
+        if (a < 0 || b < 0 || ((l != 1) && a == 0xffff) || ((l != 2) && b == 0xffff)) continue;
+        e = fb_slot(fb_key(l, a, b, type));
+        if (e->used) {
+            fb_n[l]++;
+            return e->gap;
+        }
+    }
+    fb_n[5]++;
+    return -1;
+}
+
+static int groups_of(const struct sass_insn *in)
+{
+    char kb[400];
+    int a, b;
+    if (in->cls < 0 || strstr(sass_classes[in->cls].name, "MMA")) return (int)0xffffffff;
+    key_text(in, kb);
+    a = grp_find(kb);
+    b = mnem_find(kb);
+    return (a < 0 ? 0xffff : a) | (b < 0 ? 0xffff : b) << 16;
+}
+
 /* ---- the scheduler ---- */
 
 #define GAP_ANY 15 /* what a result of a counted instruction is taken to need at most, for any reader */
@@ -625,6 +751,7 @@ struct sched {
     int *cs, ncs; /* the counted instructions since control flow */
     long t;       /* when the instruction being looked at issues */
     int j;
+    int *grp;     /* groups_of each instruction */
 };
 
 /* The instruction at j must issue need later than it would, because of something at instruction pix:
@@ -801,6 +928,7 @@ int ss_gap_insn(const struct sass_insn *p, const struct sass_insn *r, int *kind)
                     if (slot_of(&pu.def[d], m) != slot_of(&ru.use[u], k)) continue;
                     seen = 1;
                     g = gap_of(pk, rk, pair_type(SS_T_R, &ru.use[u], k, m));
+                    if (g < 0) g = gap_fb(pk, groups_of(p), rk, groups_of(r), pair_type(SS_T_R, &ru.use[u], k, m));
                     if (how == SS_K_COUNTED) {
                         if (g < 0) g = rpure || mma ? any_gap(pk) : GAP_ANY;
                         else if (!mma) g = cap(g);
@@ -847,6 +975,7 @@ static void settle(struct sched *c, int start, int sb, const struct sass_ru *rus
                 for (n = 0; n < q->n; n++) {
                     int mm = q->key[n] >= 0 && kmma[q->key[n]];
                     int g = gap_of(q->key[n], key, pair_type(SS_T_R, &ru->use[u], k, q->pk[n]));
+                    if (g < 0) g = gap_fb(q->key[n], c->grp[q->ix[n]], key, c->grp[i], pair_type(SS_T_R, &ru->use[u], k, q->pk[n]));
                     g = g < 0 ? (mm ? any_gap(q->key[n]) : GAP_ANY) : mm ? g : cap(g);
                     want(c, q->t[n], g - sb - d, q->ix[n]);
                 }
@@ -968,8 +1097,11 @@ int ss_schedule(struct sp_func *f, long *nstalled)
     }
     rus = (struct sass_ru *)calloc((size_t)f->n + 1, sizeof *rus);
     ctls = (unsigned char *)calloc((size_t)f->n + 1, 1);
+    c.grp = (int *)malloc(((size_t)f->n + 1) * sizeof(int));
+    if (getenv("SASS_SCHED_FB")) fb_max = atoi(getenv("SASS_SCHED_FB"));
     for (j = 0; j < f->n; j++) {
         ctls[j] = 1;
+        c.grp[j] = groups_of(&f->v[j].in);
         if (f->v[j].in.cls >= 0) {
             sass_roles(&f->v[j].in, &rus[j]);
             ctls[j] = (unsigned char)is_control(&f->v[j].in, &rus[j]);
@@ -1104,6 +1236,13 @@ int ss_schedule(struct sp_func *f, long *nstalled)
                        anything else gets the longest gap) */
                     if (getenv("SASS_SCHED_LOG") && q->key[i] >= 0 && !ss_tab_keys[q->key[i]].pure)
                         fprintf(stderr, "PAIR %d\t%s\t->\t%s\n", g, ss_tab_keys[q->key[i]].name, key >= 0 ? ss_tab_keys[key].name : "?");
+                    if (g < 0 && !nobar) g = gap_fb(q->key[i], c.grp[q->ix[i]], key, c.grp[j], pair_type(SS_T_R, &ru.use[u], k, q->pk[i]));
+                    if (g < 0 && getenv("SASS_SCHED_LOG")) {
+                        char t1[300], t2[300];
+                        sass_print(&f->v[q->ix[i]].in, 0, t1);
+                        sass_print(in, 0, t2);
+                        fprintf(stderr, "UNSEEN %d\t%s\t->\t%s\n", ru.use[u].pos, t1, t2);
+                    }
                     g = g >= 0 ? g : (isp && !ismma) || nobar || kmma[q->key[i] < 0 ? ss_tab_nkeys : q->key[i]] ? any_gap(q->key[i]) : GAP_ANY;
                     want(&c, q->t[i], q->key[i] >= 0 && kmma[q->key[i]] ? g : cap(g), q->ix[i]);
                 }
@@ -1353,6 +1492,8 @@ int ss_schedule(struct sp_func *f, long *nstalled)
     for (j = 0; j <= f->n; j++) free(imps[j]);
     free(imps);
     free(ixof);
+    free(c.grp);
+    if (getenv("SASS_SCHED_LOG")) fprintf(stderr, "unseen read pairs taken from: reader's shapes %ld, producer's shapes %ld, both %ld, the mnemonics %ld; nothing %ld\n", fb_n[1], fb_n[2], fb_n[3], fb_n[4], fb_n[5]);
     free(c.pd);
     free(c.cs);
     free(c.fixed);

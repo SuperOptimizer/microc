@@ -133,7 +133,11 @@ static int reg_limit(const struct px_func *f)
         for (k = 0; k < 3; k++)
             if (f->maxntid[k])
                 thr *= (long)f->maxntid[k];
-        thr = (thr + 31) / 32 * 32 * (f->minnctapersm ? (long)f->minnctapersm : 1);
+        /* (a block's warps count in twos: 288 threads, nine warps, take the registers of ten - with 96
+           stated, as ptxas has it for them where two blocks must fit, two blocks run at once, and with 97
+           one: ufsm's fp4 wgrad kernel is 1.61 ms with 90 to 96 stated and 2.13 with 97 and more.
+           PX_NOEVENW: whole warps) */
+        thr = (getenv("PX_NOEVENW") ? (thr + 31) / 32 * 32 : (thr + 63) / 64 * 64) * (f->minnctapersm ? (long)f->minnctapersm : 1);
         /* (the count is taken in eights: 640 threads have 96 each, as ptxas gives them, and a launch with
            102 is refused) */
         if (65536 / thr / 8 * 8 - 2 < lim)

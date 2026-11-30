@@ -177,6 +177,75 @@ int px_compile(const struct px_module *m, const struct px_func *f, struct px_cod
             o = o2;
         }
     }
+    /* One block more on the multiprocessor. A block's warps, counted in twos, times the count stated, taken
+       in eights, is what a block has of the 65536: bench_head's forward kernel, 256 threads, is 8.0 ms with
+       65 to 80 stated - three blocks - and 9.7 with 81 to 106, two; the fp4 wgrad kernel, 288 threads, 1.61 ms
+       with 90 to 96 and 2.13 with 97. Where .maxntid says how many threads a block has, the kernel is made
+       with the most registers that let one block more run, while it gets no more than a sixteenth more
+       instructions and, for every 64 it has, one more load from the frame - in the order it has
+       (PX_TIGHTB2: with the other look ahead too - "up2 fwd" is 6.1 ms so for 4.7). A kernel whose shared
+       memory is given at the launch (.extern .shared) may not have room for the block: no load more
+       there (PX_TIGHTBX: as the others - bench_s2b's and bench_s2f's kernels are 3 to 6% slower so, fstem
+       up fwd 8%); one that declares it all, only while the blocks' memory fits 101376 bytes. And no further than 768 threads at once (PX_TIGHTTHR): 1024, four blocks of 256, are no faster than three
+       (the forward kernel 8.3 ms with 64 stated; the kron kernel a fifth slower). PX_NOTIGHTB; not after
+       PX_NOTIGHT, PX_MAXREG or PX_REGLIM, nor a kernel of more than PX_TIGHTMAX instructions. */
+    while (!getenv("PX_NOTIGHT") && !getenv("PX_NOTIGHTB") && !getenv("PX_MAXREG") && !getenv("PX_REGLIM") && f->maxntid[0] &&
+           o->ni <= (getenv("PX_TIGHTMAX") ? atoi(getenv("PX_TIGHTMAX")) : 20000)) {
+        long thr = 1, w, b, lim, smem = 0;
+        int n1 = o->ni, l1 = 0, tr, l2 = 0, smext = 0, slack;
+        struct px_mfunc *o2 = 0;
+        /* (the shared memory a block has, where the module says: all of it is declared with its size) */
+        for (j = 0; j < m->nvar; j++)
+            if (m->var[j].space && strstr(m->var[j].space, "shared")) {
+                const char *t = m->var[j].type ? m->var[j].type : "";
+                if (strstr(m->var[j].space, "extern"))
+                    smext = 1;
+                smem += (long)(m->var[j].count ? m->var[j].count : 1) * (strstr(t, "64") ? 8 : strstr(t, "32") ? 4 : strstr(t, "16") ? 2 : 1);
+            }
+        for (j = 0; j < 3; j++)
+            if (f->maxntid[j])
+                thr *= (long)f->maxntid[j];
+        w = (thr + 63) / 64 * 2;
+        b = 65536 / (w * 32 * (((o->nregs < 2 ? 2 : o->nregs) + 2 + 7) / 8 * 8));
+        if (b < 1 || (b + 1) * thr > (getenv("PX_TIGHTTHR") ? atol(getenv("PX_TIGHTTHR")) : 768))
+            break;
+        if (!smext && (b + 1) * smem > 101376)
+            break;
+        slack = smext && !getenv("PX_TIGHTBX") ? 0 : n1 / (getenv("PX_TIGHTBL") && atoi(getenv("PX_TIGHTBL")) > 0 ? atoi(getenv("PX_TIGHTBL")) : 128);
+        lim = 65536 / (w * 32 * (b + 1)) / 8 * 8;
+        if (lim < 24)
+            break;
+        for (j = 0; j < o->ni; j++)
+            l1 += !strncmp(o->i[j].text, "LDL", 3);
+        for (tr = 0; tr < (getenv("PX_TIGHTB2") && !getenv("PX_NOWIDE") && !getenv("PX_SCHEDVW") && !getenv("PX_NOSCHEDV") ? 2 : 1) && !o2; tr++) {
+            const char *e2 = 0;
+            px_ra_maxreg = (int)lim - 2;
+            px_isel_reach = tr ? (reach ? 0 : 16) : reach;
+            o2 = px_isel(m, f, &e2);
+            px_isel_reach = 0;
+            if (o2 && !px_ra(o2, &e2)) {
+                px_mfree(o2);
+                o2 = 0;
+            }
+            px_ra_maxreg = 0;
+            if (!o2)
+                continue;
+            l2 = 0;
+            for (j = 0; j < o2->ni; j++)
+                l2 += !strncmp(o2->i[j].text, "LDL", 3);
+            if (getenv("PX_TIGHTLOG"))
+                fprintf(stderr, "tight: %s: %ld blocks with limit %ld: %d registers, %d instructions (%d), loads %d (%d)\n", f->name, b + 1, lim, o2->nregs, o2->ni, n1, l2, l1);
+            if (o2->ni > n1 + n1 / 16 || l2 > l1 + slack) {
+                px_mfree(o2);
+                o2 = 0;
+            } else if (tr)
+                reach = reach ? 0 : 16;
+        }
+        if (!o2)
+            break;
+        px_mfree(o);
+        o = o2;
+    }
     pre = 1 + (o->frame != 0) + (o->uses_desc != 0);
     out->frame = o->frame;
     pos = (int *)malloc((size_t)(o->ni + 1) * sizeof *pos);

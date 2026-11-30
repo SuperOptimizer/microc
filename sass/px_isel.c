@@ -3542,6 +3542,7 @@ static int cl_width(int kind)
 }
 
 /* An instruction that only computes, and whose every register name is one 32-bit register (or a predicate). */
+static int plain_wide; /* (set: the ones of 64 bits and the wide products too) */
 static int plain(const struct px_minsn *mi)
 {
     static const char *const ok[] = {"MOV", "SEL", "LOP3", "IADD", "SHF", "IMAD", "PRMT", "LEA", "ISETP", "FSETP", "FADD", "FMUL", "FFMA",
@@ -3562,7 +3563,7 @@ static int plain(const struct px_minsn *mi)
     for (p = mi->text; (p = strstr(p, "UR")) != 0; p += 2)
         if (p[2] >= '0' && p[2] <= '9')
             return 0;
-    if (strstr(m, "WIDE") || (strstr(m, "64") && strncmp(m, "SHF.", 4)))
+    if (!plain_wide && (strstr(m, "WIDE") || (strstr(m, "64") && strncmp(m, "SHF.", 4))))
         return 0;
     for (k = 0; m[k] && m[k] != '.'; k++)
         ;
@@ -4464,6 +4465,17 @@ static int cl_rokind(const struct px_minsn *mi)
         return 0;
     if (plain(mi))
         return 1;
+    /* (one that only computes with registers of 64 bits - IADD.64, IMAD.WIDE, SEL.64, MOV.64 - is placed
+       like the others, each such register as a whole: they ended the stretch, and what makes addresses - a
+       64-bit product is three instructions that wait for each other - stood in the order selected, four
+       and five cycles between each two. PX_NOSCHEDW) */
+    if (!getenv("PX_NOSCHEDW")) {
+        plain_wide = 1;
+        k = plain(mi);
+        plain_wide = 0;
+        if (k)
+            return 3;
+    }
     while (*p && *p != ' ' && *p != '.' && n < 39)
         m[n++] = *p++;
     m[n] = 0;
@@ -6064,6 +6076,104 @@ static void cl_ldsvec(struct px_mfunc *o)
     free(first);
 }
 
+/* A store to the frame that the same store - the same place by the same register, the same width - follows in
+   one straight line, with no load from the frame or through a pointer between and that register not written,
+   is not done: only the last of them is ever read (the front end has "ld.local a; fma; st.local a; fma;
+   st.local a; ..." for a local array that sums - ufsm's kron kernel: 256 stores for 16). Anything that
+   names memory other than global, shared, constant or the frame's own stores ends the look. PX_NODSE;
+   PX_DSELOG. */
+static int dse_place(const struct px_minsn *mi, int *base, long *off, int *w)
+{
+    const char *t = mi->text + 3, *b = strchr(mi->text, '[');
+    char *e;
+    if (!b)
+        return 0;
+    if (*t == ' ')
+        *w = 4;
+    else if (!strncmp(t, ".64 ", 4))
+        *w = 8;
+    else if (!strncmp(t, ".U8 ", 4) || !strncmp(t, ".S8 ", 4))
+        *w = 1;
+    else if (!strncmp(t, ".U16 ", 5) || !strncmp(t, ".S16 ", 5))
+        *w = 2;
+    else if (!strncmp(t, ".128 ", 5))
+        *w = 16;
+    else
+        return 0;
+    b++;
+    if (b[0] == 1 && b[1] >= '0' && b[1] < '0' + mi->nop)
+        *base = mi->op[b[1] - '0'].v;
+    else if (b[0] == 'R' && b[1] == '1')
+        *base = -1;
+    else
+        return 0;
+    b += 2;
+    *off = 0;
+    if (*b == ']')
+        return 1;
+    if ((b[0] != '+' && b[0] != '-') || b[1] != '0' || b[2] != 'x')
+        return 0;
+    *off = strtol(b + 3, &e, 16);
+    if (b[0] == '-')
+        *off = -*off;
+    return *e == ']';
+}
+
+static void cl_dse(struct px_mfunc *o)
+{
+    int ni = o->ni, i, k, q, n = 0, np = 0;
+    int pend[64];
+    if (getenv("PX_NODSE"))
+        return;
+    for (i = 0; i < ni; i++) {
+        struct px_minsn *mi = &o->i[i];
+        const char *t = mi->text;
+        int stl = !strncmp(t, "STL", 3), lb, lw;
+        long lo;
+        /* (a load from the frame at another place by the same register leaves a store waiting) */
+        if (!strncmp(t, "LDL", 3) && mi->label < 0 && mi->target < 0 && dse_place(mi, &lb, &lo, &lw)) {
+            for (k = 0; k < np; k++) {
+                int eb, ew;
+                long eo;
+                if (!dse_place(&o->i[pend[k]], &eb, &eo, &ew) || eb != lb || (eo < lo + lw && lo < eo + ew))
+                    pend[k--] = pend[--np];
+            }
+        } else if (mi->label >= 0 || mi->target >= 0 || !strncmp(t, "BRA", 3) || strstr(t, "CALL") || !strncmp(t, "RET", 3) || !strncmp(t, "EXIT", 4) ||
+            (strchr(t, '[') && !stl && strncmp(t, "LDS", 3) && strncmp(t, "STS", 3) && strncmp(t, "LDG", 3) && strncmp(t, "STG", 3) && strncmp(t, "LDC", 3)))
+            np = 0;
+        if (stl && mi->nop >= 1 && mi->nop <= 2) {
+            int base = mi->nop == 2 ? mi->op[0].v : -1;
+            if (mi->guard < 0)
+                for (k = 0; k < np; k++) {
+                    struct px_minsn *e = &o->i[pend[k]];
+                    if (!strcmp(e->text, t) && e->nop == mi->nop && (e->nop == 2 ? e->op[0].v : -1) == base) {
+                        e->text[0] = 0;
+                        e->nop = 0;
+                        e->guard = -1;
+                        pend[k--] = pend[--np];
+                        n++;
+                    }
+                }
+            if (np < 64)
+                pend[np++] = i;
+            continue;
+        }
+        for (q = 0; q < mi->nop; q++)
+            if (mi->op[q].def)
+                for (k = 0; k < np; k++)
+                    if (o->i[pend[k]].nop == 2 && o->i[pend[k]].op[0].v == mi->op[q].v)
+                        pend[k--] = pend[--np];
+    }
+    if (n) {
+        for (i = 0, k = 0; i < ni; i++)
+            if (o->i[i].text[0] || o->i[i].label >= 0)
+                o->i[k++] = o->i[i];
+        o->ni = k;
+    }
+    if (getenv("PX_DSELOG"))
+        fprintf(stderr, "dse: %d frame stores are not done\n", n);
+}
+
 static void cleanup(struct px_mfunc *o)
 {
     int navmax = getenv("PX_CSEWIN") ? atoi(getenv("PX_CSEWIN")) : 200;
@@ -6080,10 +6190,12 @@ static void cleanup(struct px_mfunc *o)
         navmax = 2;
     cl_addr(o);
     cl_ldsvec(o);
+    cl_dse(o);
     ni = o->ni;
     if (ni < 2)
         return;
     cl_unroll(o);
+    cl_dse(o);
     cl_licm(o);
     cl_layout(o);
     cl_gvn(o);

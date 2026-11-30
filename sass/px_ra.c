@@ -14,6 +14,7 @@
 #include <string.h>
 #include "px.h"
 #include "px_isel.h"
+#include "px_asm.h"
 
 #define NREG 255
 #define NPRED 7
@@ -2168,6 +2169,250 @@ static void ra_hoist(struct px_mfunc *o, int *capv, long *top)
 #undef HO_DOM
 }
 
+/* A value in a uniform register is read where it is used: "MOV t, UR5; ISETP P0, PT, a, t, PT" is "ISETP P0,
+   PT, a, UR5, PT" - the second source of ISETP, IADD, IMAD, SEL, LOP3, VIMNMX and LEA may be a uniform
+   register, as ptxas has them. Where the copy is the first source the two change places if that is the same
+   (IADD, IMAD, VIMNMX; ISETP with its comparison turned round; SEL with its predicate the other way). The
+   copy goes when all its readers have it so; each is asked of px_asm first. (PX_NOURFOLD; PX_URFOLDLOG.) */
+static int uf_try(const struct px_mfunc *o, struct px_minsn *u, int t, int ur)
+{
+    static const char *const sw[][2] = {{".LT.", ".GT."}, {".GT.", ".LT."}, {".LE.", ".GE."}, {".GE.", ".LE."}, {".EQ.", ".EQ."}, {".NE.", ".NE."}};
+    struct px_minsn n = *u;
+    struct sass_insn si;
+    const char *er = 0;
+    char mn[48], arg[12][40], line[PX_MTEXT + 64], want[4];
+    int na = 0, k, p = -1, cnt = 0, a = -1, bi, ai, comm = 0, isel = 0, iset = 0;
+    const char *q = u->text, *e;
+    for (k = 0; k < u->nop; k++)
+        if (u->op[k].v == t) {
+            cnt++;
+            p = k;
+        }
+    if (cnt != 1 || u->op[p].def || u->op[p].half || p > 9)
+        return 0;
+    e = strchr(q, ' ');
+    if (!e || e - q >= (int)sizeof mn)
+        return 0;
+    memcpy(mn, q, (size_t)(e - q));
+    mn[e - q] = 0;
+    for (q = e + 1; *q;) {
+        e = strstr(q, ", ");
+        if (!e)
+            e = q + strlen(q);
+        if (na >= 12 || e - q >= 40)
+            return 0;
+        memcpy(arg[na], q, (size_t)(e - q));
+        arg[na++][e - q] = 0;
+        q = *e ? e + 2 : e;
+    }
+    want[0] = 1, want[1] = (char)('0' + p), want[2] = 0;
+    for (k = 0; k < na; k++)
+        if (!strcmp(arg[k], want))
+            a = k;
+    if (a < 0)
+        return 0; /* (negated, or within something) */
+    if (!strncmp(mn, "ISETP.", 6))
+        bi = 3, ai = 2, iset = 1;
+    else if (!strcmp(mn, "IADD") || !strcmp(mn, "IMAD") || !strcmp(mn, "IMAD.WIDE") || !strcmp(mn, "IMAD.WIDE.U32") || !strcmp(mn, "IMAD.HI") || !strcmp(mn, "IMAD.HI.U32") ||
+             !strcmp(mn, "VIMNMX.S32") || !strcmp(mn, "VIMNMX.U32"))
+        bi = 2, ai = 1, comm = 1;
+    else if (!strcmp(mn, "SEL"))
+        bi = 2, ai = 1, isel = 1;
+    else if (!strcmp(mn, "LOP3.LUT") || !strcmp(mn, "LEA"))
+        bi = 2, ai = 1;
+    else
+        return 0;
+    if (na <= bi)
+        return 0;
+    if (a == ai && arg[bi][0] == 1 && !arg[bi][2]) {
+        char tmp[40];
+        if (iset) {
+            char *c = 0;
+            for (k = 0; k < 6 && !c; k++)
+                if ((c = strstr(mn, sw[k][0])) != 0)
+                    memcpy(c, sw[k][1], 4);
+            if (!c)
+                return 0;
+        } else if (isel) {
+            if (na != 4)
+                return 0;
+            if (arg[3][0] == '!')
+                memmove(arg[3], arg[3] + 1, strlen(arg[3]));
+            else if (strlen(arg[3]) < 38) {
+                memmove(arg[3] + 1, arg[3], strlen(arg[3]) + 1);
+                arg[3][0] = '!';
+            } else
+                return 0;
+        } else if (!comm)
+            return 0;
+        strcpy(tmp, arg[ai]);
+        strcpy(arg[ai], arg[bi]);
+        strcpy(arg[bi], tmp);
+        a = bi;
+    }
+    if (a != bi)
+        return 0;
+    sprintf(arg[bi], "UR%d", ur);
+    /* (the operand goes: those behind it are one lower) */
+    for (k = p; k + 1 < n.nop; k++)
+        n.op[k] = n.op[k + 1];
+    n.nop--;
+    k = (int)strlen(mn);
+    memcpy(n.text, mn, (size_t)k);
+    n.text[k++] = ' ';
+    for (a = 0; a < na; a++) {
+        char *c;
+        int l = (int)strlen(arg[a]);
+        for (c = arg[a]; *c; c++)
+            if (*c == 1 && c[1] > '0' + p)
+                c[1]--;
+        if (k + l + 3 >= PX_MTEXT)
+            return 0;
+        if (a) {
+            n.text[k++] = ',';
+            n.text[k++] = ' ';
+        }
+        memcpy(n.text + k, arg[a], (size_t)l);
+        k += l;
+    }
+    n.text[k] = 0;
+    px_mprint_phys(o, &n, line);
+    {
+        char *c = line;
+        if (*c == '@' && (c = strchr(c, ' ')) != 0)
+            c++;
+        if (!c || !px_asm(c, 0, &si, &er))
+            return 0;
+    }
+    *u = n;
+    return 1;
+}
+
+static void ra_urfold(struct px_mfunc *o)
+{
+    int ni = o->ni, i, j, k, nf = 0, nm = 0, *uses;
+    if (getenv("PX_NOURFOLD"))
+        return;
+    uses = (int *)calloc((size_t)o->nv + 1, sizeof(int));
+    for (i = 0; i < ni; i++) {
+        if (o->i[i].guard >= 0)
+            uses[o->i[i].guard]++;
+        for (k = 0; k < o->i[i].nop; k++)
+            if (!o->i[i].op[k].def)
+                uses[o->i[i].op[k].v]++;
+            else
+                uses[o->i[i].op[k].v] += 1 << 16; /* (written how often: above) */
+    }
+    for (i = 0; i < ni; i++) {
+        struct px_minsn *mi = &o->i[i], sav[8];
+        int t, ur, at[8], n = 0, ok = 1;
+        if (strncmp(mi->text, "MOV \1" "0, UR", 10) || mi->nop != 1 || mi->guard >= 0 || !mi->op[0].def || mi->op[0].half || width(o->vkind[mi->op[0].v]) != 1 ||
+            mi->text[10] < '0' || mi->text[10] > '9')
+            continue;
+        nm++;
+        t = mi->op[0].v;
+        ur = atoi(mi->text + 10);
+        if (uses[t] >> 16 != 1 || !(uses[t] & 0xffff) || (uses[t] & 0xffff) > 8)
+            continue;
+        for (j = i + 1; j < ni && ok && n < (uses[t] & 0xffff); j++) {
+            int has = 0;
+            if (o->i[j].label >= 0 || ends_block(&o->i[j - 1]))
+                break;
+            if (o->i[j].guard == t)
+                ok = 0;
+            for (k = 0; k < o->i[j].nop; k++)
+                has += o->i[j].op[k].v == t;
+            /* (the uniform register written again before the reader: not the value the copy took) */
+            if (!strncmp(o->i[j].text, "R2UR UR", 7) && atoi(o->i[j].text + 7) == ur)
+                ok = 0;
+            if (!has)
+                continue;
+            sav[n] = o->i[j];
+            at[n] = j;
+            if (!uf_try(o, &o->i[j], t, ur))
+                ok = 0;
+            n++;
+        }
+        if (!ok || n != (uses[t] & 0xffff)) {
+            for (k = 0; k < n; k++)
+                o->i[at[k]] = sav[k];
+            continue;
+        }
+        mi->text[0] = 0;
+        mi->nop = 0;
+        nf++;
+    }
+    /* (the copies that went: out, but for those that carry a label) */
+    for (i = j = 0; i < ni; i++)
+        if (o->i[i].text[0] || o->i[i].label >= 0 || o->i[i].nop)
+            o->i[j++] = o->i[i];
+    o->ni = j;
+    if (getenv("PX_URFOLDLOG"))
+        fprintf(stderr, "urfold: %d of %d copies from uniform registers are read where they are used\n", nf, nm);
+    free(uses);
+}
+
+/* A load from the frame goes up its straight line as far as its register is not named and the slot not
+   stored: what reads it then waits the less of the 150 cycles it takes. At most PX_LDLUP instructions (24;
+   0: not). */
+static void ra_ldlup(struct px_mfunc *o)
+{
+    int ni = o->ni, i, j, k, nmv = 0, far = 0, maxup = getenv("PX_LDLUP") ? atoi(getenv("PX_LDLUP")) : 24;
+    if (maxup <= 0)
+        return;
+    for (i = 1; i < ni; i++) {
+        struct px_minsn ld;
+        long off, sz, o2, s2;
+        int r0, r1, to = i;
+        if (!ho_ldl(&o->i[i], "LDL", &off, &sz) || o->i[i].nop != 1 || o->i[i].guard >= 0 || o->i[i].label >= 0 || o->phys[o->i[i].op[0].v] < 0)
+            continue;
+        r0 = o->phys[o->i[i].op[0].v] + o->i[i].op[0].half;
+        r1 = r0 + (int)(sz / 4) - 1;
+        for (j = i - 1; j >= 0 && i - j <= maxup; j--) {
+            const struct px_minsn *mi = &o->i[j];
+            int hit = 0;
+            const char *q;
+            if (ends_block(mi) || !mi->text[0])
+                break;
+            for (k = 0; k < mi->nop && !hit; k++) {
+                int v = mi->op[k].v, a;
+                if (o->vkind[v] == PX_R_PRED || o->phys[v] < 0)
+                    continue;
+                a = o->phys[v];
+                if (a <= r1 && a + width(o->vkind[v]) - 1 >= r0)
+                    hit = 1;
+            }
+            /* (a register written as such in the text) */
+            for (q = mi->text; *q && !hit; q++)
+                if (*q == 'R' && q[1] >= '0' && q[1] <= '9' && (q == mi->text || !(q[-1] >= 'A' && q[-1] <= 'Z'))) {
+                    int r = atoi(q + 1);
+                    if (r >= r0 && r <= r1)
+                        hit = 1;
+                }
+            if (!strncmp(mi->text, "STL", 3) && (!ho_ldl(mi, "STL", &o2, &s2) || (o2 < off + sz && o2 + s2 > off)))
+                hit = 1;
+            if (hit)
+                break;
+            to = j;
+            if (mi->label >= 0)
+                break; /* (the block's first: the load takes its place, and its label) */
+        }
+        if (to == i)
+            continue;
+        ld = o->i[i];
+        memmove(&o->i[to + 1], &o->i[to], (size_t)(i - to) * sizeof *o->i);
+        o->i[to] = ld;
+        if (o->i[to + 1].label >= 0) {
+            o->i[to].label = o->i[to + 1].label;
+            o->i[to + 1].label = -1;
+        }
+        nmv++;
+        far += i - to;
+    }
+    if (getenv("PX_HOISTLOG"))
+        fprintf(stderr, "hoist: %d loads from the frame stand earlier in their straight line, by %d instructions in all\n", nmv, far);
+}
+
 static int ra_run(struct px_mfunc *o, const char **err, int ncache)
 {
     unsigned char *nospill = 0;
@@ -2208,6 +2453,8 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
             /* copies of a register to itself go */
             int j, n2 = 0;
             ra_hoist(o, &capv, &top);
+            ra_urfold(o);
+            ra_ldlup(o);
             if (getenv("PX_DBGODD"))
                 for (j = 0; j < o->ni; j++) {
                     int q_;

@@ -1609,6 +1609,11 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
                         if (pb ? (pb[0] == '@' ? !(o->i[j + 1].guard >= 0 && o->i[j + 1].target >= 0) : strncmp(o->i[j + 1].text, pb, strlen(pb)) != 0)
                                : (strncmp(o->i[j + 1].text, "LDL", 3) && strncmp(o->i[j + 1].text, "STL", 3)))
                             continue;
+                        /* (PX_NOPS=a-b with it: only in front of the statements on lines a to b) */
+                        if (strchr(getenv("PX_NOPS"), '-') &&
+                            !(o->i[j + 1].stmt >= 0 && o->i[j + 1].stmt < o->f->nst && o->f->st[o->i[j + 1].stmt].line >= atol(getenv("PX_NOPS")) &&
+                              o->f->st[o->i[j + 1].stmt].line <= atol(strchr(getenv("PX_NOPS"), '-') + 1)))
+                            continue;
                         nfo++;
                         if (strchr(fr, '-') && (nfo - 1 < atoi(fr) || nfo - 1 >= atoi(strchr(fr, '-') + 1)))
                             continue;

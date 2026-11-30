@@ -36,6 +36,12 @@ int px_compile(const struct px_module *m, const struct px_func *f, struct px_cod
         *err = "not a kernel";
         return 0;
     }
+    /* (PX_ONLY=text, PX_SKIP=text: only the kernels whose name has the text, or all but those - the others
+       are refused, and the driver's code runs for them: to see which kernel a time belongs to) */
+    if ((getenv("PX_ONLY") && !strstr(f->name, getenv("PX_ONLY"))) || (getenv("PX_SKIP") && strstr(f->name, getenv("PX_SKIP")))) {
+        *err = "left out (PX_ONLY, PX_SKIP)";
+        return 0;
+    }
     if (!(o = px_isel(m, f, err)))
         return 0;
     if (!px_ra(o, err) && !px_isel_safe) {

@@ -3938,7 +3938,7 @@ static int cl_pure(const struct px_minsn *mi)
 static int cl_conv(const struct px_minsn *mi, int g);
 static void cl_predsplit(struct px_mfunc *o)
 {
-    int ni = o->ni, i, j, k, nnew = 0, *at, armmax = getenv("PX_IFCARM") ? atoi(getenv("PX_IFCARM")) : 12;
+    int ni = o->ni, i, j, k, nnew = 0, ndup = 0, *at, armmax = getenv("PX_IFCARM") ? atoi(getenv("PX_IFCARM")) : 12;
     int *refs;
     struct px_minsn *nw;
     if (px_isel_safe || getenv("PX_NOPSPLIT") || getenv("PX_NOIFC") || ni < 3)
@@ -4014,14 +4014,51 @@ static void cl_predsplit(struct px_mfunc *o)
         for (i = 0, j = 0; i < ni; i++) {
             if (at[i]) {
                 struct px_minsn *m = &nw[j++], *br;
-                int c = o->nv++;
+                int c = o->nv++, g = o->i[i].guard, q, dj = -1, okd = 1;
                 o->vkind[c] = PX_R_PRED;
-                memset(m, 0, sizeof *m);
-                strcpy(m->text, "PLOP3.LUT \1" "0, PT, \1" "1, \1" "2, PT, 0x80, 0x8");
-                m->nop = 3;
-                m->op[0].v = c;
-                m->op[0].def = 1;
-                m->op[1].v = m->op[2].v = o->i[i].guard;
+                /* (the comparison that made the predicate, if it stands just before: made once more into
+                   the copy - both at once, where a copy by PLOP3 waits 15 cycles for the first) */
+                for (q = i - 1; q >= 0 && q >= i - 4 && dj < 0 && okd; q--) {
+                    const struct px_minsn *d = &o->i[q];
+                    if (d->target >= 0 || !strcmp(d->text, "EXIT"))
+                        okd = 0;
+                    else if (d->text[0] && d->nop > 0 && d->op[0].v == g && d->op[0].def) {
+                        if (d->guard < 0 && d->op[0].def == 1 && cl_pure(d) && (!strncmp(d->text, "ISETP.", 6) || !strncmp(d->text, "FSETP.", 6)))
+                            dj = q;
+                        else
+                            okd = 0;
+                    } else if (d->label >= 0)
+                        okd = 0;
+                }
+                if (dj >= 0 && okd && !getenv("PX_PSPLITCOPY")) {
+                    const struct px_minsn *d = &o->i[dj];
+                    int z, y;
+                    for (z = 1; z < d->nop && okd; z++) {
+                        if (d->op[z].v == g || d->op[z].def)
+                            okd = 0;
+                        for (q = dj + 1; q < i && okd; q++)
+                            for (y = 0; y < o->i[q].nop; y++)
+                                if (o->i[q].op[y].def && o->i[q].op[y].v == d->op[z].v)
+                                    okd = 0;
+                    }
+                    for (q = dj + 1; q < i && okd; q++)
+                        for (y = 0; y < o->i[q].nop; y++)
+                            if (o->i[q].op[y].def && o->i[q].op[y].v == g)
+                                okd = 0;
+                } else
+                    okd = 0;
+                if (okd) {
+                    *m = o->i[dj];
+                    m->op[0].v = c;
+                    ndup++;
+                } else {
+                    memset(m, 0, sizeof *m);
+                    strcpy(m->text, "PLOP3.LUT \1" "0, PT, \1" "1, \1" "2, PT, 0x80, 0x8");
+                    m->nop = 3;
+                    m->op[0].v = c;
+                    m->op[0].def = 1;
+                    m->op[1].v = m->op[2].v = g;
+                }
                 m->guard = m->target = -1;
                 /* (the branch's label, if it has one, stands on the copy) */
                 m->label = o->i[i].label;
@@ -4039,9 +4076,216 @@ static void cl_predsplit(struct px_mfunc *o)
         o->ni = j;
     }
     if (getenv("PX_IFCLOG"))
-        fprintf(stderr, "ifc: %d branches with a predicate of their own\n", nnew);
+        fprintf(stderr, "ifc: %d branches with a predicate of their own, %d by the comparison made again\n", nnew, ndup);
     free(at);
     free(refs);
+}
+
+/* Which registers are alive where each block begins (a bit for each register, w words a block; blk: each
+   instruction's block). Right for registers of 32 bits and predicates written whole: a write under a
+   guard or of a part reads the register too. */
+static unsigned *cl_livein(const struct px_mfunc *o, int **blkp, int *wp)
+{
+    int ni = o->ni, nv = o->nv, w = (nv + 31) / 32 + 1, nb = 0, i, k, b, ch;
+    int *blk = (int *)malloc(((size_t)ni + 1) * sizeof(int)), *first, *last, *lab2blk;
+    unsigned *in, *out, *gen, *kill;
+    for (i = 0; i < ni; i++) {
+        if (i && (o->i[i].label >= 0 || o->i[i - 1].target >= 0 || !strcmp(o->i[i - 1].text, "EXIT")))
+            nb++;
+        blk[i] = nb;
+    }
+    nb = ni ? nb + 1 : 0;
+    first = (int *)malloc(((size_t)2 * nb + 2) * sizeof(int));
+    last = first + nb + 1;
+    lab2blk = (int *)malloc(((size_t)o->nlab + 1) * sizeof(int));
+    for (i = 0; i < o->nlab; i++)
+        lab2blk[i] = -1;
+    for (i = 0; i < ni; i++) {
+        if (!i || blk[i] != blk[i - 1])
+            first[blk[i]] = i;
+        last[blk[i]] = i;
+        if (o->i[i].label >= 0 && o->i[i].label < o->nlab)
+            lab2blk[o->i[i].label] = blk[i];
+    }
+    in = (unsigned *)calloc(((size_t)4 * nb + 1) * (size_t)w, sizeof(unsigned));
+    out = in + (size_t)nb * w, gen = out + (size_t)nb * w, kill = gen + (size_t)nb * w;
+#define LV_BIT(set, bb, v) ((set)[(size_t)(bb) * w + ((v) >> 5)] >> ((v) & 31) & 1)
+#define LV_SET(set, bb, v) ((set)[(size_t)(bb) * w + ((v) >> 5)] |= 1u << ((v) & 31))
+    for (i = 0; i < ni; i++) {
+        const struct px_minsn *mi = &o->i[i];
+        b = blk[i];
+        if (mi->guard >= 0 && !LV_BIT(kill, b, mi->guard))
+            LV_SET(gen, b, mi->guard);
+        for (k = 0; k < mi->nop; k++) {
+            int v = mi->op[k].v, whole = mi->op[k].def && (mi->op[k].def == 4 || (mi->guard < 0 && mi->op[k].def == 1 && !mi->op[k].half && cl_width(o->vkind[v]) == 1));
+            if (!whole && !LV_BIT(kill, b, v))
+                LV_SET(gen, b, v);
+        }
+        for (k = 0; k < mi->nop; k++) {
+            int v = mi->op[k].v;
+            if (mi->op[k].def && (mi->op[k].def == 4 || (mi->guard < 0 && mi->op[k].def == 1 && !mi->op[k].half && cl_width(o->vkind[v]) == 1)))
+                LV_SET(kill, b, v);
+        }
+    }
+    do {
+        ch = 0;
+        for (b = nb; b-- > 0;) {
+            const struct px_minsn *mi = &o->i[last[b]];
+            int uncond = (mi->target >= 0 || !strcmp(mi->text, "EXIT")) && mi->guard < 0 && !mi->fall, t = mi->target >= 0 && mi->target < o->nlab ? lab2blk[mi->target] : -1;
+            if (!uncond && b + 1 < nb)
+                for (k = 0; k < w; k++)
+                    out[(size_t)b * w + k] |= in[(size_t)(b + 1) * w + k];
+            if (t >= 0)
+                for (k = 0; k < w; k++)
+                    out[(size_t)b * w + k] |= in[(size_t)t * w + k];
+            for (k = 0; k < w; k++) {
+                unsigned x = gen[(size_t)b * w + k] | (out[(size_t)b * w + k] & ~kill[(size_t)b * w + k]);
+                if (x != in[(size_t)b * w + k]) {
+                    in[(size_t)b * w + k] = x;
+                    ch = 1;
+                }
+            }
+        }
+    } while (ch);
+#undef LV_BIT
+#undef LV_SET
+    free(first);
+    free(lab2blk);
+    *blkp = blk;
+    *wp = w;
+    return in;
+}
+
+/* Two branches to one place with only comparisons between them - "if (a && b)", as the front end writes it:
+   "@!a BRA E; b = ...; @!b BRA E" - become one: the first comparison between them gets a as the predicate
+   it is and-ed with (ISETP's last operand; that costs 5 cycles where a guard or PLOP3 costs 15), so b is
+   false where a was, and the first branch goes. Where what the comparisons write is written again before
+   it is read on every way from E, and b comes of that first comparison through and alone. Until nothing
+   changes: "a && b && c" is two such. (PX_NOSHORTC; not when selecting again.) */
+static void cl_shortc(struct px_mfunc *o)
+{
+    int round, total = 0, maxb = getenv("PX_SHORTCMAX") ? atoi(getenv("PX_SHORTCMAX")) : 8;
+    if (px_isel_safe || getenv("PX_NOSHORTC") || getenv("PX_NOIFC") || o->ni < 4)
+        return;
+    for (round = 0; round < 8; round++) {
+        int ni = o->ni, i, j, k, nnew = 0, *refs, *labpos, *lblk, lw;
+        unsigned *lin = cl_livein(o, &lblk, &lw);
+        refs = (int *)calloc((size_t)o->nlab + 1, sizeof(int));
+        labpos = (int *)malloc(((size_t)o->nlab + 1) * sizeof(int));
+        for (i = 0; i < o->nlab; i++)
+            labpos[i] = -1;
+        for (i = 0; i < ni; i++) {
+            if (o->i[i].target >= 0 && o->i[i].target < o->nlab)
+                refs[o->i[i].target]++;
+            if (o->i[i].label >= 0 && o->i[i].label < o->nlab)
+                labpos[o->i[i].label] = i;
+        }
+        for (i = 0; i < ni; i++) {
+            struct px_minsn *br = &o->i[i], *fm = 0;
+            int g = br->guard, n = 0, ok = 1, e = -1, S[16], nS = 0, W[16], nW = 0, x;
+            size_t tl;
+            if (strcmp(br->text, "BRA") || g < 0 || !br->gneg || br->target < 0 || br->target >= o->nlab || br->fall || labpos[br->target] < 0)
+                continue;
+            for (j = i + 1; j < ni && ok; j++) {
+                struct px_minsn *mi = &o->i[j];
+                int isand, d;
+                if (mi->label >= 0 && (mi->label >= o->nlab || refs[mi->label]))
+                    ok = 0;
+                else if (!mi->text[0])
+                    continue;
+                else if (!strcmp(mi->text, "BRA")) {
+                    if (mi->guard >= 0 && mi->gneg && mi->target == br->target && !mi->fall)
+                        e = j;
+                    else
+                        ok = 0;
+                    break;
+                }
+                isand = !strcmp(mi->text, "PLOP3.LUT \1" "0, PT, \1" "1, \1" "2, PT, 0x80, 0x8") && mi->nop == 3;
+                if (mi->guard >= 0 || ++n > maxb || nW >= 15 || !mi->nop || mi->op[0].def != 1 || o->vkind[mi->op[0].v] != PX_R_PRED ||
+                    !(isand || ((!strncmp(mi->text, "ISETP.", 6) || !strncmp(mi->text, "FSETP.", 6)) && cl_pure(mi)))) {
+                    ok = 0;
+                    break;
+                }
+                for (k = 1; k < mi->nop; k++)
+                    if (mi->op[k].def)
+                        ok = 0;
+                d = mi->op[0].v;
+                W[nW++] = d;
+                if (!fm) {
+                    fm = mi;
+                    S[nS++] = d;
+                    continue;
+                }
+                /* (does it come of the first one through and?) */
+                x = 0;
+                if (isand) {
+                    for (k = 0; k < nS; k++)
+                        if (S[k] == mi->op[1].v || S[k] == mi->op[2].v)
+                            x = 1;
+                } else if (mi->nop >= 2 && o->vkind[mi->op[mi->nop - 1].v] == PX_R_PRED && strstr(mi->text, ".AND ")) {
+                    /* (a comparison and-ed with a predicate: its last operand) */
+                    char want[8];
+                    sprintf(want, ", \1%d", mi->nop - 1);
+                    tl = strlen(mi->text);
+                    if (tl > 4 && !strcmp(mi->text + tl - 4, want))
+                        for (k = 0; k < nS; k++)
+                            if (S[k] == mi->op[mi->nop - 1].v)
+                                x = 1;
+                }
+                for (k = 0; k < nS; k++)
+                    if (S[k] == d) {
+                        S[k] = S[--nS];
+                        break;
+                    }
+                if (x && nS < 15)
+                    S[nS++] = d;
+            }
+            if (!ok || e < 0 || !fm) {
+                if (getenv("PX_IFCLOG") && e < 0 && j < ni && j - i < 12)
+                    fprintf(stderr, "shortc: %d: stopped at %.40s (%d between)\n", i, o->i[j].text, n);
+                continue;
+            }
+            for (k = 0, x = 0; k < nS; k++)
+                if (S[k] == o->i[e].guard)
+                    x = 1;
+            /* (the first comparison: ".AND" with PT as what it is and-ed with, and room for an operand) */
+            tl = strlen(fm->text);
+            if (!x || !strstr(fm->text, ".AND ") || tl < 5 || strcmp(fm->text + tl - 4, ", PT") || fm->nop >= PX_MAXOPS || fm->nop > 8 || tl + 2 >= PX_MTEXT) {
+                if (getenv("PX_IFCLOG"))
+                    fprintf(stderr, "shortc: %d: %s: %.40s\n", i, x ? "the first comparison's form" : "the second condition does not come of the first comparison", fm->text);
+                continue;
+            }
+            for (k = 0; k < nW && ok; k++)
+                if (lin[(size_t)lblk[labpos[br->target]] * lw + (W[k] >> 5)] >> (W[k] & 31) & 1)
+                    ok = 0;
+            if (!ok) {
+                if (getenv("PX_IFCLOG"))
+                    fprintf(stderr, "shortc: %d: what the comparisons write may be read at the branches' target\n", i);
+                continue;
+            }
+            sprintf(fm->text + tl - 2, "\1%d", fm->nop);
+            memset(&fm->op[fm->nop], 0, sizeof fm->op[0]);
+            fm->op[fm->nop].v = g;
+            fm->nop++;
+            refs[br->target]--;
+            br->text[0] = 0;
+            br->nop = 0;
+            br->guard = -1;
+            br->target = -1;
+            br->gneg = 0;
+            nnew++;
+            i = e - 1; /* (the second branch may be the first of the next pair) */
+        }
+        total += nnew;
+        free(refs);
+        free(labpos);
+        free(lin);
+        free(lblk);
+        if (!nnew)
+            break;
+    }
+    if (getenv("PX_IFCLOG"))
+        fprintf(stderr, "ifc: %d pairs of branches to one place are one\n", total);
 }
 
 /* May the instruction stand under a guard g in place of a branch over it? */
@@ -4111,11 +4355,13 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
        whose producers are far enough back goes first if the longest way from it to the stretch's end is
        the longest; else as before, by places) */
     int mode = getenv("PX_SCHEDV") ? atoi(getenv("PX_SCHEDV")) : 3;
+    int nwin[41];
     struct sass_insn *si = 0;
     unsigned char *sok = 0;
     int *hgt = 0, *eto = 0, *ew = 0, *e0 = 0, ne = 0, cape = 0;
     if (getenv("PX_NOSCHEDV") || mode <= 0 || ni < 3)
         return;
+    memset(nwin, 0, sizeof nwin);
     if (mode >= 3) {
         int nv = o->nv, *fake = (int *)malloc((size_t)(nv + 1) * sizeof(int)), *keep = o->phys;
         char line[PX_MTEXT + 80];
@@ -4132,6 +4378,12 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                 px_mprint_phys(o, &o->i[i], line);
                 sok[i] = (unsigned char)(px_asm(line, 0, &si[i], &er) != 0);
             }
+        for (i = 0; i < ni; i++) {
+            int q_;
+            for (q_ = 0; q_ < o->i[i].nop; q_++)
+                if (o->i[i].op[q_].def && o->vkind[o->i[i].op[q_].v] == PX_R_PRED)
+                    sok[i] |= 4;
+        }
         o->phys = keep;
         free(fake);
     }
@@ -4200,7 +4452,7 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
         lo = a;
         if (mode >= 3) {
             /* the readers of each one's result within 80 places, with their distances; the longest way on */
-            int clk = 0, nout = 0, outp[16];
+            int clk = 0, nout = 0, outp[16], npo = 0, po[16], plim = getenv("PX_SCHEDVP") ? atoi(getenv("PX_SCHEDVP")) : 3;
             int blim = getenv("PX_SCHEDVB") ? atoi(getenv("PX_SCHEDVB")) : 3;
             /* (how far ahead of the first one not placed a candidate may stand: 3. More opens more values at
                once and the frame takes them: the fp4 wgrad kernel is 17% slower with 40, 2% faster with 3) */
@@ -4222,7 +4474,7 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                                 }
                     if (!hit)
                         continue;
-                    if (sok[i] && sok[j]) {
+                    if ((sok[i] & 1) && (sok[j] & 1)) {
                         w = ss_gap_insn(&si[i], &si[j], &kd);
                         if (w < 1)
                             w = 1;
@@ -4245,6 +4497,34 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                 hgt[i] = h;
             }
             /* (e0[i] .. e0[i - 1] or ne for the first: the edges were made from the back) */
+            /* (PX_SCHEDVTRY: the order is made for several reaches ahead - none, 3, 8, 20, 40 - and the one
+               kept whose last instruction issues first by these distances, a longer reach only when that
+               is a tenth sooner again. Not by default: in the fp4 wgrad kernel it takes 1 ms off the block
+               that unpacks 18 values and puts 4 to 20 onto each of the others - 124 ms for 109 -, for
+               what a longer reach keeps alive at once. PX_SCHEDVMAX: no reach beyond; PX_SCHEDVLOG.
+               PX_SCHEDVP: how many predicates may be written and unread, 3) */
+            {
+            static const int wl[5] = {0, 3, 8, 20, 40};
+            int tr, bestc = -1, bestw = -1, ntr = getenv("PX_SCHEDVW") || !getenv("PX_SCHEDVTRY") ? 1 : px_isel_safe ? 2 : 5;
+            for (tr = 0; tr <= ntr; tr++) {
+            int last = tr == ntr;
+            if (last) {
+                if (bestw < 0)
+                    break;
+                win = bestw;
+            } else if (ntr != 1) {
+                win = wl[tr];
+                if (getenv("PX_SCHEDVMAX") && win > atoi(getenv("PX_SCHEDVMAX")))
+                    continue;
+            }
+            for (i = a; i < b; i++) {
+                done[i] = 0;
+                est[i] = 0;
+            }
+            lo = a;
+            clk = 0;
+            nout = 0;
+            npo = 0;
             for (t = 0; t < n; t++) {
                 int best = -1, mem1 = -1, e1;
                 while (lo < b && done[lo])
@@ -4254,9 +4534,23 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                         mem1 = i;
                         break;
                     }
+                /* (the predicates written and still to be read: with plim of them, nothing that writes
+                   another goes before its turn - there are seven, and others are alive across the stretch) */
+                for (j = 0; j < npo;) {
+                    int pp = po[j], q1 = pp > a ? e0[pp - 1] : ne, open = 0;
+                    for (k = e0[pp]; k < q1; k++)
+                        if (!done[eto[k]])
+                            open = 1;
+                    if (open)
+                        j++;
+                    else
+                        po[j] = po[--npo];
+                }
                 for (i = lo; i < b && i - lo <= win; i++) {
                     int ok = 1, ri, rb;
                     if (done[i] || (kind[i] == 2 && i != mem1))
+                        continue;
+                    if (i != lo && npo >= plim && (sok[i] & 4))
                         continue;
                     for (j = lo; j < i && ok; j++)
                         if (!done[j] && cl_clash(&ru[j], &ru[i]))
@@ -4281,7 +4575,8 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                 if (best < 0)
                     best = lo;
                 done[best] = 1;
-                out[a + t] = o->i[best];
+                if (last)
+                    out[a + t] = o->i[best];
                 if (est[best] > clk)
                     clk = est[best];
                 e1 = best + 1 < b ? e0[best + 1] : 0;
@@ -4305,7 +4600,19 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                 }
                 if ((sok[best] & 2) && e1 > e0[best] && nout < 16)
                     outp[nout++] = best;
+                if ((sok[best] & 4) && e1 > e0[best] && npo < 16)
+                    po[npo++] = best;
                 clk++;
+            }
+            if (!last && (bestc < 0 || (win <= 3 ? clk < bestc : 10 * clk <= 9 * bestc))) {
+                bestc = clk;
+                bestw = win;
+            }
+            if (!last && getenv("PX_SCHEDVLOG") && n > 30)
+                fprintf(stderr, "reorder: stretch at %d of %d: reach %d: %d cycles\n", a, n, win, clk);
+            }
+            if (bestw >= 0 && bestw < 41)
+                nwin[bestw]++;
             }
             continue;
         }
@@ -4355,6 +4662,8 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
     free(ru);
     free(est);
     free(kind);
+    if (mode >= 3 && getenv("PX_SCHEDVLOG"))
+        fprintf(stderr, "reorder: stretches left as selected %d, with reach 3: %d, 8: %d, 20: %d, 40: %d\n", nwin[0], nwin[3], nwin[8], nwin[20], nwin[40]);
     free(si);
     free(sok);
     free(hgt);
@@ -4540,7 +4849,7 @@ static int cl_uncond(const struct px_minsn *mi)
 
 static void cl_layout(struct px_mfunc *o)
 {
-    int ni = o->ni, i, k, n2 = 0, nmov = 0, nthr = 0;
+    int ni = o->ni, i, k, n2 = 0, nmov = 0, nthr = 0, ninv = 0, noinv = getenv("PX_NOLAYINV") != 0;
     int *labpos;
     unsigned char *placed;
     struct px_minsn *nw;
@@ -4581,6 +4890,33 @@ static void cl_layout(struct px_mfunc *o)
             int p, e, x, okc = 1;
             if (strcmp(mi->text, "BRA") || !cl_uncond(mi) || mi->target >= o->nlab)
                 break;
+            /* "@c BRA A; BRA J" where A can come here: "@!c BRA J" and A's instructions (PX_NOLAYINV) */
+            if (!noinv && n2 >= 2 && nw[n2 - 1].label < 0 && cur > 0 && !strcmp(o->i[cur - 1].text, "BRA") && o->i[cur - 1].guard >= 0 && !o->i[cur - 1].fall &&
+                o->i[cur - 1].target >= 0 && o->i[cur - 1].target < o->nlab && !strcmp(nw[n2 - 2].text, "BRA") && nw[n2 - 2].guard == o->i[cur - 1].guard &&
+                nw[n2 - 2].target == o->i[cur - 1].target) {
+                int pa = labpos[o->i[cur - 1].target];
+                if (pa > 0 && !placed[pa] && cl_uncond(&o->i[pa - 1])) {
+                    for (e = pa; e < ni && !cl_uncond(&o->i[e]); e++)
+                        ;
+                    okc = e < ni && !(cur >= pa && cur <= e);
+                    for (x = pa; x <= e && okc; x++)
+                        if (placed[x])
+                            okc = 0;
+                    if (okc) {
+                        nw[n2 - 2].target = mi->target;
+                        nw[n2 - 2].gneg = (unsigned char)!nw[n2 - 2].gneg;
+                        n2--;
+                        for (x = pa; x <= e; x++) {
+                            nw[n2++] = o->i[x];
+                            placed[x] = 1;
+                        }
+                        ninv++;
+                        cur = e;
+                        continue;
+                    }
+                    okc = 1;
+                }
+            }
             p = labpos[mi->target];
             if (p <= 0 || placed[p] || !cl_uncond(&o->i[p - 1]))
                 break;
@@ -4608,7 +4944,7 @@ static void cl_layout(struct px_mfunc *o)
         }
     }
     if (getenv("PX_LAYOUTLOG"))
-        fprintf(stderr, "layout: %d branches go on to where the next went, %d are none\n", nthr, nmov);
+        fprintf(stderr, "layout: %d branches go on to where the next went, %d are none, %d the other way round\n", nthr, nmov, ninv);
     free(o->i);
     o->i = nw;
     o->ni = n2;
@@ -5099,6 +5435,7 @@ static void cleanup(struct px_mfunc *o)
     cl_licm(o);
     cl_layout(o);
     cl_gvn(o);
+    cl_shortc(o);
     cl_predsplit(o);
     ni = o->ni;
     /* A branch on a condition over a branch ("if p goto A; goto B; A:") is one branch on the opposite
@@ -5375,7 +5712,7 @@ static void cleanup(struct px_mfunc *o)
     }
     /* (with the liveness of the last round: what was removed in it may still count as read, no more) */
     {
-        int removed = 0;
+        int removed = 0, nfree = 0;
     for (b = 0; b < nb; b++) {
         memcpy(live, out + (size_t)b * w, (size_t)w * sizeof(unsigned));
         CL_STEP(2)
@@ -5386,7 +5723,7 @@ static void cleanup(struct px_mfunc *o)
        the guarded stretch alone (4: it begins there). */
     for (i = 0; i < ni && !getenv("PX_NOIFC"); i++) {
         struct px_minsn *br = &o->i[i];
-        int ifclog = getenv("PX_IFCLOG") != 0, armmax = px_isel_safe ? 8 : getenv("PX_IFCARM") ? atoi(getenv("PX_IFCARM")) : 12;
+        int ifclog = getenv("PX_IFCLOG") != 0, noguard0 = getenv("PX_IFCGUARDALL") != 0, armmax = px_isel_safe ? 8 : getenv("PX_IFCARM") ? atoi(getenv("PX_IFCARM")) : 12;
         int ia[2][CL_ARM], na[2], e = -1, join = -1, lt = -1, ok = 1, g = br->guard, arm, x, q;
         int un[2][CL_ARMU], us[2][CL_ARMU], nun[2];
         if (armmax > CL_ARM)
@@ -5488,9 +5825,14 @@ static void cleanup(struct px_mfunc *o)
         for (arm = 0; arm < 2; arm++)
             for (x = 0; x < na[arm]; x++) {
                 struct px_minsn *mi = &o->i[ia[arm][x]];
+                /* (what only computes values of the stretch alone - written whole before anything of the
+                   stretch reads them, read by nothing after it nor by the other arm before that writes
+                   them - needs no guard: it then waits for no predicate. PX_IFCGUARDALL: guarded too) */
+                int free_ = !px_isel_safe && !noguard0 && cl_pure(mi) && mi->nop > 0, ndf = 0;
                 for (k = 0; k < mi->nop; k++)
                     if (mi->op[k].def) {
-                        int v = mi->op[k].v, wd = cl_width(o->vkind[v]), u, y, z, firstv = 1, mine = 1, livej = 0, other = 1;
+                        int v = mi->op[k].v, wd = cl_width(o->vkind[v]), u, y, z, firstv = 1, mine = 1, livej = 0, other = 1, oread = 0, od = mi->op[k].def;
+                        ndf++;
                         for (y = 0; y <= x && firstv; y++)
                             for (z = 0; z < o->i[ia[arm][y]].nop; z++)
                                 if (o->i[ia[arm][y]].op[z].v == v && (y < x || z < k))
@@ -5504,12 +5846,23 @@ static void cleanup(struct px_mfunc *o)
                                 ;
                             if (q == nun[!arm] || us[!arm][q] != 1)
                                 other = 0;
+                            if (q < nun[!arm] && us[!arm][q] != 1)
+                                oread = 1;
                             if (in[(size_t)blk[join] * w + (u >> 5)] >> (u & 31) & 1)
                                 livej = 1;
                         }
                         if (firstv && mine && (!livej || (arm == 0 && other)))
                             mi->op[k].def = 4;
+                        if (!(firstv && mine && !livej && !oread && mi->op[k].def == 4 && od == 1) || mi->op[k].half)
+                            free_ = 0;
                     }
+                if (free_ && ndf) {
+                    for (k = 0; k < mi->nop; k++)
+                        if (mi->op[k].def == 4)
+                            mi->op[k].def = 1;
+                    nfree++;
+                    continue;
+                }
                 mi->guard = g;
                 mi->gneg = (unsigned char)(arm == 0 ? !br->gneg : br->gneg);
             }

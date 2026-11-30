@@ -216,6 +216,9 @@ static const struct px_func *xfind(const char *name, const struct px_module **m)
     return 0;
 }
 
+int (*px_cubin_code)(const struct px_func *f, struct px_code *out, const char **err);
+int px_cubin_nosched;
+
 int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *olen, FILE *log, char *why)
 {
     const struct px_func *(*find0)(const char *, const struct px_module **) = px_isel_find;
@@ -295,7 +298,7 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
                 int anysh = 0;
                 k[nk].m = mod[t];
                 k[nk].f = f;
-                if (!px_compile(mod[t], f, &k[nk].code, &err)) {
+                if (!(px_cubin_code ? px_cubin_code(f, &k[nk].code, &err) : px_compile(mod[t], f, &k[nk].code, &err))) {
                     /* (PX_ELF_PARTIAL, for tests: the file without the kernels that are not compiled yet) */
                     if (getenv("PX_ELF_PARTIAL")) {
                         if (log)
@@ -502,7 +505,7 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
         struct sass_insn nop;
         ex = (unsigned *)malloc(((size_t)k[i].code.n + 1) * 5 * sizeof *ex);
         s2 = ex + k[i].code.n + 1, co = s2 + k[i].code.n + 1, on = co + k[i].code.n + 1, ww = on + k[i].code.n + 1;
-        if (!getenv("PX_NOSCHED")) {
+        if (!getenv("PX_NOSCHED") && !px_cubin_nosched) {
             /* (stall counts for arithmetic, sched.c, where everything drains otherwise; not where a line set
                the scoreboard itself: the mbarrier instructions) */
             long ns = 0;

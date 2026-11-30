@@ -307,6 +307,195 @@ static void read_libs(void)
     px_isel_find = find_fn;
 }
 
+/* pxtool sass OUT.cubin FILE.s: a cubin of kernels written as instructions, one a line as nvdisasm prints them.
+     .kernel NAME            a kernel begins; then, each optional,
+     .param BYTES            one parameter (8, 4, 2 or 1; they lie from c[0x0][0x380] on, each aligned to its size)
+     .maxntid X Y Z          the threads of a block
+     .regs N                 R0 ... R<N-1> are named (otherwise: taken as 2)
+     .shared BYTES           shared memory of its own
+     .frame BYTES            local memory (R1 is the kernel's to set)
+     .nosched                (anywhere) the instructions keep their fields: each waits for all before it
+     .Lname:                 a place; an instruction names it as its last operand
+   // and # begin a comment. Nothing is put in front of the instructions. */
+struct skern {
+    char name[128];
+    char **line;
+    int *lab; /* of each line: the label it is (index into labn), or -1 for an instruction */
+    int nline;
+    char (*labn)[64];
+    int nlab;
+    int psz[64], npar, regs;
+    long shared, frame;
+    unsigned ntid[3];
+};
+static struct skern *sk;
+static int nsk;
+
+static int sass_code(const struct px_func *f, struct px_code *out, const char **err)
+{
+    static char eb[400];
+    struct skern *k = 0;
+    int i, j, n = 0, *labpos;
+    for (i = 0; i < nsk; i++)
+        if (!strcmp(sk[i].name, f->name))
+            k = &sk[i];
+    if (!k) {
+        *err = "no such kernel";
+        return 0;
+    }
+    labpos = (int *)malloc(((size_t)k->nlab + 1) * sizeof *labpos);
+    for (i = 0; i < k->nline; i++)
+        if (k->lab[i] >= 0)
+            labpos[k->lab[i]] = n;
+        else
+            n++;
+    memset(out, 0, sizeof *out);
+    out->n = n;
+    out->nregs = k->regs < 2 ? 2 : k->regs;
+    out->frame = k->frame;
+    out->in = (struct sass_insn *)calloc((size_t)n + 1, sizeof *out->in);
+    out->tgt = (int *)malloc(((size_t)n + 1) * sizeof *out->tgt);
+    for (i = 0, n = 0; i < k->nline; i++) {
+        char line[400], *p;
+        if (k->lab[i] >= 0)
+            continue;
+        sprintf(line, "%.300s", k->line[i]);
+        out->tgt[n] = -1;
+        p = strrchr(line, ' ');
+        if (p && p[1] == '.' && p[2] == 'L') {
+            for (j = 0; j < k->nlab && strcmp(k->labn[j], p + 1); j++)
+                ;
+            if (j == k->nlab || labpos[j] >= out->n) {
+                sprintf(eb, "%.100s: %.200s: no such place", k->name, k->line[i]);
+                *err = eb;
+                free(labpos);
+                px_code_free(out);
+                return 0;
+            }
+            out->tgt[n] = labpos[j];
+            sprintf(p + 1, "0x%x", (unsigned)labpos[j] * 16);
+        }
+        if (!px_asm(line, (sass_u64)n * 16, &out->in[n], err)) {
+            sprintf(eb, "%.100s: %.200s: %.80s", k->name, k->line[i], *err ? *err : "not assembled");
+            *err = eb;
+            free(labpos);
+            px_code_free(out);
+            return 0;
+        }
+        n++;
+    }
+    free(labpos);
+    return 1;
+}
+
+static int sass_main(char **argv)
+{
+    size_t n, on;
+    char *src = slurp(argv[3], &n), *p, *q, why[256];
+    const char *tx[64];
+    unsigned char *o;
+    struct skern *k = 0;
+    FILE *fo;
+    int i, r, ln = 0;
+    if (!src) {
+        fprintf(stderr, "pxtool: cannot read %s\n", argv[3]);
+        return 2;
+    }
+    for (p = src; *p; p = q) {
+        char *e, *c;
+        for (q = p; *q && *q != '\n'; q++)
+            ;
+        e = q;
+        if (*q)
+            q++;
+        *e = 0;
+        ln++;
+        if ((c = strstr(p, "//")) != 0 || (c = strchr(p, '#')) != 0)
+            *(e = c) = 0;
+        while (*p == ' ' || *p == '\t')
+            p++;
+        while (e > p && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r' || e[-1] == ';'))
+            *--e = 0;
+        if (!*p)
+            continue;
+        if (!strncmp(p, ".kernel ", 8)) {
+            sk = (struct skern *)realloc(sk, ((size_t)nsk + 1) * sizeof *sk);
+            k = &sk[nsk++];
+            memset(k, 0, sizeof *k);
+            sprintf(k->name, "%.120s", p + 8);
+            continue;
+        }
+        if (!strcmp(p, ".nosched")) {
+            px_cubin_nosched = 1;
+            continue;
+        }
+        if (!k) {
+            fprintf(stderr, "pxtool: %s:%d: no .kernel yet\n", argv[3], ln);
+            return 1;
+        }
+        if (!strncmp(p, ".param ", 7) && k->npar < 64)
+            k->psz[k->npar++] = atoi(p + 7);
+        else if (!strncmp(p, ".regs ", 6))
+            k->regs = atoi(p + 6);
+        else if (!strncmp(p, ".shared ", 8))
+            k->shared = atol(p + 8);
+        else if (!strncmp(p, ".frame ", 7))
+            k->frame = atol(p + 7);
+        else if (!strncmp(p, ".maxntid ", 9)) {
+            k->ntid[1] = k->ntid[2] = 1;
+            sscanf(p + 9, "%u %u %u", &k->ntid[0], &k->ntid[1], &k->ntid[2]);
+        } else {
+            k->line = (char **)realloc(k->line, ((size_t)k->nline + 1) * sizeof *k->line);
+            k->lab = (int *)realloc(k->lab, ((size_t)k->nline + 1) * sizeof *k->lab);
+            k->line[k->nline] = p;
+            k->lab[k->nline] = -1;
+            if (p[0] == '.' && p[1] == 'L' && e[-1] == ':' && e - p < 64) {
+                e[-1] = 0;
+                k->labn = (char (*)[64])realloc(k->labn, ((size_t)k->nlab + 1) * sizeof *k->labn);
+                strcpy(k->labn[k->nlab], p);
+                k->lab[k->nline] = k->nlab++;
+            } else if (p[0] == '.') {
+                fprintf(stderr, "pxtool: %s:%d: %s: not a directive\n", argv[3], ln, p);
+                return 1;
+            }
+            k->nline++;
+        }
+    }
+    if (!nsk || nsk > 64) {
+        fprintf(stderr, "pxtool: %s: %d kernels (1 to 64 are taken)\n", argv[3], nsk);
+        return 1;
+    }
+    /* (the head of each kernel as a PTX text of its own, so each has its own shared memory) */
+    for (i = 0; i < nsk; i++) {
+        char *t = (char *)malloc(4096 + 64 * 40), *w;
+        int j;
+        k = &sk[i];
+        w = t + sprintf(t, ".version 9.1\n.target sm_120a\n.address_size 64\n");
+        if (k->shared)
+            w += sprintf(w, ".shared .align 16 .b8 sh_%s[%ld];\n", k->name, k->shared);
+        w += sprintf(w, ".visible .entry %s(", k->name);
+        for (j = 0; j < k->npar; j++)
+            w += sprintf(w, "%s.param .u%d p%d", j ? ", " : "", k->psz[j] * 8, j);
+        w += sprintf(w, ")");
+        if (k->ntid[0])
+            w += sprintf(w, " .maxntid %u, %u, %u", k->ntid[0], k->ntid[1], k->ntid[2]);
+        sprintf(w, "\n{\n\tret;\n}\n");
+        tx[i] = t;
+    }
+    px_cubin_code = sass_code;
+    r = px_cubin(tx, nsk, &o, &on, stdout, why);
+    if (r < 0) {
+        fprintf(stderr, "pxtool: %s\n", why);
+        return 1;
+    }
+    if (!(fo = fopen(argv[2], "wb")) || fwrite(o, 1, on, fo) != on || fclose(fo)) {
+        fprintf(stderr, "pxtool: cannot write %s\n", argv[2]);
+        return 2;
+    }
+    printf("%d kernels\n", r);
+    return 0;
+}
+
 static int isel_main(int argc, char **argv)
 {
     int a, i, j, quiet = getenv("PX_QUIET") != 0, sv = !strcmp(argv[1], "missing");
@@ -427,6 +616,8 @@ int main(int argc, char **argv)
         printf("%d kernels\n", r);
         return 0;
     }
+    if (argc == 4 && !strcmp(argv[1], "sass"))
+        return sass_main(argv);
     if (argc >= 2 && !strcmp(argv[1], "asmrt"))
         return asmrt_main();
     if (argc >= 3 && (!strcmp(argv[1], "isel") || !strcmp(argv[1], "missing")))

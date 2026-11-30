@@ -2018,17 +2018,40 @@ static void sel(struct is *s, const struct px_stmt *st)
         /* (of floats: as doubles, whose quotient - right to some 52 bits, where 50 are enough for two operands
            of 24 - becomes the float in one rounding, also where that is below the normal numbers; and no
            operand is too small or too large as a double) */
-        int rcp = st->name[0] == 'r', it;
+        int rcp = st->name[0] == 'r', it, fast = !getenv("PX_NOFDIVFAST"), ldone = fast ? s->o->nlab++ : -1;
         struct val a = R(newv(s, PX_R_B64)), b = R(newv(s, PX_R_B64)), r = R(newv(s, PX_R_B64)), one = R(newv(s, PX_R_B64));
         struct val q = R(newv(s, PX_R_B64)), e = R(newv(s, PX_R_B64)), q2 = R(newv(s, PX_R_B64)), q0 = R(newv(s, PX_R_B64)), lim = R(newv(s, PX_R_B64));
         struct val p = R(newv(s, PX_R_PRED));
+        struct val fa = R(newv(s, PX_R_B32)), fb = R(newv(s, PX_R_B32)), res = R(newv(s, PX_R_B32));
+        if (rcp)
+            E(s, "MOV @0, 0x3f800000", 1, fa);
+        else
+            E(s, "MOV @0, $1", 2, fa, VR(s, st, 1, PX_R_B32));
+        E(s, "MOV @0, $1", 2, fb, VR(s, st, rcp ? 1 : 2, PX_R_B32));
+        if (fast) {
+            /* As ptxas has it: the estimate, one step for it, the quotient and one step for that by the exact
+               remainder - seven instructions of floats - and FCHK says for which operands that is not the
+               nearest float (ptxas calls a routine then; here the doubles below, which are right for every
+               operand and were all there was: 24 instructions, 13 of them of doubles, for each division -
+               ufsm's input_rad kernel has seven and took 29.3 ms for ptxas's 5.4). PX_NOFDIVFAST. */
+            struct val fr = R(newv(s, PX_R_B32)), fe = R(newv(s, PX_R_B32)), fq = R(newv(s, PX_R_B32)), pf = R(newv(s, PX_R_PRED));
+            struct px_minsn *mi;
+            E(s, "MUFU.RCP @0, $1", 2, fr, fb);
+            E(s, "FCHK @0, $1, $2", 3, pf, fa, fb);
+            E(s, "FFMA @0, -$1, $2, 0x3f800000", 3, fe, fb, fr);
+            E(s, "FFMA @0, $0, $1, $0", 2, fr, fe);
+            E(s, "FFMA @0, $1, $2, RZ", 3, fq, fr, fa);
+            E(s, "FFMA @0, -$1, $2, $3", 4, fe, fb, fq, fa);
+            E(s, "FFMA @0, $1, $2, $3", 4, res, fr, fe, fq);
+            mi = E(s, "BRA", 0), mi->target = ldone, mi->guard = pf.v, mi->gneg = 1;
+        }
         E(s, "MOV ^0, 0x0", 1, one);
         E(s, "MOV @0h, 0x3ff00000", 1, one);
         if (rcp)
             E(s, "MOV.64 @0, $1", 2, a, one);
         else
-            E(s, "F2F.F64.F32 @0, $1", 2, a, VR(s, st, 1, PX_R_B32));
-        E(s, "F2F.F64.F32 @0, $1", 2, b, VR(s, st, rcp ? 1 : 2, PX_R_B32));
+            E(s, "F2F.F64.F32 @0, $1", 2, a, fa);
+        E(s, "F2F.F64.F32 @0, $1", 2, b, fb);
         E(s, "MOV ^0, 0x0", 1, r);
         E(s, "MUFU.RCP64H @0h, $1h", 2, r, b);
         E(s, "DMUL @0, $1, $2", 3, q0, a, r);
@@ -2051,8 +2074,13 @@ static void sel(struct is *s, const struct px_stmt *st)
             struct val f = R(newv(s, PX_R_B32));
             E(s, "F2F.F32.F64 @0, $1", 2, f, e);
             E(s, "FSETP.GTU.AND @0, PT, |$1|, 0x7f800000, PT", 2, p, f);
-            E(s, "SEL @0, $1, 0x7fffffff, !$2", 3, V(s, st, 0), f, p);
+            E(s, "SEL @0, $1, 0x7fffffff, !$2", 3, res, f, p);
         }
+        if (fast) {
+            struct px_minsn *mi = newi(s);
+            mi->label = ldone;
+        }
+        E(s, "MOV @0, $1", 2, V(s, st, 0), res);
         return;
     }
     if (!st->guard && !getenv("PX_NORN") && na == 2 && (!strcmp(st->name, "sqrt.rn.f32") || !strcmp(st->name, "sqrt.f32"))) {
@@ -5463,7 +5491,9 @@ static void cl_gvn(struct px_mfunc *o)
                     mi->op[k].v = ren[mi->op[k].v];
             if (mi->guard >= 0 && ren[mi->guard] >= 0)
                 mi->guard = ren[mi->guard];
-            if (!reach[blk[i]] || !mi->text[0] || !plain(mi) || mi->guard >= 0 || mi->label >= 0 || mi->nop < 1 || !mi->op[0].def)
+            if (!reach[blk[i]] || !mi->text[0] || mi->guard >= 0 || mi->label >= 0 || mi->nop < 1 || !mi->op[0].def ||
+                /* (a load from the bank of constants at a number is a computation too: the bank is not written) */
+                !(plain(mi) || (mi->nop == 1 && !strncmp(mi->text, "LDC \1" "0, c[0x3][0x", 17) && !getenv("PX_NOGVNLDC"))))
                 continue;
             v = mi->op[0].v;
             if (ndef[v] != 1 || pk[v] || (o->vkind[v] > PX_R_B32 && o->vkind[v] != PX_R_F32))
@@ -5920,6 +5950,120 @@ static void cl_addr(struct px_mfunc *o)
     free(soff);
 }
 
+/* Four 32-bit loads from shared memory at 16n, 16n + 4, 16n + 8, 16n + 12 of the block's window are one
+   LDS.128 into four registers that follow each other, as ptxas has them (88 of them in ufsm's fused head
+   backward kernel, for 464 loads): in one straight line, with nothing between the first and the last of
+   the four that writes memory or is not a plain instruction or a load, the base register being the
+   window's own (S2R SR_CgaCtaId shifted by 24: its low bits are nothing) and not written between. The wide
+   load stands where the first of the four stood; each of the four becomes a copy from its member, which
+   cleanup's copies then read directly. Not when selecting again after the registers did not suffice (four
+   registers in a row are harder to find). PX_NOLDSVEC; PX_LDSVECLOG. */
+static void cl_ldsvec(struct px_mfunc *o)
+{
+    int ni = o->ni, nv0 = o->nv, i, j, k, n = 0, ng = 0;
+    int *ndef, *ldef;
+    struct px_minsn *out;
+    unsigned char *first, *memb;
+    int *grp;
+    if (getenv("PX_NOLDSVEC") || px_isel_safe || ni < 4)
+        return;
+    ndef = (int *)calloc(((size_t)nv0 + 1) * 2 + (size_t)ni + 1, sizeof(int));
+    ldef = ndef + nv0 + 1, grp = ldef + nv0 + 1;
+    first = (unsigned char *)calloc((size_t)ni + 1, 2), memb = first + ni + 1;
+    for (i = 0; i < ni; i++)
+        for (k = 0; k < o->i[i].nop; k++)
+            if (o->i[i].op[k].def) {
+                ndef[o->i[i].op[k].v]++;
+                ldef[o->i[i].op[k].v] = i;
+            }
+    o->vkind = (unsigned char *)realloc(o->vkind, (size_t)nv0 + (size_t)ni / 4 + 2);
+#define LV_IS(mi_) ((mi_)->nop == 2 && (mi_)->guard < 0 && !strncmp((mi_)->text, "LDS \1" "0, [\1" "1+0x", 14) && (mi_)->op[0].def == 1 && !(mi_)->op[0].half && \
+                    !(mi_)->op[1].half && cl_width(o->vkind[(mi_)->op[0].v]) == 1 && o->vkind[(mi_)->op[0].v] != PX_R_PRED)
+    for (i = 0; i < ni; i++) {
+        const struct px_minsn *mi = &o->i[i];
+        unsigned long o0;
+        int base, at[4], got = 1, lastj = i, ok = 1;
+        char *e;
+        if (memb[i] || !LV_IS(mi))
+            continue;
+        o0 = strtoul(mi->text + 12, &e, 16);
+        base = mi->op[1].v;
+        if (getenv("PX_LDSVECLOG") && atoi(getenv("PX_LDSVECLOG")) > 1 && i < 4000 && ng < 2)
+            fprintf(stderr, "ldsvec: %s off %lx rest '%s' base written %d times by: %s\n", mi->text, o0, e, ndef[base], o->i[ldef[base]].text);
+        /* (the window's base: S2R SR_CgaCtaId and the shift, in one register) */
+        if (strcmp(e, "]") || (o0 & 15) || ndef[base] != 2 || ldef[base] < 1 || strcmp(o->i[ldef[base]].text, "SHF.L.U32 \1" "0, \1" "1, 0x18, RZ") ||
+            o->i[ldef[base]].op[1].v != base || strncmp(o->i[ldef[base] - 1].text, "S2R \1" "0, SR_CgaCtaId", 20) || o->i[ldef[base] - 1].op[0].v != base)
+            continue;
+        at[0] = i, at[1] = at[2] = at[3] = -1;
+        for (j = i + 1; j < ni && j - i <= 40 && got < 4; j++) {
+            const struct px_minsn *mj = &o->i[j];
+            if (mj->label >= 0 || mj->target >= 0 || !mj->text[0] || !cl_rokind(mj) || !strncmp(mj->text, "ST", 2))
+                break;
+            if (!memb[j] && LV_IS(mj) && mj->op[1].v == base) {
+                unsigned long oj = strtoul(mj->text + 12, &e, 16);
+                if (!strcmp(e, "]") && oj > o0 && oj < o0 + 16 && !(oj & 3) && at[(oj - o0) / 4] < 0) {
+                    at[(oj - o0) / 4] = j;
+                    got++;
+                    lastj = j;
+                }
+            }
+        }
+        if (got < 4)
+            continue;
+        /* (the four write four different registers, and none of them is the base) */
+        for (j = 0; j < 4 && ok; j++)
+            for (k = 0; k < 4; k++)
+                if ((j != k && o->i[at[j]].op[0].v == o->i[at[k]].op[0].v) || o->i[at[j]].op[0].v == base)
+                    ok = 0;
+        if (!ok)
+            continue;
+        (void)lastj;
+        o->vkind[o->nv] = PX_R_B128;
+        first[i] = 1;
+        for (j = 0; j < 4; j++) {
+            memb[at[j]] = (unsigned char)(j + 1);
+            grp[at[j]] = o->nv;
+        }
+        o->nv++;
+        ng++;
+    }
+#undef LV_IS
+    if (ng) {
+        out = (struct px_minsn *)malloc(((size_t)ni + (size_t)ng + 1) * sizeof *out);
+        for (i = 0; i < ni; i++) {
+            struct px_minsn m = o->i[i];
+            if (first[i]) {
+                struct px_minsn w = m;
+                size_t ln = strlen(w.text);
+                if (ln + 5 < PX_MTEXT) { /* ("LDS" and what follows it, ".128" between) */
+                    memmove(w.text + 7, w.text + 3, ln - 3 + 1);
+                    memcpy(w.text + 3, ".128", 4);
+                }
+                w.op[0].v = grp[i];
+                w.op[0].def = 1;
+                w.op[0].half = 0;
+                out[n++] = w;
+                m.label = -1;
+            }
+            if (memb[i]) {
+                strcpy(m.text, "MOV \1" "0, \1" "1");
+                m.op[1].v = grp[i];
+                m.op[1].def = 0;
+                m.op[1].half = (unsigned char)(memb[i] - 1);
+                m.nop = 2;
+            }
+            out[n++] = m;
+        }
+        free(o->i);
+        o->i = out;
+        o->ni = n;
+    }
+    if (getenv("PX_LDSVECLOG"))
+        fprintf(stderr, "ldsvec: %d loads of four\n", ng);
+    free(ndef);
+    free(first);
+}
+
 static void cleanup(struct px_mfunc *o)
 {
     int navmax = getenv("PX_CSEWIN") ? atoi(getenv("PX_CSEWIN")) : 200;
@@ -5935,6 +6079,7 @@ static void cleanup(struct px_mfunc *o)
     if (navmax < 2)
         navmax = 2;
     cl_addr(o);
+    cl_ldsvec(o);
     ni = o->ni;
     if (ni < 2)
         return;

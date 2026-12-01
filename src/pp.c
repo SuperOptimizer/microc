@@ -1419,7 +1419,8 @@ void pp_init(void)
                                "#define __mcc__ 1\n"
                                "#define __LP64__ 1\n"
                                "#define __DATE__ \"Jan  1 1970\"\n"
-                               "#define __TIME__ \"00:00:00\"\n";
+                               "#define __TIME__ \"00:00:00\"\n"
+                               "#define __TIMESTAMP__ \"Thu Jan  1 00:00:00 1970\"\n";
     lex_init();
     id_define = intern_cstr("define");
     id_undef = intern_cstr("undef");

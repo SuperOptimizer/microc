@@ -47,6 +47,9 @@ STRICT static BODY_R52(r52_attr)
 STRICT static BODY_NAN(nan_attr)
 STRICT static BODY_FMA(fma_attr)
 static BODY_DIV3(div3_after_attr)
+/* (two strings in one attribute, as a library that wants both writes it) */
+__attribute__((optimize("fp-contract=off", "no-fast-math"))) static BODY_FMA(fma_attr2)
+__attribute__((optimize("fp-contract=off", "no-fast-math"))) static BODY_DIV3(div3_attr2)
 
 /* 3: clang's and MSVC's pragma, pushed and popped */
 #pragma float_control(precise, on, push)
@@ -158,6 +161,7 @@ int main(void)
     prod = a * b; /* 1 - 2^-60, rounded to 1 */
     CHECK(fma_attr(a, b, c) == prod + c && fma_fc(a, b, c) == prod + c && fma_gcc(a, b, c) == prod + c && fma_std(a, b, c) == prod + c);
     CHECK(prod + c == 0.0);
+    CHECK(fma_attr2(a, b, c) == 0.0 && div3_attr2() == 0);
     /* the environment */
     fesetround(FE_UPWARD);
     CHECK(d2u(third_now()) == 0x3fd5555555555556UL);

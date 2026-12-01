@@ -209,7 +209,10 @@ typedef struct Func {
 #define FP_CONTRACT 2  /* -ffp-contract=fast: a * b + c may be rounded once */
 #define FP_RECIP 4     /* -freciprocal-math: x / c may be x * (1 / c) */
 #define FP_NSZ 8       /* -fno-signed-zeros: +0 and -0 may be taken for each other in arithmetic */
-#define FP_FINITE 16   /* -ffinite-math-only: a comparison's or an operation's operands may be taken for finite numbers */
+#define FP_FINITE 16   /* -ffinite-math-only: a comparison's or an operation's operands may be taken for finite numbers.
+                          NOT a comparison of a value with itself (x != x, x == x) or with an infinite constant: those are
+                          the IR's tests of a number's class (what isnan, isinf and isfinite are put in line as, parse.c),
+                          and are never decided without looking, whatever the bits */
 #define FP_FAST 31
 #define FP_RN 32       /* the rounding mode may be taken for round-to-nearest and the exception flags for unread (not under
                           -frounding-math or #pragma STDC FENV_ACCESS ON): an operation on constants that is not exact is done

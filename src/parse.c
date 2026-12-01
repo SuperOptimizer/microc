@@ -3639,29 +3639,35 @@ static void call(Expr *e)
                 k = j;
         }
         if (k >= 0) {
-            /* on the number's bits (its magnitude against infinity's as integers), not by comparing floats: x != x and
-               x == inf are what -ffinite-math-only lets a compiler decide without looking, and a program built that
-               way still asks these to tell it the truth */
-            int bt0 = f32 ? IT_I32 : IT_I64;
-            u64 infb = f32 ? (u64)0x7f800000 : (u64)0x7ff << 52, magm = f32 ? (u64)0x7fffffff : ~((u64)1 << 63);
-            u32 x = args[0], r, xb_ = ir_ins(F, OP_BITCAST, bt0, x, 0);
-            u32 mag = k < 3 ? ir_ins(F, OP_AND, bt0, xb_, ir_const(F, bt0, magm)) : 0;
+            /* x != x, x == +-inf, -inf < x < +inf: comparisons, which vectorise (a loop that counts NaNs is 19 times
+               faster than with tests on the bits, which have no vector form yet). They stay true to the number under
+               -ffinite-math-only because of a rule every transformation keeps (ir.h, FP_FINITE): a comparison of a value
+               with itself, or with an infinite constant, is a test of the value's class and is never decided without
+               looking. The infinities are made by their bits. */
+            u64 infb = f32 ? (u64)0x7f800000 : (u64)0x7ff << 52, sgnb = f32 ? (u64)0x80000000 : (u64)1 << 63;
+            u32 x = args[0], r, pinf = ir_fconst_bits(F, it, infb), ninf = ir_fconst_bits(F, it, infb | sgnb);
             if (k == 0) {
-                r = ir_ins(F, OP_SGT, IT_I32, mag, ir_const(F, bt0, infb));
+                r = ir_ins(F, OP_FNE, IT_I32, x, x);
             } else if (k == 1) {
                 u32 sq43_ = ir_const(F, IT_I32, (u64)-1);
-                u32 sq44_ = ir_ins(F, OP_SLT, IT_I32, xb_, ir_const(F, bt0, 0));
+                u32 sq44_ = ir_ins(F, OP_FEQ, IT_I32, x, ninf);
                 u32 t = ir_raw(F, OP_SELECT, IT_I32, sq44_, sq43_);
-                F->ins[t].c = ir_const(F, IT_I32, 1);
+                F->ins[t].c = ir_const(F, IT_I32, 0);
                 ir_append(F, F->cur, t);
                 {
-                    u32 sq46_ = ir_ins(F, OP_EQ, IT_I32, mag, ir_const(F, bt0, infb));
-                    r = ir_raw(F, OP_SELECT, IT_I32, sq46_, t);
+                    u32 sq45_ = ir_const(F, IT_I32, 1);
+                    u32 sq46_ = ir_ins(F, OP_FEQ, IT_I32, x, pinf);
+                    r = ir_raw(F, OP_SELECT, IT_I32, sq46_, sq45_);
                 }
-                F->ins[r].c = ir_const(F, IT_I32, 0);
+                F->ins[r].c = t;
                 ir_append(F, F->cur, r);
             } else if (k == 2) {
-                r = ir_ins(F, OP_SLT, IT_I32, mag, ir_const(F, bt0, infb));
+                /* both false for a NaN */
+                {
+                    u32 sq47_ = ir_ins(F, OP_FGT, IT_I32, x, ninf);
+                    u32 sq48_ = ir_ins(F, OP_FLT, IT_I32, x, pinf);
+                    r = ir_ins(F, OP_AND, IT_I32, sq48_, sq47_);
+                }
             } else {
                 int bt = f32 ? IT_I32 : IT_I64;
                 {

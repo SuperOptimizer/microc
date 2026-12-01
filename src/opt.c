@@ -5581,6 +5581,11 @@ static void iv_widen(Func *fn)
     }
     if (off || fn->nins > 400000)
         return;
+    /* (debugging: MCC_IVWSKIP: not in the functions named; MCC_IVWONLY: in those alone) */
+    if (fn->name && getenv("MCC_IVWSKIP") && strstr(getenv("MCC_IVWSKIP"), fn->name))
+        return;
+    if (getenv("MCC_IVWONLY") && !(fn->name && strstr(getenv("MCC_IVWONLY"), fn->name)))
+        return;
     f = fn;
     compute_dom();
     for (k = 0; k < nrpo && nc < IVW_MAX; k++) {
@@ -5735,6 +5740,13 @@ static void iv_widen(Func *fn)
         u64 iv;
         if (!h || !cand[k].uses)
             continue;
+        if (getenv("MCC_IVWMAX")) { /* (debugging: the first so many only) */
+            static int nth;
+            if (nth++ >= atoi(getenv("MCC_IVWMAX"))) {
+                cand[k].uses = 0;
+                continue;
+            }
+        }
         w = ir_phi(f, h, IT_I64);
         wn = ir_raw(f, OP_ADD, IT_I64, w, ir_const(f, IT_I64, (u64)cand[k].c));
         ir_insert_before(f, cand[k].next, wn);

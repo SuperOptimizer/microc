@@ -105,6 +105,10 @@ test-x64-self: x64
 	@sh tests/x64self.sh build/stage$(STAGE)
 test-x64-pgo: x64
 	@PGO=1 sh tests/x64self.sh build/stage$(STAGE)
+# the optimiser against itself on a real program: sass/'s px built at every level must write the cubins its -O0
+# build writes for the PTX of ultra's kernels (x86-64 Linux, run where the build is; PXDIFF_FLAGS: e.g. -mglibc)
+test-pxdiff: x64
+	@sh tests/pxdiff.sh build/stage$(STAGE)/mcc $(PXDIFF_FLAGS)
 # mcc's output does not depend on the compiler that built mcc (cc-built against mcc-built, every src/*.c at -O3 / -O0; x86-64 Linux)
 test-selfrepro: x64
 	@sh tests/selfrepro.sh build/stage$(STAGE)
@@ -193,4 +197,4 @@ STAGE = 0
 clean:
 	rm -rf build
 
-.PHONY: test-dyn desk-install dlcheck hostfs test-hostfs test-x64-cuda all libc test tools test-tools test-threads ulibs test-ulibs cuda test-cuda test-mangle test-lto test-cuerr bootstrap clean
+.PHONY: test-pxdiff test-dyn desk-install dlcheck hostfs test-hostfs test-x64-cuda all libc test tools test-tools test-threads ulibs test-ulibs cuda test-cuda test-mangle test-lto test-cuerr bootstrap clean

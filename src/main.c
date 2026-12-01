@@ -461,14 +461,21 @@ static u32 x86_native(void)
 /* -m and -march options that name extensions; 0 if a is not one */
 static int x86_option(const char *a)
 {
-    static const struct { const char *name; u32 bits; } ext[] = {
-        {"sse3", XF_SSE3}, {"ssse3", XF_SSSE3 | XF_SSE3}, {"sse4.1", XF_SSE41 | XF_SSSE3 | XF_SSE3},
-        {"sse4.2", XF_SSE42 | XF_SSE41 | XF_SSSE3 | XF_SSE3}, {"sse4", XF_SSE42 | XF_SSE41 | XF_SSSE3 | XF_SSE3},
-        {"popcnt", XF_POPCNT}, {"avx", XF_AVX | XF_SSE42 | XF_SSE41 | XF_SSSE3 | XF_SSE3},
-        {"avx2", XF_AVX2 | XF_AVX | XF_SSE42 | XF_SSE41 | XF_SSSE3 | XF_SSE3}, {"fma", XF_FMA | XF_AVX},
-        {"f16c", XF_F16C | XF_AVX}, {"bmi", XF_BMI}, {"bmi2", XF_BMI2},
-        {"avx512f", XF_AVX512F | XF_V3}, {"avx512bw", XF_AVX512BW | XF_AVX512F | XF_V3},
-        {"avx512vl", XF_AVX512VL | XF_AVX512F | XF_V3}, {"avx512dq", XF_AVX512DQ | XF_AVX512F | XF_V3}};
+    /* bits: what -mNAME turns on (itself and what it is built on); own: what -mno-NAME turns off, with everything that
+       needs it (needs: the extension it cannot be without), so -mno-fma leaves AVX on and -mno-avx takes AVX2, FMA, F16C
+       and AVX-512 with it */
+    static const struct { const char *name; u32 bits, own, needs; } ext[] = {
+        {"sse3", XF_SSE3, XF_SSE3, 0}, {"ssse3", XF_SSSE3 | XF_SSE3, XF_SSSE3, XF_SSE3},
+        {"sse4.1", XF_SSE41 | XF_SSSE3 | XF_SSE3, XF_SSE41, XF_SSSE3},
+        {"sse4.2", XF_SSE42 | XF_SSE41 | XF_SSSE3 | XF_SSE3, XF_SSE42, XF_SSE41},
+        {"sse4", XF_SSE42 | XF_SSE41 | XF_SSSE3 | XF_SSE3, XF_SSE42 | XF_SSE41, XF_SSSE3},
+        {"popcnt", XF_POPCNT, XF_POPCNT, 0}, {"avx", XF_AVX | XF_SSE42 | XF_SSE41 | XF_SSSE3 | XF_SSE3, XF_AVX, XF_SSE42},
+        {"avx2", XF_AVX2 | XF_AVX | XF_SSE42 | XF_SSE41 | XF_SSSE3 | XF_SSE3, XF_AVX2, XF_AVX},
+        {"fma", XF_FMA | XF_AVX, XF_FMA, XF_AVX}, {"f16c", XF_F16C | XF_AVX, XF_F16C, XF_AVX},
+        {"bmi", XF_BMI, XF_BMI, 0}, {"bmi2", XF_BMI2, XF_BMI2, 0},
+        {"avx512f", XF_AVX512F | XF_V3, XF_AVX512F, XF_AVX2}, {"avx512bw", XF_AVX512BW | XF_AVX512F | XF_V3, XF_AVX512BW, XF_AVX512F},
+        {"avx512vl", XF_AVX512VL | XF_AVX512F | XF_V3, XF_AVX512VL, XF_AVX512F},
+        {"avx512dq", XF_AVX512DQ | XF_AVX512F | XF_V3, XF_AVX512DQ, XF_AVX512F}};
     static const char *const v3[] = {"x86-64-v3", "haswell", "broadwell", "skylake", "alderlake", "raptorlake", "meteorlake",
         "znver1", "znver2", "znver3", 0};
     static const char *const v4[] = {"x86-64-v4", "skylake-avx512", "cascadelake", "icelake-client", "icelake-server",
@@ -500,7 +507,12 @@ static int x86_option(const char *a)
             return 1;
         }
         if (strncmp(a + 2, "no-", 3) == 0 && strcmp(a + 5, ext[k].name) == 0) {
-            x86_feat &= ~ext[k].bits;
+            u32 off = ext[k].own, was = 0, j;
+            while (was != off)
+                for (was = off, j = 0; j < sizeof ext / sizeof ext[0]; j++)
+                    if (ext[j].needs & off)
+                        off |= ext[j].own;
+            x86_feat &= ~off;
             return 1;
         }
     }
@@ -697,7 +709,24 @@ static int cc_main(const char *argv0, int argc, char **argv)
         if (strcmp(a, "-E") == 0)
             preprocess_only = 1;
         else if (strcmp(a, "--version") == 0 || strcmp(a, "-v") == 0) {
+            int j, any = 0;
             puts("mcc 0.9 (C compiler, assembler and linker; speaks GNU C 5.1.0)");
+            /* with -march= / -m options on the line (before or after): the x86-64 extensions they come to, so a build log
+               says what -march=native found on the machine it ran on ("mcc -march=native -v") */
+            x86_feat = 0;
+            for (j = 0; j < argc; j++)
+                any |= x86_option(argv[j]);
+            if (any) {
+                static const struct { u32 bit; const char *name; } fn[] = {
+                    {XF_SSE3, "sse3"}, {XF_SSSE3, "ssse3"}, {XF_SSE41, "sse4.1"}, {XF_SSE42, "sse4.2"}, {XF_POPCNT, "popcnt"},
+                    {XF_AVX, "avx"}, {XF_AVX2, "avx2"}, {XF_FMA, "fma"}, {XF_F16C, "f16c"}, {XF_BMI, "bmi"}, {XF_BMI2, "bmi2"},
+                    {XF_AVX512F, "avx512f"}, {XF_AVX512BW, "avx512bw"}, {XF_AVX512VL, "avx512vl"}, {XF_AVX512DQ, "avx512dq"}};
+                printf("x86-64 extensions:");
+                for (j = 0; j < (int)(sizeof fn / sizeof fn[0]); j++)
+                    if (x86_feat & fn[j].bit)
+                        printf(" %s", fn[j].name);
+                puts(x86_feat ? "" : " none (sse2 only)");
+            }
             return 0;
         } else if (strcmp(a, "-Wa,--version") == 0) {
             puts("GNU assembler (mcc, compatible) 2.30");

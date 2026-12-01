@@ -5,6 +5,7 @@ OUT=build/test
 mkdir -p "$OUT"
 pass=0
 fail=0
+skipped=0
 
 ok() { pass=$((pass + 1)); }
 bad() { fail=$((fail + 1)); echo "FAIL: $1"; }
@@ -27,13 +28,22 @@ expect_exit() {
 }
 
 # --- Mach-O executable writer ---
-"$MCC" --test-exe "$OUT/exe42" && expect_exit exe42 42 "$OUT/exe42"
-"$MCC" --test-exe "$OUT/exe42d" data && expect_exit exe42-data 42 "$OUT/exe42d"
-expect_exit exe42-codesign 0 codesign -v "$OUT/exe42"
-expect_exit exe42d-codesign 0 codesign -v "$OUT/exe42d"
+if [ $MAC = 1 ]; then
+    if "$MCC" --test-exe "$OUT/exe42"; then expect_exit exe42 42 "$OUT/exe42"; else bad "exe42 (not written)"; fi
+    if "$MCC" --test-exe "$OUT/exe42d" data; then expect_exit exe42-data 42 "$OUT/exe42d"; else bad "exe42-data (not written)"; fi
+    expect_exit exe42-codesign 0 codesign -v "$OUT/exe42"
+    expect_exit exe42d-codesign 0 codesign -v "$OUT/exe42d"
+else
+    # (the writer still has to write them: that much is checked anywhere)
+    expect_exit exe42-written 0 "$MCC" --test-exe "$OUT/exe42"
+    expect_exit exe42-data-written 0 "$MCC" --test-exe "$OUT/exe42d" data
+    skip 4 "exe42, exe42-data, exe42-codesign, exe42d-codesign: arm64 Mach-O executables run and are verified by codesign on an arm64 Mac only"
+fi
 
 # --- Linker, fed with objects from the host compiler ---
-if [ -d tests/ld ]; then
+if [ $MAC != 1 ]; then
+    skip 6 "ld-objects, ld-rewritten, ld-rewritten-nm, ld-host-accepts, ld-host-linked, ld-undefined: mcc ld links arm64 Mach-O objects, which this machine's cc does not make (ELF links: tests/x64.sh, tests/dyn.sh)"
+elif [ -d tests/ld ]; then
     for f in a b lib1 lib2 lib3; do
         cc -c -O1 -fcommon -o "$OUT/ld_$f.o" "tests/ld/$f.c" || bad "ld (host cc $f)"
     done
@@ -51,7 +61,9 @@ if [ -d tests/ld ]; then
 fi
 
 # --- Assembler: encodings must match the host assembler ---
+[ $MAC = 1 ] || skip "$(ls tests/as/*.s 2>/dev/null | wc -l | tr -d ' ')" "as-*: the arm64 encodings are compared with an arm64 Mac's assembler through otool (x86-64: tests/x64as.sh)"
 for src in tests/as/*.s; do
+    [ $MAC = 1 ] || break
     [ -f "$src" ] || continue
     name=$(basename "$src" .s)
     "$MCC" as -o "$OUT/as_$name.o" "$src" && cc -c -o "$OUT/as_$name.ref.o" "$src"
@@ -180,5 +192,5 @@ if [ -d tests/lto ]; then
     if nm "$OUT/lto1" | grep -q unused; then bad "lto (dead functions kept)"; else ok; fi
 fi
 
-echo "$pass passed, $fail failed"
+echo "$pass passed, $fail failed, $skipped skipped"
 [ "$fail" = 0 ]

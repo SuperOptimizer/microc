@@ -1,0 +1,19 @@
+KILL
+TERM
+TERM: 143
+KILL: 137
+kill: (99999999): No such process
+no such process: 1
+kill: bad signal FOO
+bad signal: 2
+test ok 0
+a
+a.gz
+gzip: not in gzip format
+test bad: 1
+gzip: unknown option -x
+unknown option: 2
+a.gz
+2
+2
+exit 0

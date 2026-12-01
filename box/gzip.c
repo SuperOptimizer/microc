@@ -539,7 +539,7 @@ static int gz_stream(int in, int out, int decompress, int level)
 
 int gzip_main(int argc, char **argv)
 {
-    int i, decompress = 0, tostdout = 0, keep = 0, level = 6, st = 0, nfiles = 0;
+    int i, decompress = 0, tostdout = 0, keep = 0, test = 0, level = 6, st = 0, nfiles = 0;
     if (!strcmp(argv[0], "gunzip"))
         decompress = 1;
     if (!strcmp(argv[0], "zcat"))
@@ -559,11 +559,41 @@ int gzip_main(int argc, char **argv)
                 tostdout = 1;
             else if (*p == 'k')
                 keep = 1;
+            else if (*p == 't')   /* test: decompress, keep nothing of the output, keep the input */
+                test = decompress = keep = 1;
             else if (isdigit((unsigned char)*p))
                 level = *p - '0';
+            else if (*p != 'f' && *p != 'n' && *p != 'q' && *p != 'v' && *p != 'N')
+                die("unknown option -%c", *p);   /* (an option taken for another would compress what was to be read)*/
         }
     }
     fflush(stdout);
+    if (test) {   /* -t: every file (or standard input) decompresses whole: status 0 */
+        int null = open("/dev/null", O_WRONLY);
+        if (null < 0)
+            die("/dev/null: %s", strerror(errno));
+        if (!nfiles)
+            return gz_stream(0, null, 1, level);
+        for (i = 1; i < argc; i++) {
+            int in;
+            if (argv[i][0] == '-' && argv[i][1])
+                continue;
+            in = strcmp(argv[i], "-") ? open(argv[i], O_RDONLY) : 0;
+            if (in < 0) {
+                warn("%s: %s", argv[i], strerror(errno));
+                st = 1;
+                continue;
+            }
+            if (gz_stream(in, null, 1, level)) {
+                warn("%s: not a whole gzip stream", argv[i]);
+                st = 1;
+            }
+            if (in)
+                close(in);
+        }
+        close(null);
+        return st;
+    }
     if (!nfiles)
         return gz_stream(0, 1, decompress, level);
     for (i = 1; i < argc; i++) {

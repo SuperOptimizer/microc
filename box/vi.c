@@ -7,7 +7,10 @@
               a count before a command repeats it (3j, 2dd, 5x)
      insert   text; Enter, Backspace (joins lines), Tab, arrows; Esc back to normal
      :        :w [FILE], :w!, :q, :q!, :wq, :x, :N (line N), :$, :e! (read the file again)
-   Tabs show to the next multiple of 8, control characters as ^X, bytes of UTF-8 after the first take no column. */
+   Tabs show to the next multiple of 8, control characters as ^X, bytes of UTF-8 after the first take no column.
+   less [FILE] / view FILE: the same, read only: what changes the text is refused; q leaves, Space / f and b page.
+   less reads standard input when it is not a terminal (cmd | less; the keys then come from /dev/tty) and copies
+   its input through when standard output is not a terminal. */
 #include "box.h"
 #include <poll.h>
 #include <sys/ioctl.h>
@@ -38,6 +41,7 @@ static char *undo_s;
 static size_t undo_n;
 static int undo_cy, undo_cx, undo_ok;
 static Buf out;
+static int view;                /* less / view: read only */
 
 static void line_ins(int at, const char *s, int n)
 {
@@ -445,6 +449,7 @@ static int ex(const char *cmd)   /* 1: leave */
     force = c[strlen(c) - 1] == '!';
     if (force) c[strlen(c) - 1] = 0;
     if (isdigit((unsigned char)c[0])) { cy = atoi(c) - 1; clampx(); return 0; }
+    if (view && strcmp(c, "q") && strcmp(c, "$")) { snprintf(msg, sizeof msg, "read only (:q or q to leave)"); return 0; }
     if (!strcmp(c, "$")) { cy = nl - 1; return 0; }
     if (!strcmp(c, "w") || !strcmp(c, "wq") || !strcmp(c, "x")) {
         const char *p = arg[0] ? arg : fname;
@@ -466,14 +471,34 @@ static int ex(const char *cmd)   /* 1: leave */
 int vi_main(int argc, char **argv)
 {
     int count = 0, pending = 0;
-    prog = "vi";
-    if (argc > 2) die("usage: vi [FILE]");
+    const char *me = strrchr(argv[0], '/') ? strrchr(argv[0], '/') + 1 : argv[0];
+    view = !strcmp(me, "less") || !strcmp(me, "view");
+    prog = view ? me : "vi";
+    if (argc > 2) die("usage: %s [FILE]", prog);
+    if (view && (argc == 1 || !strcmp(argv[1], "-"))) {   /* less: standard input */
+        size_t n;
+        char *t;
+        int fd;
+        if (isatty(0)) die("usage: %s FILE (or: COMMAND | %s)", prog, prog);
+        t = readall(0, &n);
+        if (!isatty(1)) { fwrite(t, 1, n, stdout); return 0; }
+        text_put(t, n);
+        free(t);
+        if ((fd = open("/dev/tty", O_RDWR)) < 0 || dup2(fd, 0) < 0) die("/dev/tty: %s", strerror(errno));
+        argc = 1;
+    } else if (view && !isatty(1)) {
+        size_t n;
+        char *t = readfile(argv[1], &n);
+        if (!t) die("%s: %s", argv[1], strerror(errno));
+        fwrite(t, 1, n, stdout);
+        return 0;
+    }
     if (!isatty(0) || !isatty(1)) die("not a terminal");
     if (argc == 2) {
         fname = xstrdup(argv[1]);
         if (load(fname) < 0) snprintf(msg, sizeof msg, "\"%s\" [new file]", fname);
         else snprintf(msg, sizeof msg, "\"%s\" %d lines", fname, nl);
-    } else text_put("", 0);
+    } else if (!view) text_put("", 0);
     raw_on();
     for (;;) {
         int k, n, i;
@@ -496,6 +521,12 @@ int vi_main(int argc, char **argv)
             continue;
         }
         /* normal mode */
+        if (view && !pending) {   /* read only: paging keys, and nothing that changes the text */
+            if (k == 'q' || k == 'Q') break;
+            if (k == ' ' || k == 'f') k = K_PGDN;
+            else if (k == 'b') k = K_PGUP;
+            else if (strchr("iaIAoOxXDCJ~pPurdZ", k) || k == K_DEL) { snprintf(msg, sizeof msg, "read only (q to leave)"); count = 0; continue; }
+        }
         if (k >= '1' && k <= '9' && !pending) { count = count * 10 + k - '0'; continue; }
         if (k == '0' && count && !pending) { count *= 10; continue; }
         n = count ? count : 1;

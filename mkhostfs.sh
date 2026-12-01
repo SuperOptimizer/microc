@@ -168,6 +168,7 @@ if ! ls $dir/dropbear_*_host_key >/dev/null 2>&1; then
 fi
 keys=
 for f in $dir/dropbear_*_host_key; do keys="$keys -r $f"; done
+umask 022   # (077 was for the keys: the sessions' files are made as usual)
 # -s: no passwords (there are none in this build anyway)   -E: messages to standard error, not syslog
 # -e: sessions get this environment, the container's as its platform set it (RunPod's RUNPOD_*, CUDA_VISIBLE_DEVICES,
 #     PATH, ...), also for a command (ssh HOST CMD), which reads no profile
@@ -212,6 +213,8 @@ export PATH HOME TERM
 [ -n "$BASH_VERSION" ] && [ -r /etc/bash.bashrc ] && . /etc/bash.bashrc
 XEOF
 printf '# /etc/bash.bashrc (mkhostfs.sh)\nPS1="\\u@\\h:\\w\\$ "\nHISTFILE=${HOME:-/root}/.bash_history\n' > $R/etc/bash.bashrc
+# an interactive bash that is no login shell (RunPod's web terminal and its proxied ssh run /bin/bash) reads ~/.bashrc only
+printf '# ~/.bashrc (mkhostfs.sh)\n[ -r /etc/bash.bashrc ] && . /etc/bash.bashrc\n' > $R/root/.bashrc
 # start-container: the image's default command. With a terminal (docker run -it) it is a login shell. Without one (a pod on a
 # GPU cloud: RunPod, ...) it saves the environment the platform gave for login shells, starts ssh when a public key was given
 # (start-ssh: PUBLIC_KEY, SSH_PUBLIC_KEY or AUTHORIZED_KEYS) and stays up until the container is stopped.

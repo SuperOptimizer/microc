@@ -8304,6 +8304,8 @@ static DOp *declarator_ops(u32 *name)
 {
     DOp *head = 0, **tail = &head, *suffix = 0, *inner = 0, *op;
 
+    if (tok.kind == KW(KW_ATTRIBUTE) && !opt_cxx)
+        attributes(&dcl_attr); /* "int (__attribute__((cdecl)) *)(void)": before the '*' too */
     while (tok.kind == T_STAR || (opt_cxx && (tok.kind == T_AMP || tok.kind == T_ANDAND))) {
         op = (DOp *)arena_alloc(&A, sizeof(DOp));
         op->kind = tok.kind == T_STAR ? D_PTR : D_REF;

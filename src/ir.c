@@ -8,7 +8,7 @@ static void opcount_init(void);
 
 int ir_fp_mode(void)
 {
-    return (opt_fast_math ? FP_REASSOC : 0) | (opt_fp_contract ? FP_CONTRACT : 0) | (opt_reciprocal_math ? FP_RECIP : 0) |
+    return FP_RN | (opt_fast_math ? FP_REASSOC : 0) | (opt_fp_contract ? FP_CONTRACT : 0) | (opt_reciprocal_math ? FP_RECIP : 0) |
            (opt_no_signed_zeros ? FP_NSZ : 0) | (opt_finite_math ? FP_FINITE : 0);
 }
 
@@ -1331,14 +1331,27 @@ static u32 fold(Func *f, int op, int ty, u32 a, u32 b)
         }
         return 0;
     case OP_SITOF:
-        if (ir_is_const(f, a, &x))
-            return ir_fconst_bits(f, ty, sf_from_i64((i64)x, ty != IT_F32));
+        if (ir_is_const(f, a, &x)) {
+            u64 xr;
+            sf_inexact = 0;
+            xr = sf_from_i64((i64)x, ty != IT_F32);
+            if (sf_inexact && !(f->fp & FP_RN))
+                return 0;
+            return ir_fconst_bits(f, ty, xr);
+        }
         return 0;
     case OP_UITOF:
         if (ir_is_const(f, a, &x)) {
             if (ia->ty == IT_I32)
                 x &= 0xffffffffUL;
-            return ir_fconst_bits(f, ty, sf_from_u64(x, 0, ty != IT_F32));
+            {
+                u64 xr;
+                sf_inexact = 0;
+                xr = sf_from_u64(x, 0, ty != IT_F32);
+                if (sf_inexact && !(f->fp & FP_RN))
+                    return 0;
+                return ir_fconst_bits(f, ty, xr);
+            }
         }
         return 0;
     case OP_FTOSI:
@@ -1355,7 +1368,11 @@ static u32 fold(Func *f, int op, int ty, u32 a, u32 b)
         if (ir_is_fconst_bits(f, a, &xa)) {
             if (ia->ty == ty)
                 return ir_fconst_bits(f, ty, xa);
-            return ir_fconst_bits(f, ty, ty == IT_F32 ? sf_narrow(xa) : sf_widen(xa));
+            sf_inexact = 0;
+            xa = ty == IT_F32 ? sf_narrow(xa) : sf_widen(xa);
+            if (sf_inexact && !(f->fp & FP_RN))
+                return 0;
+            return ir_fconst_bits(f, ty, xa);
         }
         return 0;
     case OP_FNEG:
@@ -1371,8 +1388,12 @@ static u32 fold(Func *f, int op, int ty, u32 a, u32 b)
                compiler built this one and with whatever options, and on whatever machine it runs; a NaN made here
                (0 / 0, inf - inf) is the positive quiet one (x86 would make it negative) */
             int dbl = ty != IT_F32;
-            return ir_fconst_bits(f, ty, op == OP_FADD ? sf_add(xa, xb, dbl) : op == OP_FSUB ? sf_sub(xa, xb, dbl) :
-                                         op == OP_FMUL ? sf_mul(xa, xb, dbl) : sf_div(xa, xb, dbl));
+            u64 xr;
+            sf_inexact = 0;
+            xr = op == OP_FADD ? sf_add(xa, xb, dbl) : op == OP_FSUB ? sf_sub(xa, xb, dbl) : op == OP_FMUL ? sf_mul(xa, xb, dbl) : sf_div(xa, xb, dbl);
+            if (sf_inexact && !(f->fp & FP_RN))
+                return 0; /* the rounding mode in force when the program runs decides, and the inexact flag is the program's to read */
+            return ir_fconst_bits(f, ty, xr);
         }
         if (!opt_dev_fn && !opt_dev_parse && (ty == IT_F32 || ty == IT_F64)) {
             /* identities: exact for every x (NaNs, infinities, zeros of either sign) unless said otherwise */

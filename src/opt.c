@@ -183,6 +183,10 @@ static u32 nmem;
 
 static int is_pure(int op)
 {
+    /* under FENV_ACCESS a floating-point operation reads the rounding mode and writes the exception flags: it is neither
+       shared with an equal one across a call that may change the mode, nor moved, nor dropped */
+    if (!(f->fp & FP_RN) && ((op >= OP_FADD && op <= OP_FDIV) || (op >= OP_SITOF && op <= OP_FTRUNC)))
+        return 0;
     return ((op >= OP_ADD && op <= OP_ASMOUT) || op == OP_VSPLAT) && op != OP_SDIV && op != OP_UDIV && op != OP_SREM &&
            op != OP_UREM;
 }

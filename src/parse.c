@@ -30,6 +30,9 @@
 #define AT_AVX 262144      /* x86-64: target("avx2" ...): the function may use AVX */
 #define AT_MAY_ALIAS 1048576 /* may_alias: objects of the type may be read and written as other types too (Q_PUN) */
 #define AT_AVX512 524288   /* x86-64: target("avx512f" ...): and 64-byte vectors in zmm registers */
+#define AT_FPSTRICT 16777216   /* optimize("no-fast-math"): the function's arithmetic is IEEE whatever the options */
+#define AT_FPNOCONTRACT 33554432 /* optimize("fp-contract=off") */
+#define AT_FPFAST 67108864     /* optimize("fast-math" / "Ofast") */
 #define AT_DTOR 8388608      /* called when the program ends (or its shared object is unloaded) */
 #define AT_HIDDEN 1048576    /* visibility("hidden"): the symbol is this program's or shared object's own */
 #define AT_PROTECTED 2097152 /* visibility("protected"): seen from outside, but our own references mean ours */
@@ -986,6 +989,29 @@ static void attributes(Attr *a)
                 continue;
             } else if (strcmp(name, "section") == 0) {
                 a->section = attr_string();
+                continue;
+            } else if (strcmp(name, "optimize") == 0) {
+                /* gcc's: of its strings, the floating-point ones are taken (a function's own FP mode; the rest is advice) */
+                expect(T_LPAREN);
+                while (tok.kind != T_RPAREN && tok.kind != T_EOF) {
+                    if (tok.kind == T_STR) {
+                        Buf sb;
+                        const char *os;
+                        memset(&sb, 0, sizeof sb);
+                        string_literal(&sb);
+                        os = (const char *)sb.p;
+                        if (strstr(os, "no-fast-math") || strstr(os, "no-unsafe-math-optimizations"))
+                            a->flags = (a->flags | AT_FPSTRICT) & ~(u32)AT_FPFAST;
+                        else if (strstr(os, "fast-math") || strstr(os, "Ofast"))
+                            a->flags = (a->flags | AT_FPFAST) & ~(u32)AT_FPSTRICT;
+                        if (strstr(os, "fp-contract=off"))
+                            a->flags |= AT_FPNOCONTRACT;
+                        buf_free(&sb);
+                    } else {
+                        next();
+                    }
+                }
+                expect(T_RPAREN);
                 continue;
             } else if (strcmp(name, "target") == 0) {
                 {
@@ -3333,10 +3359,13 @@ static Sym *overload_pick(Sym *set, TArgs *given, Expr *av, u32 n, u32 loc)
 static int pure_math_in(const char *n)
 {
     static const char *const always[] = {"fabs", "floor", "ceil", "trunc", "round", "rint", "nearbyint", "copysign", "fmin", "fmax", 0};
+
     static const char *const noerrno[] = {"sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh", "asinh",
                                           "acosh", "atanh", "exp", "exp2", "expm1", "log", "log2", "log10", "log1p", "pow",
                                           "sqrt", "cbrt", "hypot", "erf", "erfc", "fmod", "remainder", 0};
     int k;
+    if (F && !(F->fp & FP_RN) && (strcmp(n, "rint") == 0 || strcmp(n, "nearbyint") == 0))
+        return 0; /* FENV_ACCESS: these two read the rounding mode, which a call between two of them may have changed */
     for (k = 0; always[k]; k++)
         if (strcmp(n, always[k]) == 0)
             return 1;
@@ -12570,6 +12599,8 @@ static void compound(int new_scope)
 
 static void block_item(void)
 {
+    if (F->fp & pp_fp_clear)
+        F->fp &= (u8)~pp_fp_clear; /* a floating-point pragma inside the body: the whole function, from here to the back end */
     if (tok.kind == KW(KW_EXTENSION) && is_declstart(peek()))
         next();
     if (opt_cxx && tok.kind == T_IDENT && decl_qualified()) {
@@ -12800,7 +12831,19 @@ static void func_def(Sym *s, Type *ty, u32 loc)
     cur_fn_avx512 = (s->aflags & AT_AVX512) != 0;
     cur_fn_pun = (s->aflags & AT_MAY_ALIAS) != 0;
     F->avx = (u8)(opt_avx || cur_fn_avx);
-    F->fp = (u8)ir_fp_mode();
+    {
+        /* the function's floating-point mode: the options', then the pragmas in force here, then its own attributes */
+        int m = (ir_fp_mode() | pp_fp_set) & ~pp_fp_clear;
+        if (s->aflags & AT_FPFAST)
+            m |= FP_FAST;
+        if (s->aflags & AT_FPSTRICT)
+            m &= ~FP_FAST;
+        if (s->aflags & AT_FPNOCONTRACT)
+            m &= ~FP_CONTRACT;
+        if (opt_rounding_math)
+            m &= ~FP_RN;
+        F->fp = (u8)m;
+    }
     cur_fn_kernel = cur_fn_dev && (s->aflags & AT_GLOBAL) != 0;
     cur_fn_maxntid = cur_fn_kernel ? s->maxntid & 0xffff : 0;
     opt_dev_parse = cur_fn_dev && ((s->aflags & AT_GLOBAL) || !(s->aflags & AT_HOST)); /* (not what is host code as well) */
@@ -13064,6 +13107,8 @@ static void func_def(Sym *s, Type *ty, u32 loc)
         /* (-fPIC: a function that other objects see may be defined again by the program or an object loaded earlier, and
            then theirs is meant, also by the callers beside it here: it is not put in line, unless it is declared inline or
            hidden, or -fno-semantic-interposition says the definition here is the one) */
+        if (F->fp & pp_fp_clear)
+            F->fp &= (u8)~pp_fp_clear;
         func_stash(F, (s->aflags & (AT_NOINLINE | AT_WEAK) ? 2 : s->aflags & AT_ALWAYS_INLINE ? 1 : s->is_inline && !lf->dev ? 3 :
                        opt_pic && opt_interpose && !s->is_static && !(s->aflags & (AT_HIDDEN | AT_PROTECTED)) && !opt_vis_hidden && !lf->dev ? 2 : 0) +
                           (lf->dev ? 4 : 0) + (lf->dev == 1 ? 8 : 0));

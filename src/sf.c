@@ -5,6 +5,8 @@
    a NaN operand comes out quiet with its sign and payload, the first operand's before the second's (as SSE and A64 do). */
 #include "mcc.h"
 
+int sf_inexact; /* set (never cleared here) when a result was rounded, overflowed, or lost bits on the way to an integer */
+
 #define SF_NUM 0
 #define SF_ZERO 1
 #define SF_INF 2
@@ -67,20 +69,26 @@ static u64 pack(Fmt t, int s, int e, u64 m)
 {
     int drop = 62 - t.mb;
     u64 q, rem, half = (u64)1 << (drop - 1), r, sign = s ? SIGNBIT(t) : 0;
-    if (e >= EMAX(t) + 2)
+    if (e >= EMAX(t) + 2) {
+        sf_inexact = 1;
         return sign | INF(t); /* (and e + 1 below cannot overflow an int) */
+    }
     if (e < 1) { /* subnormal, or zero: the bits below the smallest exponent's unit go */
         m = shr_sticky(m, 1 - e);
         e = 1;
     }
     q = m >> drop;
     rem = m & (((u64)1 << drop) - 1);
+    if (rem)
+        sf_inexact = 1;
     if (rem > half || (rem == half && (q & 1)))
         q++;
     /* q < 2^mb: exponent field 0 (e is 1); a carry out of the fraction adds one to the exponent field by itself */
     r = ((u64)(e - 1) << t.mb) + q;
-    if ((r >> t.mb) >= (u64)EMAX(t))
+    if ((r >> t.mb) >= (u64)EMAX(t)) {
+        sf_inexact = 1;
         return sign | INF(t);
+    }
     return sign | r;
 }
 

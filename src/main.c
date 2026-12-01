@@ -714,6 +714,10 @@ static void target_macros(void)
         pp_define("__PIC__=2");
         pp_define("__pic__=2");
     }
+    /* gcc's and clang's names for the floating-point options in force */
+    pp_define(opt_finite_math ? "__FINITE_MATH_ONLY__=1" : "__FINITE_MATH_ONLY__=0");
+    if (opt_fast_math && opt_finite_math && opt_no_signed_zeros && opt_reciprocal_math && !opt_math_errno)
+        pp_define("__FAST_MATH__");
     if (opt_fp_contract)
         pp_define("__MCC_FP_CONTRACT__"); /* a * b + c may be one rounding (-ffp-contract=fast, -ffast-math): tests/c/vec2.c */
     if (getenv("MCC_NOLDGV"))
@@ -1022,10 +1026,28 @@ static int cc_main(const char *argv0, int argc, char **argv)
         else if (strcmp(a, "-ffast-math") == 0)
             opt_fast_math = 1, opt_math_errno = 0, opt_finite_math = 1, opt_no_signed_zeros = 1, opt_reciprocal_math = 1,
             opt_fp_contract = 1; /* (as clang: -ffast-math implies -ffp-contract=fast) */
-        else if (strcmp(a, "-fassociative-math") == 0 || strcmp(a, "-funsafe-math-optimizations") == 0)
+        else if (strcmp(a, "-fassociative-math") == 0)
             opt_fast_math = 1; /* floating-point sums may be reordered (maxima / minima also need -ffinite-math-only) */
+        else if (strcmp(a, "-funsafe-math-optimizations") == 0)
+            opt_fast_math = 1, opt_reciprocal_math = 1, opt_no_signed_zeros = 1; /* gcc's set: all but finite-math-only and errno */
+        else if (strcmp(a, "-fno-unsafe-math-optimizations") == 0)
+            opt_fast_math = 0, opt_reciprocal_math = 0, opt_no_signed_zeros = 0;
         else if (strcmp(a, "-fno-fast-math") == 0)
-            opt_fast_math = 0, opt_finite_math = 0, opt_no_signed_zeros = 0, opt_reciprocal_math = 0;
+            /* everything -ffast-math set, back as it is without it */
+            opt_fast_math = 0, opt_finite_math = 0, opt_no_signed_zeros = 0, opt_reciprocal_math = 0, opt_fp_contract = 0, opt_math_errno = 1;
+        else if (strcmp(a, "-frounding-math") == 0)
+            opt_rounding_math = 1; /* every function as under #pragma STDC FENV_ACCESS ON, but for its fast-math bits */
+        else if (strcmp(a, "-fno-rounding-math") == 0)
+            opt_rounding_math = 0;
+        else if (strcmp(a, "-fno-trapping-math") == 0 || strcmp(a, "-fno-signaling-nans") == 0 || strcmp(a, "-fcx-limited-range") == 0 ||
+                 strncmp(a, "-fexcess-precision=", 19) == 0 || strcmp(a, "-fno-honor-nans") == 0 || strcmp(a, "-fno-honor-infinities") == 0 ||
+                 strcmp(a, "-fapprox-func") == 0) {
+            /* nothing to do: no operation is ever made to trap, a signalling NaN is a NaN, complex products and quotients are
+               the plain formulas already, a float or double is never kept wider than its type; the two clang names are in
+               -ffinite-math-only, which is what to give */
+            if (strcmp(a, "-fno-honor-nans") == 0 || strcmp(a, "-fno-honor-infinities") == 0)
+                opt_finite_math = 1;
+        }
         else if (strcmp(a, "-fno-signed-zeros") == 0)
             opt_no_signed_zeros = 1;
         else if (strcmp(a, "-fsigned-zeros") == 0)

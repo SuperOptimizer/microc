@@ -15,6 +15,7 @@
 
 int opt_fast_math; /* floating-point sums may be reordered */
 int opt_finite_math;
+int opt_rounding_math;
 int opt_no_signed_zeros;
 int opt_reciprocal_math; /* -freciprocal-math (in -ffast-math): x / c may be x * (1 / c) */ /* -fno-signed-zeros (in -ffast-math): +0 and -0 may be taken for each other */
 

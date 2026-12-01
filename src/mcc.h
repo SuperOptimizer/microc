@@ -19,6 +19,7 @@ u64 sf_add(u64 a, u64 b, int dbl), sf_sub(u64 a, u64 b, int dbl), sf_mul(u64 a, 
 u64 sf_neg(u64 x, int dbl), sf_widen(u64 x), sf_narrow(u64 x), sf_from_u64(u64 v, int neg, int dbl), sf_from_i64(i64 v, int dbl);
 u64 sf_scale_u64(u64 m, int e2, int dbl);
 int sf_cmp(u64 a, u64 b, int dbl), sf_trunc_u64(u64 x, int dbl, u64 *mag);
+extern int sf_inexact;
 int sf_isnan(u64 x, int dbl), sf_isfinite(u64 x, int dbl), sf_iszero(u64 x, int dbl), sf_sign(u64 x, int dbl);
 
 /* ---- util.c ---- */

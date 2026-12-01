@@ -211,6 +211,9 @@ typedef struct Func {
 #define FP_NSZ 8       /* -fno-signed-zeros: +0 and -0 may be taken for each other in arithmetic */
 #define FP_FINITE 16   /* -ffinite-math-only: a comparison's or an operation's operands may be taken for finite numbers */
 #define FP_FAST 31
+#define FP_RN 32       /* the rounding mode may be taken for round-to-nearest and the exception flags for unread (not under
+                          -frounding-math or #pragma STDC FENV_ACCESS ON): an operation on constants that is not exact is done
+                          at compile time, an operation is shared with an equal one, moved out of a loop, dropped if unused */
 int ir_fp_mode(void); /* the bits the command line's options give */
 int ir_is_fconst_bits(Func *f, u32 v, u64 *bits);
 Func *ir_func_new(void);
@@ -302,6 +305,8 @@ extern int opt_inline_hint; /* -finline-hint=: the limit for functions declared 
 extern int opt_inline_slotarg; /* -finline-slotarg=: the limit at host call sites passing the address of a local */
 extern int opt_level;
 extern int opt_fast_math;
+extern int opt_rounding_math; /* -frounding-math: every function is compiled as under #pragma STDC FENV_ACCESS ON */
+extern int pp_fp_clear, pp_fp_set; /* pp.c: the FP_* bits the pragmas in force take from / add to the options' */
 extern int opt_reciprocal_math; /* -freciprocal-math (in -ffast-math) */
 extern int opt_no_signed_zeros; /* -fno-signed-zeros (in -ffast-math) */
 extern int opt_finite_math; /* -ffinite-math-only (in -ffast-math): no NaN or infinity reaches a comparison, so a < b ? a : b may be a min */

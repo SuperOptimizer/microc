@@ -65,6 +65,84 @@ static const char **sys_dirs, **forced; /* -isystem, searched after the -I direc
 static u32 nsys_dirs, nforced;
 static u32 counter, id_va_args, id_include_next, id_warning, id_embed;
 static const char *prefix_old, *prefix_new;
+/* Floating-point pragmas: which of a function's FP_* bits (ir.h) the pragmas in force take away (pp_fp_clear) or add
+   (pp_fp_set). The parser reads the two when a function's definition starts, and takes away what a pragma inside the body
+   clears (the whole function then, never less). Each family has its own switch, so that one's "off" does not undo another's:
+     #pragma STDC FP_CONTRACT OFF | ON | DEFAULT            a * b + c is not one rounding / as the options say
+     #pragma STDC FENV_ACCESS ON | OFF | DEFAULT            the function reads or sets the rounding mode or the flags: no
+                                                            fast-math, nothing inexact at compile time, operations kept
+     #pragma float_control(precise, on | off [, push])      (clang, MSVC) on: no fast-math, no contraction
+     #pragma float_control(push) / (pop)
+     #pragma clang fp contract(off | on | fast) reassociate(off | on)
+     #pragma GCC optimize("no-fast-math" | "fast-math" | "Ofast" | "fp-contract=off" | "fp-contract=fast")
+     #pragma GCC push_options / pop_options / reset_options */
+int pp_fp_clear, pp_fp_set;
+#define FPB_REASSOC 1
+#define FPB_CONTRACT 2
+#define FPB_FAST 31
+#define FPB_RN 32
+typedef struct {
+    u8 contract, fenv, precise, clang, gcc_clear, gcc_set;
+} FpPragma;
+static FpPragma fpp, fpp_stack[32];
+static int fpp_depth;
+
+static void fpp_update(void)
+{
+    pp_fp_clear = fpp.contract | fpp.fenv | fpp.precise | fpp.clang | fpp.gcc_clear;
+    pp_fp_set = fpp.gcc_set & ~pp_fp_clear;
+}
+
+static int fpp_has(const char *s, const char *w) { return strstr(s, w) != 0; }
+
+/* s: the pragma's line after "pragma", blanks removed */
+static void fp_pragma(const char *s)
+{
+    if (strncmp(s, "STDCFP_CONTRACT", 15) == 0) {
+        fpp.contract = strcmp(s + 15, "OFF") == 0 ? FPB_CONTRACT : 0;
+    } else if (strncmp(s, "STDCFENV_ACCESS", 15) == 0) {
+        fpp.fenv = strcmp(s + 15, "ON") == 0 ? FPB_FAST | FPB_RN : 0;
+    } else if (strncmp(s, "float_control(", 14) == 0) {
+        if (fpp_has(s, "push") && fpp_depth < 32)
+            fpp_stack[fpp_depth++] = fpp;
+        if (strncmp(s + 14, "pop", 3) == 0 && fpp_depth > 0)
+            fpp = fpp_stack[--fpp_depth];
+        else if (strncmp(s + 14, "precise,on", 10) == 0)
+            fpp.precise = FPB_FAST;
+        else if (strncmp(s + 14, "precise,off", 11) == 0)
+            fpp.precise = 0;
+    } else if (strncmp(s, "clangfp", 7) == 0) {
+        if (fpp_has(s, "contract(off)"))
+            fpp.clang |= FPB_CONTRACT;
+        if (fpp_has(s, "contract(on)") || fpp_has(s, "contract(fast)"))
+            fpp.clang &= (u8)~FPB_CONTRACT;
+        if (fpp_has(s, "reassociate(off)"))
+            fpp.clang |= FPB_REASSOC;
+        if (fpp_has(s, "reassociate(on)"))
+            fpp.clang &= (u8)~FPB_REASSOC;
+    } else if (strncmp(s, "GCCoptimize", 11) == 0) {
+        if (fpp_has(s, "no-fast-math") || fpp_has(s, "no-unsafe-math-optimizations"))
+            fpp.gcc_clear |= FPB_FAST, fpp.gcc_set = 0;
+        else if (fpp_has(s, "fast-math") || fpp_has(s, "Ofast"))
+            fpp.gcc_clear = 0, fpp.gcc_set = FPB_FAST;
+        if (fpp_has(s, "fp-contract=off"))
+            fpp.gcc_clear |= FPB_CONTRACT, fpp.gcc_set &= (u8)~FPB_CONTRACT;
+        else if (fpp_has(s, "fp-contract=fast"))
+            fpp.gcc_clear &= (u8)~FPB_CONTRACT;
+    } else if (strcmp(s, "GCCpush_options") == 0) {
+        if (fpp_depth < 32)
+            fpp_stack[fpp_depth++] = fpp;
+    } else if (strcmp(s, "GCCpop_options") == 0) {
+        if (fpp_depth > 0)
+            fpp = fpp_stack[--fpp_depth];
+    } else if (strcmp(s, "GCCreset_options") == 0) {
+        fpp.gcc_clear = fpp.gcc_set = 0;
+    } else {
+        return;
+    }
+    fpp_update();
+}
+
 int pp_asm; /* assembly is being preprocessed: quotes need not balance, '#' need not stringify */
 static Buf predef;
 static u32 pp_unit; /* the number of the translation unit being read, from 1 */
@@ -1261,6 +1339,18 @@ static void directive(u32 loc)
         fprintf(stderr, "warning: #warning%.*s\n", (int)(e - s), s);
         skip_line();
     } else if (d.v == id_pragma) {
+        {
+            /* (the floating-point ones are read from the line's text: fp_pragma) */
+            char line[96];
+            const char *s = cur->lx.p;
+            size_t n = 0;
+            for (; *s && *s != '\n' && n < sizeof line - 1; s++)
+                if (*s != ' ' && *s != '\t' && *s != '\r')
+                    line[n++] = *s;
+            line[n] = 0;
+            if (line[0] == 'S' || line[0] == 'f' || line[0] == 'c' || line[0] == 'G')
+                fp_pragma(line);
+        }
         if (!dir_tok(&t))
             t.kind = T_EOF;
         if (t.kind == T_IDENT && t.v == id_once)
@@ -1431,6 +1521,7 @@ static void builtin(const char *name, int kind)
 
 void pp_init(void)
 {
+    static const FpPragma fpp0;
     static const char base[] = "#define __STDC__ 1\n"
                                "#define __mcc__ 1\n"
                                "#define __LP64__ 1\n"
@@ -1438,6 +1529,9 @@ void pp_init(void)
                                "#define __TIME__ \"00:00:00\"\n"
                                "#define __TIMESTAMP__ \"Thu Jan  1 00:00:00 1970\"\n";
     lex_init();
+    fpp = fpp0; /* the pragmas of one unit end with it */
+    fpp_depth = 0;
+    fpp_update();
     id_define = intern_cstr("define");
     id_undef = intern_cstr("undef");
     id_include = intern_cstr("include");

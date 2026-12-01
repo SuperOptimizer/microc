@@ -7424,9 +7424,11 @@ static void assign_expr(Expr *e)
         return;
     }
     lv = *e;
-    rvalue(e);
+    /* the right side first, then the old value of the left: the language leaves the order open, but gcc and clang read
+       the left side last, and "x |= f ()" with an f that changes x is written against that (gcc PR c/58943) */
     assign_expr(&r);
     rvalue(&r);
+    rvalue(e);
     binop(op, e, &r, loc);
     assign(&lv, e);
     *e = lv;

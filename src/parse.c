@@ -12316,7 +12316,12 @@ static void statement1(void)
         expect(T_COLON);
         ir_jmp(F, blk);
         F->cur = blk;
-        statement();
+        if (tok.kind == T_RBRACE)
+            return; /* C23: a label at the end of a block */
+        if (is_declstart(&tok) && !(tok.kind == T_IDENT && peek()->kind == T_COLON))
+            declaration(0); /* C23: and before a declaration */
+        else
+            statement();
         return;
     }
     case KW(KW_BREAK):
@@ -12442,8 +12447,8 @@ static void statement1(void)
             }
             if (tok.kind == T_RBRACE)
                 return; /* GNU: a label at the end of a block */
-            if (opt_cxx && is_declstart(&tok)) {
-                declaration(0);
+            if (is_declstart(&tok) && !(tok.kind == T_IDENT && peek()->kind == T_COLON)) {
+                declaration(0); /* (C23 and C++: a label before a declaration) */
                 return;
             }
             sv_pending = want;

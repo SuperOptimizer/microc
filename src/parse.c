@@ -9177,6 +9177,30 @@ static int leads_with_chars(Type *t)
     }
 }
 
+/* An array or a record that gets an initializer of its own, a list in braces or a string, where something was
+   initialised before ("{ { "foo", 1 }, [0].I = { "a" } }"): the new one replaces all of it, what it does not name
+   is zero again. */
+static void init_clear(Init *in, Type *ty, u64 off)
+{
+    u64 size, end;
+    u32 k;
+    if (off >= in->max || (ty->kind == TY_ARRAY && !ty->complete))
+        return;
+    size = type_size(ty);
+    if (!size)
+        return;
+    if (in->is_static || in->try_static) {
+        end = off + size < in->buf.len ? off + size : in->buf.len;
+        if (end > off)
+            memset(in->buf.p + off, 0, (size_t)(end - off));
+        for (k = 0; k < in->nrel; k++)
+            if (in->rel[k].off >= off && in->rel[k].off < off + size)
+                in->rel[k--] = in->rel[--in->nrel];
+    }
+    if (!in->is_static)
+        emit_mem(OP_MEMZERO, ir_slot_addr(F, in->slot, (i64)off), 0, size, 1);
+}
+
 static void init_elem(Init *in, Type *ty, u64 off, Field *bf)
 {
     if ((ty->kind != TY_ARRAY && !type_is_record(ty)) || (VK(ty) == 2 && (in->has_pending || tok.kind != T_LBRACE))) {
@@ -9185,17 +9209,20 @@ static void init_elem(Init *in, Type *ty, u64 off, Field *bf)
     }
     if (!in->has_pending) {
         if (str_array(ty, &tok)) {
+            init_clear(in, ty, off);
             init_string(in, ty, off);
             return;
         }
         if (tok.kind == T_LBRACE && str_array(ty, peek())) {
             next();
+            init_clear(in, ty, off);
             init_string(in, ty, off);
             accept(T_COMMA);
             expect(T_RBRACE);
             return;
         }
         if (accept(T_LBRACE)) {
+            init_clear(in, ty, off);
             init_list(in, ty, off, 1, 0);
             return;
         }

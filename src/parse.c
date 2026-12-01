@@ -143,6 +143,7 @@ static u32 sret_slot;
 static u32 cur_named_gr, cur_named_fr; /* argument registers taken by the named parameters */
 static Type *va_list_type; /* Linux: the record behind __builtin_va_list */
 static Label *labels;
+static u32 fn_entry, fn_nlabels; /* the function being read: its first block, and the labels defined in it so far */
 static u32 nlabel_index; /* labels of this function whose address was taken */
 static u32 cgoto_blk, cgoto_slot; /* where every `goto *p` goes, and the slot that carries p there */
 static u32 break_blk, cont_blk;
@@ -8329,7 +8330,13 @@ static DOp *declarator_ops(u32 *name)
             while (tok.kind == KW(KW_STATIC) || tok.kind == KW(KW_CONST) || tok.kind == KW(KW_VOLATILE) ||
                    tok.kind == KW(KW_RESTRICT))
                 next(); /* C99, in parameters */
-            if (tok.kind != T_RBRACK) {
+            if (tok.kind == T_STAR && peek()->kind == T_RBRACK) {
+                /* C99 [*], in a prototype: a variable length array of a size not said. Taken as one element, so
+                   that it can be the element of an array in turn; the definition's [n] goes with it */
+                next();
+                op->len = 1;
+                op->complete = 1;
+            } else if (tok.kind != T_RBRACK) {
                 i64 n = array_len(&op->vla);
                 if (n < 0)
                     error_at(tok.loc, "array size is negative");
@@ -10189,6 +10196,20 @@ static int declaration(int file_scope)
                 }
                 s->slot = ir_new_slot(F, 8, 8);
                 s->byref = 1;
+                if (F->cur && fn_nlabels && F == fn_func) {
+                    /* a goto may lead back to before this declaration: the array's life ends there, and reaching the
+                       declaration again starts from the stack as it was the first time (gcc.c-torture 20040811-1.c,
+                       vla-dealloc-1.c: a million rounds of "lab:; int x[n]; ... goto lab;" ran out of stack). The
+                       slot is 0 until the declaration has been reached once. */
+                    u32 ds = ir_slot_addr(F, ir_new_slot(F, 8, 8), 0), zero = ir_const(F, IT_I64, 0), t, sp, st;
+                    st = ir_raw(F, OP_STORE, IT_VOID, ds, zero);
+                    F->ins[st].mem = M_64;
+                    ir_append(F, fn_entry, st);
+                    t = ir_load(F, IT_I64, M_64, ds);
+                    sp = select64(t, t, ir_call(F, IT_I64, ir_const(F, IT_I64, 1), &zero, 1, 1, IF_ALLOCA));
+                    ir_call(F, IT_VOID, ir_const(F, IT_I64, 2), &sp, 1, 1, IF_ALLOCA);
+                    ir_store(F, M_64, ds, sp);
+                }
                 if (F->cur && level > 1 && ncleanup < 64) {
                     /* the first of a scope inside the function's own: the space lasts as long as the
                        scope, which matters when that is the body of a loop */
@@ -11743,6 +11764,7 @@ static void statement(void)
             if (l->defined)
                 error_at(loc, "duplicate label '%s'", intern_str(tok.v));
             l->defined = 1;
+            fn_nlabels++;
             next();
             next();
             ir_jmp(F, l->blk);
@@ -12013,6 +12035,8 @@ static void func_def(Sym *s, Type *ty, u32 loc)
     F = fn_func;
     ir_func_reset(F);
     F->cur = ir_new_block(F);
+    fn_entry = F->cur;
+    fn_nlabels = 0;
     F->name = intern_str(s->name);
     cur_fn_name = F->name;
     memset(nsw_vals, 0, sizeof nsw_vals); /* nothing is known of the sums of the function before */

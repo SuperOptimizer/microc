@@ -113,4 +113,5 @@ is_ mktemp-dir "$(p=$(mktemp -d -p t myXXXXXXXX); stat -c '%F %a' $p; echo ${#p}
 12"
 is_ mktemp-differ "$(for i in 1 2 3 4 5 6 7 8; do mktemp -u; done | sort -u | wc -l)" 8
 done_group mktemp
+chmod -R u+rwX t # (so that the next run can clear this one away)
 exit 0

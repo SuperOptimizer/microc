@@ -85,6 +85,7 @@ typedef struct Tag {
     u32 name;
     Type *ty;
     u32 level;
+    u32 def_loc; /* a record: where its members are declared */
     struct Tag *shadow;
     struct Tag *scope_next;
 } Tag;
@@ -7985,6 +7986,7 @@ static Tag *bind_tag(u32 name, Type *ty)
     t->name = name;
     t->ty = ty;
     t->level = level;
+    t->def_loc = 0;
     t->shadow = tags[name];
     tags[name] = t;
     t->scope_next = scopes[level].tags;
@@ -8175,8 +8177,16 @@ static Type *record_spec(void)
 body:
     if (!accept(T_LBRACE))
         return t;
-    if (t->complete)
-        error_at(loc, "redefinition of '%s'", intern_str(name));
+    if (t->complete) {
+        /* (the same tokens read again, a loop's condition or body that is read once for each copy made of it:
+           "while (sizeof(struct s { int a; }) > n)": the same declaration, a new type each time) */
+        if (!tag || tag->def_loc != loc || opt_cxx)
+            error_at(loc, "redefinition of '%s'", intern_str(name));
+        tag = bind_tag(name, type_record(kind, name));
+        t = tag->ty;
+    }
+    if (tag)
+        tag->def_loc = loc;
     if (opt_cxx)
         push_scope(); /* where the members that are constants and types can be seen by the rest of the body */
     while (tok.kind != T_RBRACE) {
@@ -11562,6 +11572,18 @@ static void statement(void)
     }
 }
 
+/* (and so is each statement they govern: "if (x) c = sizeof(struct foo { int a; });") */
+static void substatement(void)
+{
+    if (opt_c99 && !opt_cxx && tok.kind != T_LBRACE) {
+        push_scope();
+        statement();
+        pop_scope();
+    } else {
+        statement();
+    }
+}
+
 static void statement1(void)
 {
     u32 saved_break = break_blk, saved_cont = cont_blk, saved_bl = break_level, saved_cl = cont_level;
@@ -11698,12 +11720,12 @@ static void statement1(void)
         eb = ir_new_block(F);
         ir_br(F, c, tb, eb);
         F->cur = tb;
-        statement();
+        substatement();
         if (accept(KW(KW_ELSE))) {
             end = ir_new_block(F);
             ir_jmp(F, end);
             F->cur = eb;
-            statement();
+            substatement();
             ir_jmp(F, end);
             F->cur = end;
         } else {
@@ -11739,7 +11761,7 @@ static void statement1(void)
         break_level = level;
         cont_blk = latch;
         cont_level = level;
-        statement();
+        substatement();
         ir_jmp(F, latch);
         F->cur = latch;
         replay(ct, n);
@@ -11756,7 +11778,7 @@ static void statement1(void)
         break_level = level;
         cont_blk = cond;
         cont_level = level;
-        statement();
+        substatement();
         ir_jmp(F, cond);
         F->cur = cond;
         if (!accept(KW(KW_WHILE)))
@@ -11918,7 +11940,7 @@ static void statement1(void)
                             break_level = cont_level = level;
                             uv->val = unroll_fit(uv->ty, uval);
                             replay(btk, bn);
-                            statement();
+                            substatement();
                             break_blk = s_break;
                             cont_blk = s_cont;
                             break_level = s_bl;
@@ -12054,7 +12076,7 @@ static void statement1(void)
                     cont_blk = cnt;
                     cont_level = level;
                     replay(btk, bn);
-                    statement();
+                    substatement();
                     ir_jmp(F, cnt);
                     F->cur = cnt;
                     replay(stk, sn);
@@ -12091,7 +12113,7 @@ static void statement1(void)
                     cont_blk = cnt;
                     cont_level = level;
                     replay(btk, bn);
-                    statement();
+                    substatement();
                     ir_jmp(F, cnt);
                     F->cur = cnt;
                     replay(stk, sn);
@@ -12130,7 +12152,7 @@ static void statement1(void)
                 cont_blk = cnt;
                 cont_level = level;
                 replay(btk, bn);
-                statement();
+                substatement();
                 ir_jmp(F, cnt);
                 F->cur = cnt;
                 unroll_step(uv, stk, sn, &uval);
@@ -12164,7 +12186,7 @@ static void statement1(void)
                     cont_blk = cnt;
                     cont_level = level;
                     replay(btk, bn);
-                    statement();
+                    substatement();
                     ir_jmp(F, cnt);
                     if (cnt != step) {
                         F->cur = cnt;
@@ -12234,7 +12256,7 @@ static void statement1(void)
         break_level = level;
         cont_blk = step;
         cont_level = level;
-        statement();
+        substatement();
         ir_jmp(F, step);
         F->cur = end;
         pop_scope();
@@ -12260,7 +12282,7 @@ static void statement1(void)
         ir_jmp(F, dispatch);
         break_blk = end;
         break_level = level;
-        statement();
+        substatement();
         ir_jmp(F, end);
         cur_switch = sw.outer;
         n = ncases - sw.first_case;

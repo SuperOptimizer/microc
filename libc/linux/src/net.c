@@ -76,6 +76,48 @@ const char *inet_ntop(int af, const void *src, char *dst, socklen_t n)
         errno = ENOSPC;
         return 0;
     }
+    if (af == AF_INET6) {
+        /* RFC 5952: lower case, the longest run of zero groups (two or more) as ::, an IPv4 tail for ::ffff:a.b.c.d */
+        const unsigned char *p = src;
+        unsigned g[8];
+        char buf[64], *o = buf;
+        int i, best = -1, bestlen = 0, run = -1, runlen = 0, v4 = 1, ng = 8;
+        for (i = 0; i < 8; i++)
+            g[i] = (unsigned)p[2 * i] << 8 | p[2 * i + 1];
+        for (i = 0; i < 5; i++)
+            if (g[i])
+                v4 = 0;
+        if (v4 && g[5] == 0xffff)
+            ng = 6;
+        for (i = 0; i < ng; i++) {
+            if (g[i] == 0) {
+                if (run < 0)
+                    run = i, runlen = 0;
+                if (++runlen > bestlen)
+                    best = run, bestlen = runlen;
+            } else
+                run = -1;
+        }
+        if (bestlen < 2)
+            best = -1;
+        for (i = 0; i < ng; i++) {
+            if (i == best) {
+                *o++ = ':';
+                if (i + bestlen == ng)
+                    *o++ = ':';
+                i += bestlen - 1;
+                continue;
+            }
+            o += sprintf(o, i && !(best >= 0 && i == best + bestlen) ? ":%x" : (i ? ":%x" : "%x"), g[i]);
+        }
+        if (ng == 6)
+            o += sprintf(o, "%s%u.%u.%u.%u", o > buf && o[-1] == ':' ? "" : ":", p[12], p[13], p[14], p[15]);
+        *o = 0;
+        if (strlen(buf) < n)
+            return strcpy(dst, buf);
+        errno = ENOSPC;
+        return 0;
+    }
     errno = EAFNOSUPPORT;
     return 0;
 }
@@ -84,6 +126,55 @@ int inet_pton(int af, const char *src, void *dst)
 {
     unsigned char b[4];
     int i;
+    if (af == AF_INET6) {
+        unsigned char out[16];
+        const char *p = src, *q;
+        int n = 0, gap = -1;
+        memset(out, 0, 16);
+        if (p[0] == ':' && p[1] == ':') {
+            gap = 0;
+            p += 2;
+        } else if (p[0] == ':')
+            return 0;
+        while (*p) {
+            unsigned v = 0;
+            int digits = 0;
+            for (q = p; isxdigit((unsigned char)*q) && digits < 4; q++, digits++)
+                v = v * 16 + (unsigned)(isdigit((unsigned char)*q) ? *q - '0' : (*q | 32) - 'a' + 10);
+            if (*q == '.' && n <= 12) { /* an IPv4 tail */
+                if (inet_pton(AF_INET, p, out + n) != 1)
+                    return 0;
+                n += 4;
+                p = "";
+                break;
+            }
+            if (!digits || n > 14)
+                return 0;
+            out[n++] = (unsigned char)(v >> 8), out[n++] = (unsigned char)v;
+            p = q;
+            if (!*p)
+                break;
+            if (*p != ':')
+                return 0;
+            p++;
+            if (*p == ':') {
+                if (gap >= 0)
+                    return 0;
+                gap = n;
+                p++;
+            } else if (!*p)
+                return 0;
+        }
+        if (gap >= 0) {
+            if (n == 16)
+                return 0;
+            memmove(out + 16 - (n - gap), out + gap, (size_t)(n - gap));
+            memset(out + gap, 0, (size_t)(16 - n));
+        } else if (n != 16)
+            return 0;
+        memcpy(dst, out, 16);
+        return 1;
+    }
     if (af != AF_INET) {
         errno = EAFNOSUPPORT;
         return -1;

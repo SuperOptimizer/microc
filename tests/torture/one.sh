@@ -229,11 +229,14 @@ llvm-*)
     exp_exit=1; exp_stderr=1
     fl=
     [ -f "$d/$b.reference_output.small" ] && { exp=$d/$b.reference_output.small; fl=-DSMALL_PROBLEM_SIZE; }
-    case $name in *Polybench*) fl="$fl -I$T_ROOT/Benchmarks/Polybench/utilities -DPOLYBENCH_DUMP_ARRAYS -DFP_ABSTOLERANCE=1e-5 $T_ROOT/Benchmarks/Polybench/utilities/polybench.c" ;; esac
+    case $name in *Polybench*) fl="$fl -I$T_ROOT/Benchmarks/Polybench/utilities -DPOLYBENCH_DUMP_ARRAYS -DFP_ABSTOLERANCE=1e-5 -DFMA_DISABLED=1" ;; esac
     case $name in */Vector/AVX512*)
         grep -q avx512bw /proc/cpuinfo || all SKIP "no AVX-512 on this machine"
-        fl="$fl -mavx512f -mavx512bw -mavx512dq -mavx512vl" ;;
+        # (their build passes -fms-extensions, for __int64)
+        fl="$fl -mavx512f -mavx512bw -mavx512dq -mavx512vl -D__int64=long" ;;
     esac
+    # the arguments their build runs the program with (RUN_OPTIONS in the directory's Makefile; read, never run)
+    case $name in */SignlessTypes/*) runargs=31415926 ;; esac
     T_CMP="sh $T_HERE/fpcmp.sh"
     for lv in $T_LEVELS; do
         # shellcheck disable=SC2086

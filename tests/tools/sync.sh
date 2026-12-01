@@ -49,6 +49,62 @@ msync -a --delete src/ d5 > out 2> err && same msync-in-the-way d5
 is msync-no-temporaries "$(find d1 d5 -name '.msync.*' | wc -l | tr -d ' ')" 0
 msync -a nothing-here d6 2> err; is msync-missing-source "$? $(grep -c 'nothing-here' err)" "1 1"
 
+# ---- a transfer that is cut off, and taken up again. The "ssh" here runs the far side on this machine and lets only
+# so many bytes of its answer through; `wire` is what did come through.
+cat > cutssh <<XEOF
+#!$B/sh
+shift
+$B/sh -c "\$*" | head -c \${CUT:-999999999} | tee $W/wire
+XEOF
+chmod 755 cutssh
+C="-e $W/cutssh --msync-path=$B/msync"
+mkdir psrc; head -c 20000000 /dev/urandom > psrc/big; seq 1 400000 > psrc/text; echo tiny > psrc/tiny
+CUT=6000000 msync -a $C x:$W/psrc/ p1 2> err; is partial-cut-fails "$? $([ -e p1/big ] && echo there)" "2 "
+is partial-kept "$([ $(stat -c %s p1/.msync.big.part) -gt 4000000 ] && echo kept)" kept
+out=$(msync -av $C x:$W/psrc/ p1 2>&1); cmp -s psrc/big p1/big && cmp -s psrc/text p1/text && ok partial-resumed || { bad partial-resumed; echo "$out" | head -3; }
+is partial-sent-the-rest "$([ $(wc -c < wire) -lt 19000000 ] && echo less)" less
+is partial-none-left "$(find p1 -name '.msync.*' | wc -l | tr -d ' ')" 0
+# the source changed where the kept part was: all of it again
+CUT=6000000 msync -a $C x:$W/psrc/ p2 2> err; printf X | dd of=psrc/big bs=1 seek=100 conv=notrunc 2> /dev/null
+msync -a $C x:$W/psrc/ p2 2> err && cmp -s psrc/big p2/big && is partial-changed-source "$([ $(wc -c < wire) -gt 20000000 ] && echo whole)" whole
+# the source became shorter than what was kept
+CUT=6000000 msync -a $C x:$W/psrc/ p3 2> err; head -c 1000 psrc/text > short; mkdir p3src; cp short p3src/big
+msync -a $C x:$W/p3src/ p3 2> err; cmp -s short p3/big && ok partial-shorter-source || bad partial-shorter-source
+# --delete leaves what is kept of a file that is to come; --no-partial keeps nothing
+CUT=6000000 msync -a $C x:$W/psrc/ p4 2> err; msync -a --delete $C x:$W/psrc/ p4 2> err; cmp -s psrc/big p4/big && is partial-with-delete "$([ $(wc -c < wire) -lt 19000000 ] && echo less)" less
+CUT=6000000 msync -a --no-partial $C x:$W/psrc/ p5 2> err; is no-partial "$? $(find p5 -name '.msync.*' | wc -l | tr -d ' ')" "2 0"
+# pushed (the far side receives and is cut off when this side goes away)
+( msync -a --msync-path=$B/msync -e "$W/cutssh" psrc/ x:$W/p6 2> err & p=$!; sleep 1; kill $p ) 2> /dev/null; wait
+msync -a $C psrc/ x:$W/p6 2> err && cmp -s psrc/big p6/big && cmp -s psrc/text p6/text && ok partial-push || bad partial-push
+
+# ---- -z: the same files, less on the wire for what compresses; cut off and taken up as well
+msync -az $C x:$W/psrc/ z1 2> err && cmp -s psrc/big z1/big && cmp -s psrc/text z1/text && cmp -s psrc/tiny z1/tiny && ok z-pull || { bad z-pull; head -3 err; }
+is z-less-on-the-wire "$([ $(wc -c < wire) -lt 21500000 ] && echo less)" less
+mkdir zsrc; seq 1 2000000 > zsrc/text; cp psrc/tiny zsrc/; gzip -c zsrc/text > zsrc/packed.gz
+msync -az $C zsrc/ x:$W/z2 2> err && diff -r zsrc z2 > /dev/null && ok z-push || { bad z-push; head -3 err; }
+msync -az $C x:$W/zsrc/ z3 2> err; n=$(wc -c < wire); is z-text-shrinks "$([ $n -lt $(($(wc -c < zsrc/text) / 2 + $(wc -c < zsrc/packed.gz))) ] && echo shrinks)" shrinks
+msync -az zsrc/ z4 && diff -r zsrc z4 > /dev/null && ok z-local || bad z-local
+CUT=2500000 msync -az $C x:$W/zsrc/ z5 2> err; s1=$?; msync -az $C x:$W/zsrc/ z5 2> err; diff -r zsrc z5 > /dev/null && is z-cut-and-resumed $s1 2
+truncate -s 300000000 zsrc/sparse; msync -az zsrc/ z6 && cmp -s zsrc/sparse z6/sparse && ok z-zeros || bad z-zeros; rm zsrc/sparse
+
+# ---- --exclude / --include
+mkdir -p xs/keep xs/build/obj xs/sub/build xs/logs; for f in a.c a.o keep/b.c keep/b.o build/obj/c.o sub/build/d sub/e.txt logs/x.log logs/keep.log top.log; do echo $f > xs/$f; done
+ls_of() { (cd $1 && find . -type f | sort | tr '\n' ' '); }
+msync -a --exclude='*.o' xs/ x1; is exclude-name "$(ls_of x1)" "./a.c ./keep/b.c ./logs/keep.log ./logs/x.log ./sub/build/d ./sub/e.txt ./top.log "
+msync -a --exclude=build/ xs/ x2; is exclude-directory "$(ls_of x2)" "./a.c ./a.o ./keep/b.c ./keep/b.o ./logs/keep.log ./logs/x.log ./sub/e.txt ./top.log "
+msync -a --exclude=/build xs/ x3; is exclude-anchored "$(ls_of x3)" "./a.c ./a.o ./keep/b.c ./keep/b.o ./logs/keep.log ./logs/x.log ./sub/build/d ./sub/e.txt ./top.log "
+msync -a --include=keep.log --exclude='*.log' --exclude '*.o' --exclude build xs/ x4; is include-first "$(ls_of x4)" "./a.c ./keep/b.c ./logs/keep.log ./sub/e.txt "
+msync -a --exclude=sub/build xs/ x5; is exclude-path "$(ls_of x5)" "./a.c ./a.o ./build/obj/c.o ./keep/b.c ./keep/b.o ./logs/keep.log ./logs/x.log ./sub/e.txt ./top.log "
+printf '# comment\n*.o\n+ keep.log\n- *.log\n' > rules; msync -a --exclude-from=rules xs/ x6; is exclude-from "$(ls_of x6)" "./a.c ./keep/b.c ./logs/keep.log ./sub/build/d ./sub/e.txt "
+msync -a $C --exclude='*.o' x:$W/xs/ x7 2> err; is exclude-far-sender "$(ls_of x7)" "$(ls_of x1)"
+# what is excluded is not deleted either; what is not, is
+msync -a xs/ x8; echo mine > x8/mine.o; echo stray > x8/stray; msync -a --delete --exclude='*.o' xs/ x8
+is exclude-and-delete "$([ -f x8/mine.o ] && echo kept) $([ -e x8/stray ] || echo gone)" "kept gone"
+
+# ---- --progress: a line for each file on standard error
+msync -a --progress psrc/ g1 2> err; is progress "$(grep -c '100%' err) $(grep -c '^big  ' err)" "3 1"
+msync -aP -v psrc/ g2 > out 2> err; is progress-P "$(grep -c '100%' err) $(tail -1 out | cut -d, -f1)" "3 3 files"
+
 # ---- through ssh
 . $S/sshd.inc
 if sshd_start 28622; then

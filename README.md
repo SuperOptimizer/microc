@@ -301,6 +301,11 @@ here does cryptography), by two tools of mbox:
   program is told apart (`it has no scp program to talk to`) and the status is 1. The image's `scp` is this one, not
   Dropbear's.
 
+A transfer that is cut off goes on where it stopped: what arrived stays as `.msync.NAME.part`, and the next run
+sends only the rest when the source still begins with those bytes (`--no-partial` to keep nothing). `-z` sends each
+file as a Zstandard stream of our own; `--exclude`, `--include`, `--exclude-from` are rsync's first-match rules;
+`--progress` / `-P` print how much, how fast and how long still for each file. Both sides must be the same msync
+(the protocol is numbered and says so when they are not).
 `tests/tools/sync.sh` runs both against a Dropbear server of ours on the loopback: trees with links, empty
 directories, odd names and a 4.5 GB file that is nearly all hole, both directions, changes and `--delete`; scp
 with ours on both sides, with OpenSSH's scp on the far side, and with OpenSSH's scp on the near side.

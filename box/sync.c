@@ -7,6 +7,14 @@
    is not rsync's: the list of the source (kind, mode, time, size, name), back the numbers of the files that are
    wanted, then those files whole, each with an XXH64 of what was sent of it; a file arrives beside its place and is moved
    there when it is whole. Runs of zeros travel as their length and become holes.
+     A transfer that was cut off is taken up where it stopped: what arrived stays beside the file's place as
+   .msync.NAME.part, the next run tells the sender how much of it there is and its checksum, and when the sender's file
+   begins with those bytes only the rest travels (--no-partial: nothing is kept, a file starts again from its beginning).
+     -z            a file travels as a Zstandard stream (ours, zstd.c), unless it is small or compressed by its name
+     --exclude=PATTERN --include=PATTERN --exclude-from=FILE   rsync's rule: the first that matches decides; a pattern
+                   with a / in it is matched against the path from the top of the transfer, another against the name;
+                   one that ends in / is for directories; what is excluded is not deleted by --delete either
+     --progress    a line for each file on standard error: how much, how fast, how long still (-P: with --partial)
 
    scp [-r] [-p] [-q] [-P PORT] [-i KEY] [-o OPT] [-S SSH] SRC... DEST speaks the old scp (rcp) protocol with the
    `scp -t` / `scp -f` it starts on the far side, and is that far side itself for another machine's scp. */
@@ -260,7 +268,7 @@ static void set_times(const char *path, long mtime)
 
 /* ================================================================ msync ================================== */
 
-#define MS_MAGIC "msync 1\n"
+#define MS_MAGIC "msync 2\n"
 #define F_REC 1     /* -r: into directories */
 #define F_LINKS 2   /* -l: symbolic links as links */
 #define F_PERMS 4   /* -p */
@@ -269,6 +277,9 @@ static void set_times(const char *path, long mtime)
 #define F_DELETE 32
 #define F_DRY 64
 #define F_VERBOSE 128
+#define F_PARTIAL 256  /* what arrived of a file stays, and is gone on from */
+#define F_PROGRESS 512
+#define F_COMPRESS 1024
 
 typedef struct Ent {
     char *path, *src, *link; /* path: as both sides name it; src: where the sender has it */
@@ -289,6 +300,154 @@ static void ms_warn(const char *fmt, const char *a, const char *b)
     fprintf(stderr, fmt, a, b);
     fprintf(stderr, "\n");
     ms_errors++;
+}
+
+/* ---- --exclude / --include */
+typedef struct Rule {
+    int include;
+    char *pat;
+} Rule;
+static Rule *rules;
+static int nrules;
+
+static void rule_add(int include, const char *pat)
+{
+    rules = xrealloc(rules, (size_t)(nrules + 1) * sizeof *rules);
+    rules[nrules].include = include;
+    rules[nrules++].pat = xstrdup(pat);
+}
+/* is the path (from the top of the transfer) left out */
+static int excluded(const char *rel, int isdir)
+{
+    int i;
+    const char *base = strrchr(rel, '/') ? strrchr(rel, '/') + 1 : rel;
+    for (i = 0; i < nrules; i++) {
+        char *pat = rules[i].pat;
+        size_t n = strlen(pat);
+        int m, dironly = n > 1 && pat[n - 1] == '/';
+        if (dironly) {
+            if (!isdir)
+                continue;
+            pat[n - 1] = 0;
+        }
+        if (pat[0] == '/')
+            m = fnmatch(pat + 1, rel, FNM_PATHNAME) == 0;
+        else if (strchr(pat, '/')) {
+            /* anywhere in the tree: at the top, or after any directory */
+            const char *r = rel;
+            for (m = 0; !m && r; r = strchr(r, '/') ? strchr(r, '/') + 1 : 0)
+                m = fnmatch(pat, r, strstr(pat, "**") ? 0 : FNM_PATHNAME) == 0;
+        } else
+            m = fnmatch(pat, base, 0) == 0;
+        if (dironly)
+            pat[n - 1] = '/';
+        if (m)
+            return !rules[i].include;
+    }
+    return 0;
+}
+
+/* ---- --progress: a line on standard error for the file that travels */
+typedef struct Prog {
+    const char *name;
+    zu64 size, start;
+    double t0, last;
+    int on;
+} Prog;
+static double now_s(void)
+{
+    struct timeval tv;
+    gettimeofday(&tv, 0);
+    return (double)tv.tv_sec + (double)tv.tv_usec / 1e6;
+}
+static void human(char *b, size_t n, double v)
+{
+    static const char *const u[] = {"B", "KB", "MB", "GB", "TB"};
+    int i = 0;
+    for (; v >= 1024 && i < 4; i++)
+        v /= 1024;
+    snprintf(b, n, i ? "%.1f %s" : "%.0f %s", v, u[i]);
+}
+static void prog_show(Prog *p, zu64 done, int final)
+{
+    static int tty = -1;
+    double t, rate;
+    char a[32], sz[32], r[32], eta[40];
+    if (!p->on)
+        return;
+    if (tty < 0)
+        tty = isatty(2);
+    t = now_s();
+    if (!final && (!tty || t - p->last < 0.5))
+        return;
+    p->last = t;
+    rate = t - p->t0 > 0.001 && done > p->start ? (double)(done - p->start) / (t - p->t0) : 0;
+    eta[0] = 0;
+    if (!final && rate > 0 && p->size > done) {
+        long sec = (long)((double)(p->size - done) / rate);
+        snprintf(eta, sizeof eta, "  %ld:%02ld:%02ld left", sec / 3600, sec / 60 % 60, sec % 60);
+    } else if (final && p->start)
+        snprintf(eta, sizeof eta, "  (gone on from %lu)", (unsigned long)p->start);
+    human(a, sizeof a, (double)done);
+    human(sz, sizeof sz, (double)p->size);
+    human(r, sizeof r, rate);
+    fflush(stdout);
+    fprintf(stderr, "%s%s  %s / %s  %d%%  %s/s%s%s", tty ? "\r" : "", p->name, a, sz, p->size ? (int)((double)done * 100 / (double)p->size) : 100, r, eta,
+            tty ? "\033[K" : "");
+    if (final)
+        fputc('\n', stderr);
+}
+static void prog_start(Prog *p, const char *name, zu64 size, zu64 start)
+{
+    p->name = name, p->size = size, p->start = start;
+    p->t0 = p->last = now_s();
+    p->on = ms_local && (ms_flags & F_PROGRESS);
+}
+
+/* where what has arrived of the file `t` is kept (0: its name is too long for that) */
+static char *part_path(const char *t)
+{
+    const char *base = strrchr(t, '/') ? strrchr(t, '/') + 1 : t;
+    char *o;
+    if (strlen(base) > 240)
+        return 0;
+    o = xmalloc(strlen(t) + 16);
+    memcpy(o, t, (size_t)(base - t));
+    sprintf(o + (base - t), ".msync.%s.part", base);
+    return o;
+}
+/* a file compressed already, by its name: -z leaves it as it is */
+static int packed_name(const char *path)
+{
+    static const char *const sfx[] = {".gz", ".tgz", ".zst", ".xz", ".bz2", ".zip", ".7z", ".rar", ".jpg", ".jpeg", ".png", ".gif", ".webp", ".mp3",
+                                      ".mp4", ".mkv", ".mov", ".avi", ".ogg", ".flac", ".lz4", ".br", ".whl", ".jar", ".deb", ".rpm", 0};
+    size_t n = strlen(path), k;
+    int i;
+    for (i = 0; sfx[i]; i++)
+        if ((k = strlen(sfx[i])) < n && !strcasecmp(path + n - k, sfx[i]))
+            return 1;
+    return 0;
+}
+static int write_all(int fd, const zu8 *p, size_t n)
+{
+    size_t off = 0;
+    while (off < n) {
+        long w = write(fd, p + off, n - off);
+        if (w < 0 && errno == EINTR)
+            continue;
+        if (w <= 0)
+            return -1;
+        off += (size_t)w;
+    }
+    return 0;
+}
+
+/* with --no-partial: the file being written goes when this process is stopped by an error of the connection */
+static char *ms_unfinished;
+static void ms_cleanup(void)
+{
+    if (ms_unfinished)
+        unlink(ms_unfinished);
 }
 
 static Ent *ent_new(void)
@@ -312,6 +471,8 @@ static void list_add(const char *local, const char *rel, int top)
         ms_warn("%s: %s", local, strerror(errno));
         return;
     }
+    if (nrules && strcmp(rel, ".") && excluded(rel, S_ISDIR(sb.st_mode)))
+        return;
     if (S_ISLNK(sb.st_mode) && !(ms_flags & F_LINKS)) {
         if (top && stat(local, &sb) == 0)
             ; /* a link named on the command line is what it leads to */
@@ -435,6 +596,7 @@ static void ms_sender(Chan *c, char **srcs, int nsrcs)
     /* what is wanted: numbers from 1, 0 at the end; they are all here before the first file goes */
     {
         zu32 *need = 0;
+        zu64 *nhave = 0, *nsum = 0;
         size_t nneed = 0, cap = 0, k;
         for (;;) {
             zu64 v = get_n(c, 4);
@@ -445,15 +607,20 @@ static void ms_sender(Chan *c, char **srcs, int nsrcs)
             if (nneed == cap) {
                 cap = cap * 2 + 256;
                 need = xrealloc(need, cap * sizeof *need);
+                nhave = xrealloc(nhave, cap * sizeof *nhave);
+                nsum = xrealloc(nsum, cap * sizeof *nsum);
             }
+            nhave[nneed] = get_n(c, 8); /* what is there of it from a run that was cut off, and its checksum */
+            nsum[nneed] = get_n(c, 8);
             need[nneed++] = (zu32)v;
         }
         for (k = 0; k < nneed; k++) {
             Ent *e = &ents[need[k] - 1];
             int fd;
             ZXxh x;
-            zu64 total = 0, zeros = 0;
-            if (ms_local && (ms_flags & (F_VERBOSE | F_DRY)))
+            zu64 total = 0, zeros = 0, off = 0;
+            Prog pg;
+            if (ms_local && (ms_flags & (F_VERBOSE | F_DRY)) && !(ms_flags & F_PROGRESS))
                 printf("%s\n", e->path);
             if (ms_flags & F_DRY)
                 continue;
@@ -464,45 +631,103 @@ static void ms_sender(Chan *c, char **srcs, int nsrcs)
                 put_n(c, 3, 1);
                 continue;
             }
-            zxxh_init(&x);
-            for (;;) {
-                long r;
-#ifdef SEEK_DATA
-                {
-                    /* where the file has no data nothing is read: the hole is a run of zeros */
-                    off_t data = lseek(fd, (off_t)total, SEEK_DATA);
-                    if (data < 0 && errno == ENXIO && (zu64)lseek(fd, 0, SEEK_END) > total)
-                        data = lseek(fd, 0, SEEK_END);
-                    if (data > (off_t)total) {
-                        zeros += (zu64)data - total;
-                        total = (zu64)data;
-                    }
-                    lseek(fd, (off_t)total, SEEK_SET);
+            /* what the receiver has of it: when the file begins with those very bytes, only the rest goes */
+            if (nhave[k] && nhave[k] <= e->size) {
+                ZXxh h;
+                zu64 left = nhave[k];
+                zxxh_init(&h);
+                while (left) {
+                    long r = read(fd, buf, left > 65536 ? 65536 : (size_t)left);
+                    if (r < 0 && errno == EINTR)
+                        continue;
+                    if (r <= 0)
+                        break;
+                    zxxh_update(&h, buf, (size_t)r);
+                    left -= (zu64)r;
                 }
-#endif
-                r = read(fd, buf, 65536);
-                if (r < 0 && errno == EINTR)
-                    continue;
-                if (r < 0)
-                    ms_warn("%s: %s", e->src, strerror(errno));
-                if (r <= 0)
-                    break;
-                total += (zu64)r;
-                if (r == 65536 && !buf[0] && !memcmp(buf, buf + 1, 65535)) {
-                    zeros += 65536;
-                    continue;
-                }
-                if (zeros) {
-                    sum_zeros(&x, zeros);
-                    put_n(c, 2, 1);
-                    put_n(c, zeros, 8);
-                    zeros = 0;
-                }
-                zxxh_update(&x, buf, (size_t)r);
-                put_n(c, 1, 1);
-                put_n(c, (zu64)r, 4);
-                ch_put(c, buf, (size_t)r);
+                if (!left && zxxh_final(&h) == nsum[k])
+                    off = nhave[k];
             }
+            lseek(fd, (off_t)off, SEEK_SET);
+            put_n(c, 4, 1);
+            put_n(c, off, 8);
+            total = off;
+            prog_start(&pg, e->path, e->size, off);
+            zxxh_init(&x);
+            if ((ms_flags & F_COMPRESS) && e->size - off >= 4096 && !packed_name(e->path)) {
+                /* a Zstandard stream of the rest of the file, made by a process of its own */
+                int pp[2], cst = 0;
+                pid_t child;
+                if (pipe(pp) < 0)
+                    die("pipe: %s", strerror(errno));
+                fflush(stdout);
+                if ((child = fork()) < 0)
+                    die("fork: %s", strerror(errno));
+                if (child == 0) {
+                    close(pp[0]);
+                    zcodec_run(&zst_codec, fd, pp[1], 0, 3);
+                    _exit(0);
+                }
+                close(pp[1]);
+                put_n(c, 5, 1);
+                for (;;) {
+                    long r = read(pp[0], buf, 65536);
+                    if (r < 0 && errno == EINTR)
+                        continue;
+                    if (r <= 0)
+                        break;
+                    zxxh_update(&x, buf, (size_t)r);
+                    put_n(c, 1, 1);
+                    put_n(c, (zu64)r, 4);
+                    ch_put(c, buf, (size_t)r);
+                    if (pg.on)
+                        prog_show(&pg, (zu64)lseek(fd, 0, SEEK_CUR), 0);
+                }
+                close(pp[0]);
+                while (waitpid(child, &cst, 0) < 0 && errno == EINTR) {}
+                if (cst)
+                    ms_warn("%s: could not be compressed%s", e->src, "");
+                total = (zu64)lseek(fd, 0, SEEK_CUR);
+            } else
+                for (;;) {
+                    long r;
+#ifdef SEEK_DATA
+                    {
+                        /* where the file has no data nothing is read: the hole is a run of zeros */
+                        off_t data = lseek(fd, (off_t)total, SEEK_DATA);
+                        if (data < 0 && errno == ENXIO && (zu64)lseek(fd, 0, SEEK_END) > total)
+                            data = lseek(fd, 0, SEEK_END);
+                        if (data > (off_t)total) {
+                            zeros += (zu64)data - total;
+                            total = (zu64)data;
+                        }
+                        lseek(fd, (off_t)total, SEEK_SET);
+                    }
+#endif
+                    r = read(fd, buf, 65536);
+                    if (r < 0 && errno == EINTR)
+                        continue;
+                    if (r < 0)
+                        ms_warn("%s: %s", e->src, strerror(errno));
+                    if (r <= 0)
+                        break;
+                    total += (zu64)r;
+                    if (r == 65536 && !buf[0] && !memcmp(buf, buf + 1, 65535)) {
+                        zeros += 65536;
+                        continue;
+                    }
+                    if (zeros) {
+                        sum_zeros(&x, zeros);
+                        put_n(c, 2, 1);
+                        put_n(c, zeros, 8);
+                        zeros = 0;
+                    }
+                    zxxh_update(&x, buf, (size_t)r);
+                    put_n(c, 1, 1);
+                    put_n(c, (zu64)r, 4);
+                    ch_put(c, buf, (size_t)r);
+                    prog_show(&pg, total, 0);
+                }
             close(fd);
             if (zeros) {
                 sum_zeros(&x, zeros);
@@ -512,9 +737,15 @@ static void ms_sender(Chan *c, char **srcs, int nsrcs)
             put_n(c, 0, 1);
             put_n(c, zxxh_final(&x), 8);
             put_n(c, total, 8);
+            if (pg.on) {
+                ch_flush(c);
+                prog_show(&pg, total, 1);
+            }
             ms_sent_files++;
-            ms_sent_bytes += total;
+            ms_sent_bytes += total - off;
         }
+        free(nhave);
+        free(nsum);
         free(need);
     }
     put_n(c, 0, 4);
@@ -560,6 +791,7 @@ static void ms_receiver(Chan *c, const char *dest)
     int single, dry = ms_flags & F_DRY, talk = ms_local && (ms_flags & (F_VERBOSE | F_DRY));
     struct stat sb;
     char **target;
+    zu64 *have_len;
     zu8 *buf = xmalloc(65536);
     for (;;) {
         int kind = (int)get_n(c, 1);
@@ -587,6 +819,7 @@ static void ms_receiver(Chan *c, const char *dest)
     if (!single && !dry && nents && mkdir(dest, 0777) < 0 && errno != EEXIST)
         die("%s: %s", dest, strerror(errno));
     target = xmalloc((nents + 1) * sizeof *target);
+    have_len = xmalloc((nents + 1) * sizeof *have_len);
     for (i = 0; i < nents; i++)
         target[i] = single ? xstrdup(dest) : join2(dest, ents[i].path);
     /* --delete: what the directories of the list hold and the list has not */
@@ -605,6 +838,29 @@ static void ms_receiver(Chan *c, const char *dest)
                 if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, ".."))
                     continue;
                 rel = join2(strcmp(ents[i].path, ".") ? ents[i].path : "", de->d_name);
+                {
+                    /* what is kept of a file of the list that is still to come is not in the way */
+                    size_t dn = strlen(de->d_name), rn = strlen(rel);
+                    struct stat ds;
+                    if ((ms_flags & F_PARTIAL) && dn > 12 && !strncmp(de->d_name, ".msync.", 7) && !strcmp(de->d_name + dn - 5, ".part")) {
+                        char *inner = xstrndup(rel, rn - 5);
+                        int kept;
+                        memmove(inner + (rn - dn), inner + (rn - dn) + 7, dn - 12 + 1);
+                        kept = in_list(sorted, inner);
+                        free(inner);
+                        if (kept) {
+                            free(rel);
+                            continue;
+                        }
+                    }
+                    full = join2(target[i], de->d_name);
+                    if (nrules && lstat(full, &ds) == 0 && excluded(rel, S_ISDIR(ds.st_mode))) {
+                        free(full);
+                        free(rel);
+                        continue;
+                    }
+                    free(full);
+                }
                 if (!in_list(sorted, rel)) {
                     full = join2(target[i], de->d_name);
                     if (ms_flags & (F_VERBOSE | F_DRY)) {
@@ -664,18 +920,42 @@ static void ms_receiver(Chan *c, const char *dest)
             if (dry && talk) /* (nothing will come: this is where it is said) */
                 printf("%s\n", e->path);
             put_n(c, i + 1, 4);
+            {
+                /* what a run that was cut off left of it: how much, and its checksum */
+                zu64 hn = 0, hsum = 0;
+                char *part = (ms_flags & F_PARTIAL) && !dry ? part_path(t) : 0;
+                int pfd = part ? open(part, O_RDONLY) : -1;
+                if (pfd >= 0) {
+                    ZXxh h;
+                    long r;
+                    zxxh_init(&h);
+                    while ((r = read(pfd, buf, 65536)) > 0 || (r < 0 && errno == EINTR))
+                        if (r > 0) {
+                            zxxh_update(&h, buf, (size_t)r);
+                            hn += (zu64)r;
+                        }
+                    close(pfd);
+                    hsum = zxxh_final(&h);
+                }
+                free(part);
+                have_len[i] = hn;
+                put_n(c, hn, 8);
+                put_n(c, hsum, 8);
+            }
         }
     }
     put_n(c, 0, 4);
     ch_flush(c);
     /* the files */
     for (;;) {
-        zu64 idx = get_n(c, 4), total = 0, want_sum, want_total;
+        zu64 idx = get_n(c, 4), total = 0, want_sum, want_total, off;
         Ent *e;
         const char *t;
         char *tmp, *slash;
-        int fd, kind, failed = 0, hole = 0;
+        int fd, kind, failed = 0, hole = 0, pw = -1;
+        pid_t child = -1;
         ZXxh x;
+        Prog pg;
         if (!idx)
             break;
         if (idx > nents || !S_ISREG(ents[idx - 1].mode))
@@ -687,42 +967,84 @@ static void ms_receiver(Chan *c, const char *dest)
             ms_errors++;
             continue;
         }
-        if (talk)
+        if (kind != 4)
+            die("the other side does not speak this protocol");
+        off = get_n(c, 8); /* from where it goes on: nowhere but the end of what is here, or the beginning */
+        if (off && off != have_len[idx - 1])
+            die("the other side does not speak this protocol");
+        if (talk && !(ms_flags & F_PROGRESS))
             printf("%s\n", e->path);
         /* beside its place, under a name of its own, until it is whole */
-        tmp = xmalloc(strlen(t) + 16);
-        strcpy(tmp, t);
-        slash = strrchr(tmp, '/');
-        sprintf(slash ? slash + 1 : tmp, ".msync.XXXXXX");
-        fd = mkstemp(tmp);
+        tmp = (ms_flags & F_PARTIAL) ? part_path(t) : 0;
+        if (tmp) {
+            fd = open(tmp, O_WRONLY | O_CREAT, 0600);
+            if (fd >= 0 && (ftruncate(fd, (off_t)off) < 0 || lseek(fd, (off_t)off, SEEK_SET) < 0)) {
+                close(fd);
+                fd = -1;
+            }
+        } else {
+            if (off)
+                die("the other side does not speak this protocol");
+            tmp = xmalloc(strlen(t) + 16);
+            strcpy(tmp, t);
+            slash = strrchr(tmp, '/');
+            sprintf(slash ? slash + 1 : tmp, ".msync.XXXXXX");
+            fd = mkstemp(tmp);
+            if (fd >= 0) {
+                static int hooked;
+                if (!hooked)
+                    atexit(ms_cleanup), hooked = 1;
+                ms_unfinished = tmp;
+            }
+        }
         if (fd < 0) {
             ms_warn("%s: %s", tmp, strerror(errno));
             failed = 1;
         }
+        total = off;
+        prog_start(&pg, e->path, e->size, off);
         zxxh_init(&x);
+        kind = (int)get_n(c, 1);
+        if (kind == 5) {
+            /* a Zstandard stream: a process of its own turns it into the file */
+            int pp[2];
+            if (!failed) {
+                if (pipe(pp) < 0)
+                    die("pipe: %s", strerror(errno));
+                fflush(stdout);
+                if ((child = fork()) < 0)
+                    die("fork: %s", strerror(errno));
+                if (child == 0) {
+                    close(pp[1]);
+                    zcodec_run(&zst_codec, pp[0], fd, 1, 0);
+                    _exit(0);
+                }
+                close(pp[0]);
+                pw = pp[1];
+            }
+            hole = -1; /* (-1: packed) */
+            kind = (int)get_n(c, 1);
+        }
         for (;; kind = (int)get_n(c, 1)) {
             if (kind == 0)
                 break;
             if (kind == 1) {
-                size_t n = (size_t)get_n(c, 4), off = 0;
+                size_t n = (size_t)get_n(c, 4);
                 if (n > 65536)
                     die("the other side does not speak this protocol");
                 ch_get(c, buf, n);
                 zxxh_update(&x, buf, n);
-                total += n;
-                hole = 0;
-                while (!failed && off < n) {
-                    long w = write(fd, buf + off, n - off);
-                    if (w < 0 && errno == EINTR)
-                        continue;
-                    if (w <= 0) {
-                        ms_warn("%s: %s", tmp, strerror(errno));
-                        failed = 1;
-                        break;
-                    }
-                    off += (size_t)w;
+                if (hole >= 0) {
+                    total += n;
+                    hole = 0;
                 }
-            } else if (kind == 2) {
+                if (!failed && write_all(hole < 0 ? pw : fd, buf, n) < 0) {
+                    ms_warn("%s: %s", tmp, hole < 0 ? "the stream is not Zstandard's" : strerror(errno));
+                    failed = 1;
+                }
+                if (pg.on)
+                    prog_show(&pg, hole < 0 && fd >= 0 ? (zu64)lseek(fd, 0, SEEK_CUR) : total, 0);
+            } else if (kind == 2 && hole >= 0) {
                 zu64 n = get_n(c, 8);
                 sum_zeros(&x, n);
                 total += n;
@@ -734,13 +1056,26 @@ static void ms_receiver(Chan *c, const char *dest)
             } else
                 die("the other side does not speak this protocol");
         }
+        if (pw >= 0)
+            close(pw);
+        if (child > 0) {
+            int cst = 0;
+            struct stat ps;
+            while (waitpid(child, &cst, 0) < 0 && errno == EINTR) {}
+            if (cst && !failed) {
+                ms_warn("%s: arrived damaged (it does not decompress): not kept%s", t, "");
+                failed = 1;
+            }
+            if (fstat(fd, &ps) == 0)
+                total = (zu64)ps.st_size;
+        }
         want_sum = get_n(c, 8);
         want_total = get_n(c, 8);
         if (!failed && (want_total != total || want_sum != zxxh_final(&x))) {
             ms_warn("%s: arrived damaged (the checksum does not match): not kept%s", t, "");
             failed = 1;
         }
-        if (!failed && hole && ftruncate(fd, (off_t)total) < 0) {
+        if (!failed && hole > 0 && ftruncate(fd, (off_t)total) < 0) {
             ms_warn("%s: %s", tmp, strerror(errno));
             failed = 1;
         }
@@ -765,9 +1100,11 @@ static void ms_receiver(Chan *c, const char *dest)
         }
         if (failed && fd >= 0)
             unlink(tmp);
+        ms_unfinished = 0;
         if (!failed) {
+            prog_show(&pg, total, 1);
             ms_sent_files++;
-            ms_sent_bytes += total;
+            ms_sent_bytes += total - off;
         }
         free(tmp);
     }
@@ -798,6 +1135,11 @@ static void ms_hello(Chan *c, int sender, char **paths, int npaths)
     put_n(c, (zu64)npaths, 4);
     for (i = 0; i < npaths; i++)
         put_s(c, paths[i]);
+    put_n(c, (zu64)nrules, 4);
+    for (i = 0; i < nrules; i++) {
+        put_n(c, (zu64)rules[i].include, 1);
+        put_s(c, rules[i].pat);
+    }
     ch_flush(c);
 }
 
@@ -805,9 +1147,12 @@ static int ms_server(void)
 {
     Chan *c = ch_open(0, 1);
     char magic[8], **paths;
-    int sender, n, i;
+    int sender, n, i, npaths;
     signal(SIGPIPE, SIG_IGN);
     ch_get(c, magic, 8);
+    if (!memcmp(magic, MS_MAGIC, 6) && memcmp(magic, MS_MAGIC, 8))
+        die("the msync that started this one is of another version (protocol %c, here %c): the same msync is needed on both sides", magic[6],
+            MS_MAGIC[6]);
     if (memcmp(magic, MS_MAGIC, 8))
         die("--server is what msync starts on the far side: it does not speak this protocol to anything else");
     sender = (int)get_n(c, 1);
@@ -818,10 +1163,19 @@ static int ms_server(void)
     paths = xmalloc((size_t)n * sizeof *paths);
     for (i = 0; i < n; i++)
         paths[i] = get_s(c);
+    npaths = n;
+    n = (int)get_n(c, 4);
+    if (n < 0 || n > 100000)
+        die("the other side does not speak this protocol");
+    for (i = 0; i < n; i++) {
+        int inc = (int)get_n(c, 1);
+        char *pat = get_s(c);
+        rule_add(inc, pat);
+    }
     ch_put(c, MS_MAGIC, 8); /* the answer, so that the other side knows who it talks to before anything else */
     ch_flush(c);
     if (sender)
-        ms_sender(c, paths, n);
+        ms_sender(c, paths, npaths);
     else
         ms_receiver(c, paths[0]);
     return ms_errors ? 1 : 0;
@@ -838,6 +1192,8 @@ static void ms_greeting(Chan *c, const char *who)
             die("%s did not start msync (is it installed there, on the PATH of a command run through ssh? --msync-path=PROGRAM names it)", who);
         magic[got++] = (char)b;
     }
+    if (!memcmp(magic, MS_MAGIC, 6) && memcmp(magic, MS_MAGIC, 8))
+        die("the msync on %s is of another version (protocol %c, here %c): the same msync is needed on both sides", who, magic[6], MS_MAGIC[6]);
     if (memcmp(magic, MS_MAGIC, 8))
         die("%s answered with something that is not msync's protocol (a shell start-up file that prints?)", who);
 }
@@ -849,7 +1205,8 @@ int msync_main(int argc, char **argv)
     int npaths = 0, i, nsrcs, st = 0;
     pid_t pid = -1;
     Chan *c;
-    ms_flags = ms_errors = 0;
+    ms_flags = F_PARTIAL;
+    ms_errors = 0;
     ms_local = 1;
     nents = 0;
     ms_sent_files = ms_sent_bytes = 0;
@@ -881,8 +1238,33 @@ int msync_main(int argc, char **argv)
                 ms_flags |= F_TIMES;
             else if (!strcmp(a, "--verbose"))
                 ms_flags |= F_VERBOSE;
-            else if (!strcmp(a, "--compress") || !strcmp(a, "--partial") || !strcmp(a, "--progress") || !strcmp(a, "--quiet"))
+            else if (!strcmp(a, "--compress"))
+                ms_flags |= F_COMPRESS;
+            else if (!strcmp(a, "--partial"))
+                ms_flags |= F_PARTIAL;
+            else if (!strcmp(a, "--no-partial"))
+                ms_flags &= ~F_PARTIAL;
+            else if (!strcmp(a, "--progress"))
+                ms_flags |= F_PROGRESS;
+            else if (!strcmp(a, "--quiet"))
                 ;
+            else if (!strncmp(a, "--exclude=", 10))
+                rule_add(0, a + 10);
+            else if (!strncmp(a, "--include=", 10))
+                rule_add(1, a + 10);
+            else if ((!strcmp(a, "--exclude") || !strcmp(a, "--include")) && i + 1 < argc)
+                rule_add(a[2] == 'i', argv[++i]);
+            else if (!strncmp(a, "--exclude-from=", 15)) {
+                char *text = readfile(a + 15, 0), *l, *nx;
+                if (!text)
+                    die("%s: %s", a + 15, strerror(errno));
+                for (l = text; l && *l; l = nx) {
+                    if ((nx = strchr(l, '\n')) != 0)
+                        *nx++ = 0;
+                    if (*l && *l != '#' && *l != ';')
+                        rule_add(l[0] == '+' && l[1] == ' ', (l[0] == '+' || l[0] == '-') && l[1] == ' ' ? l + 2 : l);
+                }
+            }
             else if (!strncmp(a, "--rsh=", 6))
                 ssh = a + 6;
             else if (!strncmp(a, "--msync-path=", 13))
@@ -911,7 +1293,11 @@ int msync_main(int argc, char **argv)
                 ms_flags |= F_VERBOSE;
             else if (*p == 'n')
                 ms_flags |= F_DRY;
-            else if (*p == 'z' || *p == 'q' || *p == 'P' || *p == 'h' || *p == 'D') /* (-z: taken; nothing is compressed) */
+            else if (*p == 'z')
+                ms_flags |= F_COMPRESS;
+            else if (*p == 'P')
+                ms_flags |= F_PARTIAL | F_PROGRESS;
+            else if (*p == 'q' || *p == 'h' || *p == 'D')
                 ;
             else if (*p == 'e') {
                 ssh = p[1] ? p + 1 : i + 1 < argc ? argv[++i] : 0;
@@ -923,7 +1309,8 @@ int msync_main(int argc, char **argv)
         }
     }
     if (npaths < 2)
-        die("usage: msync [-a] [-r] [-l] [-p] [-t] [-v] [-n] [--delete] [-e SSH] SRC... DEST  (SRC or DEST may be HOST:PATH)");
+        die("usage: msync [-a] [-r] [-l] [-p] [-t] [-v] [-n] [-z] [-P] [--delete] [--exclude=PATTERN] [--progress] [--no-partial] [-e SSH] SRC... DEST  "
+            "(SRC or DEST may be HOST:PATH)");
     dhost = remote_of(paths[npaths - 1], &dpath);
     nsrcs = npaths - 1;
     srcs = xmalloc((size_t)nsrcs * sizeof *srcs);

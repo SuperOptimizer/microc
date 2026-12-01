@@ -89,7 +89,8 @@ for c in gzip bzip2 zstd xz; do
     done
     for at in 30 $((n / 3)) $((n / 2)) $((n * 3 / 4)) $((n - 6)); do
         { head -c $at good.$x; printf '\125'; tail -c +$((at + 2)) good.$x; } > flip.$x
-        cmp -s flip.$x good.$x && continue
+        # (the byte may have been that one already, one time in 256: then another)
+        cmp -s flip.$x good.$x && { head -c $at good.$x; printf '\252'; tail -c +$((at + 2)) good.$x; } > flip.$x
         if $B/$c -dc flip.$x > out 2> err; then bad "$c: a changed byte at $at of $n was taken"; else dmg=$((dmg + 1)); fi
     done
     { cat good.$x; echo garbage; } > trail.$x

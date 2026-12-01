@@ -189,6 +189,7 @@ static void store_val(Type *t, u32 addr, u32 v);
 static u32 rt_call(const char *name, Type *ret, Type *pt, u32 arg);
 static u32 new_temp(Type *t);
 static int vec_mem(Type *t);
+static int vec_abi(Type *t);
 static int cur_fn_avx512; /* ... target("avx512...") */
 static int cur_fn_avx; /* the function being read has target("avx...") */
 static int lto_asm; /* -flto: the function being finished has inline assembly or is weak, so it is compiled, not saved as IR */
@@ -2636,6 +2637,15 @@ static int x64_classify(Type *t, u64 off, u8 *cls)
 {
     Field *fl;
     u64 k;
+    if (VK(t) == 1) {
+        /* a vector among other things (a union with an array, say): class SSE whatever its lanes are */
+        if (off % 8)
+            return 0;
+        for (k = 0; k < type_size(t) / 8 && off / 8 + k < 4; k++)
+            if (!cls[off / 8 + k])
+                cls[off / 8 + k] = 1;
+        return 1;
+    }
     if (type_is_record(t)) {
         for (fl = t->canon->fields; fl; fl = fl->next) {
             if (fl->bitwidth) {
@@ -2673,7 +2683,7 @@ static u32 x64_rec(Type *t, int *sse)
 {
     u8 cls[4];
     u64 size;
-    if (!type_is_record(t) || !type_complete(t) || vec_mem(t))
+    if (!type_is_record(t) || !type_complete(t) || vec_abi(t))
         return 0;
     size = type_size(t);
     if (size == 0 || size > 16)
@@ -2710,7 +2720,7 @@ static u32 x64_byval(u32 addr, u64 size, u32 align)
 /* A record or 128-bit argument joins args; *ngr and *nfr count the registers taken so far. */
 static u32 x64_arg(Expr *a, u32 *args, u32 nargs, u32 *ngr, u32 *nfr)
 {
-    int sse[2], vm = vec_mem(a->ty);
+    int sse[2], vm = vec_abi(a->ty);
     u32 words, k, gr = 0, fr = 0;
     u64 size = type_size(a->ty);
     if (vm) {
@@ -2780,7 +2790,7 @@ static int ptr_word(Type *t, u64 off)
 
 static void x64_param(Sym *p, Type *pt)
 {
-    int sse[2], vm = vec_mem(pt);
+    int sse[2], vm = vec_abi(pt);
     u64 size = type_size(pt), off;
     u32 words = x64_rec(pt, sse), k, gr = 0, fr = 0, v;
     if (vm && cur_named_fr < 8) {
@@ -2871,7 +2881,8 @@ static void x64_va_arg(Expr *e, Expr *ap, Type *t)
 {
     int sse[2], rec = type_is_record(t);
     u64 size = type_size(t);
-    u32 words = rec ? x64_rec(t, sse) : type_is_128(t) ? 2 : 1, gr = 0, fr = 0, k, p, a;
+    int va = vec_abi(t) == M_V128; /* one xmm register, saved whole */
+    u32 words = va ? 1 : rec ? x64_rec(t, sse) : type_is_128(t) ? 2 : 1, gr = 0, fr = 0, k, p, a;
     u32 slot, gp_at, fp_at, stk_at, gp = 0, fp = 0, ok = 0, c;
     u32 reg, stk = 0, done = 0;
     u64 step = rec ? (size + 7) & ~(u64)7 : type_is_128(t) ? 16 : 8;
@@ -2881,8 +2892,8 @@ static void x64_va_arg(Expr *e, Expr *ap, Type *t)
         set_expr(e, t, new_temp(t), 1);
         return;
     }
-    if (!rec) {
-        sse[0] = type_is_float(t);
+    if (!rec || va) {
+        sse[0] = va || type_is_float(t);
         sse[1] = 0;
     }
     for (k = 0; k < words; k++) {
@@ -3228,7 +3239,7 @@ static void call(Expr *e)
     ft = e->ty->base;
     ret = ft->base;
     callee = e->v;
-    if (type_is_record(ret) && !vec_mem(ret)) {
+    if (type_is_record(ret) && !vec_abi(ret)) {
         if (!type_complete(ret))
             error_at(loc, "function returns an incomplete type");
         /* a result that comes back in registers is stored as two doublewords */
@@ -3523,7 +3534,7 @@ static void call(Expr *e)
         }
     }
     /* (x86-64: a function without a prototype may be variadic too, and is called like one) */
-    v = ir_call(F, flags ? IT_VOID : vec_mem(ret) ? vec_ity(vec_mem(ret)) : type_ir(ret), callee, args, nargs,
+    v = ir_call(F, flags ? IT_VOID : vec_abi(ret) ? vec_ity(vec_abi(ret)) : type_ir(ret), callee, args, nargs,
                 ft->variadic ? ft->nparams + (flags ? 1 : 0) : opt_arch == ARCH_X64 && ft->oldstyle ? nargs : 0xffffffffU, flags);
     if (!flags && F->cur && !cur_fn_dev && opt_arch == ARCH_X64 && type_is_float(ret) && F->ins[callee].op == OP_ADDR &&
         !F->ins[callee].b && O->syms[F->ins[callee].a].name && pure_math(intern_str(O->syms[F->ins[callee].a].name)))
@@ -3549,9 +3560,9 @@ static void call(Expr *e)
             if (strcmp(cn, nw[q]) == 0)
                 F->ins[v].flags |= IF_NOWRITE;
     }
-    if (!flags && vec_mem(ret)) {
+    if (!flags && vec_abi(ret)) {
         u32 tmp = new_temp(ret);
-        ir_store(F, vec_mem(ret), tmp, v);
+        ir_store(F, vec_abi(ret), tmp, v);
         set_expr(e, ret, tmp, 0);
     } else if (flags && type_is_128(ret)) {
         F->ins[v].mem = 16;
@@ -4146,6 +4157,42 @@ static int vec_memx(Type *t)
 static int vec_mem(Type *t)
 {
     return opt_avx || cur_fn_avx ? vec_memx(t) : 0;
+}
+
+/* x86-64, the System V convention: M_V128 / M_V256 / M_V512 for a type that is passed and returned in one vector
+   register, else 0. That is a GNU vector (of 16 bytes whatever the options say: its eightbytes are of class SSE and
+   SSEUP, one xmm register, not the two a record of four floats takes; of 32 or 64 bytes where AVX may be used, else
+   it travels in memory as any large record), and a structure, union or array of one element that is nothing but
+   one such vector (struct { __m128 v; }: the same classes). */
+static int vec_abi(Type *t)
+{
+    Field *fl;
+    u64 n;
+    int m, in = 0;
+    if (opt_arch != ARCH_X64 || cur_fn_dev || !type_complete(t))
+        return 0;
+    if (VK(t) == 1) {
+        m = vec_memx(t);
+        return m == M_V128 || opt_avx || cur_fn_avx ? m : 0;
+    }
+    n = type_size(t);
+    if (n != 16 && n != 32 && n != 64)
+        return 0;
+    if (t->kind == TY_ARRAY)
+        return t->len == 1 ? vec_abi(t->base) : 0;
+    if (!type_is_record(t) || VK(t))
+        return 0;
+    for (fl = t->canon->fields; fl; fl = fl->next) {
+        if (fl->bitwidth || !type_complete(fl->ty))
+            return 0;
+        if (!type_size(fl->ty))
+            continue;
+        /* the one member of a structure, or every member of a union (__m128 and __m128i are both SSE, SSEUP) */
+        if (fl->off || type_size(fl->ty) != n || !(m = vec_abi(fl->ty)) || (in && in != m))
+            return 0;
+        in = m;
+    }
+    return in;
 }
 
 static int vec_ity(int mem)
@@ -11518,10 +11565,11 @@ static void statement(void)
                 convert(&e, cur_ret);
             if (cur_ret->kind == TY_VOID) {
                 ret_ins(0);
-            } else if (vec_mem(cur_ret)) {
-                if (!VK(e.ty) || type_size(e.ty) != type_size(cur_ret))
+            } else if (vec_abi(cur_ret)) {
+                if ((VK(cur_ret) ? !VK(e.ty) : !type_is_record(e.ty) || e.ty->canon != cur_ret->canon) ||
+                    type_size(e.ty) != type_size(cur_ret))
                     error_at(loc, "incompatible return type");
-                ret_ins(ir_load(F, vec_ity(vec_mem(cur_ret)), vec_mem(cur_ret), e.v));
+                ret_ins(ir_load(F, vec_ity(vec_abi(cur_ret)), vec_abi(cur_ret), e.v));
             } else if (type_is_record(cur_ret)) {
                 if (!type_is_record(e.ty) || e.ty->canon != cur_ret->canon)
                     error_at(loc, "incompatible return type");
@@ -11543,8 +11591,8 @@ static void statement(void)
                 ret_ins(e.v);
             }
         } else {
-            if (vec_mem(cur_ret))
-                ret_ins(ir_const(F, vec_ity(vec_mem(cur_ret)), 0));
+            if (vec_abi(cur_ret))
+                ret_ins(ir_const(F, vec_ity(vec_abi(cur_ret)), 0));
             else if (cur_ret->kind == TY_VOID || type_is_record(cur_ret) || type_is_128(cur_ret))
                 ret_ins(0);
             else if (type_is_float(cur_ret))
@@ -11916,7 +11964,7 @@ static void func_def(Sym *s, Type *ty, u32 loc)
             warn_at(tok.loc, "parameter '%s' was not declared, defaults to 'int' (implicit int)", intern_str(ty->pnames[i]));
         }
 
-    F->ret_ty = (u8)(vec_mem(cur_ret) ? (vec_ity(vec_mem(cur_ret)))
+    F->ret_ty = (u8)(vec_abi(cur_ret) ? (vec_ity(vec_abi(cur_ret)))
                      : type_is_record(cur_ret) || type_is_128(cur_ret) ? IT_VOID : type_ir(cur_ret));
     F->variadic = ty->variadic;
     {
@@ -11928,7 +11976,7 @@ static void func_def(Sym *s, Type *ty, u32 loc)
         F->has_sret = 17; /* two doublewords in registers */
         sret_slot = ir_slot_addr(F, ir_new_slot(F, 8, 8), 0);
         ir_store(F, M_64, sret_slot, v);
-    } else if (type_is_record(cur_ret) && !vec_mem(cur_ret)) {
+    } else if (type_is_record(cur_ret) && !vec_abi(cur_ret)) {
         v = ir_add_param(F, IT_I64);
         F->has_sret = (u8)(abi_words(cur_ret) ? 1 + type_size(cur_ret) : 1);
         if (opt_arch == ARCH_X64) /* which halves come back in xmm registers */

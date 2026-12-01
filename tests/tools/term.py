@@ -5,8 +5,9 @@ import fcntl, os, pty, select, struct, sys, termios, time
 rows, cols, keys = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
 pid, fd = pty.fork()
 if pid == 0:
+    # (the size is set before the program starts: set from outside, it could arrive after the first screen and draw it twice)
+    fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
     os.execvp(sys.argv[4], sys.argv[4:])
-fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
 out = b""
 def quiet(limit):
     global out

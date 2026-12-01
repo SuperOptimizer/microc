@@ -831,11 +831,66 @@ static void raw_sched(struct sass_insn *in, unsigned wait)
    control flow comes: then j, which may read its operands late (a store, a load, a product of doubles:
    ptxas gives all of these read barriers), holds a read barrier.  However far the writer is: ptxas has a
    SEL wait for the read barrier of a load from shared memory 25 instructions and 79 cycles before it. */
+static int listed(const char *list, const char *mn);
+static const int *lw_ixof; /* (ss_schedule's: where the instruction with an id stands) */
+static int lw_writes(const struct sass_ru *ru, const struct sass_ru *me)
+{
+    int u, k, v, m;
+    for (u = 0; u < ru->nd; u++)
+        for (k = 0; k < ru->def[u].w; k++)
+            for (v = 0; v < me->nu; v++)
+                for (m = 0; m < me->use[v].w; m++)
+                    if (slot_of(&ru->def[u], k) == slot_of(&me->use[v], m)) return 1;
+    return 0;
+}
+
+/* (SASS_SCHED_RCF=n: control flow is followed, both ways of a branch, and only a writer no more than n
+   instructions behind j on some way counts - an instruction takes a cycle at the least, and ptxas gives a load
+   in a loop no read barrier for the next round's write of its address. Unset: as described above.) */
+static int late_writer_cf(const struct sp_func *f, int j, const struct sass_ru *rus, int lim)
+{
+    const struct sass_ru *me = &rus[j];
+    int st[128][2], ns = 0, seen[256][2], nseen = 0, x;
+    st[ns][0] = j + 1, st[ns++][1] = lim;
+    while (ns) {
+        int i = st[--ns][0], rem = st[ns][1];
+        for (; rem > 0; i++, rem--) {
+            const struct sass_insn *in;
+            const char *nm;
+            if (i >= f->n) break; /* (the function's end) */
+            for (x = 0; x < nseen && !(seen[x][0] == i && seen[x][1] >= rem); x++)
+                ;
+            if (x < nseen) break;
+            if (nseen < 256) seen[nseen][0] = i, seen[nseen++][1] = rem;
+            in = &f->v[i].in;
+            if (in->cls < 0) return 1;
+            if (lw_writes(&rus[i], me)) return 1;
+            nm = sass_classes[in->cls].name;
+            if (!strncmp(nm, "EXIT", 4) || !strncmp(nm, "RET", 3)) {
+                if (in->pg == 7 && !in->pg_not) break;
+                continue;
+            }
+            if (!strncmp(nm, "BRA", 3)) {
+                int t = f->v[i].tgt >= 0 && f->v[i].tgt < f->nextid && lw_ixof ? lw_ixof[f->v[i].tgt] : -1;
+                if (t < 0 || ns >= 127) return 1;
+                st[ns][0] = t, st[ns++][1] = rem - 1;
+                if (in->pg == 7 && !in->pg_not) break;
+                continue;
+            }
+            if (!strncmp(nm, "BRX", 3) || !strncmp(nm, "JMX", 3) || !strncmp(nm, "JMP", 3) || !strncmp(nm, "CALL", 4) || !strncmp(nm, "BREAK", 5)) return 1;
+            if (rus[i].flags & (SASS_RU_UNSURE | SASS_RU_CALL | SASS_RU_RET)) return 1;
+        }
+    }
+    return 0;
+}
+
 static int late_writer(const struct sp_func *f, int j, const struct sass_ru *rus, const unsigned char *ctls)
 {
     const struct sass_ru *me = &rus[j];
     int i, u, k, v, m;
     if (!me->nu) return 0;
+    if (getenv("SASS_SCHED_RCF") && atoi(getenv("SASS_SCHED_RCF")) > 0 && (!getenv("SASS_SCHED_RCFK") || listed(getenv("SASS_SCHED_RCFK"), sass_classes[f->v[j].in.cls].name)))
+        return late_writer_cf(f, j, rus, atoi(getenv("SASS_SCHED_RCF")));
     for (i = j + 1; i < f->n; i++) {
         const struct sass_ru *ru = &rus[i];
         if (f->v[i].in.cls < 0) return 1;
@@ -1049,6 +1104,8 @@ int ss_schedule(struct sp_func *f, long *nstalled)
     struct sass_ru *rus;
 
     const char *only = getenv("SASS_SCHED_ONLY"), *slow = getenv("SASS_SCHED_SLOW");
+    unsigned char *oy = 0;
+    int oyn = 0;
 
     tab_init();
     {
@@ -1064,6 +1121,8 @@ int ss_schedule(struct sp_func *f, long *nstalled)
                 for (rhi = 0, q++; *q >= '0' && *q <= '9'; q++) rhi = rhi * 10 + (*q - '0');
         }
     }
+    oy = getenv("SASS_SCHED_KEEPY") ? (unsigned char *)calloc((size_t)f->nextid + 1, 1) : 0;
+    oyn = f->nextid;
     for (j = 0; j < f->n; j++) {
         struct sass_insn *in = &f->v[j].in;
         if (in->cls < 0) {
@@ -1087,6 +1146,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
                 p++;
             }
         }
+        if (oy && f->v[j].id >= 0 && f->v[j].id < oyn) oy[f->v[j].id] = (unsigned char)(in->noyield | (in->stall >= 1 && in->stall <= 15 ? 2 : 0));
         in->pm = 0;
         in->wbar = 7;
         in->rbar = 7;
@@ -1111,6 +1171,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
     for (j = 0; j <= f->nextid; j++) ixof[j] = -1;
     for (j = 0; j < f->n; j++)
         if (f->v[j].id >= 0 && f->v[j].id < f->nextid) ixof[f->v[j].id] = j;
+    lw_ixof = ixof;
     imps = (struct imp **)calloc((size_t)f->n + 1, sizeof *imps);
     c.f = f;
     c.pd = (struct pend *)malloc(NSLOT * sizeof *c.pd);
@@ -1298,7 +1359,10 @@ int ss_schedule(struct sp_func *f, long *nstalled)
             for (u = 0; u < ru.nd; u++)
                 for (k = 0; k < ru.def[u].w; k++) w |= wmask[slot_of(&ru.def[u], k)] | rmask[slot_of(&ru.def[u], k)];
             if (isb) w |= orphan;
-            if (!(isp || isb) && !carry) w |= pending;
+            /* (BSYNC waits for none of them, with SASS_SCHED_BSYNCOPEN: what a load before it brings is waited
+               for by who reads it, as behind a forward branch's target - ptxas has a barrier held across 115
+               of the 223 BSYNC of ufsm's forward kernel and two of them wait for one) */
+            if (!(isp || isb) && !carry && !(getenv("SASS_SCHED_BSYNCOPEN") && !strncmp(sass_classes[in->cls].name, "BSYNC", 5))) w |= pending;
             if (!nobar && !isp && !isb && !nop && !keep[j] && ru.nu && j >= rlo && j < rhi &&
                 (!ctl || !strncmp(sass_classes[in->cls].name, "BAR", 3)) && late_writer(f, j, rus, ctls))
                 need[nneed++] = 1; /* (what drains reads late too: a barrier named by a register, a sum of doubles) */
@@ -1487,7 +1551,10 @@ int ss_schedule(struct sp_func *f, long *nstalled)
     for (j = 0; j < f->n; j++) {
         struct sass_insn *in = &f->v[j].in;
         if (in->cls >= 0) in->noyield = in->stall >= 1 && in->stall <= (unsigned)ymax;
+        /* (SASS_SCHED_KEEPY: the yield bit the instruction came with, where nothing was put in - to measure with) */
+        if (in->cls >= 0 && oy && f->v[j].id >= 0 && f->v[j].id < oyn && (oy[f->v[j].id] & 2) && in->stall >= 1 && in->stall <= 11) in->noyield = oy[f->v[j].id] & 1;
     }
+    free(oy);
     if (nstalled) *nstalled += ns;
     for (j = 0; j <= f->n; j++) free(imps[j]);
     free(imps);

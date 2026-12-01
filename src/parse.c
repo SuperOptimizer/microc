@@ -10745,9 +10745,13 @@ static u32 condition(void)
     return to_bool(&e);
 }
 
+static int case_uns; /* the cases being sorted are of an unsigned type */
+
 static int case_cmp(const void *a, const void *b)
 {
     i64 x = ((const Case *)a)->val, y = ((const Case *)b)->val;
+    if (case_uns)
+        return (u64)x < (u64)y ? -1 : (u64)x > (u64)y;
     return x < y ? -1 : x > y;
 }
 
@@ -12033,11 +12037,15 @@ static void statement(void)
         ir_jmp(F, end);
         cur_switch = sw.outer;
         n = ncases - sw.first_case;
+        /* in the order of the type: the search below compares as the type does (an unsigned long's cases from
+           2^63 up were sorted as negative, before the others, and the search then missed them) */
+        case_uns = type_is_unsigned(sw.ty);
         qsort(cases + sw.first_case, n, sizeof(Case), case_cmp);
         {
             u32 k;
             for (k = 1; k < n; k++)
-                if (cases[sw.first_case + k].val <= cases[sw.first_case + k - 1].hi)
+                if (case_uns ? (u64)cases[sw.first_case + k].val <= (u64)cases[sw.first_case + k - 1].hi
+                             : cases[sw.first_case + k].val <= cases[sw.first_case + k - 1].hi)
                     error_at(loc, "duplicate case value");
         }
         F->cur = dispatch;

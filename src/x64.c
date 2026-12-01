@@ -1218,6 +1218,7 @@ static void emit_vex_load(u32 enc, u32 d, u32 s0, u32 ld, int imm8)
 {
     Addr a;
     MIns *m;
+    enc = evex_w(enc); /* (as emit_vex: vaddpd zmm, zmm, [mem] without W is no instruction) */
     addr_of(f->ins[ld].a, &a);
     m = emit(X_VEXM, (s0 != NOREG ? 4 : 0) | (imm8 >= 0 ? 2 : 0), d, s0, a.base);
     m->s2 = a.idx;
@@ -1400,6 +1401,17 @@ static void sel_avx(u32 v)
             /* a broadcast from read-only data, where the splat is (out of loops): kept in a register, or, if ra spills
                it, one load per use */
             sel_splat_const(v, d);
+            return;
+        }
+        if (fused[i->a] == FUSE_LOAD) {
+            /* the scalar straight from memory: vbroadcastss / vpbroadcastq / vbroadcastsd m, not a load and a splat */
+            int bits = mem_bytes[f->ins[i->a].mem] * 8;
+            enc = bits == 32 ? 0x618 : 0xd12; /* (xmm: vmovddup m64) */
+            if (i->ty == IT_V256)
+                enc = bits == 32 ? 0x2618 : 0x2619;
+            if (i->ty == IT_V512)
+                enc = (bits == 32 ? 0x618 : 0x1619) | VE_Z;
+            emit_vex_load(enc, d, NOREG, i->a, -1);
             return;
         }
         if (sty == IT_F32)
@@ -3690,6 +3702,12 @@ static void prepare(void)
                 int op = x->op;
                 if (op == OP_STORE || op == OP_CALL || op == OP_MEMCPY || op == OP_MEMZERO || op == OP_VSTORE)
                     break;
+                if (op == OP_VSPLAT && x->a == v && !usr) {
+                    /* a splat of it: a broadcast from memory (sel_avx), lanes of the scalar's own size */
+                    if (full && avx_takes(u) && lane_bits(x->mem) == (int)mem_bytes[i->mem] * 8)
+                        ok = 1;
+                    break;
+                }
                 if (usr || (x->a != v && x->b != v) || x->a == x->b)
                     continue;
                 if (op == OP_ADD || op == OP_SUB || op == OP_MUL || op == OP_AND || op == OP_OR || op == OP_XOR ||
@@ -5145,14 +5163,44 @@ static void vzeroupper(void)
 }
 
 /* X_VEX: one instruction on registers, the form saying where each goes */
+/* Do the two sources of packed instruction enc (form RVM) commute? Sums, products and the bitwise operations; not the
+   scalar forms (the upper lanes are vvvv's) nor min / max (which operand comes out of an unordered pair). */
+static int vex_commutes(u32 enc)
+{
+    u32 op = XE_OPC(enc), pp = XE_PP(enc);
+    if (XE_MAP(enc) == 1 && pp <= 1 && (op == 0x58 || op == 0x59 || op == 0x54 || op == 0x56 || op == 0x57))
+        return 1; /* vaddps / pd, vmulps / pd, vandps, vorps, vxorps */
+    if (XE_MAP(enc) == 1 && pp == 1)
+        return op == 0xfc || op == 0xfd || op == 0xfe || op == 0xd4 || op == 0xd5 || op == 0xdb || op == 0xeb || op == 0xef;
+    return XE_MAP(enc) == 2 && pp == 1 && op == 0x40; /* vpmulld */
+}
+
+/* MCC_NOVFOLD: spilled sources are loaded into the scratch registers first, as before */
+static int no_vfold(void)
+{
+    static int v = -1;
+    if (v < 0)
+        v = getenv("MCC_NOVFOLD") != 0;
+    return v;
+}
+
 static void enc_vex(MIns *i)
 {
     u32 enc = (u32)i->imm, dr = NOREG, ra, rv, rm, dl, al, bl, cl;
     int imm8 = (i->imm >> 32 & 1) ? (int)((u64)i->imm >> 40 & 0xff) : -1;
     switch (i->w) {
     case XF_RVM:
-        rv = xuse(i->s0, 0);
         rm = loc_of(i->s1);
+        if (!is_spill(rm) && is_spill(loc_of(i->s0)) && !spill_cached(loc_of(i->s0), FSCR0) && imm8 < 0 && vex_commutes(enc) &&
+            !no_vfold()) {
+            /* the left source is the one in memory and the two commute: it is the r/m */
+            EA ea;
+            ea_spill(&ea, loc_of(i->s0));
+            dr = xdst(i->d);
+            vex_mem(enc, dr, rm, &ea, 0);
+            break;
+        }
+        rv = xuse(i->s0, 0);
         if (is_spill(rm) && !spill_cached(rm, FSCR1) && rm_mem_ok(enc)) {
             /* the r/m source straight from its spill slot */
             EA ea;
@@ -5230,25 +5278,40 @@ static void enc_vex(MIns *i)
         al = loc_of(i->s0);
         bl = loc_of(i->s1);
         cl = loc_of(i->s2);
+        /* (a source in its spill slot is the instruction's r/m where the form has it there: no load before it) */
+#define FMA_RM(e, d_, v_, src, k) \
+    do { \
+        u32 l_ = loc_of(src); \
+        if (is_spill(l_) && !spill_cached(l_, (k) == 1 ? FSCR1 : FSCR2) && !no_vfold()) { \
+            EA ea_; \
+            ea_spill(&ea_, l_); \
+            vex_mem(e, d_, v_, &ea_, 0); \
+        } else { \
+            vex_rr(e, d_, v_, xuse(src, k)); \
+        } \
+    } while (0)
         if (!is_spill(dl) && dl == cl && dl != al && dl != bl) {
-            rv = xuse(i->s0, 1);
-            rm = xuse(i->s1, 2);
-            vex_rr(enc + 0x10, dl, rv, rm); /* 231: d = vvvv * rm + d */
+            /* 231: d = vvvv * rm + d; the factors commute, so the one in memory (if one is) is the r/m */
+            if (is_spill(al) && !is_spill(bl)) {
+                FMA_RM(enc + 0x10, dl, bl, i->s0, 2);
+            } else {
+                rv = xuse(i->s0, 1);
+                FMA_RM(enc + 0x10, dl, rv, i->s1, 2);
+            }
             dr = NOREG;
             break;
         }
         if (!is_spill(dl) && (dl == al || dl == bl)) {
             rv = xuse(dl == al ? i->s1 : i->s0, 1);
-            rm = xuse(i->s2, 2);
-            vex_rr(enc, dl, rv, rm); /* 213: d = vvvv * d + rm */
+            FMA_RM(enc, dl, rv, i->s2, 2); /* 213: d = vvvv * d + rm */
             dr = NOREG;
             break;
         }
         dr = is_spill(dl) || dl == cl ? FSCR0 : dl;
         mov_locw(dr, al, vw_of(i->s0));
         rv = xuse(i->s1, 1);
-        rm = xuse(i->s2, 2);
-        vex_rr(enc, dr, rv, rm);
+        FMA_RM(enc, dr, rv, i->s2, 2);
+#undef FMA_RM
         if (dr == FSCR0 && !is_spill(dl)) {
             vmov_rr(dl, dr, vw_of(i->d));
             dr = NOREG;

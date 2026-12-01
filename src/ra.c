@@ -605,7 +605,7 @@ void ra_run(MFunc *m, const MTarget *t)
                 x = same[x] = same[same[x]];
             while (same[y] != y)
                 y = same[y] = same[same[y]];
-            if (x == y || ((m->vclass[x] ^ m->vclass[y]) & ~VC_LOW) || (m->vclass[x] & 2) || !head[x] || !head[y] ||
+            if (x == y || ((m->vclass[x] ^ m->vclass[y]) & ~VC_LOW) || (m->vclass[x] & 0x12) == 2 || (m->vclass[x] & 2 && getenv("MCC_NOVCOAL")) || !head[x] || !head[y] ||
                 xcall[x] != xcall[y] || intersects(head[x], head[y]))
                 continue;
             m->vclass[x] |= m->vclass[y] & VC_LOW; /* (what either side cannot be in, the interval cannot) */

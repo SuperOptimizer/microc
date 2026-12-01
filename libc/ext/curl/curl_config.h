@@ -4,7 +4,9 @@
 #ifndef ULIBS_CURL_CONFIG_H
 #define ULIBS_CURL_CONFIG_H
 
+#ifndef CURL_OS /* (mkcurl.sh names the tool's) */
 #define CURL_OS "aarch64-linux-mcc"
+#endif
 #define PACKAGE "curl"
 #define PACKAGE_NAME "curl"
 #define PACKAGE_BUGREPORT "none"

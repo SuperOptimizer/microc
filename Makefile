@@ -64,12 +64,18 @@ hostfs: tools x64 cuda
 	@[ ! -d $(EXT)/zlib-1.4 ] || EXT=$(EXT) ARCH=x86_64 THREADS=$(THREADS) build/stage$(STAGE)/bin/sh mkulibs.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
 	@[ ! -d $(EXT)/dropbear-$(DROPBEAR_VERSION) ] || EXT=$(EXT) DROPBEAR_VERSION=$(DROPBEAR_VERSION) build/stage$(STAGE)/bin/sh mkssh.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
 	@[ ! -d $(EXT)/bash-$(BASH_SRC_VERSION) ] || EXT=$(EXT) BASH_SRC_VERSION=$(BASH_SRC_VERSION) build/stage$(STAGE)/bin/sh mkbash.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
+	@[ ! -d $(EXT)/curl-8.11.0 ] || EXT=$(EXT) build/stage$(STAGE)/bin/sh mkcurl.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
 	@SSH=$(SSH) build/stage$(STAGE)/bin/sh mkhostfs.sh build/stage$(STAGE)/mcc build/hostfs
 # dlcheck: the same check on this machine (build/dlcheck FILE.so ...: copies of a driver's libraries)
 dlcheck: $(MCC)
 	@build/stage$(STAGE)/mcc -Ilibc/linux -o build/dlcheck libc/linux/dlcheck.c && echo "build/dlcheck"
 test-hostfs: hostfs
 	@UFSM=$(UFSM) GPU=$(GPU) DOCKER=$(DOCKER) UFSM_GPU_TESTS="$(UFSM_GPU_TESTS)" sh tests/hostfs.sh build/hostfs
+# The programs of the image that are built apart from mbox (curl, git) and mbox's archivers, msync and scp against this
+# machine's tools, on this machine if it is x86-64 Linux (tests/tools.sh; NET=1: also what needs the Internet)
+test-rootfs-tools:
+	@NET=$(NET) sh tests/tools.sh build/stage$(STAGE)
+NET =
 EXT = $(CURDIR)/build/ext
 UFSM =
 GPU =

@@ -5468,6 +5468,55 @@ static int builtin(Expr *e)
         convert(e, ty_int);
         return 1;
     }
+    if (strncmp(b, "__", 2) == 0 && strlen(b) > 6 && strlen(b) < 24 && strcmp(b + strlen(b) - 4, "_chk") == 0) {
+        /* __builtin___memcpy_chk (d, s, n, size of d) and the like: the checked forms of the library's functions that
+           fortified headers call. No check is made here: the call is the plain function's, without the arguments
+           that say how large the object is (and, for the printf family, the flag) */
+        static const struct { const char *n; u8 first, drop; } chk[] = {
+            {"memcpy", 3, 1}, {"memmove", 3, 1}, {"memset", 3, 1}, {"mempcpy", 3, 1}, {"strcpy", 2, 1}, {"stpcpy", 2, 1},
+            {"strncpy", 3, 1}, {"strcat", 2, 1}, {"strncat", 3, 1}, {"sprintf", 1, 2}, {"vsprintf", 1, 2},
+            {"snprintf", 2, 2}, {"vsnprintf", 2, 2}, {"printf", 0, 1}, {"vprintf", 0, 1}, {"fprintf", 1, 1},
+            {"vfprintf", 1, 1}, {0, 0, 0}};
+        char plain[40];
+        size_t pl = strlen(b) - 6;
+        int k;
+        memcpy(plain, "__builtin_", 10);
+        memcpy(plain + 10, b + 2, pl);
+        plain[10 + pl] = 0;
+        for (k = 0; chk[k].n && strcmp(plain + 10, chk[k].n) != 0; k++)
+            ;
+        if (chk[k].n && peek()->kind == T_LPAREN) {
+            static const Token lp = {T_LPAREN, 0, 0, 0, 0}, rp = {T_RPAREN, 0, 0, 0, 0}, cm = {T_COMMA, 0, 0, 0, 0};
+            Token *out = 0, *at, idt = tok;
+            u32 n = 0, cap = 0, na = 0, j, an;
+            idt.v = intern_cstr(plain);
+            next();
+            next();
+#define PUT(t) do { if (n == cap) { cap = cap ? cap * 2 : 64; out = (Token *)xrealloc(out, cap * sizeof(Token)); } out[n++] = (t); } while (0)
+            PUT(idt);
+            PUT(lp);
+            while (tok.kind != T_RPAREN) {
+                an = skim(&at);
+                if (na < chk[k].first || na >= (u32)chk[k].first + chk[k].drop) {
+                    if (n > 2)
+                        PUT(cm);
+                    for (j = 0; j < an; j++)
+                        PUT(at[j]);
+                }
+                na++;
+                if (!accept(T_COMMA))
+                    break;
+            }
+            if (tok.kind != T_RPAREN)
+                error_at(tok.loc, "expected ')'");
+            next();
+            PUT(rp);
+#undef PUT
+            replay(out, n);
+            free(out);
+            return builtin(e);
+        }
+    }
     if (strcmp(b, "trap") == 0) {
         /* ends the program abnormally: abort does */
         tok.v = intern_cstr("abort");

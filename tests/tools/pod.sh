@@ -45,9 +45,50 @@ is top-two-looks "$(top -b -n 2 -d 0.2 | grep -c '^top - ')" 2
 is top-by-memory "$(top -b -n 1 -o %MEM | sed -n '7,9p' | awk '{print $5}' | sort -rn -c 2>&1 | wc -l | tr -d ' ')" 0
 kill $p 2> /dev/null; wait 2> /dev/null
 ./$Z sleep 300 & ./$Z sleep 300 & sleep 0.2
-killall $Z 2> err; is killall "$? $(pidof $Z | wc -w | tr -d ' ')" "0 0"; wait 2> /dev/null
+killall $Z 2> err; r=$?; wait 2> /dev/null; is killall "$r $(pidof $Z | wc -w | tr -d ' ')" "0 0"
+# (a name longer than the 15 characters the kernel keeps, and one of just 15)
+for L in zzlongsleeper-name-$$ zz$$; do
+    L=$(printf '%s' "${L}xxxxxxxxxxxxxxx" | cut -c1-$([ ${#L} -gt 15 ] && echo 24 || echo 15)); cp $D/mbox $L
+    ./$L sleep 300 & p=$!; ./$L sleep 300 & sleep 0.2
+    is "pidof-${#L}-characters" "$(pidof $L | wc -w | tr -d ' ') $(pgrep -x $L | wc -l | tr -d ' ') $(pgrep -x $(printf '%s' $L | cut -c1-14) | wc -l | tr -d ' ')" "2 2 0"
+    killall $L 2> err; r=$?; wait 2> /dev/null; is "killall-${#L}-characters" "$r $(pidof $L | wc -w | tr -d ' ')" "0 0"
+done
 killall no-such-program-here 2> err; is killall-none "$? $(grep -c 'no process found' err)" "1 1"
 ./$Z sleep 300 & p=$!; sleep 0.2; killall -9 $Z; wait $p 2> /dev/null; is killall-signal $? 137
+# ---- ps and free in the layouts of procps (what `ps aux | awk`, `ps -ef | grep`, `free -m | awk '/Mem:/'` are written for)
+./$Z sleep 300 & p=$!; sleep 0.2; me=$(id -un)
+is ps-aux-head "$(ps aux | head -1 | tr -s ' ')" "USER PID %CPU %MEM VSZ RSS TTY STAT START TIME COMMAND"
+is ps-aux-row "$(ps aux | awk -v p=$p '$2 == p { print $1, $8, $11, $12, $13 }')" "$me S ./$Z sleep 300"
+is ps-ef-head "$(ps -ef | head -1 | tr -s ' ')" "UID PID PPID C STIME TTY TIME CMD"
+is ps-ef-row "$(ps -ef | awk -v p=$p '$2 == p { print $1, $3, $8, $9, $10 }')" "$me $$ ./$Z sleep 300"
+is ps-plain-head "$(ps | head -1 | tr -s ' ')" " PID TTY TIME CMD"
+is ps-o "$(ps -p $p -o pid= -o ppid= -o comm= -o args= | tr -s ' ' | sed 's/^ //')" "$p $$ $(printf '%s' $Z | cut -c1-15) ./$Z sleep 300"
+is ps-o-heads "$(ps -p $p -o pid,user:20=WHO -o etimes,stat | head -1 | tr -s ' ')" " PID WHO ELAPSED STAT"
+is ps-no-headers "$(ps -e --no-headers -o pid,ppid | awk -v p=$p '$1 == p { print $2 }') $(ps -e --no-headers -o pid | head -1 | tr -d ' ')" "$$ 1"
+is ps-user "$(ps -u $me -o pid= | grep -c "^ *$p\$") $(ps -U $(id -u) -o pid= | grep -c "^ *$p\$")" "1 1"
+is ps-ppid "$(ps --ppid $$ -o pid= | grep -c "^ *$p\$")" 1
+is ps-C "$(ps -C $(printf '%s' $Z | cut -c1-15) -o pid= | tr -d ' ')" $p
+is ps-sort "$(ps -eo pid= --sort=-pid | sort -rn -c 2>&1 | wc -l | tr -d ' ') $(ps -eo rss=,pid= --sort=-rss | awk 'NR > 1 && $1 > last { bad = 1 } { last = $1 } END { print bad + 0 }')" "0 0"
+ps -p 2147483600 > out 2>&1; is ps-nobody "$? $(wc -l < out | tr -d ' ')" "1 1"
+ps -o nothing > out 2>&1; is ps-bad-field "$? $(grep -c 'unknown field' out)" "2 1"
+# (/usr/bin/NAME is the applet NAME to mbox's shell: the machine's own goes by another name)
+mkdir -p ref; ln -sf /usr/bin/ps ref/ps; ln -sf /usr/bin/free ref/free
+if ref/ps --version 2>/dev/null | grep -q procps; then
+    for o in "-p $p -o pid,ppid,pgid,sid,user,uid,vsz,tty,stat,s,stime,lstart,nlwp,ni,pri,comm,args" "-fp $p" "-p $p" "-p $p -o user:12,pid:9 -o comm:20=NAME -o args" "-p $p -o pid=,comm= -o args=" "-o pid,comm,tty,stat -p $p,$$ --sort=-pid" \
+        "h -p $p -o pid,args"; do
+        ps $o > our.ps 2>&1; ref/ps $o > ref.ps 2>&1; cmp -s our.ps ref.ps && ok "ps-as-procps $o" || { bad "ps-as-procps $o"; diff our.ps ref.ps | head -4; }
+    done
+    for o in "" -m -g -h "-h --si" -b -w -t "-m -t"; do
+        # (the numbers move between two looks: the rows, the columns and the totals must be the same)
+        free $o > our.free; ref/free $o > ref.free
+        is "free-as-procps $o" "$(awk '{ print NF, $1, (NR == 1 ? $0 : ""), ($1 ~ /Mem|Swap/ ? $2 : "") }' our.free)" "$(awk '{ print NF, $1, (NR == 1 ? $0 : ""), ($1 ~ /Mem|Swap/ ? $2 : "") }' ref.free)"
+    done
+else
+    echo "skip: ps and free beside procps (none on this machine)"
+fi
+is free-mem "$(free -m | awk '/^Mem:/ { print NF, ($2 > 0 && $2 >= $7 && $3 >= 0) }')" "7 1"
+is free-human "$(free -h | awk '/^Mem:/ { print ($2 ~ /^[0-9.]+[KMGT]i$/) }')" 1
+kill $p 2> /dev/null; wait 2> /dev/null
 # ---- wget (curl under its name) and rsync (what is said)
 rsync -a x y 2> err; is rsync-says "$? $(grep -c 'msync' err)" "127 2"
 if [ -x $D/linux-x64/curl/curl ]; then

@@ -56,7 +56,8 @@ c date "-r f +%s"; c date "-r f"; c date "-r nothing-here"; c date "--reference=
 done_group date
 
 # ---- touch: the times it leaves (stat prints them), files made or not
-S="; $R/stat -c '%n %x %y' a b l 2>&1; ls"
+# (of the link only the time it was changed: when it was last followed depends on the file system's atime rule and on who else looked)
+S="; $R/stat -c '%n %x %y' a b 2>&1; $R/stat -c '%n %y' l 2>&1; ls"
 fresh() { rm -rf t; mkdir t; echo a > t/a; ln -s a t/l; $R/touch -d '2001-02-03 04:05:06' t/a; }
 for o in "-d '2026-12-01 14:30:05' a" "-d '2026-12-01 14:30:05.5' a" "-d '2026-12-01' a b" "-d @86400 a" "-d '2026-12-01T14:30:05Z' a" \
     "-t 202612011430 a" "-t 202612011430.05 a" "-t 2612011430 a" "-t 9912011430 a" "-t 12011430 a; $R/touch -d '2001-02-03' a" \

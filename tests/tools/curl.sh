@@ -11,7 +11,10 @@ mkdir -p www/dir; cp $U/data/plain.bin www/; echo index > www/dir/index.html
 head -c 3000000 /dev/urandom > www/big.bin
 HP=28481; SP=28443
 ./tls_server $HP - - www; ./tls_server $SP $U/data/tls-key.der $U/data/tls-cert.der www
-trap 'pkill -f "tls_server (28481|28443)"' 0
+# (at the end: the servers this run started, known by the file they run, and no others)
+ME=$(pwd)/tls_server
+stop_servers() { for d in /proc/[0-9]*; do [ "$(readlink $d/exe 2>/dev/null)" = "$ME" ] && kill ${d#/proc/}; done; }
+trap stop_servers 0
 sleep 1
 CA=$U/data/tls-ca.pem
 $C --version | grep -q 'x86_64-linux-mcc.*BearSSL' && ok version || bad version

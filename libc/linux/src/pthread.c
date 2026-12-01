@@ -136,6 +136,9 @@ void pthread_exit(void *result)
     run_destructors(td);
     if (__atomic_fetch_sub(&nthreads, 1, __ATOMIC_SEQ_CST) == 1)
         exit(0); /* the last thread: the process ends as if main had returned */
+#ifdef __x86_64__
+    __tls_thread_exit();
+#endif
     __malloc_thread_exit();
     if (td->map && !CAS(&td->state, T_JOINABLE, T_EXITED)) {
         /* detached: nobody will come for the stack, and the kernel must not write the thread id into

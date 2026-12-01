@@ -1,0 +1,8 @@
+main before: dl 4005
+thread 0: 101 22 306 1007 1 5 4009 1
+thread 1: 102 24 312 1008 1 5 4015 1
+thread 2: 103 26 318 1009 1 5 4021 1
+thread 3: 104 28 324 1010 1 5 4027 1
+main: 100 20 300 0 main dl 4005
+dlsym of a thread-local object: 1
+exit 0

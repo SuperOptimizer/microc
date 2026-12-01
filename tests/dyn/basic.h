@@ -1,0 +1,13 @@
+extern int lib_counter;
+extern int lib_array[8];
+extern const char *lib_string;
+extern long lib_big[4096];
+int lib_add(int a, int b);
+int lib_sub(int a, int b);
+int lib_get_counter(void);
+void lib_set_counter(int v);
+int *lib_counter_addr(void);
+int (*lib_add_addr(void))(int, int);
+int lib_call_main(int x);
+long lib_sum_big(void);
+int from_main(int x);

@@ -217,6 +217,8 @@ static void load_object(const char *name, const u8 *d, size_t len)
         if (shndx == 0) {
             if (!weak)
                 s->strongref = 1;
+            if ((e[5] & 3) == 2 && s->def == UNDEF)
+                s->vis = 2; /* said hidden where it is used: not to be looked for in a shared object */
             if (s->def == UNDEF && !s->f)
                 s->weak = (u8)weak, s->f = f;
             else if (s->def == UNDEF && !weak)
@@ -238,7 +240,7 @@ static void load_object(const char *name, const u8 *d, size_t len)
         s->f = f;
         s->weak = (u8)weak;
         s->type = e[4] & 15;
-        s->vis = e[5] & 3;
+        s->vis = (u8)(s->vis == 2 && s->def == UNDEF ? 2 : e[5] & 3);
         s->size = r64(e + 16);
         s->value = r64(e + 8);
         if (shndx == 0xfff2) {
@@ -676,6 +678,17 @@ static void reloc(Sec *s, u8 *base)
         case 18: w64(loc, S + (u64)a - tls_top); break;
         /* x86-64 (its numbers are all below those of aarch64) */
         case 2: case 4: /* PC32, PLT32 */
+            if (undef_weak && type == 2 && dyn_out >= 2 && a == -4 && off >= 3 && (loc[-3] & 0xfb) == 0x48 && loc[-2] == 0x8d &&
+                (loc[-1] & 0xc7) == 0x05) {
+                /* "lea sym(%rip), reg" of a name nothing defines, in an image that is loaded anywhere: the address is 0,
+                   not 0 from here: "mov $0, reg" */
+                u32 reg = loc[-1] >> 3 & 7;
+                loc[-3] = (u8)(0x48 | (loc[-3] & 4 ? 1 : 0));
+                loc[-2] = 0xc7;
+                loc[-1] = (u8)(0xc0 | reg);
+                w32(loc, 0);
+                break;
+            }
             v = undef_weak && type == 4 ? 0 : (i64)(S + (u64)a - P); /* a call of nothing goes on to the next instruction */
             if (v < -0x7fffffffL - 1 || v > 0x7fffffffL)
                 die("%s: %s is out of reach", f->name, gs ? gs->name : s->name);
@@ -3183,7 +3196,7 @@ static int dyn_ext(Sym *s)
     if (dyn_out != 3)
         return 0;
     if (s->def == UNDEF)
-        return 1;
+        return !s->lds && s->vis != 2;
     if (s->def != DEFINED || s->vis || !s->exported)
         return 0;
     return !(ld_symbolic || (ld_symbolic_functions && s->type == 2));
@@ -3193,7 +3206,7 @@ static int dyn_addr_like(File *f, u32 idx, Sym *gs)
 {
     u32 shndx;
     if (gs)
-        return gs->type != 6 && (gs->def == DEFINED || (gs->def == ABSOLUTE && gs->lds) || (gs->plt && dyn_ext(gs)));
+        return gs->type != 6 && (gs->def == DEFINED || gs->lds || (gs->plt && dyn_ext(gs)));
     shndx = r16(f->symtab + 24 * idx + 6);
     return shndx && shndx < f->nsec && f->secs[shndx].out && (f->symtab[24 * idx + 4] & 15) != 6;
 }
@@ -3638,6 +3651,23 @@ void eld_link_dyn(const char *out_path, const char *entry)
         out_for(common_sec);
     }
 
+    {
+        /* (the names the linker itself defines, further down, are nobody else's) */
+        static const char *const own[] = {"__init_array_start", "__init_array_end", "__fini_array_start", "__fini_array_end",
+                                          "__preinit_array_start", "__preinit_array_end", "__bss_start", "_edata", "edata", "_end",
+                                          "end", "_etext", "etext", "__ehdr_start", "__executable_start", "__dso_handle",
+                                          "_DYNAMIC", "_GLOBAL_OFFSET_TABLE_", 0};
+        for (k = 0; own[k]; k++) {
+            s = lookup(own[k], 0);
+            if (s && s->def == UNDEF)
+                s->lds = 1;
+        }
+        for (i = 0; i < NHASH; i++)
+            for (s = hash[i]; s; s = s->next)
+                if (s->def == UNDEF && ((strncmp(s->name, "__start_", 8) == 0 && find_out(s->name + 8)) ||
+                                        (strncmp(s->name, "__stop_", 7) == 0 && find_out(s->name + 7))))
+                    s->lds = 1;
+    }
     /* what the relocations need: entries in the procedure linkage table, slots, copies */
     for (f = files; f; f = f->next)
         for (i = 0; i < f->nsec; i++)

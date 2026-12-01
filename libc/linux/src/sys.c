@@ -67,51 +67,230 @@ int *__errno_location(void) { return &thread_errno; }
 struct __pthread *__thread_self(void) { return self_td; }
 void __thread_enter(struct __pthread *td) { self_td = td; }
 
+unsigned long *__auxv;
+int __libc_secure, __libc_dynamic;
+
+#ifdef __x86_64__
+static struct __tls_mod mods0[8];
+struct __tls_mod *__tls_mods = mods0;
+size_t __tls_nmods;
+static size_t tls_cap = 8, tls_used, tls_room, tls_maxalign = 16;
+static int tls_frozen;
+static volatile int tls_lock;
+
+size_t __tls_add(const char *image, size_t filesz, size_t memsz, size_t align, int fixed)
+{
+    struct __tls_mod *m;
+    size_t off = 0;
+    if (align < 1)
+        align = 1;
+    if (fixed && memsz) {
+        off = (tls_used + memsz + align - 1) & ~(align - 1);
+        if (tls_frozen && (off > tls_room || align > __tls.align))
+            return 0; /* every thread's area is laid out already and has no room for it */
+    }
+    if (__tls_nmods + 1 >= tls_cap) {
+        /* (the old table is left where it is: another thread may be reading it) */
+        struct __tls_mod *n = malloc(2 * tls_cap * sizeof *n);
+        if (!n)
+            return 0;
+        memcpy(n, __tls_mods, tls_cap * sizeof *n);
+        memset(n + tls_cap, 0, tls_cap * sizeof *n);
+        tls_cap *= 2;
+        __tls_mods = n;
+    }
+    m = &__tls_mods[++__tls_nmods];
+    m->image = image;
+    m->filesz = filesz;
+    m->memsz = memsz;
+    m->align = align;
+    m->off = off;
+    m->dead = 0;
+    if (off) {
+        tls_used = off;
+        if (align > tls_maxalign)
+            tls_maxalign = align;
+    }
+    return __tls_nmods;
+}
+
+void __tls_freeze(size_t surplus)
+{
+    __tls.align = tls_maxalign;
+    tls_room = (tls_used + surplus + __tls.align - 1) & ~(__tls.align - 1);
+    __tls.memsz = tls_room + __TCB_SIZE;
+    __tls.bias = (16 + __tls.align - 1) & ~(__tls.align - 1);
+    tls_frozen = 1;
+}
+
+/* A thread's area: [tp, tp + bias) unused, the blocks of the modules with a fixed place, each off below %fs,
+   then the __TCB_SIZE bytes %fs points at. */
+void __tls_fill(char *tp)
+{
+    char *fs = tp + __tls.bias + __tls.memsz - __TCB_SIZE;
+    size_t m;
+    memset(tp + __tls.bias, 0, __tls.memsz);
+    for (m = 1; m <= __tls_nmods; m++)
+        if (__tls_mods[m].off && !__tls_mods[m].dead)
+            memcpy(fs - __tls_mods[m].off, __tls_mods[m].image, __tls_mods[m].filesz);
+}
+
+char *__tls_tp(void)
+{
+    char *fs;
+    __asm__("movq %%fs:0, %0" : "=r"(fs));
+    return fs;
+}
+
+/* The block of a module that has no fixed place, for this thread: made when first asked for. The thread's table
+   (word 1 at %fs): entry 0 is how many entries it has, entry m the block of module m. */
+static char *tls_block(char *fs, size_t m)
+{
+    void **dtv = ((void ***)fs)[1];
+    struct __tls_mod *mod;
+    char *raw, *p;
+    __lock(&tls_lock);
+    mod = &__tls_mods[m];
+    if (!dtv || (size_t)dtv[0] <= m) {
+        size_t n = __tls_nmods + 8, old = dtv ? (size_t)dtv[0] : 0;
+        void **nd = calloc(n, sizeof *nd);
+        if (!nd)
+            abort();
+        if (old)
+            memcpy(nd, dtv, old * sizeof *nd);
+        nd[0] = (void *)n;
+        free(dtv);
+        dtv = nd;
+        ((void ***)fs)[1] = dtv;
+    }
+    __unlock(&tls_lock);
+    raw = malloc(mod->memsz + mod->align + sizeof(void *));
+    if (!raw)
+        abort();
+    p = (char *)(((unsigned long)raw + sizeof(void *) + mod->align - 1) & ~(unsigned long)(mod->align - 1));
+    ((void **)p)[-1] = raw;
+    memcpy(p, mod->image, mod->filesz);
+    memset(p + mod->filesz, 0, mod->memsz - mod->filesz);
+    dtv[m] = p;
+    return p;
+}
+
+void *__tls_get_addr(size_t *ti)
+{
+    char *fs = __tls_tp();
+    size_t m = ti[0];
+    struct __tls_mod *mod = &__tls_mods[m];
+    void **dtv;
+    if (mod->off)
+        return fs - mod->off + ti[1];
+    dtv = ((void ***)fs)[1];
+    if (dtv && (size_t)dtv[0] > m && dtv[m])
+        return (char *)dtv[m] + ti[1];
+    return tls_block(fs, m) + ti[1];
+}
+
+void __tls_thread_exit(void)
+{
+    char *fs = __tls_tp();
+    void **dtv = ((void ***)fs)[1];
+    size_t m, n;
+    if (!dtv)
+        return;
+    n = (size_t)dtv[0];
+    for (m = 1; m < n; m++)
+        if (dtv[m])
+            free(((void **)dtv[m])[-1]);
+    ((void ***)fs)[1] = 0;
+    free(dtv);
+}
+#else
 void __tls_fill(char *tp)
 {
     memcpy(tp + __tls.bias, __tls.data, __tls.filesz);
     memset(tp + __tls.bias + __tls.filesz, 0, __tls.memsz - __tls.filesz);
 }
+#endif
 
 /* The first thread's copy, before anything uses a thread-local object (errno is one). */
 static void tls_start(char **envp)
 {
-    unsigned long *aux, phdr = 0, phent = 56, phnum = 0, k;
-    long m;
-    char *tp;
+    unsigned long *aux, phdr = 0, phent = 56, phnum = 0, k, base = 0;
     while (*envp)
         envp++;
-    for (aux = (unsigned long *)(envp + 1); aux[0]; aux += 2) {
+    __auxv = (unsigned long *)(envp + 1);
+    for (aux = __auxv; aux[0]; aux += 2) {
         if (aux[0] == 3)
             phdr = aux[1];
         else if (aux[0] == 4)
             phent = aux[1];
         else if (aux[0] == 5)
             phnum = aux[1];
+        else if (aux[0] == 23)
+            __libc_secure = aux[1] != 0;
+    }
+    for (k = 0; phdr && k < phnum; k++) {
+        const unsigned long *ph = (const unsigned long *)(phdr + k * phent);
+        if ((unsigned)ph[0] == 6) /* PT_PHDR: where the headers are against where they say they are (a program that runs at any address) */
+            base = phdr - ph[2];
     }
     for (k = 0; phdr && k < phnum; k++) {
         const unsigned long *ph = (const unsigned long *)(phdr + k * phent);
         if ((unsigned)ph[0] == 7) { /* PT_TLS */
+#ifdef __x86_64__
+            __tls_add((const char *)(base + ph[2]), ph[4], ph[5], ph[6], 1);
+#else
             __tls.data = (const char *)ph[2];
             __tls.filesz = ph[4];
             __tls.memsz = ph[5];
             __tls.align = ph[6] < 16 ? 16 : ph[6];
             __tls.bias = (16 + __tls.align - 1) & ~(__tls.align - 1);
-#ifdef __x86_64__ /* see sys/x86_64/arch_x64.c */
-            __tls.memsz = ((ph[5] + (ph[6] ? ph[6] : 1) - 1) & ~((ph[6] ? ph[6] : 1) - 1)) + 16;
 #endif
         }
     }
+#ifdef __x86_64__
+    if (!__tls_nmods)
+        __tls_add("", 0, 0, 1, 0); /* (module 1 is the program, with or without thread-local objects) */
+    __tls_freeze(1024); /* room for shared objects loaded later that want a fixed place (dl.c) */
+#endif
+    __tls_main();
+}
+
+/* The first thread's area and the thread pointer. */
+char *__tls_main_area(void)
+{
+    long m;
+    char *tp;
     m = __syscall(222, 0, (long)(__tls.bias + __tls.memsz + __tls.align), 3, 0x22, -1, 0);
     if (m < 0 && m > -4096)
         for (;;)
             __syscall(94, 127, 0, 0, 0, 0, 0);
     tp = (char *)(((unsigned long)m + __tls.align - 1) & ~(__tls.align - 1));
     __tls_fill(tp);
+    return tp;
+}
+
+void __tls_main_enter(char *tp)
+{
     __set_tp(tp);
     self_td = &first_thread;
     first_thread.tid = (int)__syscall(96, (long)&first_thread.tid, 0, 0, 0, 0, 0); /* set_tid_address */
 }
+
+void __tls_main(void)
+{
+    __tls_main_enter(__tls_main_area());
+}
+
+#ifdef __x86_64__
+/* A module that got a fixed place after the program started (dlopen of an object that reads its offsets from the
+   thread pointer): this thread's copy of its image. */
+void __tls_static_init(size_t mod)
+{
+    struct __tls_mod *m = &__tls_mods[mod];
+    if (m->off)
+        memcpy(__tls_tp() - m->off, m->image, m->filesz);
+}
+#endif
 
 long __futex_wait(volatile int *addr, int val, const void *timeout)
 {
@@ -174,25 +353,42 @@ void __rlock_drop(struct __rlock *l)
     }
 }
 
+#ifdef __MCC_LIBC_SO__
+/* (the shared library is linked before any program is: a program that has its own start and no main still loads) */
+__attribute__((weak))
+#endif
 int main(int argc, char **argv, char **envp);
 
 /* the functions to call before main: the linker gathers their addresses */
 extern void (*__init_array_start[])(void);
 extern void (*__init_array_end[])(void);
+extern void (*__fini_array_start[])(void);
+extern void (*__fini_array_end[])(void);
+
+/* a static program's destructors, the last first, when exit has called the atexit functions */
+static void fini_static(void)
+{
+    void (**f)(void);
+    for (f = __fini_array_end; f > __fini_array_start;)
+        (*--f)();
+}
 
 void __libc_start(long *sp)
 {
     int argc = (int)sp[0];
     char **argv = (char **)(sp + 1);
     environ = argv + argc + 1;
-    tls_start(environ);
+    if (!__libc_dynamic)
+        tls_start(environ);
     if (argc > 0 && argv[0]) {
         char *slash = strrchr(argv[0], '/');
         program_invocation_name = argv[0];
         program_invocation_short_name = slash ? slash + 1 : argv[0];
     }
-    {
+    if (!__libc_dynamic) {
         void (**f)(void);
+        if (__fini_array_end > __fini_array_start)
+            __exit_hook = fini_static;
         for (f = __init_array_start; f < __init_array_end; f++)
             (*f)();
     }

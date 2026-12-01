@@ -1,0 +1,14 @@
+ctor c 1
+ctor c 2
+ctor b
+ctor a
+ctor main
+main
+a_value 212
+atexit 2
+atexit 1
+dtor main
+dtor a
+dtor b
+dtor c
+exit 0

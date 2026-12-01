@@ -28,6 +28,36 @@ struct __tls_image {
 };
 extern struct __tls_image __tls;
 
+#ifdef __x86_64__
+/* x86-64: %fs points at these bytes, and the thread's copies of the thread-local images end there. Word 0 holds
+   its own address (the ABI), word 1 the thread's table of blocks for objects loaded later (below); the rest is
+   room where code built for the GNU C library reads its own things (%fs:0x28, %fs:0x30). */
+#define __TCB_SIZE 64
+/* The objects that have thread-local storage, by module number from 1 (1 is the program itself). One that was
+   there when the program started, or found room later, has its block in every thread at a fixed distance below
+   the thread pointer (off); any other gets a block in a thread when that thread first asks (__tls_get_addr). */
+struct __tls_mod {
+    const char *image;
+    size_t filesz, memsz, align;
+    size_t off; /* the block starts this far below the thread pointer; 0: made on demand */
+    int dead;   /* its object was unloaded */
+};
+extern struct __tls_mod *__tls_mods;
+extern size_t __tls_nmods;
+size_t __tls_add(const char *image, size_t filesz, size_t memsz, size_t align, int fixed); /* its module number; 0: no room */
+void __tls_freeze(size_t surplus); /* the size every thread's area has from now on */
+void __tls_thread_exit(void);      /* gives back the blocks a thread got on demand */
+void *__tls_get_addr(size_t *module_and_offset);
+char *__tls_tp(void);              /* the thread pointer (%fs:0) */
+#endif
+char *__tls_main_area(void);
+void __tls_main_enter(char *tp);
+void __tls_main(void);             /* the first thread's area, and the thread pointer set to it */
+extern unsigned long *__auxv;      /* what the kernel passed beside the environment */
+extern int __libc_secure;          /* the program runs with rights its user has not: the environment is not trusted */
+extern int __libc_dynamic;         /* the loader (dl.c) started this program: thread-local storage and initialisers are done */
+extern void (*__exit_hook)(void);  /* called by exit after the atexit functions (the loader: destructors) */
+
 extern int __libc_threaded; /* a second thread has been made */
 struct __pthread *__thread_self(void);
 void __thread_enter(struct __pthread *td); /* first thing a new thread does */

@@ -1,0 +1,25 @@
+nothing loaded: 0, NOLOAD null
+missing object: null, error set
+error read once: none
+one: ok events 1 loaded 1
+one_value 17 state 8
+local: RTLD_DEFAULT does not see it
+missing symbol: null, error set
+hidden symbol: null
+calls back into the program: 1235
+program's symbols: 1234 printf
+handle of the program: 1
+again: same handle 1 events 1 state 55
+after one dlclose: loaded 1 events 1 state 55
+two: ok events 11 loaded 2
+two_value 166 (through one: state 55)
+one's symbol through two's handle: found
+shadowed: program 1, object's own call 1
+RTLD_NEXT from the object: 10
+dladdr: two_value in dl_two
+one closed, two still needs it: loaded 2 events 11 two_value 166
+both closed: loaded 0 events 1111
+loaded afresh: events 1112 state 8
+global: RTLD_DEFAULT sees it
+NODELETE: loaded 2 events 1122
+exit 0

@@ -1,0 +1,7 @@
+hook via lib: 1
+weak via lib: 10
+hidden via lib: 30
+protected via lib: 50
+symbolic lib: 3
+preloadable: 700 700
+exit 0

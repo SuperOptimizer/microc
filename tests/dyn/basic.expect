@@ -1,0 +1,12 @@
+counter 5
+after += 10: main 15 lib 15
+after set: main 77 lib 77 ptr 77
+same object: 1 1
+add 42
+sub 18
+same function: 1 1
+callback 45
+array 1 4 8 string from the library
+big 0
+big 5
+exit 0

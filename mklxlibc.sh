@@ -39,3 +39,21 @@ done
 $CC -c $SYS/crt1.S -o $D/lib/crt1.o
 rm -f $D/lib/libc.a
 $MCC ar $D/lib/libc.a $objs 2>/dev/null || ${AR:-llvm-ar} rcs $D/lib/libc.a $objs
+# x86-64: the same library as a shared object, which is also the program that loads a dynamically linked program
+# and its shared objects (PT_INTERP: ld-mcc-x86_64.so.1, a link to it). Its own calls are bound inside it
+# (-Bsymbolic-functions); its data is reached through slots, so that a program may hold the copy.
+if [ "$3" = x86_64 ]; then
+    mkdir -p $T/pic
+    pobjs=
+    for f in $SYS/syscall.S $ARCHSRC libc/linux/src/*.c libc/src/string.c libc/src/ctype.c libc/src/fmt.c \
+             libc/src/stdlib.c libc/src/strtod.c libc/src/math.c libc/src/math99.c libc/src/mathgnu.c libc/src/mathd.c libc/src/mathx.c libc/src/mathf.c libc/src/stdio.c libc/src/misc.c libc/src/f16.c libc/src/int128.c libc/src/prof.c; do
+        o=$T/pic/$(basename ${f%.*}).o
+        [ $f = libc/linux/src/sys.c ] && o=$T/pic/lxsys.o
+        $CC -fPIC -fno-semantic-interposition -ftls-model=initial-exec -D__MCC_LIBC_SO__ -D__environ=environ -c $f -o $o
+        pobjs="$pobjs $o"
+    done
+    rm -f $D/lib/libc.so $D/lib/ld-mcc-x86_64.so.1
+    $MCC elf ld -shared -Bsymbolic-functions -soname libc.so -e _dlstart -o $D/lib/libc.so $pobjs
+    chmod 755 $D/lib/libc.so
+    ln -s libc.so $D/lib/ld-mcc-x86_64.so.1
+fi

@@ -29,6 +29,7 @@
 #define AT_CTOR 131072     /* called before main */
 #define AT_AVX 262144      /* x86-64: target("avx2" ...): the function may use AVX */
 #define AT_AVX512 524288   /* x86-64: target("avx512f" ...): and 64-byte vectors in zmm registers */
+#define AT_DTOR 8388608      /* called when the program ends (or its shared object is unloaded) */
 #define AT_HIDDEN 1048576    /* visibility("hidden"): the symbol is this program's or shared object's own */
 #define AT_PROTECTED 2097152 /* visibility("protected"): seen from outside, but our own references mean ours */
 #define AT_VISDEFAULT 4194304 /* visibility("default"), said */
@@ -893,6 +894,8 @@ static void attributes(Attr *a)
                 a->flags |= AT_USED;
             else if (strcmp(name, "constructor") == 0)
                 a->flags |= AT_CTOR | AT_USED;
+            else if (strcmp(name, "destructor") == 0)
+                a->flags |= AT_DTOR | AT_USED;
             else if (strcmp(name, "gnu_inline") == 0)
                 a->flags |= AT_GNU_INLINE;
             else if (strcmp(name, "transparent_union") == 0)
@@ -11744,6 +11747,18 @@ static void func_def(Sym *s, Type *ty, u32 loc)
         buf_put(&O->sec[sec], zero, 8);
         obj_add_reloc(O, sec, (u32)off, R_ABS64, sym_obj(s), 0);
     }
+    if (s->aflags & AT_DTOR) {
+        /* and exit calls what this one lists, the last first */
+        static const char zero[8];
+        int sec;
+        u64 off;
+        if (opt_target != TARGET_LINUX)
+            error_at(loc, "destructor functions are not supported for this target");
+        sec = obj_section(O, intern_cstr(".fini_array"), SF_ALLOC | SF_WRITE);
+        off = obj_reserve(O, sec, 8, 8);
+        buf_put(&O->sec[sec], zero, 8);
+        obj_add_reloc(O, sec, (u32)off, R_ABS64, sym_obj(s), 0);
+    }
     F = fn_func;
     ir_func_reset(F);
     F->cur = ir_new_block(F);
@@ -11975,7 +11990,11 @@ static void func_def(Sym *s, Type *ty, u32 loc)
         lf->sec = s->section ? (u32)obj_section(O, s->section, SF_ALLOC | SF_EXEC) : SEC_TEXT;
         lf->noemit = (u8)def_extern_inline;
         /* (+4: device code, which has no vector operations) */
-        func_stash(F, (s->aflags & (AT_NOINLINE | AT_WEAK) ? 2 : s->aflags & AT_ALWAYS_INLINE ? 1 : s->is_inline && !lf->dev ? 3 : 0) +
+        /* (-fPIC: a function that other objects see may be defined again by the program or an object loaded earlier, and
+           then theirs is meant, also by the callers beside it here: it is not put in line, unless it is declared inline or
+           hidden, or -fno-semantic-interposition says the definition here is the one) */
+        func_stash(F, (s->aflags & (AT_NOINLINE | AT_WEAK) ? 2 : s->aflags & AT_ALWAYS_INLINE ? 1 : s->is_inline && !lf->dev ? 3 :
+                       opt_pic && opt_interpose && !s->is_static && !(s->aflags & (AT_HIDDEN | AT_PROTECTED)) && !opt_vis_hidden && !lf->dev ? 2 : 0) +
                           (lf->dev ? 4 : 0) + (lf->dev == 1 ? 8 : 0));
         cur_fn_dev = 0;
         cur_fn_avx = 0;

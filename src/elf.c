@@ -112,6 +112,9 @@ void elf_write_obj(Buf *out, Obj *o)
 {
             u32 ty = o->rel[i][k].type;
             /* 2: named by a thread-local relocation, so a thread-local symbol even if not defined here */
+            /* (a slot is made for a symbol: one without a name gets a symbol table entry all the same, like one the IR names) */
+            if (ty == R_X64_GOTTPOFF || ty == R_X64_TLSGD || ty == R_X64_GOTPCREL)
+                irref[o->rel[i][k].sym] = 1;
             if (ty == R_X64_TPOFF32 || ty == R_TPREL_HI12 || ty == R_TPREL_LO12 || ty == R_X64_GOTTPOFF ||
                 ty == R_X64_TLSGD || ty == R_X64_DTPOFF32)
                 used[o->rel[i][k].sym] = 2;

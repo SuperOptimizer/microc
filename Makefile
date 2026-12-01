@@ -50,6 +50,11 @@ test-x64: x64
 	@SUITE=x64c sh tests/x64.sh build/stage$(STAGE)
 	@sh tests/x64as.sh build/stage$(STAGE)
 	@sh tests/x64abi.sh build/stage$(STAGE)
+# Dynamic linking for x86-64 Linux (on an x86-64 Linux machine): our linker, libc.so and loader (tests/dyn.sh)
+test-dyn: x64
+	@SELF=$(SELF) ORACLE=$(ORACLE) sh tests/dyn.sh build/stage$(STAGE)
+SELF =
+ORACLE =
 # The third-party libraries (see ulibs) for x86-64 Linux, and their tests on the x86-64 machine
 ulibs-x64: tools x64
 	@ARCH=x86_64 THREADS=$(THREADS) build/stage$(STAGE)/bin/sh mkulibs.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
@@ -171,4 +176,4 @@ STAGE = 0
 clean:
 	rm -rf build
 
-.PHONY: dlcheck hostfs test-hostfs test-x64-cuda all libc test tools test-tools test-threads ulibs test-ulibs cuda test-cuda test-mangle test-lto test-cuerr bootstrap clean
+.PHONY: test-dyn dlcheck hostfs test-hostfs test-x64-cuda all libc test tools test-tools test-threads ulibs test-ulibs cuda test-cuda test-mangle test-lto test-cuerr bootstrap clean

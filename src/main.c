@@ -221,7 +221,7 @@ static int unsupported(const char *a)
 }
 
 static int hosted;  /* --hosted: the POSIX flavour of the library on this machine */
-int opt_pic, opt_tls_model, opt_vis_hidden;
+int opt_pic, opt_tls_model, opt_vis_hidden, opt_interpose = 1;
 /* How an x86-64 Linux program is linked against our own C library: 0 statically (the default; MCC_DYNAMIC=1 in the
    environment makes 'd' the default), 'd' against shared objects (-dynamic), 'p' the same and loadable anywhere
    (-pie), 's' a shared object (-shared) */
@@ -753,6 +753,8 @@ static int cc_main(const char *argv0, int argc, char **argv)
             pic_said = 1; /* (code is addressed relative to itself in any case: nothing more to do for a program) */
         else if (strcmp(a, "-fno-pic") == 0 || strcmp(a, "-fno-PIC") == 0 || strcmp(a, "-fno-pie") == 0 || strcmp(a, "-fno-PIE") == 0)
             opt_pic = 0;
+        else if (strcmp(a, "-fno-semantic-interposition") == 0 || strcmp(a, "-fsemantic-interposition") == 0)
+            opt_interpose = a[2] != 'n';
         else if (strncmp(a, "-fvisibility=", 13) == 0)
             opt_vis_hidden = strcmp(a + 13, "hidden") == 0 || strcmp(a + 13, "internal") == 0;
         else if (strncmp(a, "-ftls-model=", 12) == 0)

@@ -1,0 +1,10 @@
+environ sees setenv: 1 getenv set
+getenv after environ = ...: this gone
+option a arg - optind 2
+option b arg value optind 4
+rest rest
+stdout is stream 1
+errno ENOENT
+errno ERANGE
+name ok
+exit 0

@@ -382,7 +382,7 @@ static int via_got(u32 sym)
     s = &obj->syms[sym];
     if (s->hidden == 2 || s->hidden == 3 || (opt_vis_hidden && s->hidden != 4 && s->sec < 0xfff0))
         return 0;
-    return s->name && (s->global || s->weak || s->sec >= 0xfff0);
+    return s->name && (s->global || s->weak);
 }
 
 /* The register holding IR value v. */
@@ -2481,7 +2481,7 @@ static void sel_ins(u32 v)
                module and the offset in it (any object) */
             u32 sym = f->ins[i->a].a;
             ObjSym *os = &obj->syms[sym];
-            int own = os->sec < 0xfff0 || os->hidden == 2 || os->hidden == 3 || !(os->global || os->weak || os->sec >= 0xfff0);
+            int own = os->sec < 0xfff0 || os->hidden == 2 || os->hidden == 3 || !(os->global || os->weak);
             int model = opt_tls_model ? opt_tls_model : opt_pic ? TLS_GD : TLS_IE;
             if (!opt_pic && own && model != TLS_LE)
                 model = TLS_LE;

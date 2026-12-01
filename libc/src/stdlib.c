@@ -322,6 +322,8 @@ int atexit(void (*fn)(void))
     return r;
 }
 
+void (*__exit_hook)(void); /* Linux, a dynamically linked program: the destructors of the program and its shared objects */
+
 void exit(int status)
 {
     LOCK(exiting); /* one thread does it; any other that tries waits here for the end */
@@ -334,6 +336,8 @@ void exit(int status)
             break;
         fn();
     }
+    if (__exit_hook)
+        __exit_hook();
     __stdio_exit();
     _exit(status);
 }

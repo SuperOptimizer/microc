@@ -4,7 +4,7 @@
    and the system have it (FMA3) and integer arithmetic otherwise. */
 #include "../../../src/mathimpl.h"
 
-int __math_hasfma; /* 0 not known yet, 1 yes, 2 no */
+__attribute__((visibility("hidden"))) int __math_hasfma; /* 0 not known yet, 1 yes, 2 no (hidden: the assembly below addresses it directly) */
 double __math_fma_soft(double x, double y, double z);
 
 __asm__(".text\n.balign 16\n"

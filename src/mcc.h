@@ -367,6 +367,7 @@ enum {
     R_X64_GOTPCREL, R_X64_GOTTPOFF, R_X64_TLSGD, R_X64_TLSLD, R_X64_DTPOFF32
 };
 extern int opt_vis_hidden; /* -fvisibility=hidden: what a unit defines is hidden unless it says otherwise */
+extern int opt_interpose;  /* -fPIC: a global function may be defined again elsewhere (on; -fno-semantic-interposition) */
 extern int opt_pic;       /* -fPIC: x86-64 code for a shared object (a global symbol's address comes from a slot) */
 extern int opt_tls_model; /* -ftls-model: 0 by the rules, or TLS_GD, TLS_LD, TLS_IE, TLS_LE */
 enum { TLS_GD = 1, TLS_LD, TLS_IE, TLS_LE };

@@ -9,7 +9,7 @@ long __clone_raw(int (*fn)(void *), void *stack, long flags, void *arg, int *pti
 
 static char *fs_of(void *tp)
 {
-    char *fs = (char *)tp + __tls.bias + __tls.memsz - 16;
+    char *fs = (char *)tp + __tls.bias + __tls.memsz - __TCB_SIZE;
     *(char **)fs = fs;
     return fs;
 }

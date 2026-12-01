@@ -2,13 +2,12 @@
    array), which a caller's loop would pile up (llvm-test-suite 2004-08-12-InlinerAndAllocas.c ran out of
    stack at -O3), and one that calls setjmp, whose second return must find the caller's variables as the
    call left them (2008-07-13-InlineSetjmp.c printed 1 for 10). */
-#include <alloca.h>
 #include <setjmp.h>
 #include <stdio.h>
 static int callee(int i)
 {
     if (i != 0) {
-        char *x = alloca(4000);
+        char *x = __builtin_alloca(4000);
         sprintf(x, "%d\n", i);
         return x[0];
     }

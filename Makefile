@@ -141,6 +141,14 @@ test-x64-cuda: x64 cuda
 test-ptxcap: x64 cuda
 	@sh tests/ptxcap.sh build/stage$(STAGE)
 
+# Other compilers' test suites (gcc.c-torture, llvm-test-suite, c-testsuite, tcc, chibicc, 8cc, lcc) against mcc on x86-64 Linux:
+# tests/torture/fetch.sh DIR gets them (they are not kept here), tests/torture.sh runs them and compares with the lists in
+# tests/torture/expect. TORTURE: where they are; SUITE: some of them (default all); LEVELS, NIGHTLY, JOBS, ONLY: see tests/torture.sh
+TORTURE = $(CURDIR)/build/torture-suites
+SUITE =
+test-torture: x64
+	@sh tests/torture.sh build/stage$(STAGE)/mcc $(TORTURE) $(SUITE)
+
 # -flto through the system's linker (glibc mode, x86-64 Linux): tests/ltoglibc.sh
 test-lto: $(MCC) $(LIBC)
 	@sh tests/ltoglibc.sh build/stage$(STAGE)

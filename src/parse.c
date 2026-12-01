@@ -4783,7 +4783,7 @@ static int builtin(Expr *e)
         if (!keep)
             convert(e, ty_long);
         while (accept(T_COMMA))
-            dead_expr(&x);
+            assign_expr(&x); /* (evaluated: "__builtin_expect (c, z++)" counts z up) */
         expect(T_RPAREN);
         return 1;
     }
@@ -5047,7 +5047,7 @@ static int builtin(Expr *e)
         next();
         expect(T_LPAREN);
         while (tok.kind != T_RPAREN) {
-            dead_expr(&x);
+            assign_expr(&x); /* (evaluated: "__builtin_prefetch (q = p)" assigns) */
             if (!accept(T_COMMA))
                 break;
         }
@@ -5322,7 +5322,10 @@ static int builtin(Expr *e)
             }
         for (k = 0; libint[k]; k++)
             if (strcmp(b, libint[k]) == 0) {
+                /* declared by being a builtin, as the ones above: "__builtin_abort ()" needs no <stdlib.h> */
                 tok.v = intern_cstr(b);
+                if (!lookup(tok.v))
+                    implicit_func(tok.v, strcmp(b, "abort") == 0 || strcmp(b, "free") == 0 || strcmp(b, "exit") == 0 ? ty_void : ty_int);
                 return 0;
             }
         if (strcmp(b, "strlen") == 0) {

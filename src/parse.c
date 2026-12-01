@@ -1771,6 +1771,9 @@ static u32 to_bool(Expr *e)
     return ir_ins(F, OP_NE, IT_I32, e->v, ir_const(F, it, 0));
 }
 
+/* (0 as a pointer to a qualified void is no null pointer constant: with it ?: gives a pointer to void) */
+#define NULL_QUAL(x) (!opt_cxx && (x).ty->kind == TY_PTR && ((x).ty->base->quals & (Q_CONST | Q_VOLATILE)))
+
 static int is_null_const(Expr *e)
 {
     u64 c;
@@ -7758,12 +7761,18 @@ static void cond_expr(Expr *e)
         t = type_usual(a.ty, b.ty);
     else if (a.ty->kind == TY_VOID || b.ty->kind == TY_VOID)
         t = ty_void;
-    else if (a.ty->kind == TY_PTR && is_null_const(&b))
+    else if (a.ty->kind == TY_PTR && is_null_const(&b) && !NULL_QUAL(b))
         t = a.ty;
-    else if (b.ty->kind == TY_PTR && is_null_const(&a))
+    else if (b.ty->kind == TY_PTR && is_null_const(&a) && !NULL_QUAL(a))
         t = b.ty;
-    else if (a.ty->kind == TY_PTR && b.ty->kind == TY_PTR)
+    else if (a.ty->kind == TY_PTR && b.ty->kind == TY_PTR) {
+        /* a pointer to the type both point to (void if one does: a null pointer constant was dealt with above),
+           with the qualifiers of both: "c ? (volatile long *)p : (const long *)q" is a const volatile long * */
+        int qa = a.ty->base->quals & (Q_CONST | Q_VOLATILE), qb = b.ty->base->quals & (Q_CONST | Q_VOLATILE);
         t = a.ty->base->kind == TY_VOID ? a.ty : b.ty->base->kind == TY_VOID ? b.ty : a.ty;
+        if (!opt_cxx && (t->base->quals & (Q_CONST | Q_VOLATILE)) != (qa | qb))
+            t = type_ptr(type_qual(t->base, t->base->quals | qa | qb));
+    }
     else if (type_is_record(a.ty) && type_is_record(b.ty) && a.ty->canon == b.ty->canon)
         t = a.ty;
     else {

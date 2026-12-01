@@ -8599,7 +8599,29 @@ static void init_string(Init *in, Type *ty, u64 off)
     buf_free(&b);
 }
 
-static void init_list(Init *in, Type *ty, u64 off, int braced);
+static void init_list(Init *in, Type *ty, u64 off, int braced, int desig);
+
+/* 1: the first scalar that an initializer without braces for t would set is in an array of characters, so a string
+   there is that array's value ("struct U lu = { 3, 5, 6, 7, 8, 4, "huhu", 43 };") and not an expression */
+static int leads_with_chars(Type *t)
+{
+    for (;;) {
+        if (is_char_array(t))
+            return 1;
+        if (t->kind == TY_ARRAY) {
+            t = t->base;
+        } else if (type_is_record(t) && VK(t) == 0) {
+            Field *f = t->canon->fields;
+            while (f && !f->name && !type_is_record(f->ty))
+                f = f->next;
+            if (!f)
+                return 0;
+            t = f->ty;
+        } else {
+            return 0;
+        }
+    }
+}
 
 static void init_elem(Init *in, Type *ty, u64 off, Field *bf)
 {
@@ -8620,10 +8642,10 @@ static void init_elem(Init *in, Type *ty, u64 off, Field *bf)
             return;
         }
         if (accept(T_LBRACE)) {
-            init_list(in, ty, off, 1);
+            init_list(in, ty, off, 1, 0);
             return;
         }
-        if (type_is_record(ty) && (!in->is_static || tok.kind == T_LPAREN)) {
+        if (type_is_record(ty) && (!in->is_static || tok.kind == T_LPAREN) && !(tok.kind == T_STR && leads_with_chars(ty))) {
             /* either a whole structure value or its first member */
             assign_expr(&in->pending);
             rvalue(&in->pending);
@@ -8635,7 +8657,7 @@ static void init_elem(Init *in, Type *ty, u64 off, Field *bf)
         init_scalar(in, ty, off, 0);
         return;
     }
-    init_list(in, ty, off, 0);
+    init_list(in, ty, off, 0, 0);
 }
 
 /* The rest of a designator after its first step: ".member" and "[index]"
@@ -8671,16 +8693,34 @@ static Field *designator_rest(Type **ty, u64 *off)
     }
 }
 
-static void init_list(Init *in, Type *ty, u64 off, int braced)
+/* the comma after an element of a list: taken, unless the list has no braces of its own and what follows the comma
+   is for an enclosing list (its end, or a designator) */
+static int list_comma(int braced)
+{
+    if (tok.kind != T_COMMA)
+        return 0;
+    if (!braced) {
+        int k = peek()->kind;
+        if (k == T_RBRACE || k == T_DOT || k == T_LBRACK)
+            return 0;
+    }
+    next();
+    return 1;
+}
+
+/* desig: the list has no braces and starts with the rest of a designator, ".member" or "[index]" at the token: the
+   element that names is initialised first and the ones after it follow, as the language has it for what comes after a
+   designator ("{ .a[1] = 5, 6, 7 }": a[1], a[2] and the member after a). */
+static void init_list(Init *in, Type *ty, u64 off, int braced, int desig)
 {
     if (ty->kind == TY_ARRAY) {
         u64 i = 0, esize = type_size(ty->base), top = 0;
         for (;;) {
             if (tok.kind == T_RBRACE && !in->has_pending)
                 break;
-            if (!braced && !in->has_pending && (tok.kind == T_DOT || tok.kind == T_LBRACK))
+            if (!braced && !desig && !in->has_pending && (tok.kind == T_DOT || tok.kind == T_LBRACK))
                 break; /* a designator for an enclosing object */
-            if (braced && tok.kind == T_LBRACK) {
+            if ((braced || desig) && tok.kind == T_LBRACK) {
                 /* [index] = value, [first ... last] = value */
                 i64 lo, hi;
                 Type *t = ty->base;
@@ -8694,38 +8734,44 @@ static void init_list(Init *in, Type *ty, u64 off, int braced)
                 if (lo < 0 || hi < lo || (ty->complete && (u64)hi >= ty->len))
                     error_at(tok.loc, "array index in initializer is out of range");
                 o = off + (u64)lo * esize;
-                bf = designator_rest(&t, &o);
-                accept(T_ASSIGN);
+                desig = 0;
                 if (hi > lo) {
                     Token *toks;
-                    u32 n = skim(&toks);
+                    u32 n;
                     i64 k;
+                    bf = designator_rest(&t, &o);
+                    accept(T_ASSIGN);
+                    n = skim(&toks);
                     for (k = lo; k <= hi; k++) {
                         replay(toks, n);
                         init_elem(in, t, o + (u64)(k - lo) * esize, bf);
                     }
+                } else if ((tok.kind == T_DOT || tok.kind == T_LBRACK) && (t->kind == TY_ARRAY || type_is_record(t)) && VK(t) != 2) {
+                    init_list(in, t, o, 0, 1);
                 } else {
+                    bf = designator_rest(&t, &o);
+                    accept(T_ASSIGN);
                     init_elem(in, t, o, bf);
                 }
                 i = (u64)hi + 1;
                 if (i > top)
                     top = i;
-                if (!accept(T_COMMA))
+            } else {
+                if (desig)
+                    error_at(tok.loc, "invalid designator");
+                if (ty->complete && i >= ty->len) {
+                    if (braced)
+                        error_at(tok.loc, "too many initializers");
                     break;
-                continue;
+                }
+                init_elem(in, ty->base, off + i * esize, 0);
+                i++;
+                if (i > top)
+                    top = i;
             }
-            if (ty->complete && i >= ty->len) {
-                if (braced)
-                    error_at(tok.loc, "too many initializers");
-                break;
-            }
-            init_elem(in, ty->base, off + i * esize, 0);
-            i++;
-            if (i > top)
-                top = i;
             if (!braced && ty->complete && i >= ty->len)
                 break;
-            if (!accept(T_COMMA))
+            if (!list_comma(braced))
                 break;
         }
         if (!ty->complete)
@@ -8739,9 +8785,9 @@ static void init_list(Init *in, Type *ty, u64 off, int braced)
                 f = f->next; /* unnamed bit-fields are padding */
             if (tok.kind == T_RBRACE && !in->has_pending)
                 break;
-            if (!braced && !in->has_pending && (tok.kind == T_DOT || tok.kind == T_LBRACK))
+            if (!braced && !desig && !in->has_pending && (tok.kind == T_DOT || tok.kind == T_LBRACK))
                 break;
-            if (braced && !in->has_pending &&
+            if ((braced || desig) && !in->has_pending &&
                 (tok.kind == T_DOT || (tok.kind == T_IDENT && peek()->kind == T_COLON))) {
                 /* .member = value (or the old "member: value") */
                 int old = tok.kind == T_IDENT;
@@ -8765,32 +8811,36 @@ static void init_list(Init *in, Type *ty, u64 off, int braced)
                 t = g->ty;
                 o += off;
                 bf = g->bitwidth ? g : 0;
+                desig = 0;
                 if (old) {
                     expect(T_COLON);
+                    init_elem(in, t, o, bf);
+                } else if ((tok.kind == T_DOT || tok.kind == T_LBRACK) && (t->kind == TY_ARRAY || type_is_record(t)) && VK(t) != 2) {
+                    init_list(in, t, o, 0, 1);
                 } else {
                     Field *b2 = designator_rest(&t, &o);
                     if (t != g->ty || b2)
                         bf = b2;
                     accept(T_ASSIGN);
+                    init_elem(in, t, o, bf);
                 }
-                init_elem(in, t, o, bf);
                 f = ty->kind == TY_UNION || !top ? 0 : top->next;
-                if (!accept(T_COMMA))
+            } else {
+                if (desig)
+                    error_at(tok.loc, "invalid designator");
+                if (!f) {
+                    if (braced)
+                        error_at(tok.loc, "too many initializers");
                     break;
-                continue;
+                }
+                init_elem(in, f->ty, off + f->off, f->bitwidth ? f : 0);
+                f = ty->kind == TY_UNION ? 0 : f->next;
             }
-            if (!f) {
-                if (braced)
-                    error_at(tok.loc, "too many initializers");
-                break;
-            }
-            init_elem(in, f->ty, off + f->off, f->bitwidth ? f : 0);
-            f = ty->kind == TY_UNION ? 0 : f->next;
             while (f && !f->name && !type_is_record(f->ty))
                 f = f->next;
             if (!braced && !f)
                 break;
-            if (!accept(T_COMMA))
+            if (!list_comma(braced))
                 break;
         }
     }
@@ -8813,7 +8863,7 @@ static void initializer(Init *in, Type **typ)
             init_elem(in, ty, 0, 0);
             expect(T_RPAREN);
         } else if (accept(T_LBRACE))
-            init_list(in, ty, 0, 1);
+            init_list(in, ty, 0, 1, 0);
         else if (type_is_record(ty))
             init_elem(in, ty, 0, 0);
         else

@@ -1274,6 +1274,59 @@ static void remove_edge(u32 from, u32 to)
     }
 }
 
+/* Empties the blocks that cannot be reached from the entry and takes them out of the predecessors of what they
+   led to. Statements in an expression that is not evaluated ("0 ? 1 : ({ if (x) y = 1; 2; })") leave such blocks,
+   the last of them with no terminator; they have predecessors (each other), so nothing else takes them for dead. */
+static void drop_unreachable(void)
+{
+    u8 *seen = (u8 *)xmalloc(f->nblk + 1);
+    u32 *stack = (u32 *)xmalloc((f->nblk + 1) * sizeof(u32));
+    u32 sp = 0, b, k, v, nx;
+    memset(seen, 0, f->nblk + 1);
+    seen[1] = 1;
+    stack[sp++] = 1;
+    while (sp) {
+        Block *bb = &f->blk[stack[--sp]];
+        for (k = 0; k < nsuccs(bb); k++)
+            if (!seen[bb->succ[k]]) {
+                seen[bb->succ[k]] = 1;
+                stack[sp++] = bb->succ[k];
+            }
+    }
+    for (b = 2; b < f->nblk; b++) {
+        Block *bb = &f->blk[b];
+        if (seen[b])
+            continue;
+        for (k = 0; k < nsuccs(bb); k++)
+            if (seen[bb->succ[k]] && (k == 0 || bb->succ[1] != bb->succ[0])) {
+                u32 p;
+                while ((p = pred_index(bb->succ[k], b)) != 0xffffffffU)
+                    remove_pred(bb->succ[k], p);
+            }
+    }
+    for (b = 2; b < f->nblk; b++) {
+        Block *bb = &f->blk[b];
+        if (seen[b] || (bb->term == TERM_NONE && !bb->npreds && !bb->first && !bb->phis))
+            continue;
+        for (v = bb->phis; v; v = nx) {
+            nx = f->ins[v].next;
+            f->ins[v].blk = 0;
+            f->ins[v].prev = f->ins[v].next = 0;
+        }
+        for (v = bb->first; v; v = nx) {
+            nx = f->ins[v].next;
+            f->ins[v].blk = 0;
+            f->ins[v].prev = f->ins[v].next = 0;
+        }
+        bb->phis = bb->first = bb->last = 0;
+        bb->term = TERM_NONE;
+        bb->arg = 0;
+        bb->npreds = 0;
+    }
+    free(stack);
+    free(seen);
+}
+
 /* Device code: is the assembly statement of the call v arithmetic on registers alone (a conversion, an
    approximated function, a shift), which can be done where its result is not wanted? */
 static int asm_arith(u32 v)
@@ -2796,8 +2849,10 @@ static int store_select(u32 b)
 static int simplify_cfg(void)
 {
     u32 b, v, k;
-    int changed = forward_phi_blocks(), again;
+    int changed, again;
     u32 *uses = 0, nuses = 0;
+    drop_unreachable();
+    changed = forward_phi_blocks();
     if (opt_arch == ARCH_X64 && opt_level >= 2 && jump_thread())
         changed = 1;
     if (opt_arch == ARCH_X64 && opt_level >= 2 && jt_partial())

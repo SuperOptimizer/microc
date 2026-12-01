@@ -182,6 +182,7 @@ static u32 atomic_call(int kind, Type *t, u32 *args, u32 nargs, int relaxed);
 static u32 atomic_raw(Type *t, u32 v);
 static u32 atomic_value(Type *t, u32 raw);
 static void dead_expr(Expr *e);
+static void dead_close(void);
 
 static int special_convert(Expr *e, Type *to);
 static int special_pair(Type *to, Type *from);
@@ -4093,12 +4094,24 @@ static void incdec(Expr *e, int op, int post)
     *e = post ? old : lv;
 }
 
+/* Ends code that was read with no block to put it in (an operand that is not evaluated). Statements in it
+   ("0 ? 1 : ({ if (x) y = 1; 2; })", or a label there) open blocks all the same; the last is left with nowhere to
+   go on to, and is closed on itself: every block has a terminator, and a jump to a label in such an expression,
+   which has no meaning, does not run on into whatever follows. */
+static void dead_close(void)
+{
+    if (F->cur)
+        ir_jmp(F, F->cur);
+    F->cur = 0;
+}
+
 /* Parses an expression that is not to be evaluated. */
 static void dead_expr(Expr *e)
 {
     u32 saved = F->cur;
     F->cur = 0;
     assign_expr(e);
+    dead_close();
     F->cur = saved;
 }
 
@@ -5036,6 +5049,7 @@ static int builtin(Expr *e)
             u32 saved = F->cur;
             F->cur = 0;
             rvalue(&a);
+            dead_close();
             F->cur = saved;
         }
         if (F->ins[a.v].op == OP_CONST || F->ins[a.v].op == OP_FCONST || !type_is_scalar(a.ty)) {
@@ -6564,6 +6578,7 @@ static void primary(Expr *e)
             u32 saved = F->cur;
             F->cur = 0;
             rvalue(&c);
+            dead_close();
             F->cur = saved;
         }
         ct = unqual(c.ty);
@@ -7035,6 +7050,7 @@ static void unary(Expr *e)
                 error_at(loc, "sizeof applied to a bit-field");
             t = e->ty;
         }
+        dead_close();
         F->cur = saved;
         if (t->kind == TY_FUNC || t->kind == TY_VOID) {
             set_int(e, ty_ulong, 1); /* GNU */
@@ -7207,6 +7223,7 @@ static void binary(Expr *e, int minprec)
                 rvalue(&r);
                 rhs = to_bool(&r);
                 if (decided) {
+                    dead_close();
                     F->cur = saved;
                     set_int(e, ty_int, op == T_OROR);
                 } else {
@@ -7301,6 +7318,8 @@ static void cond_expr(Expr *e)
         la = a;
         rvalue(&a);
     }
+    if (is_const && !cv)
+        dead_close();
     ta = F->cur;
     expect(T_COLON);
     if (is_const)
@@ -7311,6 +7330,8 @@ static void cond_expr(Expr *e)
     cond_expr(&b);
     lb = b;
     rvalue(&b);
+    if (is_const && cv)
+        dead_close();
     tbend = F->cur;
     if (opt_cxx && la.lval && lb.lval && !la.bitwidth && !lb.bitwidth && la.ty->kind != TY_ARRAY &&
         la.ty->kind != TY_FUNC && type_compatible(unqual(la.ty), unqual(lb.ty)) &&
@@ -7482,6 +7503,7 @@ static i64 const_int_expr(void)
     F->cur = 0;
     cond_expr(&e);
     rvalue(&e);
+    dead_close();
     F->cur = saved;
     if (!type_is_int(e.ty) || !ir_is_const(F, e.v, &v))
         error_at(loc, "integer constant expression required");
@@ -7532,6 +7554,7 @@ static int cv_parse(Sym *s, Type *ty)
     rvalue(&e);
     if (type_is_scalar(ty) && type_is_scalar(e.ty))
         convert(&e, unqual(ty));
+    dead_close();
     F->cur = saved;
     if ((type_is_int(ty) && ir_is_const(F, e.v, &iv)) || (ty->kind == TY_PTR && ir_is_const(F, e.v, &iv) && !iv)) {
         s->cv = 1;
@@ -7886,6 +7909,7 @@ static Type *cxx_named_type(void)
         expect(T_LPAREN);
         F->cur = 0; /* the operand is not evaluated */
         expr(&e);
+        dead_close();
         F->cur = saved;
         expect(T_RPAREN);
         ty = e.ty;
@@ -7937,6 +7961,7 @@ static Type *auto_type(void)
     F->cur = 0; /* a dry run; the tokens are read again for the real thing */
     assign_expr(&e);
     rvalue(&e);
+    dead_close();
     F->cur = saved;
     n = nrec - 1 - (has_ptok ? 1 : 0);
     ct = rec_stop(n);
@@ -7977,6 +8002,7 @@ static Type *declspec(int *storage)
                 u32 saved = F->cur;
                 F->cur = 0; /* the operand is not evaluated */
                 expr(&e);
+                dead_close();
                 F->cur = saved;
                 ty = e.ty;
             }

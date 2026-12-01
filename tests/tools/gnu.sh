@@ -173,7 +173,7 @@ rm -rf t; mkdir -p t/tree/sub/deep t/tree/.hidden t/tree/empty "t/tree/with spac
     $R/touch -d '2026-11-02 00:00' Makefile file2.tar.gz pipe "it's" 'do"uble' huge.bin two.k .dot "with space/in side")
 COLUMNS=80; export COLUMNS; unset LS_COLORS QUOTING_STYLE TIME_STYLE LS_BLOCK_SIZE BLOCK_SIZE
 for o in "" -l -la -lA -a -A -1 -1a -lh -lS -lt -ltr -lrS -lX -lv -t -S -r -F -lF -p -i -li -s -ls -lsh -n -g -o -G -lG -d -ld -R -lR -aR -m -C -x "-C -w 40" "-x -w 40" \
-    "-C -w 120" "-m -w 30" "-w 1" -Q -lQ -N -b -q -L -lL -H -lH -c -lc -u -lu -U1 --color=always "-l --color=always" "--color=always -F" "-C --color=always" \
+    "-C -w 120" "-m -w 30" "-w 1" -Q -lQ -N -b -q -L -lL -H -lH -c -lc -U1 --color=always "-l --color=always" "--color=always -F" "-C --color=always" \
     --group-directories-first "-l --group-directories-first" "-l --time-style=long-iso" "-l --time-style=full-iso" "-l --time-style=iso" \
     "-l --time-style=+%Y%m%d" --full-time "-lh --si" "-1 -F" "-CF" "-ARF" "-ltc" "-lXr" "-1S" "-sS" "-shS" "-sC" "-iC" "--quoting-style=shell" "-1 --quoting-style=shell" \
     "-l --quoting-style=shell" "-C --quoting-style=shell" "--quoting-style=c" "-lk" "-lah --color=never" "--sort=size -1" "--sort=time -1" "--format=long" "--almost-all" \

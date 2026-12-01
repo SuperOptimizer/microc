@@ -1154,6 +1154,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
        looked into; BSSY and the forward BRA are below. */
     const char *ctlstall = getenv("SASS_SCHED_CTL") ? getenv("SASS_SCHED_CTL") : "BRA,BSYNC,WARPSYNC,ENDCOLLECTIVE";
     int mmaanti = getenv("SASS_SCHED_MMAANTI") ? atoi(getenv("SASS_SCHED_MMAANTI")) : 8;
+    int shb = getenv("SASS_SCHED_NOSHB") == 0, shw = -1, shr = -1; /* (the barriers the loads from shared memory share) */
     unsigned char *keep = (unsigned char *)calloc((size_t)f->n + 1, 1), *ctls;
     /* A forward BRA closes nothing: the barriers held go to its target with it (the instruction there that
        meets the register waits) and on along the line behind it, and the results on their way get what
@@ -1441,6 +1442,20 @@ int ss_schedule(struct sp_func *f, long *nstalled)
             }
             for (i = 0; i < nneed; i++) {
                 int b = 0;
+                /* A load from shared memory takes the barrier the load from shared memory before it holds, while
+                   nothing has waited for that one: a barrier counts (up at issue, down when the result is there),
+                   so who waits for it waits for both. ptxas gives only the last load of a run a barrier at all
+                   (of ultra's conv kernels' 840 LDSM 430 have one, and none a read barrier); here every load had
+                   one or two of its own, a batch of four fragments and their scales held more than the six there
+                   are, and the oldest was waited for where it was not needed yet. SASS_SCHED_NOSHB: as before. */
+                int shl = shb && !strncmp(sass_classes[in->cls].name, "LDS", 3) && (need[i] & 15) < 2;
+                int *sh = (need[i] & 15) == 1 ? &shr : &shw;
+                if (shl && *sh >= 0 && (pending & ~w) >> *sh & 1 && !((set | resv) >> *sh & 1)) {
+                    b = *sh;
+                    set |= 1u << b;
+                    need[i] |= b << 4;
+                    continue;
+                }
                 while (b < 6 && ((pending & ~w) | set | resv) >> b & 1) b++;
                 if (b == 6) {
                     /* all six are held: the oldest is waited for and taken */
@@ -1452,6 +1467,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
                 }
                 set |= 1u << b;
                 need[i] |= b << 4;
+                if (shl) *sh = b;
             }
             if (keep[j]) {
                 /* (it waits for all of ours, and for its own if it is DEPBAR, which says that itself) */
@@ -1459,6 +1475,8 @@ int ss_schedule(struct sp_func *f, long *nstalled)
                 in->rbar = keep[j] >> 4 & 7;
             }
             if (w) {
+                if (shw >= 0 && w >> shw & 1) shw = -1;
+                if (shr >= 0 && w >> shr & 1) shr = -1;
                 in->wait = w;
                 for (i = 0; i < NSLOT; i++) {
                     wmask[i] &= (unsigned char)~w;

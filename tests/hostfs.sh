@@ -33,7 +33,7 @@ fi
 rm -rf $W; mkdir -p $W/in/work
 cp $O/hostfs.tar $O/Dockerfile $W/in/
 cp tests/hostfs/smoke.sh tests/hostfs/ssh.sh $W/in/work/
-if [ -n "$GPU" ]; then cp tests/hostfs/gpu.sh tests/hostfs/ltcmp.cu $W/in/work/; fi
+if [ -n "$GPU" ]; then cp tests/hostfs/gpu.sh tests/hostfs/ltcmp.cu tests/hostfs/poison.c $W/in/work/; fi
 if [ -n "$UFSM" ]; then
     # ufsm's tests, built here (the image has no CMake) by ufsm's own preset against this image's unpacked rootfs: static programs
     # of the image's compiler and libraries (cmake/hostfs.cmake), run inside it by ufsm.sh

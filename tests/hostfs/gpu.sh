@@ -54,6 +54,8 @@ if cc -o cuinit cuinit.c 2> cuinit.err && ./cuinit > cuinit.out 2>> cuinit.err &
 else bad gpu-cuinit; cat cuinit.out cuinit.err | head -5; fi
 # gpuinfo answers (a SIGKILL from outside the container was seen on RunPod: tests/hostfs/gpukill.md)
 if gpuinfo -L > gpuinfo.out 2>&1 && grep -q '^GPU 0: ' gpuinfo.out; then ok "gpu-gpuinfo ($(head -1 gpuinfo.out | cut -c1-70))"; else bad "gpu-gpuinfo (status $?)"; head -3 gpuinfo.out; fi
+# the driver with dirty memory under it: 0xA5 on the stack and in malloc's blocks before every call (poison.c)
+if cc -O2 -o poison /work/poison.c 2> poison.err && ./poison > poison.out 2>&1 && grep -q '^poison: ok' poison.out; then ok "gpu-poison ($(sed 's/^poison: ok //' poison.out | cut -c1-90))"; else bad gpu-poison; cat poison.err poison.out | head -4; fi
 # the driver's two libraries import nothing that our C library has not (dlcheck finds them where the loader does)
 if dlcheck > dlcheck.out 2>&1; then ok "gpu-dlcheck ($(tail -1 dlcheck.out | sed 's/^dlcheck: //'))"; else bad gpu-dlcheck; cat dlcheck.out; fi
 

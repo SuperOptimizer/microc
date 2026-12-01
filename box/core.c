@@ -1380,3 +1380,162 @@ int stat_main(int argc, char **argv)
     }
     return st;
 }
+
+/* ---- id [-u|-g|-G] [-n] [-r] [-z] [USER]        groups [USER...] */
+#ifdef __linux__
+static const char *id_user(uid_t u, char *buf, size_t n)
+{
+    struct passwd *p = getpwuid(u);
+    if (p)
+        snprintf(buf, n, "%s", p->pw_name);
+    else
+        buf[0] = 0;
+    return buf;
+}
+static const char *id_group(gid_t g, char *buf, size_t n)
+{
+    struct group *p = getgrgid(g);
+    if (p)
+        snprintf(buf, n, "%s", p->gr_name);
+    else
+        buf[0] = 0;
+    return buf;
+}
+/* the groups of a user: its own first, then the others in the order they are listed */
+static int id_groups(const char *user, uid_t uid, gid_t gid, gid_t *list, int max)
+{
+    int n = 0, k, i;
+    if (user) {
+        n = max;
+        if (getgrouplist(user, gid, list, &n) < 0)
+            n = max;
+    } else {
+        gid_t rest[256];
+        k = getgroups(256, rest);
+        list[n++] = gid;
+        for (i = 0; i < k && n < max; i++)
+            if (rest[i] != gid)
+                list[n++] = rest[i];
+    }
+    (void)uid;
+    return n;
+}
+static int id_run(int argc, char **argv, int as_groups)
+{
+    int i, what = as_groups ? 'G' : 0, names = as_groups, real = 0, end = '\n', nops = 0, st = 0, n, k;
+    char **ops = xmalloc((size_t)(argc + 1) * sizeof *ops), ub[64], gb[64];
+    gid_t list[256];
+    for (i = 1; i < argc; i++) {
+        const char *a = argv[i], *p;
+        if (a[0] != '-' || !a[1]) {
+            ops[nops++] = argv[i];
+            continue;
+        }
+        if (!strcmp(a, "--user")) what = 'u';
+        else if (!strcmp(a, "--group")) what = 'g';
+        else if (!strcmp(a, "--groups")) what = 'G';
+        else if (!strcmp(a, "--name")) names = 1;
+        else if (!strcmp(a, "--real")) real = 1;
+        else if (!strcmp(a, "--zero")) end = 0;
+        else if (a[1] == '-')
+            fail1("unrecognized option '%s'", a);
+        else
+            for (p = a + 1; *p; p++) {
+                if (*p == 'u' || *p == 'g' || *p == 'G') {
+                    if (what && what != *p)
+                        fail1("cannot print \"only\" of more than one choice");
+                    what = *p;
+                } else if (*p == 'n') names = 1;
+                else if (*p == 'r') real = 1;
+                else if (*p == 'z') end = 0;
+                else
+                    fail1("invalid option -- '%c'", *p);
+            }
+    }
+    if (!what && (names || real))
+        fail1("cannot print only names or real IDs in default format");
+    if (!what && !end)
+        fail1("option --zero not permitted in default format");
+    if (!nops)
+        ops[nops++] = 0;
+    for (i = 0; i < nops; i++) {
+        uid_t uid = real ? getuid() : geteuid();
+        gid_t gid = real ? getgid() : getegid();
+        const char *user = ops[i];
+        if (user) {
+            struct passwd *pw = getpwnam(user);
+            char *e;
+            long v = strtol(user, &e, 10);
+            if (!pw && *user && !*e)
+                pw = getpwuid((uid_t)v);
+            if (!pw) {
+                fflush(stdout);
+                fprintf(stderr, "%s: '%s': no such user\n", prog, user);
+                st = 1;
+                continue;
+            }
+            uid = pw->pw_uid, gid = pw->pw_gid;
+            user = xstrdup(pw->pw_name);
+        }
+        n = id_groups(user, uid, gid, list, 256);
+        if (as_groups && ops[i])
+            printf("%s : ", user);
+        if (what == 'u') {
+            if (names && *id_user(uid, ub, sizeof ub))
+                printf("%s%c", ub, end);
+            else
+                printf("%u%c", (unsigned)uid, end);
+        } else if (what == 'g') {
+            if (names && *id_group(gid, gb, sizeof gb))
+                printf("%s%c", gb, end);
+            else
+                printf("%u%c", (unsigned)gid, end);
+        } else if (what == 'G') {
+            for (k = 0; k < n; k++) {
+                if (k)
+                    putchar(end ? ' ' : 0);
+                if (names && *id_group(list[k], gb, sizeof gb))
+                    fputs(gb, stdout);
+                else
+                    printf("%u", (unsigned)list[k]);
+            }
+            putchar(end);
+        } else {
+            printf("uid=%u", (unsigned)uid);
+            if (*id_user(uid, ub, sizeof ub))
+                printf("(%s)", ub);
+            printf(" gid=%u", (unsigned)gid);
+            if (*id_group(gid, gb, sizeof gb))
+                printf("(%s)", gb);
+            if (!user && geteuid() != getuid()) {
+                printf(" euid=%u", (unsigned)geteuid());
+                if (*id_user(geteuid(), ub, sizeof ub))
+                    printf("(%s)", ub);
+            }
+            printf(" groups=");
+            for (k = 0; k < n; k++) {
+                printf("%s%u", k ? "," : "", (unsigned)list[k]);
+                if (*id_group(list[k], gb, sizeof gb))
+                    printf("(%s)", gb);
+            }
+            putchar('\n');
+        }
+    }
+    return st;
+}
+int id_main(int argc, char **argv) { return id_run(argc, argv, 0); }
+int groups_main(int argc, char **argv) { return id_run(argc, argv, 1); }
+#else
+int id_main(int argc, char **argv)
+{
+    (void)argc, (void)argv;
+    printf("uid=%d gid=%d\n", (int)getuid(), (int)getgid());
+    return 0;
+}
+int groups_main(int argc, char **argv)
+{
+    (void)argc, (void)argv;
+    printf("%d\n", (int)getgid());
+    return 0;
+}
+#endif

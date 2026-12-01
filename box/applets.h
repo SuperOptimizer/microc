@@ -31,6 +31,7 @@ int uname_main(int argc, char **argv);
 int hostname_main(int argc, char **argv);
 int whoami_main(int argc, char **argv);
 int id_main(int argc, char **argv);
+int groups_main(int argc, char **argv);
 int nproc_main(int argc, char **argv);
 int getconf_main(int argc, char **argv);
 int seq_main(int argc, char **argv);
@@ -159,6 +160,7 @@ static const struct {
     { "hostname", hostname_main },
     { "whoami", whoami_main },
     { "id", id_main },
+    { "groups", groups_main },
     { "nproc", nproc_main },
     { "getconf", getconf_main },
     { "seq", seq_main },

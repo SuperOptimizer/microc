@@ -381,6 +381,7 @@ static void resolve(void)
 
 /* input */
 
+static int sed_missing, sed_separate;
 static int fetch(Buf *b, int *nl)
 {
     int c;
@@ -394,6 +395,7 @@ static int fetch(Buf *b, int *nl)
             else if (!(in = fopen(files[filei], "r"))) {
                 fflush(stdout);
                 fprintf(stderr, "sed: can't read %s: %s\n", files[filei], strerror(errno));
+                sed_missing = 1;
                 filei++;
                 continue;
             }
@@ -740,6 +742,7 @@ int sed_main(int argc, char **argv)
     cmds = 0;
     ncmds = capcmds = 0;
     nflag = ext = inplace = 0;
+    sed_missing = sed_separate = 0;
     out = stdout;
     for (i = 1; i < argc && argv[i][0] == '-' && argv[i][1]; i++) {
         const char *a = argv[i], *p;
@@ -762,12 +765,38 @@ int sed_main(int argc, char **argv)
             ext = 1;
             continue;
         }
+        if (!strcmp(a, "--in-place") || !strncmp(a, "--in-place=", 11)) {
+            inplace = 1;
+            suffix = a[10] ? a + 11 : "";
+            continue;
+        }
+        if (!strncmp(a, "--file=", 7)) {
+            char *t = readfile(a + 7, 0);
+            if (!t)
+                sfail("cannot read script file");
+            bputs(&script, t);
+            bputc(&script, '\n');
+            havescript = 1;
+            continue;
+        }
+        if (!strcmp(a, "--separate")) {
+            sed_separate = 1;
+            continue;
+        }
+        if (!strcmp(a, "--unbuffered") || !strcmp(a, "--sandbox") || !strcmp(a, "--follow-symlinks"))
+            continue;
+        if (!strcmp(a, "--version")) {
+            puts("sed (mbox)");
+            return 0;
+        }
         for (p = a + 1; *p; p++) {
             if (*p == 'n')
                 nflag = 1;
             else if (*p == 'E' || *p == 'r')
                 ext = 1;
-            else if (*p == 's' || *p == 'u' || *p == 'z')
+            else if (*p == 's')
+                sed_separate = 1;
+            else if (*p == 'u' || *p == 'z')
                 ;
             else if (*p == 'i') {
                 inplace = 1;
@@ -801,7 +830,20 @@ int sed_main(int argc, char **argv)
     }
     parse_script(bstr(&script));
     resolve();
-    if (!inplace) {
+    if (!inplace && sed_separate && i < argc) {
+        /* -s: each file by itself ($ is the last line of each) */
+        for (; i < argc; i++) {
+            int j;
+            files = argv + i;
+            nfiles = 1;
+            filei = 0;
+            for (j = 0; j < ncmds; j++)
+                cmds[j].inrange = 0;
+            process();
+            if (quit_status >= 0)
+                break;
+        }
+    } else if (!inplace) {
         static char *dash[] = { (char *)"-", 0 };
         files = i < argc ? argv + i : dash;
         nfiles = i < argc ? argc - i : 1;
@@ -816,7 +858,7 @@ int sed_main(int argc, char **argv)
             if (stat(argv[i], &sb) < 0) {
                 fflush(stdout);
                 fprintf(stderr, "sed: can't read %s: %s\n", argv[i], strerror(errno));
-                st = 1;
+                st = 2;
                 continue;
             }
             j = mkstemp(tmp);
@@ -842,5 +884,5 @@ int sed_main(int argc, char **argv)
         }
     }
     fflush(out);
-    return quit_status > 0 ? quit_status : st;
+    return quit_status > 0 ? quit_status : st ? st : sed_missing ? 2 : 0; /* (2: a file that could not be read, as GNU sed) */
 }

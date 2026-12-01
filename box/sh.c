@@ -5,7 +5,7 @@
 #include <setjmp.h>
 
 enum { T_EOF, T_NL, T_WORD, T_AND, T_OR, T_SEMI, T_DSEMI, T_AMP, T_PIPE, T_LP, T_RP, T_REDIR };
-enum { R_IN, R_OUT, R_APP, R_RW, R_DUPIN, R_DUPOUT, R_HERE, R_HERETAB };
+enum { R_IN, R_OUT, R_APP, R_RW, R_DUPIN, R_DUPOUT, R_HERE, R_HERETAB, R_HERESTR };
 enum { N_CMD, N_PIPE, N_AND, N_OR, N_SEQ, N_BG, N_SUB, N_GROUP, N_IF, N_WHILE, N_UNTIL, N_FOR, N_CASE, N_FUNC, N_NOT };
 
 typedef struct Redir {
@@ -380,7 +380,9 @@ static void lex(void)
                 P->tok = T_REDIR;
                 if (*p == '<') {
                     if (p[1] == '<') {
-                        if (p[2] == '-')
+                        if (p[2] == '<')
+                            P->rop = R_HERESTR, p += 3; /* <<< word: the word and a newline as the input */
+                        else if (p[2] == '-')
                             P->rop = R_HERETAB, p += 3;
                         else
                             P->rop = R_HERE, p += 2;
@@ -1765,11 +1767,22 @@ static int redirect(Redir *r, int save)
         case R_HERE:
             nfd = heredoc_fd(r);
             break;
+        case R_HERESTR: {
+            Redir t;
+            size_t wl = strlen(w);
+            memset(&t, 0, sizeof t);
+            t.quoted = 1;
+            t.body = xmalloc(wl + 2);
+            memcpy(t.body, w, wl);
+            t.body[wl] = '\n', t.body[wl + 1] = 0;
+            nfd = heredoc_fd(&t);
+            break;
+        }
         default:
             isdup = 1;
         }
         if (fd < 0)
-            fd = r->op == R_IN || r->op == R_RW || r->op == R_HERE || r->op == R_DUPIN ? 0 : 1;
+            fd = r->op == R_IN || r->op == R_RW || r->op == R_HERE || r->op == R_HERESTR || r->op == R_DUPIN ? 0 : 1;
         if (isdup) {
             if (save)
                 save_fd(fd);
@@ -2471,6 +2484,25 @@ static int b_getopts(int argc, char **argv)
 static int b_kill(int argc, char **argv)
 {
     int i = 1, sig = SIGTERM, st = 0, k;
+    if (argc > 1 && (!strcmp(argv[1], "-l") || !strcmp(argv[1], "-L"))) {
+        /* the names; kill -l 143, kill -l 15: the name of that one */
+        if (argc > 2) {
+            int want = atoi(argv[2]) & 127;
+            for (k = 0; trap_names[k].name && trap_names[k].sig != want; k++) {}
+            if (!trap_names[k].name || !want) {
+                sh_err("kill: %s: invalid signal specification", argv[2]);
+                return 1;
+            }
+            puts(trap_names[k].name);
+            return 0;
+        }
+        for (i = 1; i < 65; i++) {
+            for (k = 0; trap_names[k].name && trap_names[k].sig != i; k++) {}
+            if (trap_names[k].name)
+                printf("%2d) SIG%s\n", i, trap_names[k].name);
+        }
+        return 0;
+    }
     if (argc > 1 && argv[1][0] == '-' && argv[1][1]) {
         const char *s = argv[1] + 1;
         if (!strcmp(s, "s") && argc > 2) {

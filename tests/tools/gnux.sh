@@ -6,7 +6,7 @@ ok() { echo "ok $1"; }
 bad() { echo "FAIL $1"; }
 mkdir ref
 # (GNU's tools are gnuNAME on a machine whose NAME is another implementation)
-for t in date touch xargs cut du df gzip zstd tar; do
+for t in date touch xargs cut du df gzip zstd tar id groups sed; do
     if [ -x /usr/bin/gnu$t ]; then ln -s /usr/bin/gnu$t ref/$t; elif [ -x /usr/bin/$t ]; then ln -s /usr/bin/$t ref/$t; fi
 done
 ref/date --version 2>/dev/null | $B/grep -q GNU || { echo "skip: gnu (no GNU coreutils on this machine)"; exit 0; }
@@ -108,4 +108,35 @@ if [ -x $R/gzip ] && [ -x $R/zstd ] && $R/tar --version 2>/dev/null | grep -q GN
 else
     echo "skip: gzip -l, zstd -l, tar -tv (no reference gzip, zstd, GNU tar on this machine)"
 fi
+# ---- id, groups, sed --in-place, awk's time functions, the shell's <<< and kill -l
+for a in "" "-u" "-g" "-G" "-un" "-gn" "-Gn" "-nu" "-ur" "-Gz | od -c | tail -2" "root" "-u root" "-Gn root" "-gn root" "0" "nosuchuserhere" "-n" "-ug" "-z" "--user --name" \
+    "\$(id -un)" "-G \$(id -un)" "root \$(id -un)" "-u nosuchuserhere root"; do
+    c id "$a"
+done
+for a in "" "root" "\$(id -un) root" "nosuchuserhere"; do c groups "$a"; done
+done_group id-groups
+for a in "--in-place 's/a/A/' sf; cat sf" "--in-place=.orig 's/b/B/' sf; cat sf sf.orig" "-i.bak -e 's/c/C/' sf; cat sf sf.bak" "-i 's/x/y/' sf nothing; echo \$?" \
+    "--expression='s/a/1/' --quiet --expression=p sf" "--regexp-extended 's/(a|b)+/<&>/' sf" "-i -e 1d sf sf2; cat sf sf2" "-n -i p sf; cat sf" "-s -n '\$p' sf sf2"; do
+    n=$((n + 1))
+    (cd t && printf 'aab\nabc\ncab\n' > sf && cp sf sf2 && eval "sed $a") > our.out 2> our.err; os=$?
+    (cd t && printf 'aab\nabc\ncab\n' > sf && cp sf sf2 && eval "$R/sed $a") > ref.out 2> ref.err; rs=$?
+    if cmp -s our.out ref.out && [ $os = $rs ]; then :; else nbad=$((nbad + 1)); echo "FAIL sed $a: status $os (GNU: $rs)"; diff our.out ref.out | head -6; fi
+done
+done_group sed-long-options
+is_() { if [ "$2" = "$3" ]; then ok $1; else bad "$1: got '$2', want '$3'"; fi; }
+is_ awk-strftime "$(awk 'BEGIN { print strftime("%Y-%m-%d %H:%M:%S", 86400 * 365, 1); print strftime("%Y", 0, 1) + 0; print (length(strftime()) > 20) }')" "1971-01-01 00:00:00
+1970
+1"
+is_ awk-systime "$(awk -v now=$(date +%s) 'BEGIN { d = systime() - now; print (d >= 0 && d < 5) }')" 1
+is_ awk-mktime "$(TZ=UTC awk 'BEGIN { print mktime("2026 12 01 00 00 00"); print mktime("bad") }')" "1796083200
+-1"
+is_ sh-here-string "$(sh -c 'cat <<< "one two"; x=5; read a b <<< "p  q r"; echo "[$a][$b]"; wc -l <<< $x; tr a-z A-Z <<<word; cat 3<<<three <&3')" "one two
+[p][q r]
+1
+WORD
+three"
+is_ sh-kill-l "$(sh -c 'kill -l | grep -c "SIG"; kill -l 9; kill -l 143; kill -l 0 2>/dev/null; echo $?') $(sh -c 'kill -l' | head -2 | tr '\n' ' ')" "20
+KILL
+TERM
+1  1) SIGHUP  2) SIGINT "
 exit 0

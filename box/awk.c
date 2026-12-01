@@ -70,11 +70,11 @@ enum {
 };
 
 enum { B_LENGTH, B_SUBSTR, B_INDEX, B_SPLIT, B_SUB, B_GSUB, B_MATCH, B_SPRINTF, B_SIN, B_COS, B_ATAN2, B_EXP, B_LOG,
-       B_SQRT, B_INT, B_RAND, B_SRAND, B_TOLOWER, B_TOUPPER, B_SYSTEM, B_CLOSE, B_FFLUSH };
+       B_SQRT, B_INT, B_RAND, B_SRAND, B_TOLOWER, B_TOUPPER, B_SYSTEM, B_CLOSE, B_FFLUSH, B_SYSTIME, B_STRFTIME, B_MKTIME };
 
 static const char *const bnames[] = { "length", "substr", "index", "split", "sub", "gsub", "match", "sprintf", "sin",
                                       "cos", "atan2", "exp", "log", "sqrt", "int", "rand", "srand", "tolower",
-                                      "toupper", "system", "close", "fflush", 0 };
+                                      "toupper", "system", "close", "fflush", "systime", "strftime", "mktime", 0 };
 
 enum { G_NF, G_NR, G_FNR, G_FS, G_OFS, G_ORS, G_RS, G_FILENAME, G_SUBSEP, G_RSTART, G_RLENGTH, G_ENVIRON, G_ARGC,
        G_ARGV, G_CONVFMT, G_OFMT, G_NSPECIAL };
@@ -2017,6 +2017,49 @@ static Val builtin(ANode *n)
         format(&out, str_of(&x, b1), b);
         vfree(&x);
         return mkown(bstr(&out));
+    }
+    case B_SYSTIME: /* (gawk's three for time) */
+        return mknum((double)time(0));
+    case B_STRFTIME: {
+        /* strftime([format [, seconds [, utc]]]) */
+        char out[1024], fmt[512];
+        time_t t = time(0);
+        int utc = 0;
+        struct tm *tm;
+        snprintf(fmt, sizeof fmt, "%%a %%b %%e %%H:%%M:%%S %%Z %%Y");
+        if (a) {
+            x = eval(a);
+            snprintf(fmt, sizeof fmt, "%s", str_of(&x, b1));
+            vfree(&x);
+        }
+        if (b) {
+            x = eval(b);
+            t = (time_t)num_of(&x);
+            vfree(&x);
+        }
+        if (c) {
+            x = eval(c);
+            utc = num_of(&x) != 0;
+            vfree(&x);
+        }
+        tm = utc ? gmtime(&t) : localtime(&t);
+        out[0] = 0;
+        if (*fmt)
+            strftime(out, sizeof out, fmt, tm);
+        return mkstr(out);
+    }
+    case B_MKTIME: {
+        /* mktime("YYYY MM DD HH MM SS [DST]") */
+        struct tm tm;
+        int y = 0, mo = 0, d = 0, h = 0, mi = 0, sec = 0, dst = -1, got;
+        x = eval(a);
+        got = sscanf(str_of(&x, b1), "%d %d %d %d %d %d %d", &y, &mo, &d, &h, &mi, &sec, &dst);
+        vfree(&x);
+        if (got < 6)
+            return mknum(-1);
+        memset(&tm, 0, sizeof tm);
+        tm.tm_year = y - 1900, tm.tm_mon = mo - 1, tm.tm_mday = d, tm.tm_hour = h, tm.tm_min = mi, tm.tm_sec = sec, tm.tm_isdst = dst;
+        return mknum((double)mktime(&tm));
     }
     case B_TOLOWER:
     case B_TOUPPER: {

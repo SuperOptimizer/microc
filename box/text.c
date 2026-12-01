@@ -213,27 +213,6 @@ int whoami_main(int argc, char **argv)
     return 0;
 }
 
-int id_main(int argc, char **argv)
-{
-    int i, uflag = 0, gflag = 0, nflag = 0;
-    for (i = 1; i < argc; i++) {
-        if (strchr(argv[i], 'u'))
-            uflag = 1;
-        if (strchr(argv[i], 'g'))
-            gflag = 1;
-        if (strchr(argv[i], 'n'))
-            nflag = 1;
-    }
-    if (uflag && nflag)
-        puts(user_name());
-    else if (uflag)
-        printf("%d\n", (int)getuid());
-    else if (gflag)
-        printf("%d\n", (int)getgid());
-    else
-        printf("uid=%d(%s) gid=%d\n", (int)getuid(), user_name(), (int)getgid());
-    return 0;
-}
 
 static int ncpu(void)
 {

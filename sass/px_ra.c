@@ -143,6 +143,18 @@ static int reg_limit(const struct px_func *f)
            102 is refused) */
         if (65536 / thr / 8 * 8 - 2 < lim)
             lim = 65536 / thr / 8 * 8 - 2;
+        /* (and a launch takes a block's warps in fours: 288 threads, nine warps, are refused ("too many
+           resources requested for launch") with 170 stated and run with 166, which is what ptxas states for
+           ultra's weight-gradient kernel - twelve warps of 168; 640 threads, twenty warps, run with 96 and
+           not with 102; PX_NOWARP4) */
+        if (!getenv("PX_NOWARP4")) {
+            for (thr = 1, k = 0; k < 3; k++)
+                if (f->maxntid[k])
+                    thr *= (long)f->maxntid[k];
+            thr = (thr + 127) / 128 * 128;
+            if (65536 / thr / 8 * 8 - 2 < lim)
+                lim = 65536 / thr / 8 * 8 - 2;
+        }
     }
     /* (px_compile tries with fewer) */
     if (px_ra_maxreg && px_ra_maxreg < lim)

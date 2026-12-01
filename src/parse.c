@@ -12947,16 +12947,22 @@ static void func_def(Sym *s, Type *ty, u32 loc)
             error_at(l->loc, "label '%s' used but not defined", intern_str(l->name));
     if (cgoto_blk) {
         u32 *blks, val;
-        if (!nlabel_index)
-            error_at(loc, "goto * in a function that takes the address of no label");
-        blks = (u32 *)xmalloc((nlabel_index + 1) * sizeof(u32));
-        for (l = labels; l; l = l->next)
-            if (l->index)
-                blks[l->index] = l->blk;
         F->cur = cgoto_blk;
-        val = ir_load(F, IT_I64, M_64, ir_slot_addr(F, cgoto_slot, 0));
-        cgoto_tree(val, blks, 1, nlabel_index);
-        free(blks);
+        if (!nlabel_index) {
+            /* "goto *p" in a function that takes the address of none of its labels: wherever p points, it is no
+               place in this function, and going there is undefined: the program ends (it was an error, but such
+               code is written, in branches that are never run) */
+            rt_call("abort", ty_void, ty_int, ir_const(F, IT_I32, 0));
+            ir_jmp(F, cgoto_blk);
+        } else {
+            blks = (u32 *)xmalloc((nlabel_index + 1) * sizeof(u32));
+            for (l = labels; l; l = l->next)
+                if (l->index)
+                    blks[l->index] = l->blk;
+            val = ir_load(F, IT_I64, M_64, ir_slot_addr(F, cgoto_slot, 0));
+            cgoto_tree(val, blks, 1, nlabel_index);
+            free(blks);
+        }
     }
 
     if (opt_prof_gen)

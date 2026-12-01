@@ -38,98 +38,7 @@ int pwd_main(int argc, char **argv)
     return 0;
 }
 
-int head_main(int argc, char **argv)
-{
-    long n = 10, k;
-    int i, bytes = 0, st = 0, c, many;
-    for (i = 1; i < argc && argv[i][0] == '-' && argv[i][1]; i++) {
-        if (argv[i][1] == 'n')
-            n = atol(optarg_of(argc, argv, &i, 2));
-        else if (argv[i][1] == 'c') {
-            bytes = 1;
-            n = atol(optarg_of(argc, argv, &i, 2));
-        } else if (isdigit((unsigned char)argv[i][1]))
-            n = atol(argv[i] + 1);
-        else if (argv[i][1] != 'q')
-            die("bad option %s", argv[i]);
-    }
-    many = argc - i > 1;
-    do {
-        FILE *f = i < argc ? (strcmp(argv[i], "-") ? fopen(argv[i], "r") : stdin) : stdin;
-        if (!f) {
-            warn("%s: %s", argv[i], strerror(errno));
-            st = 1;
-            continue;
-        }
-        if (many)
-            printf("==> %s <==\n", argv[i]);
-        for (k = 0; k < n && (c = getc(f)) != EOF;) {
-            putchar(c);
-            if (bytes || c == '\n')
-                k++;
-        }
-        if (f != stdin)
-            fclose(f);
-    } while (++i < argc);
-    return st;
-}
 
-int tail_main(int argc, char **argv)
-{
-    long n = 10;
-    int i, bytes = 0, from = 0, st = 0;
-    for (i = 1; i < argc && (argv[i][0] == '-' || argv[i][0] == '+') && argv[i][1]; i++) {
-        const char *a = argv[i], *v;
-        if (a[0] == '+') {
-            from = 1;
-            n = atol(a + 1);
-        } else if (a[1] == 'n' || a[1] == 'c') {
-            bytes = a[1] == 'c';
-            v = optarg_of(argc, argv, &i, 2);
-            if (*v == '+')
-                from = 1;
-            n = atol(*v == '+' || *v == '-' ? v + 1 : v);
-        } else if (isdigit((unsigned char)a[1]))
-            n = atol(a + 1);
-        else if (a[1] != 'q' && a[1] != 'f')
-            die("bad option %s", a);
-    }
-    do {
-        size_t len, pos;
-        char *s;
-        if (i < argc && strcmp(argv[i], "-")) {
-            s = readfile(argv[i], &len);
-            if (!s) {
-                warn("%s: %s", argv[i], strerror(errno));
-                st = 1;
-                continue;
-            }
-        } else
-            s = readall(0, &len);
-        if (bytes) {
-            pos = from ? (size_t)(n > 0 ? n - 1 : 0) : ((size_t)n < len ? len - (size_t)n : 0);
-        } else if (from) {
-            long k = 1;
-            for (pos = 0; pos < len && k < n; pos++)
-                if (s[pos] == '\n')
-                    k++;
-        } else {
-            long k = 0;
-            pos = len;
-            if (pos && s[pos - 1] == '\n')
-                pos--;
-            for (; pos > 0; pos--)
-                if (s[pos - 1] == '\n' && ++k >= n)
-                    break;
-            if (n == 0)
-                pos = len;
-        }
-        if (pos < len)
-            fwrite(s + pos, 1, len - pos, stdout);
-        free(s);
-    } while (++i < argc);
-    return st;
-}
 
 int wc_main(int argc, char **argv)
 {
@@ -197,56 +106,7 @@ int wc_main(int argc, char **argv)
     return st;
 }
 
-int basename_main(int argc, char **argv)
-{
-    char *s, *b;
-    size_t n, k;
-    int i = 1;
-    if (i < argc && !strcmp(argv[i], "--"))
-        i++;
-    if (i >= argc)
-        die("missing operand");
-    s = xstrdup(argv[i]);
-    n = strlen(s);
-    while (n > 1 && s[n - 1] == '/')
-        s[--n] = 0;
-    b = strrchr(s, '/');
-    b = b && b[1] ? b + 1 : s;
-    if (i + 1 < argc) {
-        n = strlen(b);
-        k = strlen(argv[i + 1]);
-        if (k < n && !strcmp(b + n - k, argv[i + 1]))
-            b[n - k] = 0;
-    }
-    puts(b);
-    return 0;
-}
 
-int dirname_main(int argc, char **argv)
-{
-    char *s;
-    size_t n;
-    int i = 1;
-    if (i < argc && !strcmp(argv[i], "--"))
-        i++;
-    if (i >= argc)
-        die("missing operand");
-    s = xstrdup(argv[i]);
-    n = strlen(s);
-    while (n > 1 && s[n - 1] == '/')
-        n--;
-    while (n > 0 && s[n - 1] != '/')
-        n--;
-    while (n > 1 && s[n - 1] == '/')
-        n--;
-    if (n == 0)
-        puts(".");
-    else {
-        s[n] = 0;
-        puts(s);
-    }
-    return 0;
-}
 
 int sleep_main(int argc, char **argv)
 {
@@ -412,22 +272,6 @@ int getconf_main(int argc, char **argv)
     return 0;
 }
 
-int seq_main(int argc, char **argv)
-{
-    long first = 1, step = 1, last, v;
-    if (argc < 2)
-        die("missing operand");
-    last = atol(argv[argc - 1]);
-    if (argc > 2)
-        first = atol(argv[1]);
-    if (argc > 3)
-        step = atol(argv[2]);
-    if (!step)
-        die("zero increment");
-    for (v = first; step > 0 ? v <= last : v >= last; v += step)
-        printf("%ld\n", v);
-    return 0;
-}
 
 int which_main(int argc, char **argv)
 {

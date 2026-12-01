@@ -133,4 +133,15 @@ T 12 80 'M|q' top -d 0.3; is top-screen "$(grep -c 'PID USER' out | tr 2-9 yyyyy
 T 12 80 '' sh -c 'top -n 1 > /dev/null; stty -a | grep -c "[^-]icanon"'; is top-leaves-terminal "$(tr -d '\r' < out | head -1)" 1
 T 10 40 'q' sh -c 'seq 1 100 | more'; is more-is-less "$(grep -c "^9${E}" out) $(tail -1 out)" "1 EXIT 0"
 T 10 40 '' reset; is reset "$(grep -c "${E}c" out) $(tail -1 out)" "1 EXIT 0"
+
+# ---- tail -f and -F: what is added is shown; -F goes on with the file that takes the name; --pid ends it
+mkdir tf; seq 1 3 > tf/log
+(timeout 6 tail -f tf/log > tf/f.out 2>/dev/null &); (timeout 6 tail -F tf/log > tf/F.out 2> tf/F.err &); (timeout 6 tail -n 0 -f tf/log > tf/f0.out &)
+sleep 1; echo four >> tf/log; sleep 1.2; mv tf/log tf/log.1; echo fresh > tf/log; sleep 1.5; echo old-goes-on >> tf/log.1; echo five >> tf/log; sleep 1.5
+is tail-f "$(tr '\n' ' ' < tf/f.out)" "1 2 3 four old-goes-on "
+is tail-F "$(tr '\n' ' ' < tf/F.out) $(grep -c 'replaced' tf/F.err)" "1 2 3 four fresh five  1"
+is tail-f-from-now "$(head -1 tf/f0.out)" "four"
+p=$(sh -c 'sleep 1 > /dev/null 2>&1 & echo $!'); s0=$(date +%s); timeout 8 tail -f --pid=$p tf/log > /dev/null; is tail-pid "$? $([ $(($(date +%s) - s0)) -le 4 ] && echo soon)" "0 soon"
+(sleep 0.5; echo late > tf/later) & is tail-F-waits-for-the-file "$(timeout 3 tail -F tf/later 2>/dev/null)" late
+is tail-f-two "$( (sleep 0.6; echo x >> tf/a; sleep 0.3; echo y >> tf/b) & : > tf/a; : > tf/b; timeout 2.5 tail -f tf/a tf/b | tr '\n' ' ')" "==> tf/a <==  ==> tf/b <==  ==> tf/a <== x  ==> tf/b <== y "
 exit 0

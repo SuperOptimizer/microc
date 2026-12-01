@@ -7,7 +7,7 @@ bad() { echo "FAIL $1"; }
 mkdir ref
 # (GNU's tools are gnuNAME on a machine whose NAME is another implementation)
 for t in date touch cmp diff stat ls base64 cksum tac nl paste split md5sum sha1sum sha224sum sha256sum sha384sum sha512sum printenv yes \
-    hexdump xxd strings column tree file; do
+    hexdump xxd strings column tree file cat head tail basename dirname seq readlink realpath; do
     if [ -x /usr/bin/gnu$t ]; then ln -s /usr/bin/gnu$t ref/$t; elif [ -x /usr/bin/$t ]; then ln -s /usr/bin/$t ref/$t; fi
 done
 ref/date --version 2>/dev/null | $B/grep -q GNU || { echo "skip: gnu (no GNU coreutils on this machine)"; exit 0; }
@@ -188,4 +188,65 @@ LS_COLORS='*.c=33:*.gz=01;31:fi=0' c ls "-l --color=always tree/sub tree/file2.t
 c ls "-sh tree/huge.bin tree/two.k"; c ls "-s tree"; c ls "-lhS tree | grep -v '^total'"; c ls "-R tree/sub"; c ls "-lR tree/sub tree/empty"; c ls "-1R"
 c ls "-d ."; c ls "-d tree/*/"; c ls "tree/*.txt tree/sub"; c ls "-lad tree/.hidden tree/.dot"
 done_group ls
+
+# ---- cat, head, tail, basename, dirname, seq, readlink, realpath, stat
+rm -rf t; mkdir -p t/d/sub
+(cd t && seq 1 30 > n && printf 'a\n\n\n\nb\tc\n\001\177\200\377x\n\n' > odd && printf 'no newline' > nonl && : > empty && seq 1 5 > five &&
+    ln -s n ln && ln -s nowhere dangling && ln -s d dl && ln -s ../n d/up && echo x > d/sub/x && $R/touch -d '2026-11-30 10:00:00.123456789' n d &&
+    chmod 640 five && $B/mkfifo pipe)
+for o in "" -n -b -s -E -T -v -A -e -t "-n -s" "-b -E" -ns --number --show-all -u; do
+    c cat "$o odd"; c cat "$o n nonl odd"; c cat "$o empty nonl nonl"; c cat "$o < odd"; c cat "$o - five < nonl"
+done
+c cat "nothing n"; c cat "d"; c cat "-Z n"; c cat "--bogus n"; c cat "-- -n n 2>&1 | wc -l"; c cat "n five | wc -c"
+done_group cat
+for o in "" "-n 3" -n3 "-3" "-n 0" "-n 100" "-n -3" "-n -0" "-n -100" "-c 7" -c7 "-c -7" "-c 0" "-c -1000" "-c 1k" "-n 1K" "--lines=4" "--bytes=5" "--lines=-28" \
+    "-q" "-v" "-q -n 2" "-v -n 2" "-n +3" "-c 2b"; do
+    c head "$o n"; c head "$o n five nonl"; c head "$o < n"; c head "$o nonl empty"; c head "$o nothing five"; c head "$o odd | od -c"
+done
+c head "-n"; c head "-n x n"; c head "-z n | wc -c"; c head "--bogus n"; c head "-n 2 - five < n"; c head "d"
+[ "$( (head -n 2 > /dev/null; cat) < t/n | head -1)" = 3 ] && ok head-leaves-the-rest || bad head-leaves-the-rest
+done_group head
+for o in "" "-n 3" -n3 "-3" "-n 0" "-n 100" "-n +3" "-n +0" "-n +1" "-n +100" "+28" "-c 7" -c7 "-c +7" "-c 0" "-c +0" "-c +1000" "-c 1k" "--lines=4" "--bytes=5" \
+    "--lines=+28" -q -v "-q -n 2" "-v -n 2" "-c 2b" "-n 1"; do
+    c tail "$o n"; c tail "$o n five nonl"; c tail "$o < n"; c tail "$o nonl empty"; c tail "$o nothing five"; c tail "$o odd | od -c"; c cat "n | tail $o"
+    c cat "odd nonl | tail $o | od -c"
+done
+c tail "-n"; c tail "-n x n"; c tail "--bogus n"; c tail "-n 2 - five < n"; c tail "d"; c seq "100000 | tail -n 3"; c seq "100000 | tail -c 12"
+c seq "200000 > big; tail -n 5 big; tail -n +199998 big; tail -c 9 big; tail -n 150000 big | head -2"
+done_group tail
+for a in /a/b/c a /a/b/ / // "" . .. a/b.c "a/b.c .c" "a/b.c c" "a/.c .c" "-s .c a/b.c" "-a a/b c/d" "-a -s .c a/b.c d/e.c f" "--suffix=.c x.c y.c" "-z a/b" \
+    "a b c" "-- -a" "a//b//" "///a" "-s" "-q a"; do
+    c basename "$a"; c dirname "$a"
+done
+c basename; c dirname; c dirname "a/b c/d/e /x"; c dirname "-z a/b | od -c"; c basename "-az a/b c | od -c"
+done_group basename-dirname
+for a in 5 "2 5" "1 2 9" "5 1" "5 -1 1" "-3 3" "-w 8 11" "-w -5 5" "-w 1 100" "-s , 5" "-s, 1 3" "-s ' ' 3" "0.5 0.5 2" "1 0.1 1.5" "0 0.25 1" "-w 0.5 0.5 10" \
+    "-f %03g 3" "-f '%.2f' 1 0.5 2" "-f 'a%gb' 2" "1.0 3" "1 3.5" "0.1 0.1 1" "3 1" "1 0 3" "0" "-1" "1 -1 -3" "10 -3 1" "-f %x 3" "-f %d 3" "-f '%g%g' 3" "a" "1 2 3 4" \
+    "" "-s : -w 9 11" "1e2 1e2 3e2" "2 2 9" "1 1000000 | tail -1" "-w 1 0.5 3" "--separator=- 3" "--equal-width 9 10" "--format=%05.1f 2" "1.50 2" "-s '' 3" "0x10" \
+    "1 .5 2" "-.5 .5 .5" "9007199254740990 9007199254740993" "5 5" "-- -2 0"; do
+    c seq "$a"
+done
+done_group seq
+for o in "" -f -e -m -n "-f -n" -z -v -q "-e -v" "-m -v"; do
+    for a in ln dangling dl d/up n nothing d/sub/../up "ln dl" d/nothing/x "" dl/sub/x n/ dl/ "d/up/" /; do c readlink "$o $a | od -c"; done
+done
+for o in "" -e -m -s -q -z "--relative-to=d" "--relative-to=." "--relative-to=/usr" "--relative-to=d/sub" "--relative-base=d" "--relative-base=/nowhere" \
+    "-m --relative-to=x/y" "--relative-to=d --relative-base=." "-s --relative-to=d"; do
+    for a in ln dangling dl d/up n nothing d/sub/../up "ln dl" d/nothing/x "" dl/sub/x n/ dl/ . .. / //usr/../etc d/sub d ../t/n "dl/../n"; do
+        c realpath "$o $a | od -c | sed 's/  */ /g'"
+    done
+done
+c realpath; c readlink; c realpath "--bogus n"; c realpath "-m a/../../b/./c//d/"
+done_group readlink-realpath
+for f in '%n' '%s' '%a' '%A' '%F' '%h' '%u %g' '%U %G' '%y' '%Y' '%f' '%b %B %o' '%N' '%d:%D' '%Hd %Ld' '%t %T' '%r %Hr %Lr' '[%10s]' '[%-10s]' '[%010s]' '[%5a]' \
+    '[%-12U]' '[%12n]' '%%' 'x%' 'a\nb' '%i' '%.3y' '%q' '%10.10A' '%04a'; do
+    c stat "-c '$f' n five d ln empty pipe /dev/null | sed 's/[0-9]* [0-9]* [0-9]*$//'"; c stat "-L -c '$f' ln dl"; c stat "--format='$f' dangling nothing"
+    c stat "--printf='$f\\n' n d"
+done
+c stat "n | grep -v 'Access: 2\|Change\|Birth'"; c stat "d ln dangling | grep -v 'Access: 2\|Change\|Birth\|Modify'"; c stat "/dev/null /dev/sda 2>&1 | grep -v 'Access: 2\|Change\|Birth\|Modify'"
+c stat "-L ln dl | grep -v 'Access: 2\|Change\|Birth'"; c stat "-t n five | cut -d' ' -f1-11,13"; c stat "-L -t dl | cut -d' ' -f1-3,5-10"; c stat "nothing"; c stat; c stat "-c"
+c stat "-f -c '%T %s %S %l' . /proc /dev/shm"; c stat "-f / | cut -c1-20 | head -3"; c stat "-f -t / | wc -w"; c stat "-f nothing"; c stat "-f -c '%t %n' /proc /sys"
+c stat "--printf='%n\\t%s\\n' n five"; c stat "--printf='%s' n | od -c"; c stat "-c '%m' /proc/self /dev/null ."; c stat "-c %w n | wc -c"; c stat "--bogus n"; c stat "-x n"
+c stat "-c '%x' n | wc -w"; c stat "-c '%z' n | wc -w"; c stat "-c '%X %Z' n | wc -w"; c stat "pipe | sed -n 2p"; c stat "-Lc %F ln"; c stat "-tL ln | wc -w"
+done_group stat
 exit 0

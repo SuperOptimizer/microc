@@ -27,33 +27,6 @@ static int copy_fd(int in, int out)
     return 0;
 }
 
-int cat_main(int argc, char **argv)
-{
-    int i = 1, st = 0, fd;
-    while (i < argc && argv[i][0] == '-' && argv[i][1] && strcmp(argv[i], "--"))
-        i++;
-    if (i < argc && !strcmp(argv[i], "--"))
-        i++;
-    fflush(stdout);
-    if (i >= argc)
-        return copy_fd(0, 1) < 0;
-    for (; i < argc; i++) {
-        if (!strcmp(argv[i], "-"))
-            fd = 0;
-        else if ((fd = open(argv[i], O_RDONLY)) < 0) {
-            warn("%s: %s", argv[i], strerror(errno));
-            st = 1;
-            continue;
-        }
-        if (copy_fd(fd, 1) < 0) {
-            warn("%s: %s", argv[i], strerror(errno));
-            st = 1;
-        }
-        if (fd)
-            close(fd);
-    }
-    return st;
-}
 
 static char *joinpath(const char *dir, const char *name)
 {
@@ -722,35 +695,6 @@ static char *real_path(const char *path)
     return r ? xstrdup(r) : 0;
 }
 
-int readlink_main(int argc, char **argv)
-{
-    int i = 1, canon = 0, nl = 1;
-    char buf[4096];
-    long n;
-    for (; i < argc && argv[i][0] == '-'; i++) {
-        if (strchr(argv[i], 'f') || strchr(argv[i], 'e') || strchr(argv[i], 'm'))
-            canon = 1;
-        if (strchr(argv[i], 'n'))
-            nl = 0;
-    }
-    if (i >= argc)
-        die("missing operand");
-    if (canon || !strcmp(argv[0], "realpath")) {
-        char *r = real_path(argv[i]);
-        if (!r)
-            return 1;
-        fputs(r, stdout);
-    } else {
-        n = readlink(argv[i], buf, sizeof buf - 1);
-        if (n < 0)
-            return 1;
-        buf[n] = 0;
-        fputs(buf, stdout);
-    }
-    if (nl)
-        putchar('\n');
-    return 0;
-}
 
 int mktemp_main(int argc, char **argv)
 {
@@ -1156,47 +1100,6 @@ int dd_main(int argc, char **argv)
     return 0;
 }
 
-int stat_main(int argc, char **argv)
-{
-    int i = 1, st = 0;
-    const char *fmt = "%n %s";
-    if (argc > 2 && (!strcmp(argv[1], "-c") || !strcmp(argv[1], "-f"))) {
-        fmt = argv[2];
-        i = 3;
-    } else if (argc > 1 && !strncmp(argv[1], "--format=", 9)) {
-        fmt = argv[1] + 9;
-        i = 2;
-    }
-    for (; i < argc; i++) {
-        struct stat s;
-        const char *p;
-        if (stat(argv[i], &s) < 0) {
-            warn("%s: %s", argv[i], strerror(errno));
-            st = 1;
-            continue;
-        }
-        for (p = fmt; *p; p++) {
-            if (*p != '%' || !p[1]) {
-                putchar(*p);
-                continue;
-            }
-            switch (*++p) {
-            case 'n': fputs(argv[i], stdout); break;
-            case 's': case 'z': printf("%ld", (long)s.st_size); break;
-            case 'a': printf("%o", (unsigned)(s.st_mode & 07777)); break;
-            case 'u': printf("%d", (int)s.st_uid); break;
-            case 'g': printf("%d", (int)s.st_gid); break;
-            case 'Y': case 'm': printf("%ld", (long)s.st_mtime); break;
-            case 'X': printf("%ld", (long)s.st_atime); break;
-            case 'h': printf("%d", (int)s.st_nlink); break;
-            case 'i': printf("%lu", (unsigned long)s.st_ino); break;
-            default: putchar(*p);
-            }
-        }
-        putchar('\n');
-    }
-    return st;
-}
 
 /* truncate [-c] -s [+-]SIZE[K|M|G] FILE...: set (or grow / shrink by) a file's size; -c: create no file */
 int truncate_main(int argc, char **argv)

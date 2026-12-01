@@ -3284,6 +3284,8 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
                         break;
                     if (wd_ > 2 || (wd_ == 2 && ((u_ & 1) || u_ == UR_LAST || urused[u_ + 1])) || urused[u_])
                         continue;
+                    if (o->nselur > 3 && u_ + (wd_ == 2) > UR_LAST - (o->nselur - 3)) /* (instruction selection's: px_selur) */
+                        continue;
                     r_ = u_;
                 }
                 if (r_ >= 0) {

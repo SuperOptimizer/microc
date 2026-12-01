@@ -279,7 +279,7 @@ static int px_compile1(const struct px_module *m, const struct px_func *f, struc
     cc_ldl = cc_s2r = 0;
     for (j = 0; j < o->ni; j++)
         cc_ldl += !strncmp(o->i[j].text, "LDL", 3), cc_s2r += !strncmp(o->i[j].text, "S2R", 3) && strstr(o->i[j].text, "SR_CTAID") != 0;
-    pre = 1 + (o->frame != 0) + (o->uses_desc != 0);
+    pre = 1 + (o->frame != 0) + (o->uses_desc != 0) + o->nselur;
     out->frame = o->frame;
     pos = (int *)malloc((size_t)(o->ni + 1) * sizeof *pos);
     labpos = (int *)malloc((size_t)(o->nlab + 1) * sizeof *labpos);
@@ -308,8 +308,13 @@ static int px_compile1(const struct px_module *m, const struct px_func *f, struc
         if (!px_asm(line, 16, &out->in[1], err))
             goto done;
     }
-    if (o->uses_desc && !px_asm("LDCU.64 UR4, c[0x0][0x358]", 0, &out->in[pre - 1], err))
+    if (o->uses_desc && !px_asm("LDCU.64 UR4, c[0x0][0x358]", 0, &out->in[pre - 1 - o->nselur], err))
         goto done;
+    for (j = 0; j < o->nselur; j++) {
+        sprintf(line, "UMOV UR%d, 0x%x", px_selur(j), (unsigned)o->selur[j]);
+        if (!px_asm(line, 0, &out->in[pre - o->nselur + j], err))
+            goto done;
+    }
     for (j = 0; j < o->ni; j++) {
         const struct px_minsn *mi = &o->i[j];
         int k;

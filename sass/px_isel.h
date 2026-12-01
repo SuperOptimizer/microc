@@ -46,6 +46,8 @@ struct px_mfunc {
     int nlab;             /* labels are numbered below this */
     long frame;           /* bytes of local memory (the .local variables), a multiple of 16; R1 is its lowest address */
     unsigned char uses_desc; /* global memory is read or written: UR4/UR5 must hold c[0x0][0x358] */
+    unsigned char nselur;    /* block-scaled matrix products: the scale selectors that have a uniform register of their own, */
+    unsigned char selur[12]; /* each set once in front of the kernel's first instruction (px_cc): selector k is in px_selur(k) */
     int *phys;            /* px_ra: the machine register of each virtual one (a 64-bit one: the lower), or -1 */
     int nregs;            /* px_ra: registers R0 ... R<nregs-1> are used */
 };
@@ -89,5 +91,9 @@ int px_ra(struct px_mfunc *o, const char **err);
 extern int px_ra_maxreg;
 extern int px_ra_s2r;     /* 1: the block's index is kept, not read again where it is read (px_cc tries both) */
 int px_mprint_phys(const struct px_mfunc *o, const struct px_minsn *mi, char *b);
+
+/* the uniform register of the k-th scale selector: UR6, UR7 and UR9, which nothing else names, then UR62
+   downwards, which px_ra leaves alone then */
+#define px_selur(k) ((k) == 0 ? 6 : (k) == 1 ? 7 : (k) == 2 ? 9 : 62 - ((k) - 3))
 
 #endif

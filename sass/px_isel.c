@@ -63,6 +63,7 @@ struct is {
     int shb, shused; /* the register that holds where the block's shared memory begins (set once, at the
                         function's start), and whether an address was made from it */
     int *pkof; /* of each register of f: the pack it is in + 1, or 0 (packs) */
+    int selmax; /* scale selectors that get a uniform register of their own; the next one is set in front of each product */
     int *fuse; /* of each statement of f: -1 a product that goes into the sums that use it, n + 1 a sum that
                   takes the product of statement n, 0 neither (fusion) */
 };
@@ -3299,11 +3300,27 @@ static void sel(struct is *s, const struct px_stmt *st)
                 return;
             d = R(newv(s, mm[k].nd == 4 ? PX_R_B128 : PX_R_B64));
             if (mm[k].scaled && (sa || sb)) {
-                /* which byte of each scale word: a's in bits 0 to 2 of a uniform register, b's from bit 3 (UR6 is ours) */
-                sprintf(mf, "UMOV UR6, 0x%x", (unsigned)(sa | sb << 3));
-                E(s, mf, 0);
+                /* which byte of each scale word: a's in bits 0 to 2 of a uniform register, b's from bit 3. Each
+                   selector has a uniform register of its own, set once in front of the kernel (px_cc), as
+                   ptxas has it: "UMOV UR6, n" in front of each product waited 15 cycles for the register, 196
+                   times in one of ultra's conv kernels, 2940 of its 16611 stall cycles. PX_NOSELUR, and the
+                   selectors beyond the twelfth: UR6 set in front of the product, as before. */
+                unsigned sv = (unsigned)(sa | sb << 3);
+                int q;
+                for (q = 0; q < s->o->nselur && s->o->selur[q] != sv; q++)
+                    ;
+                if (q == s->o->nselur && q < s->selmax && sv < 256)
+                    s->o->selur[s->o->nselur++] = (unsigned char)sv;
                 strcpy(mf, mm[k].fmt);
-                strcpy(strstr(mf, "URZ"), "UR6");
+                if (q < s->o->nselur)
+                    sprintf(strstr(mf, "URZ"), "UR%d", px_selur(q));
+                else {
+                    char um[40];
+                    /* (UR8 is set in front of each of its readers by whoever else uses it) */
+                    sprintf(um, "UMOV UR%d, 0x%x", s->selmax ? 8 : 6, sv);
+                    E(s, um, 0);
+                    sprintf(strstr(mf, "URZ"), "UR%d", s->selmax ? 8 : 6);
+                }
                 E(s, mf, 6, d, a, b, c, VR(s, st, 4, PX_R_B32), VR(s, st, 6, PX_R_B32));
             } else if (mm[k].scaled)
                 E(s, mm[k].fmt, 6, d, a, b, c, VR(s, st, 4, PX_R_B32), VR(s, st, 6, PX_R_B32));
@@ -7517,6 +7534,7 @@ struct px_mfunc *px_isel(const struct px_module *m, const struct px_func *f, con
     long tot;
     sx_f = 0;
     memset(&s, 0, sizeof s);
+    s.selmax = getenv("PX_NOSELUR") ? 0 : 12;
     s.m = m;
     s.f = f;
     s.o = (struct px_mfunc *)calloc(1, sizeof *s.o);

@@ -8784,6 +8784,13 @@ static void init_list(Init *in, Type *ty, u64 off, int braced, int desig)
                     accept(T_ASSIGN);
                     n = skim(&toks);
                     for (k = lo; k <= hi; k++) {
+                        /* the value is evaluated once ("[0 ... 1] = ++c" adds one to c): in a function, when it
+                           is not all constants, the elements after the first are copies of the first */
+                        if (k > lo && !in->is_static && !bf && (!in->try_static || in->nonconst)) {
+                            emit_mem(OP_MEMCPY, ir_slot_addr(F, in->slot, (i64)(o + (u64)(k - lo) * esize)),
+                                     ir_slot_addr(F, in->slot, (i64)o), type_size(t), 1);
+                            continue;
+                        }
                         replay(toks, n);
                         init_elem(in, t, o + (u64)(k - lo) * esize, bf);
                     }

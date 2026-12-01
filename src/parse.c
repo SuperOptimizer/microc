@@ -2369,12 +2369,16 @@ static void vec_binop(int op, Expr *l, Expr *r, u32 loc)
         error_at(loc, "vector operands differ in length");
     if ((!VK(l->ty) && !type_is_arith(l->ty)) || (!VK(r->ty) && !type_is_arith(r->ty)))
         error_at(loc, "invalid operands to binary '%s'", tok_names[op]);
-    if (vec_binop_x64(op, l, r))
-        return;
-    if (vec_binop_parts(op, l, r))
-        return;
+    /* (elements of 128 bits are no lanes of a register: each is worked out as the scalar it is; they were taken for
+       64-bit lanes and the upper halves left as they were) */
+    if (!type_is_128(vt->base)) {
+        if (vec_binop_x64(op, l, r))
+            return;
+        if (vec_binop_parts(op, l, r))
+            return;
+    }
     if (cmp)
-        rt = type_vector(int_of_size(type_size(vt->base)), n, 1);
+        rt = type_vector(type_is_128(vt->base) ? vt->base : int_of_size(type_size(vt->base)), n, 1);
     tmp = new_temp(rt);
     for (i = 0; i < n; i++) {
         Expr a, b;
@@ -2396,7 +2400,13 @@ static void vec_binop(int op, Expr *l, Expr *r, u32 loc)
             a.ty = ty_int;
         }
         convert(&a, rt->base);
-        vec_put(tmp, rt->base, i, a.v);
+        if (type_is_128(rt->base)) {
+            Expr d;
+            set_expr(&d, rt->base, ir_ins(F, OP_ADD, IT_I64, tmp, ir_const(F, IT_I64, i * type_size(rt->base))), 1);
+            store_expr(&d, &a); /* (both halves) */
+        } else {
+            vec_put(tmp, rt->base, i, a.v);
+        }
     }
     set_expr(l, rt, tmp, 0);
 }
@@ -2405,6 +2415,19 @@ static void vec_unary(int op, Expr *e)
 {
     Type *vt = e->ty->canon, *et = vt->base;
     u32 n = (u32)vt->len, i, tmp;
+    if (type_is_128(et) && (op == T_MINUS || op == T_TILDE)) {
+        /* -v is 0 - v, ~v is v ^ -1, element by element (vec_binop) */
+        Expr k;
+        set_int(&k, ty_int, op == T_MINUS ? 0 : (u64)-1);
+        if (op == T_MINUS) {
+            Expr v = *e;
+            *e = k;
+            vec_binop(T_MINUS, e, &v, tok.loc);
+        } else {
+            vec_binop(T_CARET, e, &k, tok.loc);
+        }
+        return;
+    }
     if (vec_unary_x64(op, e))
         return;
     if (vec_unary_parts(op, e))

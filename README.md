@@ -769,7 +769,8 @@ loaded or needed (x86-64 Linux only).
     mcc -pie -o prog main.c -L. -lx         # the same, loadable anywhere (-fPIE / -fPIC are accepted with it)
     MCC_DYNAMIC=1 mcc -o prog main.c        # dynamic as the default of one build; -static overrides
     mcc -static-pie -o prog main.c          # static and loadable anywhere: no loader, it relocates itself
-    make test-dyn                           # tests/dyn.sh (SELF=0: without the long ones, ORACLE=0: without gcc)
+    make test-dyn                           # tests/dyn.sh (SELF=0: without the long ones, ORACLE=0: without gcc,
+                                            # GPU=1: also cuInit, a context and NVML through NVIDIA's libraries)
 
 **The pieces.** `DIR/linux-x64/lib/libc.so` is the whole C library (libc, libm, pthread, dl in one, as `libc.a` is)
 *and* the loader: `ld-mcc-x86_64.so.1` beside it is a link to it, and `/usr/lib/ld-mcc-x86_64.so.1` is the

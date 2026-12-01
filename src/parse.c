@@ -2635,20 +2635,45 @@ static int strlit_byte(u32 sym, i64 off, u32 *byte)
 }
 
 /* Reads adjacent string literal tokens into b, including the terminator. */
+/* The string literals at the token, as one string with its terminator. Returns its kind (lex_prefix: 0 or 4 bytes,
+   2 units of 16 bits, 1 or 3 of 32): the prefix of the first literal that has one holds for all of them. */
 static int string_literal(Buf *b)
 {
-    int wide = 0;
+    Token st[16], *more = 0;
+    u32 n = 0, cap = 16, k;
+    int kind = 0;
     while (tok.kind == T_STR) {
-        if (tok.flags & TF_WIDE)
-            wide = 1;
-        lex_string(&tok, b);
+        if (n == cap) {
+            Token *m = (Token *)xmalloc(cap * 2 * sizeof(Token));
+            memcpy(m, more ? more : st, n * sizeof(Token));
+            free(more);
+            more = m;
+            cap *= 2;
+        }
+        (more ? more : st)[n++] = tok;
+        if (!kind)
+            kind = lex_prefix(&tok);
         next();
     }
-    if (wide)
+    for (k = 0; k < n; k++)
+        lex_string_as(&(more ? more : st)[k], kind, b);
+    free(more);
+    if (kind == 1 || kind == 3)
         buf_u32(b, 0);
-    else
+    else {
         buf_u8(b, 0);
-    return wide;
+        if (kind == 2)
+            buf_u8(b, 0);
+    }
+    return kind;
+}
+
+/* the width in bytes of a unit of the string literal at the token (which may go on in further tokens: the first
+   prefix among them says) */
+static u32 str_unit(const Token *t)
+{
+    int k = lex_prefix(t);
+    return k == 1 || k == 3 ? 4 : k == 2 ? 2 : 1;
 }
 
 /* Linux passes a record of up to 16 bytes as its one or two doublewords,
@@ -6497,16 +6522,19 @@ static void primary(Expr *e)
         next();
         return;
     }
-    case T_CHAR:
-        set_int(e, ty_int, (u64)(i64)lex_char(&tok));
+    case T_CHAR: {
+        int k = lex_prefix(&tok);
+        set_int(e, k == 2 ? ty_ushort : k == 3 ? ty_uint : k == 4 ? ty_uchar : ty_int, (u64)(i64)lex_char(&tok));
         next();
         return;
+    }
     case T_STR: {
         Buf b;
-        int wide;
+        int k;
         memset(&b, 0, sizeof b);
-        wide = string_literal(&b);
-        set_expr(e, type_array(wide ? ty_int : ty_char, wide ? b.len / 4 : b.len, 1),
+        k = string_literal(&b);
+        set_expr(e, type_array(k == 1 ? ty_int : k == 2 ? ty_ushort : k == 3 ? ty_uint : ty_char,
+                               k == 1 || k == 3 ? b.len / 4 : k == 2 ? b.len / 2 : b.len, 1),
                  ir_addr(F, string_sym(b.p, b.len), 0), 1);
         buf_free(&b);
         return;
@@ -8577,18 +8605,29 @@ static int is_char_array(Type *t)
     return t->kind == TY_ARRAY && (t->base->kind == TY_CHAR || t->base->kind == TY_SCHAR || t->base->kind == TY_UCHAR);
 }
 
+/* 1: t is an array that the string literal token s can be the value of: of characters, or for L"..." (wchar_t),
+   u"..." and U"..." of integers of the units' width */
+static int str_array(Type *t, const Token *s)
+{
+    u32 w;
+    if (s->kind != T_STR || t->kind != TY_ARRAY)
+        return 0;
+    w = str_unit(s);
+    return w == 1 ? is_char_array(t) : type_is_int(t->base) && t->base->kind != TY_BOOL && type_size(t->base) == w;
+}
+
 static void init_string(Init *in, Type *ty, u64 off)
 {
     Buf b;
-    u64 n;
+    u64 n, w = type_size(ty->base);
     memset(&b, 0, sizeof b);
     string_literal(&b);
     n = b.len;
     if (ty->complete) {
-        if (n - 1 > ty->len)
+        if (n - w > ty->len * w)
             error_at(tok.loc, "string is too long for the array");
-        if (n > ty->len)
-            n = ty->len; /* the terminator may be dropped */
+        if (n > ty->len * w)
+            n = ty->len * w; /* the terminator may be dropped */
     }
     init_reserve(in, off + n);
     in->nonconst = 1;
@@ -8630,11 +8669,11 @@ static void init_elem(Init *in, Type *ty, u64 off, Field *bf)
         return;
     }
     if (!in->has_pending) {
-        if (is_char_array(ty) && tok.kind == T_STR) {
+        if (str_array(ty, &tok)) {
             init_string(in, ty, off);
             return;
         }
-        if (is_char_array(ty) && tok.kind == T_LBRACE && peek()->kind == T_STR) {
+        if (tok.kind == T_LBRACE && str_array(ty, peek())) {
             next();
             init_string(in, ty, off);
             accept(T_COMMA);
@@ -8855,9 +8894,9 @@ static void initializer(Init *in, Type **typ)
     in->max = 0;
     in->has_pending = 0;
     if (ty->kind == TY_ARRAY || type_is_record(ty)) {
-        if (is_char_array(ty) && (tok.kind == T_STR || (tok.kind == T_LBRACE && peek()->kind == T_STR)))
+        if (str_array(ty, &tok) || (tok.kind == T_LBRACE && str_array(ty, peek())))
             init_elem(in, ty, 0, 0);
-        else if (is_char_array(ty) && tok.kind == T_LPAREN && peek()->kind == T_STR) {
+        else if (tok.kind == T_LPAREN && str_array(ty, peek())) {
             /* GNU: the string may stand in parentheses */
             next();
             init_elem(in, ty, 0, 0);

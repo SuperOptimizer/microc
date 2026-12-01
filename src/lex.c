@@ -401,6 +401,19 @@ void lex_raw(Lexer *lx, Token *t)
             c = *p;
             goto quoted;
         }
+        /* C11: u"..." (char16_t), U"..." (char32_t), u8"..." (UTF-8), and the character constants */
+        if (opt_gnu && (c == 'u' || c == 'U') && (p[1] == '\'' || p[1] == '"')) {
+            t->flags |= TF_WIDE;
+            p++;
+            c = *p;
+            goto quoted;
+        }
+        if (opt_gnu && c == 'u' && p[1] == '8' && (p[2] == '"' || (p[2] == '\'' && opt_c23))) {
+            t->flags |= TF_WIDE;
+            p += 2;
+            c = *p;
+            goto quoted;
+        }
         do {
             h = HASH_STEP(h, *p);
             p++;
@@ -709,10 +722,12 @@ int lex_number(const Token *t, u64 *ival, double *fval, int *flags)
     return 0;
 }
 
-static int escape(const char **pp, u32 loc)
+/* the escape after a backslash; *ucn is set for \u and \U, which name a character and not a unit of the string */
+static int escape(const char **pp, u32 loc, int *ucn)
 {
     const char *p = *pp;
     int c = *p++, v, n;
+    *ucn = 0;
     switch (c) {
     case 'n': v = '\n'; break;
     case 't': v = '\t'; break;
@@ -729,6 +744,15 @@ static int escape(const char **pp, u32 loc)
         while (hexval(*p) >= 0)
             v = v * 16 + hexval(*p++);
         break;
+    case 'u': case 'U':
+        v = 0;
+        for (n = c == 'u' ? 4 : 8; n > 0; n--) {
+            if (hexval(*p) < 0)
+                error_at(loc, "incomplete universal character name");
+            v = (int)((u32)v * 16 + (u32)hexval(*p++));
+        }
+        *ucn = 1;
+        break;
     case '0': case '1': case '2': case '3': case '4': case '5': case '6': case '7':
         v = c - '0';
         for (n = 1; n < 3 && *p >= '0' && *p <= '7'; n++)
@@ -742,23 +766,75 @@ static int escape(const char **pp, u32 loc)
     return v;
 }
 
+/* the encoding prefix of a string or character token: 0 none, 1 L, 2 u (16 bits), 3 U (32 bits), 4 u8 */
+int lex_prefix(const Token *t)
+{
+    if (!(t->flags & TF_WIDE))
+        return 0;
+    return t->p[0] == 'L' ? 1 : t->p[0] == 'U' ? 3 : t->p[1] == '8' ? 4 : 2;
+}
+
+/* the character at *pp of the source, taken as UTF-8 (a byte that is not part of a well-formed sequence is itself) */
+static u32 utf8_char(const char **pp, const char *end)
+{
+    const u8 *p = (const u8 *)*pp;
+    u32 c = *p, n = c >= 0xf0 ? 3 : c >= 0xe0 ? 2 : c >= 0xc0 ? 1 : 0, k, v;
+    if (c < 0x80 || !n || c >= 0xf8 || (const char *)p + n >= end) {
+        *pp += 1;
+        return c;
+    }
+    v = c & (0x3fu >> n);
+    for (k = 1; k <= n; k++) {
+        if ((p[k] & 0xc0) != 0x80) {
+            *pp += 1;
+            return c;
+        }
+        v = v << 6 | (p[k] & 0x3f);
+    }
+    *pp += n + 1;
+    return v;
+}
+
+static void put_utf8(Buf *out, u32 c)
+{
+    if (c < 0x80) {
+        buf_u8(out, c);
+    } else if (c < 0x800) {
+        buf_u8(out, 0xc0 | c >> 6);
+        buf_u8(out, 0x80 | (c & 0x3f));
+    } else if (c < 0x10000) {
+        buf_u8(out, 0xe0 | c >> 12);
+        buf_u8(out, 0x80 | (c >> 6 & 0x3f));
+        buf_u8(out, 0x80 | (c & 0x3f));
+    } else {
+        buf_u8(out, 0xf0 | c >> 18);
+        buf_u8(out, 0x80 | (c >> 12 & 0x3f));
+        buf_u8(out, 0x80 | (c >> 6 & 0x3f));
+        buf_u8(out, 0x80 | (c & 0x3f));
+    }
+}
+
 int lex_char(const Token *t)
 {
     const char *p = t->p, *end = t->p + t->v - 1;
-    int wide = (t->flags & TF_WIDE) != 0;
+    int k = lex_prefix(t), wide = k == 1 || k == 2 || k == 3, ucn;
     int v = 0, n = 0, c;
-    p += wide ? 2 : 1;
+    p += k == 4 ? 3 : k ? 2 : 1;
     if (p >= end)
         error_at(t->loc, "empty character constant");
     while (p < end) {
         if (*p == '\\') {
             p++;
-            c = escape(&p, t->loc);
+            c = escape(&p, t->loc, &ucn);
+        } else if (wide) {
+            c = (int)utf8_char(&p, end + 1);
         } else {
             c = (u8)*p++;
         }
         if (wide)
-            v = c;
+            v = k == 2 ? (int)(c & 0xffff) : c;
+        else if (k == 4)
+            v = c & 0xff;
         else
             v = n ? (int)(((u32)v << 8) | (u32)(c & 0xff)) : (int)(signed char)c;
         n++;
@@ -766,22 +842,48 @@ int lex_char(const Token *t)
     return v;
 }
 
-void lex_string(const Token *t, Buf *out)
+/* Appends the units of string token t as a string of kind k (lex_prefix: bytes for 0 and 4, 16-bit units for 2,
+   32-bit ones for 1 and 3), whatever the token's own prefix: adjacent strings are one string of one kind. */
+void lex_string_as(const Token *t, int k, Buf *out)
 {
     const char *p = t->p, *end = t->p + t->v - 1;
-    int wide = (t->flags & TF_WIDE) != 0;
-    int c;
-    p += wide ? 2 : 1;
+    int own = lex_prefix(t), ucn;
+    u32 c;
+    p += own == 4 ? 3 : own ? 2 : 1;
     while (p < end) {
+        ucn = 0;
         if (*p == '\\') {
             p++;
-            c = escape(&p, t->loc);
+            c = (u32)escape(&p, t->loc, &ucn);
+            if (!ucn && (k == 0 || k == 4)) {
+                buf_u8(out, c);
+                continue;
+            }
+        } else if (k == 0 || k == 4) {
+            buf_u8(out, (u8)*p++);
+            continue;
         } else {
-            c = (u8)*p++;
+            c = utf8_char(&p, end + 1);
+            ucn = 1;
         }
-        if (wide)
-            buf_u32(out, (u32)c);
-        else
-            buf_u8(out, (u32)c);
+        if (k == 0 || k == 4) {
+            put_utf8(out, c);
+        } else if (k == 2) {
+            if (ucn && c >= 0x10000) {
+                c -= 0x10000;
+                buf_u8(out, (c >> 10) & 0xff);
+                buf_u8(out, 0xd8 | (c >> 18 & 3));
+                c = 0xdc00 | (c & 0x3ff);
+            }
+            buf_u8(out, c & 0xff);
+            buf_u8(out, c >> 8 & 0xff);
+        } else {
+            buf_u32(out, c);
+        }
     }
+}
+
+void lex_string(const Token *t, Buf *out)
+{
+    lex_string_as(t, lex_prefix(t), out);
 }

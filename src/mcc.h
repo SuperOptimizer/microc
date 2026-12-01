@@ -300,7 +300,9 @@ void tok_spell(const Token *t, Buf *b);
 /* Returns 1 for a floating constant (value in *fval), 0 for an integer. */
 int lex_number(const Token *t, u64 *ival, double *fval, int *flags);
 int lex_char(const Token *t);
-void lex_string(const Token *t, Buf *out); /* appends decoded bytes (ints if wide), no terminator */
+void lex_string(const Token *t, Buf *out); /* appends decoded bytes (wider units if it has a prefix that says so), no terminator */
+void lex_string_as(const Token *t, int kind, Buf *out);
+int lex_prefix(const Token *t); /* 0 none, 1 L, 2 u, 3 U, 4 u8 */
 
 /* ---- pp.c: preprocessor ---- */
 

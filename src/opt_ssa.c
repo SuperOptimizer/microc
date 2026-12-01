@@ -130,6 +130,65 @@ static u32 new_phi(u32 b, u32 var)
 
 #define READING 0xffffffffU /* in defs: the value is being worked out */
 
+/* The value of var at the end of block b (0: not known yet). A table of blocks x variables while that is small;
+   in a large function few of its entries are ever written, and clearing it was the pass (a generated function of
+   20000 blocks, promoted again after each loop unswitched: 22 GB of memory cleared, most of the compile), so then
+   the entries written are kept in a hash table. */
+#define DEF_DENSE 65536 /* entries: a quarter megabyte cleared costs what a few hundred lookups do */
+static u64 *dkey; /* b * nvars + var + 1; 0: free */
+static u32 *dval, dcap, dn;
+
+static u32 def_slot(u64 key)
+{
+    u64 h = key * 0x9e3779b97f4a7c15UL;
+    u32 k = (u32)(h >> 32) & (dcap - 1);
+    while (dkey[k] && dkey[k] != key)
+        k = (k + 1) & (dcap - 1);
+    return k;
+}
+
+static u32 def_get(u32 b, u32 var)
+{
+    u32 k;
+    if (defs)
+        return defs[(size_t)b * nvars + var];
+    k = def_slot((u64)b * nvars + var + 1);
+    return dkey[k] ? dval[k] : 0;
+}
+
+static void def_set(u32 b, u32 var, u32 v)
+{
+    u64 key = (u64)b * nvars + var + 1;
+    u32 k;
+    if (defs) {
+        defs[(size_t)b * nvars + var] = v;
+        return;
+    }
+    k = def_slot(key);
+    if (!dkey[k]) {
+        if (dn * 2 >= dcap) {
+            u64 *ok = dkey;
+            u32 *ov = dval, oc = dcap, j;
+            dcap *= 2;
+            dkey = (u64 *)xmalloc((size_t)dcap * sizeof(u64));
+            dval = (u32 *)xmalloc((size_t)dcap * sizeof(u32));
+            memset(dkey, 0, (size_t)dcap * sizeof(u64));
+            for (j = 0; j < oc; j++)
+                if (ok[j]) {
+                    k = def_slot(ok[j]);
+                    dkey[k] = ok[j];
+                    dval[k] = ov[j];
+                }
+            free(ok);
+            free(ov);
+            k = def_slot(key);
+        }
+        dkey[k] = key;
+        dn++;
+    }
+    dval[k] = v;
+}
+
 /* A load that comes before any store in its block reads the value on
    entry. That is not known while blocks are still being scanned, so the
    load becomes a copy of a placeholder: an OP_NOP flagged PENDING, with the
@@ -188,16 +247,16 @@ static u32 settle(u32 v)
 static u32 read_end(u32 b, u32 var)
 {
     Block *bb = &pf->blk[b];
-    u32 *d = &defs[(size_t)b * nvars + var];
+    u32 d = def_get(b, var);
     u32 v;
-    if (*d == READING) {
+    if (d == READING) {
         v = new_phi(b, var);
-        defs[(size_t)b * nvars + var] = v;
+        def_set(b, var, v);
         return v;
     }
-    if (*d) {
-        v = settle(*d);
-        defs[(size_t)b * nvars + var] = v;
+    if (d) {
+        v = settle(d);
+        def_set(b, var, v);
         return v;
     }
     if (bb->npreds == 0) {
@@ -209,19 +268,19 @@ static u32 read_end(u32 b, u32 var)
     } else {
         u32 p, same = 0;
         int differ = 0;
-        *d = READING;
+        def_set(b, var, READING);
         for (p = 0; p < bb->npreds; p++) {
             u32 a = read_end(bb->preds[p], var);
             if (same && a != same)
                 differ = 1;
             same = a;
         }
-        d = &defs[(size_t)b * nvars + var];
-        if (*d != READING)
-            return *d; /* a loop came back here and made the phi */
+        d = def_get(b, var);
+        if (d != READING)
+            return d; /* a loop came back here and made the phi */
         v = differ ? new_phi(b, var) : same;
     }
-    defs[(size_t)b * nvars + var] = v;
+    def_set(b, var, v);
     return v;
 }
 
@@ -375,8 +434,17 @@ void opt_promote(Func *f)
     }
     opt_promoted = nvars;
     if (nvars) {
-        defs = (u32 *)xmalloc((size_t)f->nblk * nvars * sizeof(u32));
-        memset(defs, 0, (size_t)f->nblk * nvars * sizeof(u32));
+        if ((u64)f->nblk * nvars <= DEF_DENSE) {
+            defs = (u32 *)xmalloc((size_t)f->nblk * nvars * sizeof(u32));
+            memset(defs, 0, (size_t)f->nblk * nvars * sizeof(u32));
+        } else {
+            defs = 0;
+            dcap = 4096;
+            dn = 0;
+            dkey = (u64 *)xmalloc((size_t)dcap * sizeof(u64));
+            dval = (u32 *)xmalloc((size_t)dcap * sizeof(u32));
+            memset(dkey, 0, (size_t)dcap * sizeof(u64));
+        }
         nwork = 0;
         npend = 0;
 
@@ -384,7 +452,7 @@ void opt_promote(Func *f)
            store in its block reads the value at the end of the predecessors. */
         for (b = 1; b < f->nblk; b++) {
             Block *bb = &f->blk[b];
-            u32 *cur = &defs[(size_t)b * nvars]; /* a block that only reads a variable still ends with the entry value */
+            /* (a block that only reads a variable still ends with the entry value) */
             for (v = bb->first; v; v = nx) {
                 Ins *i = &f->ins[v];
                 Ins *o;
@@ -397,13 +465,15 @@ void opt_promote(Func *f)
                     continue;
                 var = slot_var[o->a];
                 if (i->op == OP_STORE) {
-                    cur[var] = narrow(v, ir_resolve(f, i->b), i->mem);
+                    u32 nv = narrow(v, ir_resolve(f, i->b), i->mem);
+                    def_set(b, var, nv);
                     if (opt_debug && dslot[o->a])
-                        ir_dbg_var(f, cur[var], o->a + 1); /* -g: the value the variable now has */
+                        ir_dbg_var(f, nv, o->a + 1); /* -g: the value the variable now has */
                     ir_remove(f, v);
                     f->ins[v].op = OP_NOP;
                 } else {
-                    if (!cur[var]) {
+                    u32 cv = def_get(b, var);
+                    if (!cv) {
                         /* entry value: a phi placeholder, resolved below */
                         u32 ph;
                         if (bb->npreds == 0) {
@@ -419,9 +489,10 @@ void opt_promote(Func *f)
                             }
                             pend[npend++] = ph;
                         }
-                        cur[var] = ph;
+                        def_set(b, var, ph);
+                        cv = ph;
                     }
-                    ir_replace(f, v, cur[var]);
+                    ir_replace(f, v, cv);
                 }
             }
         }
@@ -486,6 +557,11 @@ void opt_promote(Func *f)
                 }
             }
         free(defs);
+        free(dkey);
+        free(dval);
+        defs = 0;
+        dkey = 0;
+        dval = 0;
     }
     free(slot_var);
     free(var_slot);

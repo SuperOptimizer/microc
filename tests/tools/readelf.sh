@@ -23,6 +23,35 @@ readelf -p .rodata t/a.o | grep -q hello && readelf -x .rodata t/a.o | grep -q '
 readelf -h t/a.c > /dev/null 2> t/err; [ $? = 1 ] && grep -q 'Not an ELF file' t/err && ok readelf-refuses-text || bad readelf-refuses-text
 readelf -h t/none > /dev/null 2>&1; [ $? = 1 ] && ok readelf-no-file || bad readelf-no-file
 head -c 300 t/prog > t/cut; readelf -hlSsdr t/cut > /dev/null 2>&1; [ $? -le 1 ] && ok readelf-truncated || bad readelf-truncated
+# ---- ldd: microc's loader lists what a program of ours is loaded with; what asks for another loader is not run
+X="$D/mcc --target=x86_64-linux-gnu -mno-glibc"; L=$D/linux-x64/lib
+if [ -f $L/libc.so ] && [ -x $L/ld-mcc-x86_64.so.1 ]; then
+    MCC_INTERP=$L/ld-mcc-x86_64.so.1; export MCC_INTERP
+    echo 'int twice(int x) { return 2 * x; }' > t/lib.c
+    echo 'int twice(int); int main(void) { return twice(4) != 8; }' > t/use.c
+    if $X -fPIC -shared -o t/libtwice.so t/lib.c 2> t/err && $X -dynamic -o t/use t/use.c -Lt -ltwice -Wl,-rpath,'$ORIGIN' 2>> t/err && $X -static -o t/stat t/use.c t/lib.c 2>> t/err; then
+        ldd t/use > t/ldd.out 2> t/ldd.err; r=$?
+        [ $r = 0 ] && grep -q "^	libtwice.so => .*libtwice.so (0x[0-9a-f]*)" t/ldd.out && grep -q "libc.so" t/ldd.out && ok ldd-program || { bad ldd-program; cat t/ldd.out t/ldd.err; }
+        (cd t && ldd use | grep -q "libtwice.so => ") && ok ldd-bare-name || bad ldd-bare-name
+        ldd t/libtwice.so > t/ldd.out 2>&1 && ok ldd-shared-object || { bad ldd-shared-object; cat t/ldd.out; }
+        ldd t/stat > t/ldd.out 2>&1; [ $? = 1 ] && grep -q "not a dynamic executable" t/ldd.out && ok ldd-static || { bad ldd-static; cat t/ldd.out; }
+        ldd t/use t/stat > t/ldd.out 2>&1; [ $? = 1 ] && [ "$(grep -c '^t/[a-z]*:$' t/ldd.out)" = 2 ] && ok ldd-two-files || bad ldd-two-files
+        mv t/libtwice.so t/away.so; ldd t/use > t/ldd.out 2>&1; r=$?; mv t/away.so t/libtwice.so
+        [ $r = 1 ] && grep -q "libtwice.so" t/ldd.out && ok ldd-missing-object || { bad ldd-missing-object; cat t/ldd.out; }
+    else
+        bad "ldd: mcc made no dynamic program"; cat t/err
+    fi
+    unset MCC_INTERP
+else
+    echo "skip: ldd on our own programs (no libc.so in $L)"
+fi
+ldd t/a.c > t/ldd.out 2>&1; [ $? = 1 ] && grep -q "not a dynamic executable" t/ldd.out && ok ldd-text || bad ldd-text
+ldd t/none > t/ldd.out 2>&1; [ $? = 1 ] && ok ldd-no-file || bad ldd-no-file
+if [ -f /usr/lib/x86_64-linux-gnu/libz.so.1 ] && [ -f /bin/true ] && grep -q ld-linux /usr/bin/env 2>/dev/null; then
+    # (a program of the GNU C library: its loader is named, never run)
+    cp /usr/bin/env t/gnuprog; ldd t/gnuprog > t/ldd.out 2>&1; r=$?
+    [ $r = 0 ] && grep -q "is /lib64/ld-linux-x86-64.so.2, not microc's" t/ldd.out && grep -q "^	libc.so.6$" t/ldd.out && ok ldd-foreign-not-run || { bad ldd-foreign-not-run; cat t/ldd.out; }
+fi
 mkdir ref; [ -x /usr/bin/readelf ] && ln -s /usr/bin/readelf ref/readelf
 R=ref/readelf
 $R --version 2>/dev/null | grep -q Binutils || { echo "skip: readelf beside binutils (none on this machine)"; exit 0; }

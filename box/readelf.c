@@ -1061,3 +1061,129 @@ int readelf_main(int argc, char **argv)
     }
     return status;
 }
+
+/* ldd FILE...: the shared objects a program is loaded with, found by microc's own loader run in its list mode (it loads nothing into
+   a running program and starts nothing). A file that asks for another loader (the GNU C library's) is never run: the names it asks for
+   are read from it and printed as they stand. */
+static int ldd_open(const char *name)
+{
+    re_name = name;
+    re_file = (unsigned char *)readfile(name, &re_len);
+    if (!re_file) {
+        fprintf(stderr, "ldd: %s: %s\n", name, strerror(errno));
+        return -1;
+    }
+    re_nph = re_nsh = 0, re_ph = 0, re_sh = 0, re_shstr = 0, re_shstrlen = 0, re_dyn = 0, re_ndyn = 0;
+    if (re_len < 64 || memcmp(re_file, "\177ELF", 4) || re_file[4] != 2 || re_file[5] != 1)
+        return 0;
+    re_eh = (REhdr *)re_file;
+    if (re_eh->phentsize == sizeof(RPhdr) && (re_ph = re_at(re_eh->phoff, (uint64_t)re_eh->phnum * sizeof(RPhdr))) != 0)
+        re_nph = re_eh->phnum;
+    if (re_eh->shentsize == sizeof(RShdr) && (re_sh = re_at(re_eh->shoff, (uint64_t)re_eh->shnum * sizeof(RShdr))) != 0)
+        re_nsh = re_eh->shnum;
+    re_find_dynamic();
+    return 0;
+}
+static const char *ldd_loader(void)
+{
+    static char beside[4096];
+    const char *e = getenv("MCC_INTERP"), *slash;
+    if (e && access(e, X_OK) == 0)
+        return e;
+    if (access("/usr/lib/ld-mcc-x86_64.so.1", X_OK) == 0)
+        return "/usr/lib/ld-mcc-x86_64.so.1";
+    if (access("/lib/ld-mcc-x86_64.so.1", X_OK) == 0)
+        return "/lib/ld-mcc-x86_64.so.1";
+    /* (a build tree: the loader of the compiler this mbox lies beside) */
+    if (box_self && (slash = strrchr(box_self, '/')) != 0) {
+        snprintf(beside, sizeof beside, "%.*s/linux-x64/lib/ld-mcc-x86_64.so.1", (int)(slash - box_self), box_self);
+        if (access(beside, X_OK) == 0)
+            return beside;
+    }
+    return 0;
+}
+int ldd_main(int argc, char **argv)
+{
+    int i, status = 0, first = 1;
+    while (argc > 1 && argv[1][0] == '-' && argv[1][1]) {
+        if (!strcmp(argv[1], "--help")) {
+            puts("usage: ldd FILE...");
+            return 0;
+        }
+        if (!strcmp(argv[1], "--version")) {
+            puts("ldd (mbox)");
+            return 0;
+        }
+        if (strcmp(argv[1], "-v") && strcmp(argv[1], "--verbose") && strcmp(argv[1], "-r") && strcmp(argv[1], "-d") && strcmp(argv[1], "--")) {
+            fprintf(stderr, "ldd: unrecognized option '%s'\n", argv[1]);
+            return 1;
+        }
+        first = strcmp(argv[1], "--") != 0;
+        argv++, argc--;
+        if (!first)
+            break;
+    }
+    if (argc < 2) {
+        fprintf(stderr, "ldd: missing file arguments\n");
+        return 1;
+    }
+    for (i = 1; i < argc; i++) {
+        const char *interp = 0, *base, *loader;
+        unsigned k;
+        int ours;
+        if (ldd_open(argv[i]) < 0) {
+            status = 1;
+            continue;
+        }
+        if (argc > 2)
+            printf("%s:\n", argv[i]);
+        for (k = 0; k < re_nph; k++)
+            if (re_ph[k].type == 3) {
+                const char *s = re_at(re_ph[k].offset, re_ph[k].filesz);
+                if (s && re_ph[k].filesz && memchr(s, 0, re_ph[k].filesz))
+                    interp = s;
+            }
+        if (!re_dyn || (!interp && re_eh->type != 3)) {
+            printf("\tnot a dynamic executable\n");
+            status = 1;
+            free(re_file);
+            continue;
+        }
+        base = interp ? (strrchr(interp, '/') ? strrchr(interp, '/') + 1 : interp) : "";
+        ours = !interp || !strncmp(base, "ld-mcc", 6);
+        if (!ours) {
+            /* the GNU C library's own loader would be run to answer this: not here */
+            for (k = 0; k < re_ndyn; k++)
+                if (re_dyn[k].tag == 1 && strstr(re_str(re_dynstr, re_dynstrlen, re_dyn[k].val), "ld-mcc"))
+                    ours = 1;
+        }
+        loader = ours ? (interp && access(interp, X_OK) == 0 ? interp : ldd_loader()) : 0;
+        if (!loader) {
+            if (ours)
+                printf("\t(microc's loader is not on this machine: the names the file asks for)\n");
+            else
+                printf("\t(its loader is %s, not microc's, and is not run: the names the file asks for)\n", interp);
+            for (k = 0; k < re_ndyn; k++)
+                if (re_dyn[k].tag == 1)
+                    printf("\t%s\n", re_str(re_dynstr, re_dynstrlen, re_dyn[k].val));
+            free(re_file);
+            continue;
+        }
+        free(re_file);
+        fflush(stdout);
+        {
+            pid_t pid = fork();
+            int st = 0;
+            if (pid == 0) {
+                char path[4096];
+                snprintf(path, sizeof path, strchr(argv[i], '/') ? "%s" : "./%s", argv[i]);
+                execl(loader, loader, "--list", path, (char *)0);
+                fprintf(stderr, "ldd: %s: %s\n", loader, strerror(errno));
+                _exit(127);
+            }
+            if (pid < 0 || waitpid(pid, &st, 0) < 0 || !WIFEXITED(st) || WEXITSTATUS(st))
+                status = 1;
+        }
+    }
+    return status;
+}

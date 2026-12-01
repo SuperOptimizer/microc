@@ -1,6 +1,13 @@
 # Stage 0: build mcc with the host C compiler, in strict C89.
 CC = cc
 CFLAGS = -std=c89 -pedantic -Wall -Wextra -Werror -O2
+# Floating point: everything of ours - the compiler, the C library, mbox, the tools - is built with -ffast-math (FP = fast),
+# by the host compiler and by mcc alike; `make FP=strict` builds it all IEEE. What needs IEEE arithmetic for its results says so
+# in its source (#pragma float_control(precise, on): the math library, strtod, the float emulators), and the compiler computes
+# constants with integers (src/sf.c), so the two builds compile every program to the same bytes (tests/fastrepro.sh).
+FP = fast
+FPFLAGS = $(if $(filter strict,$(FP)),,-ffast-math)
+export FPFLAGS
 SRC = $(wildcard src/*.c)
 HDR = $(wildcard src/*.h)
 MCC = build/stage0/mcc
@@ -11,7 +18,7 @@ all: $(MCC) $(LIBC)
 
 $(MCC): $(SRC) $(HDR)
 	@mkdir -p build/stage0
-	$(CC) $(CFLAGS) -o $@ $(SRC)
+	$(CC) $(CFLAGS) $(FPFLAGS) -o $@ $(SRC)
 
 # The C library, built by mcc itself, next to the compiler that built it.
 libc: $(LIBC)
@@ -111,6 +118,9 @@ test-x64-pgo: x64
 PXDIFF_LEVELS = -O1 -O2 -O3
 test-pxdiff: x64
 	@LEVELS="$(PXDIFF_LEVELS)" sh sass/exp/px/ultra.sh self build/stage$(STAGE)/mcc $(PXDIFF_FLAGS)
+# mcc's output does not depend on the floating-point options mcc was built with (mcc built with and without -ffast-math, and by cc -Ofast; x86-64 Linux)
+test-fastrepro: x64
+	@sh tests/fastrepro.sh build/stage$(STAGE)
 # mcc's output does not depend on the compiler that built mcc (cc-built against mcc-built, every src/*.c at -O3 / -O0; x86-64 Linux)
 test-selfrepro: x64
 	@sh tests/selfrepro.sh build/stage$(STAGE)
@@ -190,7 +200,7 @@ THREADS = 1
 bootstrap: $(MCC) $(LIBC)
 	@for n in 1 2 3; do \
 		prev=build/stage$$((n - 1)); cur=build/stage$$n; \
-		mkdir -p $$cur && $$prev/mcc -o $$cur/mcc $(SRC) && sh mklibc.sh $$cur/mcc $$cur || exit 1; \
+		mkdir -p $$cur && $$prev/mcc $(FPFLAGS) -o $$cur/mcc $(SRC) && sh mklibc.sh $$cur/mcc $$cur || exit 1; \
 	done
 	@cmp build/stage2/mcc build/stage3/mcc && cmp build/stage2/lib/libc.a build/stage3/lib/libc.a \
 		&& echo "bootstrap: stage2 and stage3 are identical"

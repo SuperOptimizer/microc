@@ -2,6 +2,9 @@
    scheduler of a block's threads), ptxops.c (the instructions that are not one line of C) and fpconv.c share. */
 #ifndef PTX_H
 #define PTX_H
+/* The engine computes what a GPU computes, operation by operation: IEEE arithmetic in the order written whatever options it is
+   built with (the tree is built with -ffast-math), in every file that includes this one. */
+#pragma float_control(precise, on)
 #include "mc.h"
 #include <setjmp.h>
 #include <stdio.h>

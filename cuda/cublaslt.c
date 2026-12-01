@@ -4,6 +4,8 @@
    and the product by a kernel of ours on the GPU (cuda/hw/ltk.cu), which rounds the same way. */
 #define MCUDA_INTERNAL
 #include "mc.h"
+/* sums in the order written, products rounded before they are added, whatever the options */
+#pragma float_control(precise, on)
 #include <mcuda.h>
 #include <cublasLt.h>
 #include <stdlib.h>

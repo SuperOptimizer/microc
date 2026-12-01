@@ -43,15 +43,27 @@ int __isnan(double), __isnanf(float), __isinf(double), __isinff(float), __finite
 #define fpclassify(x) (sizeof(x) == sizeof(float) ? __fpclassifyf(x) : __fpclassify(x))
 #define signbit(x) (sizeof(x) == sizeof(float) ? __signbitf(x) : __signbit(x))
 #define isnormal(x) (fpclassify(x) == FP_NORMAL)
+#ifdef __CUDACC__
+/* device code has no library to call: written out as comparisons (what --cuda-fast-math makes of them is the device's affair) */
 #define isnan(x) __extension__({ __typeof__(x) __x = (x); __x != __x; })
 #define isfinite(x) __extension__({ __typeof__(x) __x = (x); __x - __x == 0; })
 #define isinf(x) __extension__({ __typeof__(x) __x = (x); __x == __x && __x - __x != 0; })
-#define isunordered(x, y) __extension__({ __typeof__(x) __x = (x); __typeof__(y) __y = (y); __x != __x || __y != __y; })
-#define isgreater(x, y) ((x) > (y))
-#define isgreaterequal(x, y) ((x) >= (y))
-#define isless(x, y) ((x) < (y))
-#define islessequal(x, y) ((x) <= (y))
-#define islessgreater(x, y) __extension__({ __typeof__(x) __x = (x); __typeof__(y) __y = (y); __x < __y || __x > __y; })
+#else
+/* On the number's bits (the library's __isnan ..., which mcc puts in line on x86-64 as integer tests), never by comparing:
+   x != x and x - x == 0 are what -ffinite-math-only lets a compiler decide without looking, and a program built with
+   -ffast-math still asks these to tell it the truth. 1 or 0. */
+#define isnan(x) (sizeof(x) == sizeof(float) ? __isnanf(x) : __isnan(x))
+#define isfinite(x) (sizeof(x) == sizeof(float) ? __finitef(x) : __finite(x))
+#define isinf(x) ((sizeof(x) == sizeof(float) ? __isinff(x) : __isinf(x)) != 0)
+#endif
+#define isunordered(x, y) (isnan(x) || isnan(y))
+/* the comparisons that are false, quietly, when either is a NaN: said in so many words, for the same reason */
+#define __mcc_fcmp(x, y, op) __extension__({ __typeof__(x) __x = (x); __typeof__(y) __y = (y); !isnan(__x) && !isnan(__y) && (op); })
+#define isgreater(x, y) __mcc_fcmp(x, y, __x > __y)
+#define isgreaterequal(x, y) __mcc_fcmp(x, y, __x >= __y)
+#define isless(x, y) __mcc_fcmp(x, y, __x < __y)
+#define islessequal(x, y) __mcc_fcmp(x, y, __x <= __y)
+#define islessgreater(x, y) __mcc_fcmp(x, y, __x < __y || __x > __y)
 
 double sin(double), cos(double), tan(double), asin(double), acos(double), atan(double), sinh(double);
 double cosh(double), tanh(double), asinh(double), acosh(double), atanh(double), exp(double), exp2(double);

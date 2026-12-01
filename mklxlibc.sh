@@ -3,12 +3,15 @@
 # (ARCH aarch64, the default) or DIR/linux-x64 (ARCH x86_64)
 set -e
 MCC=$1; D=$2/linux; T=$D/obj
-CC="$MCC --target=aarch64-linux-gnu"
+# FPFLAGS: the floating-point options everything here is compiled with; -ffast-math unless set (FPFLAGS= for IEEE throughout).
+# What needs IEEE arithmetic says so in its source (#pragma float_control(precise, on): the math library, strtod, ...).
+FP=${FPFLAGS--ffast-math}
+CC="$MCC --target=aarch64-linux-gnu $FP"
 SYS=libc/linux/sys
 ARCHSRC=
 if [ "$3" = x86_64 ]; then
     D=$2/linux-x64; T=$D/obj
-    CC="$MCC --target=x86_64-linux-gnu -mno-glibc" # (an mcc built on glibc defaults to its headers)
+    CC="$MCC --target=x86_64-linux-gnu -mno-glibc $FP" # (an mcc built on glibc defaults to its headers)
     SYS=libc/linux/sys/x86_64
     ARCHSRC="$SYS/arch_x64.c $SYS/math_x64.c $SYS/math99_x64.c"
     # the compiler's own headers for use with the GNU C library (--sysroot, -mglibc)
@@ -20,7 +23,7 @@ if [ "$3" = x86_64 ]; then
     if [ -n "$GS" ] || { [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ]; }; then
         mkdir -p $2/glibc/lib $2/glibc/obj
         # (prof: the -fprofile-generate run time, __mcc_prof_enter, which writes MCC_PROFILE / mcc.prof at exit)
-        for f in f16 int128 prof; do $MCC --target=x86_64-linux-gnu -mglibc $GS -c libc/src/$f.c -o $2/glibc/obj/$f.o; done
+        for f in f16 int128 prof; do $MCC --target=x86_64-linux-gnu -mglibc $FP $GS -c libc/src/$f.c -o $2/glibc/obj/$f.o; done
         rm -f $2/glibc/lib/libmcc.a
         $MCC elf ar rcs $2/glibc/lib/libmcc.a $2/glibc/obj/f16.o $2/glibc/obj/int128.o $2/glibc/obj/prof.o 2>/dev/null ||
             ${AR:-llvm-ar} rcs $2/glibc/lib/libmcc.a $2/glibc/obj/f16.o $2/glibc/obj/int128.o $2/glibc/obj/prof.o

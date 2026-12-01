@@ -91,8 +91,8 @@ int __fpclassifyf(float x)
 }
 int __signbit(double x) { return (int)(d2u(x) >> 63); }
 int __signbitf(float x) { return (int)(f2u(x) >> 31); }
-int __isnan(double x) { return x != x; }
-int __isnanf(float x) { return x != x; }
+int __isnan(double x) { return (d2u(x) & ~SIGN64) > INF64; } /* by the bits, as the rest: a caller built with -ffinite-math-only asks too */
+int __isnanf(float x) { return (f2u(x) & 0x7fffffff) > 0x7f800000; }
 int __isinf(double x) { return (d2u(x) & ~SIGN64) == INF64; }
 int __isinff(float x) { return (f2u(x) & 0x7fffffff) == 0x7f800000; }
 int __finite(double x) { return (d2u(x) & ~SIGN64) < INF64; }

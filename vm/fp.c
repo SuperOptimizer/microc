@@ -1,5 +1,7 @@
 /* Floating point and the part of Advanced SIMD that compilers emit for ordinary C. */
 #include "vm.h"
+/* IEEE arithmetic whatever the options (the rest of the tree is built with -ffast-math): exact operations in a fixed order */
+#pragma float_control(precise, on)
 #include <math.h>
 
 #define M32 0xffffffffUL

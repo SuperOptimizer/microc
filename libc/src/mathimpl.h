@@ -3,6 +3,11 @@
 #ifndef MATHIMPL_H
 #define MATHIMPL_H
 
+/* The math library's arithmetic is IEEE whatever options the library is built with (it is built with -ffast-math like the
+   rest): its sums with error terms, its rounding by adding 2^52, its products split in two halves and its tests for NaN and
+   for the sign of a zero are exact operations in a fixed order, not formulas. Every file of it includes this one first. */
+#pragma float_control(precise, on)
+
 typedef unsigned long u64;
 typedef long i64;
 typedef unsigned int u32;

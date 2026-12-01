@@ -8,7 +8,7 @@ mkdir -p $T $D/bin
 objs=
 for f in vm/*.c; do
     o=$T/$(basename ${f%.*}).o
-    $MCC --hosted -c $f -o $o
+    $MCC --hosted ${FPFLAGS--ffast-math} -c $f -o $o   # (FPFLAGS: see mklxlibc.sh; vm/fp.c is IEEE by its own pragma)
     objs="$objs $o"
 done
 for f in vm/*.s; do

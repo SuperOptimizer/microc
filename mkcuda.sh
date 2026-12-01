@@ -26,7 +26,7 @@ if [ "$3" = hw ]; then
     objs=
     for f in cuda/hw/*.c $T/lib.c libc/src/f16.c; do
         o=$T/$(basename ${f%.*}).o
-        $CC -Icuda -Icuda/include -Icuda/hw -c $f -o $o
+        $CC ${FPFLAGS--ffast-math} -Icuda -Icuda/include -Icuda/hw -c $f -o $o   # (FPFLAGS: see mklxlibc.sh)
         objs="$objs $o"
     done
     ar rcs $D/cudahw/lib64/libcudart.a $objs
@@ -51,7 +51,7 @@ for flavour in host linux linux-x64; do
     objs=
     for f in cuda/*.c; do
         o=$T/$(basename ${f%.*}).o
-        $CC -fno-strict-aliasing -Icuda -Icuda/include -c $f -o $o
+        $CC ${FPFLAGS--ffast-math} -fno-strict-aliasing -Icuda -Icuda/include -c $f -o $o   # (the PTX engine is IEEE by cuda/ptx.h's pragma)
         objs="$objs $o"
     done
     if [ -n "$asm" ]; then

@@ -22,7 +22,7 @@ cp -R libc/darwin/include/. $D/include/
 objs=
 for f in libc/src/*.c libc/linux/src/posix.c libc/linux/src/regex.c libc/darwin/src/*.c; do
     o=$T/$(basename ${f%.*}).o
-    $MCC --hosted -D__MCC_POSIX__ -c $f -o $o
+    $MCC --hosted ${FPFLAGS--ffast-math} -D__MCC_POSIX__ -c $f -o $o   # (FPFLAGS: see mklxlibc.sh)
     objs="$objs $o"
 done
 for f in libc/sys/*.s; do

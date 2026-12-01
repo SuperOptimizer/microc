@@ -2,6 +2,8 @@
    number and shifted by powers of two until the binary mantissa can be
    read off, so the result is correctly rounded. */
 #include <math.h>
+/* IEEE arithmetic whatever the options (the rest of the tree is built with -ffast-math): exact operations in a fixed order */
+#pragma float_control(precise, on)
 #include <ctype.h>
 #include <errno.h>
 #include <stdlib.h>
@@ -220,10 +222,11 @@ static int special(const char *p, int neg, double *out, char **end)
             continue;
         p += k;
         if (i < 2) {
-            d = 1e300 * 1e300;
+            unsigned long ib = 0x7ff0000000000000UL;
+            memcpy(&d, &ib, sizeof d);
         } else {
-            d = 1e300 * 1e300;
-            d = d - d;
+            unsigned long nb = 0x7ff8000000000000UL; /* by its bits, not inf - inf */
+            memcpy(&d, &nb, sizeof d);
             if (*p == '(') {
                 for (k = 1; p[k] == '_' || (p[k] >= '0' && p[k] <= '9') || (lower(p[k]) >= 'a' && lower(p[k]) <= 'z'); k++)
                     ;

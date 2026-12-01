@@ -16,7 +16,7 @@ compiler, assembler, linker, archiver and C library. Target: arm64 macOS.
     build/stage0/mcc -finline-limit=N file.c       inline functions of up to N instructions (default 12; 0 turns it off)
     build/stage0/mcc -O0 / -O1 / -O2 file.c        no optimisation / the basic passes (also -O, -Og) / everything (-O2 = -O3 = the default)
     build/stage0/mcc -Os file.c                    prefer small code: less inlining, loops tested once at the top (also -Oz)
-    build/stage0/mcc -Ofast file.c                 -O3 -ffast-math, as gcc's
+    build/stage0/mcc -Ofast file.c                 -O3 -ffast-math, as gcc's (see "Floating point" below)
     build/stage0/mcc -fno-jump-tables file.c       a switch stays a tree of comparisons
     build/stage0/mcc -ffp-contract=fast file.c     a * b + c is rounded once (fmadd); off by default
     build/stage0/mcc -jN a.c b.c c.c               compile up to N files at once (default: one per processor; -j1 for none)
@@ -183,6 +183,66 @@ plain 1016.9 G cycles, `-flto` 1062.6 (+4.5%: test_zcache +22%,
 test_phase_interp +17%, one spatial-augment part -28%), `-fprofile-use`
 1014.3 (-0.25%, per test -6% .. +8%), both 1034.4 (+1.7%). The instrumented
 build ran ~32x slower. ufsm keeps both off under mcc.
+
+## Floating point
+
+Everything in this tree is built with `-ffast-math` - the compiler, the C library, mbox, the tools, the CUDA run
+time - and code meant to be compiled by mcc should be written to be right under it. `make FP=strict` (or `FPFLAGS=`
+before a `mk*.sh`) builds it all with IEEE arithmetic instead; both must pass every test. The rule covers host code
+and device code alike (for the device, `--cuda-fast-math`; see the CUDA sections).
+
+**What the options mean.** `-ffast-math` (and `-Ofast`) is the full set: `-fassociative-math` (sums and products
+may be reordered: vector reductions), `-freciprocal-math` (`x / c` may be `x * (1 / c)`), `-fno-signed-zeros`,
+`-ffinite-math-only`, `-fno-math-errno`, `-ffp-contract=fast` (`a * b + c` may be rounded once), and it defines
+`__FAST_MATH__` and `__FINITE_MATH_ONLY__=1` (0 otherwise). `-funsafe-math-optimizations` is the first three, as
+gcc's. `-fno-fast-math` takes all of it back. `-frounding-math` compiles every function as under
+`#pragma STDC FENV_ACCESS ON`. `-fno-trapping-math`, `-fno-signaling-nans`, `-fcx-limited-range` and
+`-fexcess-precision=` are accepted and change nothing (no operation traps, complex arithmetic is the plain formulas,
+no value is kept wider than its type). mcc does not set flush-to-zero at start-up; a program that wants it sets
+MXCSR itself (ultra does, first thing in `main`).
+
+**The one rule that makes fast-math safe to live with:** the options license changes to *comparisons and
+arithmetic* only. A value that is merely carried - assigned, selected by `?:`, loaded, stored, passed, returned,
+or read as bits - is never changed and never "undefined", NaN and infinity included. (gcc mostly behaves this way;
+clang does not: it may drop an infinity that flows through `?:`.) So under `-ffinite-math-only` the compiler may
+decide `x != x` is false, `x - x` is 0, and `!(a > b)` is `a <= b`, but a NaN stored in an array is still there to
+be found by its bits. Every transformation in the compiler asks the function's own bits (`Func.fp`: `FP_REASSOC`,
+`FP_CONTRACT`, `FP_RECIP`, `FP_NSZ`, `FP_FINITE`, `FP_RN`; `src/ir.h`), never the options, and functions whose
+bits differ are not put in line in one another.
+
+**Classification is by bits.** `isnan`, `isinf`, `isfinite`, `fpclassify`, `signbit`, `isunordered` and
+`isless` ... `islessgreater` of `<math.h>`, and the library's `__isnan` ... `copysign`, test the representation
+(magnitude against infinity's, as integers); on x86-64 they are put in line as such. They tell the truth to a
+caller built with `-ffinite-math-only`. Code of our own does the same: never `x != x`, `x - x == 0`, a negated
+comparison to catch NaN, or `-x` to make a negative zero.
+
+**Strict regions.** A function whose results depend on IEEE arithmetic - a compensated sum, rounding by adding
+2^52, an error-free product, a formula that defines a file format - says so, and is compiled that way under any
+options. All spellings give the same thing, per function (a pragma inside a body makes that whole function strict):
+
+    __attribute__((optimize("no-fast-math")))             gcc's; also "fp-contract=off", "fast-math"
+    #pragma GCC optimize("no-fast-math")                   with #pragma GCC push_options / pop_options
+    #pragma float_control(precise, on [, push])           clang's and MSVC's; (precise, off), (push), (pop)
+    #pragma STDC FP_CONTRACT OFF                           contraction only
+    #pragma clang fp contract(off) reassociate(off)
+    #pragma STDC FENV_ACCESS ON                            strict, and the rounding mode and flags are live: nothing
+                                                           inexact is computed at compile time, no operation is shared,
+                                                           moved out of a loop or dropped, rint is a call each time
+
+In this tree: `libc/src/mathimpl.h` (the whole math library), `strtod.c`, `f16.c`, `vm/fp.c`, `cuda/ptx.h` (the PTX
+engine: a GPU's arithmetic operation by operation) and `cuda/cublaslt.c`. `tests/c/fpstrict.c` checks every
+spelling at `-O3 -ffast-math`, and that the unmarked functions beside them are in fact fast.
+
+**The compiler's own arithmetic decides nothing.** Constants are folded with integers (`src/sf.c`: IEEE binary32
+and binary64 on bit patterns, checked against the machine on millions of operand pairs), hexadecimal constants are
+rounded once the same way, and identities are read from the constants' bits. So mcc built with `-ffast-math`,
+without it, or by `cc -Ofast` (whose start-up sets flush-to-zero) writes the same bytes: `make test-fastrepro`
+(309 objects from a constant-heavy corpus), and the three-stage self-host is unchanged. `tests/c/fpconst.c` prints
+60 awkward constants; they are gcc's and clang's.
+
+What `-ffast-math` does to code today: vector reductions of sums, maxima and minima; fused multiply-add; division
+by a constant or a loop-invariant as a product; `x + 0.0`, `0.0 - x`; `sqrt` in line. It does not yet reassociate
+straight-line code or fold comparisons under `-ffinite-math-only`; code must not count on that.
 
 ## -O3
 

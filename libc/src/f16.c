@@ -1,5 +1,6 @@
 /* Half-precision floats: the compiler keeps a _Float16 as a float of the
    same value and calls these to move between that and the 16 stored bits. */
+#pragma float_control(precise, on) /* IEEE arithmetic whatever the options: the rounding to odd below is exact operations */
 
 static unsigned f2h_bits(unsigned x)
 {

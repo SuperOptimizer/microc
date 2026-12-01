@@ -2,9 +2,9 @@
 #include "mathimpl.h"
 
 float lgammaf_r(float, int *);
-int (isnan)(double x) { return x != x; }
+int (isnan)(double x) { return (d2u(x) & ~SIGN64) > INF64; }
 int (isinf)(double x) { return (d2u(x) & ~SIGN64) == INF64; }
-int isnanf(float x) { return x != x; }
+int isnanf(float x) { return (f2u(x) & 0x7fffffff) > 0x7f800000; }
 int isinff(float x) { return (f2u(x) & 0x7fffffff) == 0x7f800000; }
 int finite(double x) { return (d2u(x) & ~SIGN64) < INF64; }
 int finitef(float x) { return (f2u(x) & 0x7fffffff) < 0x7f800000; }

@@ -3,7 +3,10 @@
 set -e
 # (the library for arm64 macOS: named, so that an mcc built on another machine cross-builds it rather than
 # compiling it against that machine's headers)
-MCC="$1 --target=arm64-apple-darwin -mno-glibc"
+# FPFLAGS: the floating-point options everything here is compiled with; -ffast-math unless set (FPFLAGS= for IEEE throughout).
+# What needs IEEE arithmetic says so in its source (#pragma float_control(precise, on): the math library, strtod, ...).
+FP=${FPFLAGS--ffast-math}
+MCC="$1 --target=arm64-apple-darwin -mno-glibc $FP"
 DIR=$2
 mkdir -p "$DIR/include" "$DIR/lib" "$DIR/libc"
 mkdir -p "$DIR/include/sys"

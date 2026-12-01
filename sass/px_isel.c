@@ -602,6 +602,18 @@ static void packs(struct is *s)
         free(t);
         return;
     }
+    /* (a vector of two that is the first or the second half of a vector of four - ldmatrix loads four
+       registers and each of two products takes two of them - is named where it stands in the four: the four
+       are the pack. They were two packs and the load was four copies, 41 in the loop of ufsm's stride-2
+       backward kernel where ptxas has 8. PX_NOPACKHALF) */
+    for (k = 0; k < nt && !getenv("PX_NOPACKHALF"); k++)
+        if (t[k].n == 2)
+            for (j = 0; j < nt; j++)
+                if (t[j].n == 4 && ((t[j].r[0] == t[k].r[0] && t[j].r[1] == t[k].r[1]) || (t[j].r[2] == t[k].r[0] && t[j].r[3] == t[k].r[1]))) {
+                    t[j].cnt += t[k].cnt + 1000; /* (before any vector of two that would take its registers) */
+                    t[k].cnt = 0;
+                    break;
+                }
     s->pkof = (int *)calloc((size_t)f->nreg + 1, sizeof(int));
     for (;;) {
         best = -1;
@@ -647,6 +659,18 @@ static struct val gather(struct is *s, const struct px_stmt *st, int k, int n)
         q = R(s->o->pack[i].v[0]);
         q.pack = i + 1;
         return q;
+    }
+    /* (two that are a half of a pack of four: read where they stand; the instruction counts as reading the
+       pack) */
+    if (n == 2 && s->pkof && vec[1].kind == PX_O_REG && vec[2].kind == PX_O_REG && vec[1].reg2 < 0 && vec[2].reg2 < 0 && !vec[1].neg && !vec[2].neg &&
+        (i = s->pkof[vec[1].reg]) != 0 && s->pkof[vec[2].reg] == i && s->o->pack[i - 1].n == 4) {
+        const struct px_pack *pp = &s->o->pack[i - 1];
+        int h = pp->v[0] == s->rb + vec[1].reg && pp->v[1] == s->rb + vec[2].reg ? 0 : pp->v[2] == s->rb + vec[1].reg && pp->v[3] == s->rb + vec[2].reg ? 2 : -1;
+        if (h >= 0) {
+            q = R(pp->v[h]);
+            q.pack = i;
+            return q;
+        }
     }
     q = R(newv(s, n == 4 ? PX_R_B128 : PX_R_B64));
     for (i = 0; i < n; i++) {

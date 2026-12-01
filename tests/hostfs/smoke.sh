@@ -215,10 +215,47 @@ XEOF
     is bash-script "$(bash b.sh 2>&1)" "A3HELLOheLLoNhere1"
 fi
 
+# an image made with DYNAMIC=1 has our shared C library, which is the loader too, and its programs are linked against it:
+# a shared object and a program built here find each other, dlopen works, and a static program still links and runs
+dyn=
+if [ -f /usr/lib/libc.so ]; then
+    dyn=-dynamic
+    cat > dso.c <<'XEOF'
+#include <stdio.h>
+__thread int dso_tls = 5;
+int dso_fn(int x) { printf("dso %d\n", x + dso_tls); return x * 2; }
+XEOF
+    cat > dmain.c <<'XEOF'
+#include <dlfcn.h>
+#include <stdio.h>
+int dso_fn(int);
+int main(void)
+{
+    void *h = dlopen("./libdso2.so", RTLD_NOW);
+    int (*f)(int) = h ? (int (*)(int))dlsym(h, "dso_fn") : 0;
+    printf("%d %d\n", dso_fn(1), f ? f(2) : -1);
+    return 0;
+}
+XEOF
+    check dyn-shared mcc -fPIC -shared -o libdso.so dso.c
+    cp libdso.so libdso2.so
+    check dyn-link mcc -dynamic -o dmain dmain.c -L. -ldso -Wl,-rpath,'$ORIGIN'
+    is dyn-run "$(./dmain 2>&1 | tr '\n' ' ')" "dso 6 dso 7 2 4 "
+    check dyn-pie mcc -fPIC -pie -o dpie dmain.c -L. -ldso -Wl,-rpath,'$ORIGIN'
+    is dyn-pie-run "$(./dpie 2>&1 | tr '\n' ' ')" "dso 6 dso 7 2 4 "
+    is dyn-loader-list "$(/usr/lib/ld-mcc-x86_64.so.1 --list ./dmain | sed 's/ =>.*//' | tr -d '\t' | tr '\n' ' ')" "libdso.so libc.so "
+    is dyn-tools "$(/usr/lib/ld-mcc-x86_64.so.1 --list /usr/mbox | sed 's/ =>.*//' | tr -d '\t' | tr '\n' ' ')" "libc.so "
+    check dyn-static mcc -static -o dstatic dmain.c dso.c
+    is dyn-static-run "$(./dstatic 2>&1 | head -1)" "dso 6"
+else
+    echo 'int main(void) { return 0; }' > nodyn.c
+    is no-libc-so "$(mcc -dynamic -o nodyn nodyn.c 2>&1 | grep -q 'libc.so' && echo said; [ -f nodyn ] && echo linked)" said
+fi
+
 # the compiler builds itself here, to the bytes of the one that is installed
 if [ -f src.tar ]; then
     tar -xf src.tar
-    check self-build mcc -o mcc2 src/*.c
+    check self-build mcc $dyn -o mcc2 src/*.c
     cmp -s mcc2 /usr/mcc && ok self-identical || bad self-identical
 fi
 echo "== done =="

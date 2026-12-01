@@ -2,7 +2,8 @@
 # hostfs.sh OUTDIR: test the root file system of `mkhostfs.sh MCC OUTDIR` on an x86-64 Linux machine, without
 # Docker: OUTDIR/hostfs.tar is unpacked there and
 #   - every file in it is examined (readelf of that machine): an ELF file must be a static executable or a
-#     relocatable object of ours - nothing with an interpreter or a dynamic section;
+#     relocatable object of ours - nothing with an interpreter or a dynamic section, except, in an image made with
+#     DYNAMIC=1, programs whose interpreter is our own loader and which need only our libc.so, and that library;
 #   - tests/hostfs/smoke.sh runs inside it as root of a user namespace, through bubblewrap (`bwrap --bind
 #     rootfs / --unshare-all`: no network, nothing of the machine visible but /proc and a /dev of its own),
 #     started by the image's own init as the Dockerfile's ENTRYPOINT would;
@@ -58,6 +59,14 @@ find rootfs -type f | while read f; do
     if [ "$(head -c 4 "$f" | od -An -c | tr -d ' ')" = '177ELF' ]; then
         t=$(readelf -hW "$f" | sed -n 's/^ *Type: *\([A-Z]*\).*/\1/p')
         dyn=$(readelf -lW "$f" 2>/dev/null | grep -c -E 'INTERP|DYNAMIC')
+        # (an image made with DYNAMIC=1: a program whose interpreter is our own loader and that needs nothing but our libc.so,
+        # and that library itself, are ours too)
+        if [ $dyn != 0 ]; then
+            interp=$(readelf -lW "$f" | sed -n 's/.*program interpreter: \(.*\)\]/\1/p')
+            needs=$(readelf -dW "$f" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | tr '\n' ' ')
+            if [ "$interp" = /usr/lib/ld-mcc-x86_64.so.1 ] && [ "$needs" = "libc.so " ]; then dyn=ours
+            elif [ "$f" = rootfs/usr/lib/libc.so ] && [ -z "$needs" ]; then dyn=ours; fi
+        fi
         echo "elf $t dyn=$dyn $f"
     elif [ "$(head -c 7 "$f")" = '!<arch>' ]; then
         echo "archive $f"
@@ -68,11 +77,12 @@ find rootfs -type f | while read f; do
     fi
 done > files.txt
 grep -c '^elf EXEC dyn=0' files.txt | sed 's/^/static executables: /'
+grep -c '^elf [A-Z]* dyn=ours' files.txt | sed 's/^/dynamically linked against our own libc.so, and it: /'
 grep -c '^elf REL' files.txt | sed 's/^/relocatable objects: /'
 grep -c '^archive' files.txt | sed 's/^/archives: /'
 grep -c '^script' files.txt | sed 's/^/scripts: /'
 grep -c '^data' files.txt | sed 's/^/other files (headers, text): /'
-grep '^elf' files.txt | grep -v -e '^elf EXEC dyn=0' -e '^elf REL dyn=0' | sed 's/^/FAIL not ours: /'
+grep '^elf' files.txt | grep -v -e '^elf EXEC dyn=0' -e '^elf REL dyn=0' -e '^elf [A-Z]* dyn=ours' | sed 's/^/FAIL not ours: /'
 # a shared object that wants a name our C library has not (for smoke.sh): made here, the image links none
 if command -v gcc > /dev/null 2>&1; then
     mkdir -p work/stub

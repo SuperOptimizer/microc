@@ -21,6 +21,9 @@ P=libc/ext/curl
 O=$D/linux-x64/obj/curl
 rm -rf $O $D/linux-x64/curl
 mkdir -p $O $D/linux-x64/curl
+# DYNAMIC=1: linked dynamically against our own libc.so instead (interpreter /usr/lib/ld-mcc-x86_64.so.1, or MCC_INTERP);
+# the third-party libraries stay the static archives.
+LINK=-static; [ -z "$DYNAMIC" ] || LINK=-dynamic
 CC="$MCC --target=x86_64-linux-gnu -mno-glibc -O2"
 fl="-DCURL_OS=\"x86_64-linux-mcc\" -D_GNU_SOURCE -DHAVE_CONFIG_H -DCURL_STATICLIB -DULIBS_THREADS -I$P -I$Z/include -I$Z/lib -I$Z/src -I$X/include"
 objs=
@@ -33,5 +36,5 @@ for f in dynbuf base64; do
     $CC $fl -c $Z/lib/$f.c -o $O/curlx_$f.o
     objs="$objs $O/curlx_$f.o"
 done
-$CC -static -o $D/linux-x64/curl/curl $objs $X/lib/libcurl.a
+$CC $LINK -o $D/linux-x64/curl/curl $objs $X/lib/libcurl.a
 echo "curl: $D/linux-x64/curl/curl (curl $VERSION, $(wc -c < $D/linux-x64/curl/curl) bytes)"

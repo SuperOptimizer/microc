@@ -22,6 +22,12 @@
 #                                CACERTS, a file of PEM certificates; by default this machine's own:
 #                                /etc/ssl/certs/ca-certificates.crt (Linux) or /etc/ssl/cert.pem (macOS).
 #                                CACERTS=none leaves it out. Nothing is downloaded.
+# DYNAMIC=1: the programs built here (mcc, mbox, dlcheck, gpuinfo) are linked dynamically against our own shared C
+# library instead, which is also their loader: /usr/lib/libc.so, /usr/lib/ld-mcc-x86_64.so.1 (a link to it; what the
+# programs name as their interpreter) and /usr/linux-x64/lib/libc.so (a link: what `mcc -dynamic`, -pie and -shared link
+# against in the image). curl, git, bash and ssh are as their own scripts built them (DYNAMIC=1 there too). The default
+# stays static: an image without DYNAMIC has no shared object and no loader in it, and its mcc links statically
+# (-dynamic would find no libc.so). No GNU C library in either.
 # SOURCE_DATE_EPOCH: the time every member of the archive carries (so that the same tree, with the same
 # certificates, gives the same archive).
 set -e
@@ -43,24 +49,29 @@ if [ ! -f $D/linux-x64/ssh/dropbearmulti ] && [ -n "$SSH" ]; then
     exit 1
 fi
 CC="$MCC --target=x86_64-linux-gnu -mno-glibc"
+LINK=
+if [ -n "$DYNAMIC" ]; then
+    [ -f $D/linux-x64/lib/libc.so ] || { echo "mkhostfs: DYNAMIC=$DYNAMIC, and there is no $D/linux-x64/lib/libc.so (make x64)" >&2; exit 1; }
+    LINK="-dynamic -Wl,--dynamic-linker=/usr/lib/ld-mcc-x86_64.so.1"
+fi
 EPOCH=${SOURCE_DATE_EPOCH:-1700000000}
 rm -rf $R $T $OUT/hostfs.tar
 mkdir -p $T/box $R/usr/bin $R/usr/linux-x64/lib $R/etc $R/tmp $R/root $R/proc $R/sys $R/dev
 
 # the two programs
-$CC -o $R/usr/mcc src/*.c
+$CC $LINK -o $R/usr/mcc src/*.c
 objs=
 for f in box/*.c; do
     o=$T/box/$(basename ${f%.*}).o
     $CC -c $f -o $o
     objs="$objs $o"
 done
-$CC -o $R/usr/mbox $objs
+$CC $LINK -o $R/usr/mbox $objs
 # dlcheck: what a driver's libraries import that the C library's dlopen has not (libc/linux/dlcheck.c)
-$CC -Ilibc/linux -o $R/usr/bin/dlcheck libc/linux/dlcheck.c
+$CC $LINK -Ilibc/linux -o $R/usr/bin/dlcheck libc/linux/dlcheck.c
 # gpuinfo: what nvidia-smi says (the GPUs by the CUDA driver API, NVML's view), from a static program: nvidia-smi is a glibc
 # program and does not run here (libc/linux/gpuinfo.c)
-$CC -o $R/usr/bin/gpuinfo libc/linux/gpuinfo.c
+$CC $LINK -o $R/usr/bin/gpuinfo libc/linux/gpuinfo.c
 
 # every tool by name. The applet list is the host mbox's: the same source.
 for a in $($D/mbox --list); do
@@ -182,6 +193,13 @@ ln -s usr/bin $R/sbin
 # the C library, the third-party libraries, the CUDA headers
 cp -R $D/linux-x64/include $R/usr/linux-x64/include
 cp $D/linux-x64/lib/crt1.o $D/linux-x64/lib/libc.a $R/usr/linux-x64/lib/
+if [ -n "$DYNAMIC" ]; then
+    mkdir -p $R/usr/lib
+    cp $D/linux-x64/lib/libc.so $R/usr/lib/libc.so
+    ln -s libc.so $R/usr/lib/ld-mcc-x86_64.so.1
+    ln -s ../../lib/libc.so $R/usr/linux-x64/lib/libc.so
+    ln -s usr/lib $R/lib
+fi
 if [ -d $D/linux-x64/ext/lib ]; then
     mkdir -p $R/usr/linux-x64/ext/lib
     cp -R $D/linux-x64/ext/include $R/usr/linux-x64/ext/include

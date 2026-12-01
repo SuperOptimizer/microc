@@ -461,7 +461,8 @@ exchange is the strong one; acquire and release are sequentially consistent.
 
 Thread-local storage. `_Thread_local`, `thread_local` and `__thread`, static
 or extern, at file or block scope, go to `.tdata` and `.tbss`. Only the
-local-exec model exists (everything is linked statically): the address is
+local-exec model exists on arm64 (everything is linked statically there; x86-64 Linux has the others, see
+"Dynamic linking"): the address is
 `OP_TLS`, which becomes `mrs x, tpidr_el0` and two `add`s with the
 `TLSLE_ADD_TPREL_HI12` and `LO12_NC` relocations. The linker lays the two
 sections out as one `PT_TLS` segment and resolves the offsets for variant 1
@@ -753,15 +754,87 @@ overloads). The link is done by the machine's `cc -no-pie` for now, with `glibc/
 code calls unasked) added. `make test-x64-glibc`: mcc cross-built against the library builds itself there
 to a fixed point and runs tests/c and tests/thr natively.
 
-Not there: vector code and SSE intrinsics (the vectoriser is off), x87 and AVX, position-independent code and
-dynamic linking by mcc's own linker (local-exec thread-local storage only), `long double` wider than `double` (so not
+Not there: vector code and SSE intrinsics (the vectoriser is off), x87 and AVX, `long double` wider than `double` (so not
 gcc's), link-time optimisation in the ELF linker (either Linux target). Its code runs mcc itself about 1.2
 times slower than gcc -O2's.
+
+### Dynamic linking
+
+Static linking is the default and stays it: one file, no loader, nothing to find at run time. The same linker,
+C library and compiler also do dynamic linking, all of it ours: no GNU C library and no `ld.so` is linked,
+loaded or needed (x86-64 Linux only).
+
+    mcc -fPIC -shared -o libx.so x.c        # a shared object
+    mcc -dynamic -o prog main.c -L. -lx     # a dynamically linked program at a fixed address
+    mcc -pie -o prog main.c -L. -lx         # the same, loadable anywhere (-fPIE / -fPIC are accepted with it)
+    MCC_DYNAMIC=1 mcc -o prog main.c        # dynamic as the default of one build; -static overrides
+    mcc -static-pie -o prog main.c          # static and loadable anywhere: no loader, it relocates itself
+    make test-dyn                           # tests/dyn.sh (SELF=0: without the long ones, ORACLE=0: without gcc)
+
+**The pieces.** `DIR/linux-x64/lib/libc.so` is the whole C library (libc, libm, pthread, dl in one, as `libc.a` is)
+*and* the loader: `ld-mcc-x86_64.so.1` beside it is a link to it, and `/usr/lib/ld-mcc-x86_64.so.1` is the
+interpreter a program names (`-Wl,--dynamic-linker=PATH`, or `MCC_INTERP=PATH` in the environment of the link,
+for another place: the tests name the build tree's). Run as a command it loads a program:
+`ld-mcc-x86_64.so.1 [--library-path DIRS] [--preload OBJECTS] [--list] PROGRAM [ARGS]`. A shared object is looked for
+in `LD_LIBRARY_PATH`, the `DT_RUNPATH` / `DT_RPATH` of the object that needs it (`-Wl,-rpath,DIR`; `$ORIGIN`),
+then `/usr/lib` and the usual system directories. `LD_PRELOAD` and `LD_LIBRARY_PATH` are not read by set-id programs.
+
+**The compiler.** `-fPIC` / `-fpic`: a global that may be defined elsewhere is reached through the GOT, calls go
+through the PLT, and a global function is not put in line (`-fno-semantic-interposition`, `-fvisibility=hidden`,
+`__attribute__((visibility("hidden" | "protected" | "default")))`). `-fPIE` changes nothing: the code is RIP-relative
+anyway. Thread-local storage: local-exec in programs, initial-exec (`-ftls-model=initial-exec`, or an `extern
+__thread` of a program), general-dynamic under `-fPIC`; local-dynamic is not generated (the linker and loader take
+it from other compilers' objects). `__attribute__((constructor))` and `((destructor))`.
+
+**The linker** (`src/eld.c`; `mcc elf ld`, or through the driver with `-Wl,`): shared objects as inputs, `-l` finds
+`libNAME.so` before `libNAME.a` in a dynamic link (`-static`, `-Bstatic` / `-Bdynamic`), `-shared`, `-pie`,
+`-soname`, `-rpath`, `--dynamic-linker`, `-E` / `--export-dynamic` (`-rdynamic`), `-Bsymbolic`,
+`-Bsymbolic-functions`, `--version-script` / `--dynamic-list` (for the names they export; no versions), `-z`
+options accepted. It writes `PT_INTERP`, `PT_DYNAMIC`, `.dynsym` / `.dynstr`, a GNU hash table and a SysV one, PLT and
+GOT, copy relocations for a program's references to a shared object's data, `PT_TLS`, `PT_GNU_RELRO` (the whole
+GOT: binding is always immediate, `DT_BIND_NOW`), `PT_GNU_STACK`, and the relocations `RELATIVE`, `64`, `GLOB_DAT`,
+`JUMP_SLOT`, `COPY`, `TPOFF64`, `DTPMOD64`, `DTPOFF64`.
+
+**The loader** (`libc/linux/src/dl.c`, one file for all of it): maps the graph of `DT_NEEDED` breadth first,
+resolves in that order (so a program's or a preloaded object's definition comes first: interposition; weak
+references; protected and hidden names; `IRELATIVE` from other compilers' objects), runs constructors in order of
+dependence and destructors in reverse after the `atexit` functions, keeps `_r_debug` for debuggers (gdb lists the
+objects). `dlopen` (`RTLD_NOW`, `RTLD_LAZY` (= now), `RTLD_GLOBAL`, `RTLD_LOCAL`, `RTLD_NODELETE`, `RTLD_NOLOAD`),
+`dlsym` (`RTLD_DEFAULT`, `RTLD_NEXT`), `dlclose` (reference counts; the object and what only it needed go with the last
+one), `dlerror`, `dladdr`, `dl_iterate_phdr` (`<link.h>`). Thread-local storage: the objects there at the start have
+fixed places below the thread pointer; one loaded later gets a block per thread on first use (`__tls_get_addr`), or,
+if it reads offsets from the thread pointer, a place in a surplus kept for that in every thread, running ones included.
+
+**One loader, two worlds.** A static program's `dlopen` is the same code, and so is loading an object built for the
+GNU C library (NVIDIA's driver: "The GPU from a static program" below): such an object (it needs `libc.so.6` and its
+companions, or asks for symbol versions) has its imports answered from the table of `libc/linux/src/glibcabi.c`,
+whoever loads it. So a dynamically linked program of ours can load `libcuda.so.1` too, and a static one can load a
+shared object of ours (which then uses the program's C library, not a second one).
+
+**Not there.** Symbol versioning (`libc.so` has none and needs none; version scripts only pick what is exported);
+lazy binding; `DT_TEXTREL`; `ifunc`s made by mcc (the loader applies other compilers'); prelinking,
+`LD_AUDIT`, `LD_DEBUG` (`MCC_DLDEBUG=1` says what is loaded where), `dlmopen` name spaces, `dlinfo`; any target but
+x86-64 Linux. `libc.so` binds its own calls to itself (`-Bsymbolic-functions`): a program's `malloc` is used by the
+program and other objects, not by the library's own callers of it. An object built for the GNU C library is never
+unloaded. Link-time optimisation and dynamic linking do not combine.
+
+**How much it saves.** A program loses the 0.13 to 0.3 MB of C library it had in it; `libc.so` is 0.45 MB once. hello: 142 KB static,
+10 KB dynamic. In the root file system (below; `DYNAMIC=1 mkhostfs.sh`, and `DYNAMIC=1` for `mkcurl.sh`, `mkgit.sh`,
+`mkbash.sh`, `mkssh.sh`), KB static / dynamic: mcc 2,490 / 2,363; mbox 1,001 / 846; curl 1,112 / 946; git 6,152 /
+5,989; dlcheck 155 / 23; gpuinfo 304 / 15; the whole `hostfs.tar` (with curl and git, without bash, ssh and the
+CUDA run time) 31.5 MB / 30.4 MB. So with ten programs it is a megabyte: the
+default stays static, and the choice is for programs that must share one C library with objects they load, or for
+many small ones. Both images pass the same checks (`tests/hostfs.sh`: 34 static, 42 dynamic, where the image's mcc also
+builds shared objects and itself, to its own bytes); mbox, curl, git, bash and Dropbear linked dynamically pass
+`tests/box.sh` (12) and `tests/tools.sh` (232, ssh included) as the static ones do.
 
 ## hostfs: a container root file system
 
 `mkhostfs.sh MCC OUTDIR` (or `make hostfs`, into `build/hostfs`) makes a root file system for x86-64 Linux
-containers in which every program is built by mcc from this tree against our own C library, statically:
+containers in which every program is built by mcc from this tree against our own C library, statically
+(`DYNAMIC=1`: dynamically against our own `libc.so`, with `/usr/lib/libc.so`, the loader
+`/usr/lib/ld-mcc-x86_64.so.1`, a link to it, and `/usr/linux-x64/lib/libc.so` for the image's compiler to link against;
+see "Dynamic linking". Not the default, and a default image has no shared object in it):
 `OUTDIR/rootfs`, the same as `OUTDIR/hostfs.tar` (the archive is written by mbox's `tar`, with owner root and
 one fixed time, so the same tree gives the same bytes), and a `Dockerfile` (`FROM scratch`, `ADD hostfs.tar /`).
 About 12 MB. Nothing in it comes from a distribution. Two things in it are not this tree's: the list of
@@ -797,7 +870,8 @@ orphan a process 1 inherits, passes TERM, INT, HUP and QUIT on to the command an
 
 `tests/hostfs.sh` needs no Docker and no root: on the x86-64 machine it unpacks the archive, checks with that
 machine's `readelf` that every ELF file in it is a static executable or a relocatable object (no interpreter,
-no dynamic section), and runs `tests/hostfs/smoke.sh` inside it through bubblewrap (`bwrap --bind rootfs /
+no dynamic section; in a `DYNAMIC=1` image also a program whose interpreter is our loader and that needs only our
+`libc.so`, and that library), and runs `tests/hostfs/smoke.sh` inside it through bubblewrap (`bwrap --bind rootfs /
 --unshare-all --as-pid-1`), started by the image's `init`: the tools, a C program, one with threads, make with
 `ar` and `ld -r`, a program linking every third-party library through `pkg-config`, a CUDA unit compiled,
 linked with `-lcudart` and its kernel run, and mcc building itself to the bytes of the installed `/usr/mcc`. With `UFSM=dir`, ufsm's tests
@@ -962,7 +1036,7 @@ variable that carries the public key is from memory).
   be mixed with clang-compiled code. Narrow stack arguments use 4-byte slots.
 - Programs load libSystem (the kernel requires it) but import nothing: libc
   makes raw system calls, which Apple does not promise to keep stable.
-- No debug information, no dynamic linking. Thread-local storage and threads
+- No debug information, no dynamic linking (Mach-O; x86-64 Linux has both). Thread-local storage and threads
   only for Linux programs.
 - Diagnostics stop at the first error.
 - Optimiser: no division by constants other than powers of two, no scalar

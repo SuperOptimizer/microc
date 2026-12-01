@@ -29,6 +29,9 @@ O=$(cd $O && pwd)
 cp $P/config.h $P/buildconf.h $P/pathnames.h $P/signames.h $O/
 cp $P/pipesize.h $O/builtins/
 cp $O/include/stdckdint.in.h $O/stdckdint.h
+# DYNAMIC=1: linked dynamically against our own libc.so instead (interpreter /usr/lib/ld-mcc-x86_64.so.1, or MCC_INTERP);
+# the third-party libraries stay the static archives.
+LINK=-static; [ -z "$DYNAMIC" ] || LINK=-dynamic
 CC="$MCC --target=x86_64-linux-gnu -mno-glibc -std=gnu99 -O2"
 # the build tools run here, on this machine: on x86-64 Linux the target's own static form (no system cc / ld needed), elsewhere
 # (macOS) mcc's default target
@@ -80,6 +83,6 @@ for o in shell eval y.tab general make_cmd print_cmd dispose_cmd execute_cmd var
     eval "$CC $TOP $INC -c $o.c -o $o.o"
     objs="$objs $o.o"
 done
-$CC -static -o $D/linux-x64/bash/bash $objs builtins/libbuiltins.a lib/glob/libglob.a lib/sh/libsh.a lib/readline/libreadline.a \
+$CC $LINK -o $D/linux-x64/bash/bash $objs builtins/libbuiltins.a lib/glob/libglob.a lib/sh/libsh.a lib/readline/libreadline.a \
     lib/readline/libhistory.a lib/termcap/libtermcap.a lib/tilde/libtilde.a
 echo "bash: $D/linux-x64/bash/bash (GNU bash $VERSION, $(wc -c < $D/linux-x64/bash/bash) bytes)"

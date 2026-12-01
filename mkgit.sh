@@ -24,11 +24,14 @@ rm -rf $O $D/linux-x64/git
 mkdir -p $O $D/linux-x64/git
 (cd $Z && tar cf - .) | (cd $O && tar xf -)
 cd $O
+# DYNAMIC=1: linked dynamically against our own libc.so instead (interpreter /usr/lib/ld-mcc-x86_64.so.1, or MCC_INTERP);
+# the third-party libraries stay the static archives.
+LINK=-static; [ -z "$DYNAMIC" ] || LINK=-dynamic
 cat > config.mak <<XEOF
 CC = $MCC --target=x86_64-linux-gnu -mno-glibc
 AR = $MCC ar
 CFLAGS = -std=gnu99 -O2
-LDFLAGS = -static
+LDFLAGS = $LINK
 prefix = /usr
 gitexecdir = libexec/git-core
 template_dir = share/git-core/templates

@@ -20,6 +20,9 @@ P=libc/ext/dropbear
 O=$D/linux-x64/obj/ssh
 rm -rf $O $D/linux-x64/ssh
 mkdir -p $O/inc $O/ltc $O/ltm $O/db $D/linux-x64/ssh
+# DYNAMIC=1: linked dynamically against our own libc.so instead (interpreter /usr/lib/ld-mcc-x86_64.so.1, or MCC_INTERP);
+# the third-party libraries stay the static archives.
+LINK=-static; [ -z "$DYNAMIC" ] || LINK=-dynamic
 CC="$MCC --target=x86_64-linux-gnu -mno-glibc -O2"
 cp $P/config.h $P/localoptions.h $O/inc/
 # default_options.h with every #define inside an #ifndef, so that localoptions.h comes first (what the
@@ -59,5 +62,5 @@ for n in dbutil buffer dbhelpers dss bignum signkey rsa dbrandom queue atomicio 
     $CC $inc $def -c $Z/src/$n.c -o $O/db/$n.o
     objs="$objs $O/db/$n.o"
 done
-$CC -o $D/linux-x64/ssh/dropbearmulti $objs
+$CC $LINK -o $D/linux-x64/ssh/dropbearmulti $objs
 echo "ssh: $D/linux-x64/ssh/dropbearmulti (Dropbear $VERSION, $(wc -c < $D/linux-x64/ssh/dropbearmulti) bytes)"

@@ -70,11 +70,11 @@ for src in tests/c/*.c; do
     if cmp -s "$OUT/$name.out" "tests/c/$name.expect"; then ok; else bad "$name (output)"; fi
 done
 
-# --- the same in C99 mode (the default is GNU C89): tests/c99/NAME.c, for what depends on the standard ---
+# --- the same in C99 mode, -std=iso9899:1999 (the default is GNU C89): tests/c99/NAME.c, for what depends on the standard ---
 for src in tests/c99/*.c; do
     [ -f "$src" ] || continue
     name=$(basename "$src" .c)
-    if ! "$MCC" -std=c99 -o "$OUT/c99_$name" "$src" 2>"$OUT/c99_$name.err"; then
+    if ! "$MCC" -std=iso9899:1999 -o "$OUT/c99_$name" "$src" 2>"$OUT/c99_$name.err"; then
         bad "c99-$name (compile)"; continue
     fi
     { "$OUT/c99_$name"; echo "exit $?"; } >"$OUT/c99_$name.out" 2>/dev/null

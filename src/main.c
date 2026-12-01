@@ -296,6 +296,7 @@ static void linker_options(const char *list)
             linker_option(t, 0);
     }
 }
+static const char *std_version; /* -std=c99, c11, iso9899:199409: what __STDC_VERSION__ is then (the others: by opt_c99, opt_c23) */
 /* opt_c99 (lex.c): -std names C99 or later: restrict is a keyword, no implicit int f() or implicit int */
 static int force_cuda; /* -x cuda */
 const char *opt_ptx_out;
@@ -593,6 +594,8 @@ static void target_macros(void)
         pp_define("restrict=__restrict");
     if (opt_c23)
         pp_define("__STDC_VERSION__=202311L");
+    else if (std_version)
+        pp_define(std_version);
     else if (opt_c99)
         pp_define("__STDC_VERSION__=201710L");
     if (hosted) {
@@ -982,9 +985,13 @@ static int cc_main(const char *argv0, int argc, char **argv)
         else if (strcmp(a, "-ansi") == 0 || strcmp(a, "-std=c89") == 0 || strcmp(a, "-std=c90") == 0)
             opt_gnu = 0;
         else if (strncmp(a, "-std=", 5) == 0) {
+            const char *y = strncmp(a + 5, "iso9899:", 8) == 0 ? a + 13 : a + 5; /* (-std=iso9899:1999 is no C89) */
             opt_gnu = 1;
-            opt_c99 = !strstr(a, "89") && !strstr(a, "90");
-            opt_c23 = strstr(a, "23") || strstr(a, "2x");
+            opt_c99 = !strstr(y, "89") && !strstr(y, "90") && strncmp(y, "1994", 4) != 0;
+            opt_c23 = strstr(y, "23") || strstr(y, "2x") || strncmp(y, "2024", 4) == 0;
+            std_version = strncmp(y, "1994", 4) == 0 ? "__STDC_VERSION__=199409L" : !opt_c99 ? 0
+                        : strstr(y, "99") || strstr(y, "9x") ? "__STDC_VERSION__=199901L"
+                        : strstr(y, "11") || strstr(y, "1x") ? "__STDC_VERSION__=201112L" : 0;
         }
         else if (strncmp(a, "-j", 2) == 0 && a[2] >= '0' && a[2] <= '9')
             jobs = atoi(a + 2);

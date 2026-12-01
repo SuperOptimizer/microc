@@ -405,8 +405,16 @@ static void put_size(unsigned long long bytes, int human, unsigned long long uni
     printf("%llu", (bytes + unit - 1) / unit);
 }
 
+static unsigned long long block_size_of(const char *s)
+{
+    char *e;
+    unsigned long long v = strtoull(s, &e, 10);
+    if (e == s)
+        v = 1;
+    return v * (*e == 'K' || *e == 'k' ? 1024ULL : *e == 'M' ? 1048576ULL : *e == 'G' ? 1073741824ULL : 1ULL);
+}
 typedef struct {
-    int all, summary, apparent, human, total;
+    int all, summary, apparent, human, total, maxdepth, separate, end, letter;
     unsigned long long unit;
     dev_t *dev;
     ino_t *ino;
@@ -434,7 +442,9 @@ static int du_seen(Du *d, const struct stat *s)
 static void du_line(Du *d, unsigned long long b, const char *path)
 {
     put_size(b, d->human, d->unit);
-    printf("\t%s\n", path);
+    if (d->letter && !d->human)
+        putchar(d->letter); /* -BM: 1M */
+    printf("\t%s%c", path, d->end);
 }
 
 static unsigned long long du_walk(Du *d, const char *path, int depth, int *err)
@@ -465,14 +475,19 @@ static unsigned long long du_walk(Du *d, const char *path, int depth, int *err)
                 if (b.n && b.s[b.n - 1] != '/')
                     bputc(&b, '/');
                 bputs(&b, e->d_name);
-                sum += du_walk(d, bstr(&b), depth + 1, err);
+                {
+                    struct stat cs;
+                    unsigned long long sub = du_walk(d, bstr(&b), depth + 1, err);
+                    if (!(d->separate && lstat(b.s, &cs) == 0 && S_ISDIR(cs.st_mode)))
+                        sum += sub; /* (-S: a directory without those under it) */
+                }
                 free(b.s);
             }
             closedir(dp);
         }
-        if (!d->summary || depth == 0)
+        if (depth <= d->maxdepth)
             du_line(d, sum, path);
-    } else if (depth == 0 || (d->all && !d->summary))
+    } else if (depth == 0 || (d->all && depth <= d->maxdepth))
         du_line(d, sum, path);
     return sum;
 }
@@ -480,15 +495,35 @@ static unsigned long long du_walk(Du *d, const char *path, int depth, int *err)
 int du_main(int argc, char **argv)
 {
     Du d;
-    int i = 1, err = 0, any = 0;
+    int i = 1, err = 0, any = 0, depth_set = 0;
     unsigned long long tot = 0;
     memset(&d, 0, sizeof d);
     d.unit = 1024;
+    d.maxdepth = 1 << 30;
+    d.end = '\n';
     for (; i < argc && argv[i][0] == '-' && argv[i][1]; i++) {
         const char *a = argv[i];
         if (!strcmp(a, "--")) {
             i++;
             break;
+        }
+        if (!strncmp(a, "--max-depth=", 12)) {
+            d.maxdepth = atoi(a + 12);
+            depth_set = 1;
+            continue;
+        }
+        if (!strcmp(a, "--all")) {
+            d.all = 1;
+            continue;
+        }
+        if (!strcmp(a, "--total")) {
+            d.total = 1;
+            continue;
+        }
+        if (!strcmp(a, "--one-file-system") || !strcmp(a, "--si") || !strncmp(a, "--block-size=", 13)) {
+            if (a[2] == 'b')
+                d.unit = block_size_of(a + 13);
+            continue;
         }
         if (!strcmp(a, "--apparent-size")) {
             d.apparent = 1;
@@ -506,12 +541,35 @@ int du_main(int argc, char **argv)
             d.apparent = 1, d.unit = 1;
             continue;
         }
-        if (a[1] == '-')
-            die("invalid option '%s'", a);
+        if (!strcmp(a, "--separate-dirs")) {
+            d.separate = 1;
+            continue;
+        }
+        if (!strcmp(a, "--null")) {
+            d.end = 0;
+            continue;
+        }
+        if (a[1] == '-') {
+            warn("unrecognized option '%s'", a);
+            return 1;
+        }
         for (a++; *a; a++)
             switch (*a) {
+            case 'S': d.separate = 1; break;
+            case '0': d.end = 0; break;
             case 's': d.summary = 1; break;
             case 'a': d.all = 1; break;
+            case 'd': {
+                const char *v = a[1] ? a + 1 : i + 1 < argc ? argv[++i] : "";
+                if (!*v || v[strspn(v, "0123456789")]) {
+                    warn("invalid maximum depth '%s'", v);
+                    return 1;
+                }
+                d.maxdepth = atoi(v);
+                depth_set = 1;
+                a += strlen(a) - 1;
+                break;
+            }
             case 'b': d.apparent = 1, d.unit = 1; break;
             case 'k': d.unit = 1024; break;
             case 'm': d.unit = 1024 * 1024; break;
@@ -522,6 +580,8 @@ int du_main(int argc, char **argv)
                 const char *v = a[1] ? a + 1 : i + 1 < argc ? argv[++i] : "";
                 char *end;
                 long long u = strtoll(v, &end, 10);
+                if (end == v && *v)
+                    u = 1, d.letter = *v; /* -BM: units of one megabyte, and the letter after each number */
                 if (*end == 'K' || *end == 'k') u *= 1024;
                 else if (*end == 'M') u *= 1024 * 1024;
                 else if (*end == 'G') u *= 1024LL * 1024 * 1024;
@@ -534,6 +594,13 @@ int du_main(int argc, char **argv)
             }
             default: die("invalid option -- '%c'", *a);
             }
+    }
+    if (d.summary) {
+        if (depth_set && d.maxdepth != 0) {
+            warn("warning: summarizing conflicts with --max-depth=%d", d.maxdepth);
+            return 1;
+        }
+        d.maxdepth = 0;
     }
     for (; i < argc; i++, any = 1)
         tot += du_walk(&d, argv[i], 0, &err);
@@ -548,7 +615,7 @@ int du_main(int argc, char **argv)
 
 #ifdef __linux__
 typedef struct {
-    char *src, *dir;
+    char *src, *dir, *type;
 } Mnt;
 
 static Mnt *mounts(size_t *n)
@@ -566,13 +633,18 @@ static Mnt *mounts(size_t *n)
             continue;
         *sp = 0;
         d = sp + 1;
-        if ((dp = strchr(d, ' ')) != 0)
+        if ((dp = strchr(d, ' ')) != 0) {
+            char *te;
             *dp = 0;
+            if ((te = strchr(dp + 1, ' ')) != 0)
+                *te = 0;
+        }
         if (*n == cap) {
             cap = cap ? 2 * cap : 32;
             m = xrealloc(m, cap * sizeof *m);
         }
         m[*n].src = xstrdup(s);
+        m[*n].type = xstrdup(dp ? dp + 1 : "-");
         m[(*n)++].dir = xstrdup(d);
         b.n = 0;
     }
@@ -614,129 +686,271 @@ static unsigned long long block_size(const char *s)
     return v ? v : 1;
 }
 
+static void size_text(char *out, size_t n, unsigned long long bytes, int human, unsigned long long unit)
+{
+    if (human) {
+        static const char *suf = "KMGTPE";
+        double v = (double)bytes, base = human == 2 ? 1000 : 1024;
+        int k = -1;
+        if (v < base) {
+            snprintf(out, n, "%llu", bytes);
+            return;
+        }
+        while (v >= base && k < 5)
+            v /= base, k++;
+        if (v < 10) {
+            v = (double)(long long)(v * 10 + 0.999999) / 10;
+            if (v >= 10)
+                snprintf(out, n, "%.0f%c", v, suf[k]);
+            else
+                snprintf(out, n, "%.1f%c", v, suf[k]);
+        } else {
+            v = (double)(long long)(v + 0.999999);
+            if (v >= base && k < 5)
+                snprintf(out, n, "1.0%c", suf[k + 1]);
+            else
+                snprintf(out, n, "%.0f%c", v, suf[k]);
+        }
+        return;
+    }
+    snprintf(out, n, "%llu", (bytes + unit - 1) / unit);
+}
+/* df [-h] [-H] [-k] [-m] [-T] [-i] [-a] [-l] [-P] [-B SIZE] [-t TYPE] [-x TYPE] [--total] [--output[=FIELDS]] [FILE...]: columns as GNU df sets them */
 int df_main(int argc, char **argv)
 {
-    int i = 1, human = 0, err = 0, nf = 0, k, hdr = 1, posix = 0;
-    unsigned long long unit = 1024;
-    char *fields[8], *outp = 0;
+    int i, human = 0, err = 0, nf = 0, k, posix = 0, output_asked = 0, unit_letter = 0, inodes = 0, show_type = 0, all = 0, total = 0, nops = 0, only = 0, ntypes = 0, nxtypes = 0, nrows = 0;
+    unsigned long long unit = 1024, tot[3] = { 0, 0, 0 };
+    char *fields[16], *outp = 0, **ops = xmalloc((size_t)(argc + 1) * sizeof *ops), ***rows = 0;
+    const char *types[16], *xtypes[16];
+    static const char *const names[] = { "source", "fstype", "size", "used", "avail", "pcent", "itotal", "iused", "iavail", "ipcent", "target", "file", 0 };
     size_t nm = 0, j;
+    int width[16];
     Mnt *m;
-    for (; i < argc && argv[i][0] == '-' && argv[i][1]; i++) {
+    for (i = 1; i < argc; i++) {
         const char *a = argv[i];
-        if (!strcmp(a, "-h") || !strcmp(a, "--human-readable"))
-            human = 1;
-        else if (!strcmp(a, "-k"))
-            unit = 1024;
-        else if (!strcmp(a, "-P") || !strcmp(a, "--portability"))
-            posix = 1;
-        else if (!strcmp(a, "-T") || !strcmp(a, "-l"))
-            ;
-        else if (!strcmp(a, "-B") || !strcmp(a, "--block-size")) {
-            if (++i >= argc)
-                die("option requires an argument -- B");
-            unit = block_size(argv[i]);
-        } else if (!strncmp(a, "-B", 2))
-            unit = block_size(a + 2);
-        else if (!strncmp(a, "--block-size=", 13))
-            unit = block_size(a + 13);
-        else if (!strcmp(a, "--output"))
-            outp = "source,size,used,avail,pcent,target";
-        else if (!strncmp(a, "--output=", 9))
-            outp = (char *)a + 9;
-        else if (!strcmp(a, "--"))  {
-            i++;
-            break;
-        } else
-            die("invalid option '%s'", a);
+        if (only || a[0] != '-' || !a[1]) {
+            ops[nops++] = argv[i];
+            continue;
+        }
+        if (!strcmp(a, "--")) {
+            only = 1;
+            continue;
+        }
+        if (a[1] == '-') {
+            if (!strcmp(a, "--human-readable")) human = 1;
+            else if (!strcmp(a, "--si")) human = 2;
+            else if (!strcmp(a, "--portability")) posix = 1;
+            else if (!strcmp(a, "--print-type")) show_type = 1;
+            else if (!strcmp(a, "--inodes")) inodes = 1;
+            else if (!strcmp(a, "--all")) all = 1;
+            else if (!strcmp(a, "--local") || !strcmp(a, "--sync") || !strcmp(a, "--no-sync")) ;
+            else if (!strcmp(a, "--total")) total = 1;
+            else if (!strncmp(a, "--block-size=", 13)) unit = block_size(a + 13), unit_letter = isdigit((unsigned char)a[13]) ? 0 : a[13];
+            else if (!strcmp(a, "--block-size") && i + 1 < argc) unit = block_size(argv[++i]), unit_letter = isdigit((unsigned char)argv[i][0]) ? 0 : argv[i][0];
+            else if (!strncmp(a, "--type=", 7) && ntypes < 16) types[ntypes++] = a + 7;
+            else if (!strncmp(a, "--exclude-type=", 15) && nxtypes < 16) xtypes[nxtypes++] = a + 15;
+            else if (!strcmp(a, "--output")) outp = (char *)"source,fstype,itotal,iused,iavail,ipcent,size,used,avail,pcent,file,target", output_asked = 1;
+            else if (!strncmp(a, "--output=", 9)) outp = (char *)a + 9, output_asked = 1;
+            else
+                die("unrecognized option '%s'", a);
+            continue;
+        }
+        for (a++; *a; a++)
+            switch (*a) {
+            case 'h': human = 1; break;
+            case 'H': human = 2; break;
+            case 'k': unit = 1024; break;
+            case 'm': unit = 1024 * 1024; break;
+            case 'P': posix = 1; break;
+            case 'T': show_type = 1; break;
+            case 'i': inodes = 1; break;
+            case 'a': all = 1; break;
+            case 'l': break;
+            case 'B': case 't': case 'x': {
+                const char *v = a[1] ? a + 1 : i + 1 < argc ? argv[++i] : 0;
+                if (!v)
+                    die("option requires an argument -- '%c'", *a);
+                if (*a == 'B')
+                    unit = block_size(v), unit_letter = isdigit((unsigned char)v[0]) ? 0 : v[0];
+                else if (*a == 't' && ntypes < 16)
+                    types[ntypes++] = v;
+                else if (*a == 'x' && nxtypes < 16)
+                    xtypes[nxtypes++] = v;
+                a = "x";
+                break;
+            }
+            default: die("invalid option -- '%c'", *a);
+            }
     }
     if (!outp)
-        outp = "source,size,used,avail,pcent,target";
+        outp = (char *)(inodes ? (show_type ? "source,fstype,itotal,iused,iavail,ipcent,target" : "source,itotal,iused,iavail,ipcent,target") :
+                        show_type ? "source,fstype,size,used,avail,pcent,target" : "source,size,used,avail,pcent,target");
     outp = xstrdup(outp);
-    for (fields[nf] = strtok(outp, ","); fields[nf] && nf < 7; fields[++nf] = strtok(0, ","))
-        if (strcmp(fields[nf], "source") && strcmp(fields[nf], "size") && strcmp(fields[nf], "used") && strcmp(fields[nf], "avail") &&
-            strcmp(fields[nf], "pcent") && strcmp(fields[nf], "target"))
-            die("'%s': not a field (source size used avail pcent target)", fields[nf]);
+    for (fields[nf] = strtok(outp, ","); fields[nf] && nf < 15; fields[++nf] = strtok(0, ",")) {
+        for (k = 0; names[k] && strcmp(names[k], fields[nf]); k++) {}
+        if (!names[k])
+            die("option --output: field '%s' unknown", fields[nf]);
+    }
     m = mounts(&nm);
-    for (k = 0; hdr && k < nf; k++) {
+    /* the head line */
+    rows = xmalloc(sizeof *rows);
+    rows[0] = xmalloc((size_t)nf * sizeof **rows);
+    nrows = 1;
+    for (k = 0; k < nf; k++) {
         const char *f = fields[k], *h;
         char buf[32];
-        if (!strcmp(f, "source"))
-            h = "Filesystem";
+        if (!strcmp(f, "source")) h = "Filesystem";
+        else if (!strcmp(f, "fstype")) h = "Type";
         else if (!strcmp(f, "size")) {
             if (human)
                 h = "Size";
-            else if (unit == 1024)
+            else if (unit_letter) {
+                snprintf(buf, sizeof buf, "1%c-blocks", unit_letter);
+                h = buf;
+            } else if (unit == 1024)
                 h = posix ? "1024-blocks" : "1K-blocks";
+            else if (unit == 1024 * 1024)
+                h = "1M-blocks";
             else {
                 snprintf(buf, sizeof buf, "%llu-blocks", unit);
                 h = buf;
             }
-        } else if (!strcmp(f, "used"))
-            h = "Used";
-        else if (!strcmp(f, "avail"))
-            h = human || unit != 1024 || nf == 1 ? "Avail" : "Available";
-        else if (!strcmp(f, "pcent"))
-            h = posix ? "Capacity" : "Use%";
-        else
-            h = "Mounted on";
-        printf(k ? " %s" : "%s", h);
+        } else if (!strcmp(f, "used")) h = "Used";
+        else if (!strcmp(f, "avail")) h = human || posix || output_asked ? "Avail" : "Available";
+        else if (!strcmp(f, "pcent")) h = posix ? "Capacity" : "Use%";
+        else if (!strcmp(f, "itotal")) h = "Inodes";
+        else if (!strcmp(f, "iused")) h = "IUsed";
+        else if (!strcmp(f, "iavail")) h = "IFree";
+        else if (!strcmp(f, "ipcent")) h = "IUse%";
+        else if (!strcmp(f, "file")) h = "File";
+        else h = "Mounted on";
+        if (posix && !strcmp(f, "avail") && !human)
+            h = "Available";
+        rows[0][k] = xstrdup(h);
     }
-    printf("\n");
     for (j = 0;; j++) {
         struct statvfs v;
         const char *path;
-        int at;
+        int at, t, skip = 0;
         unsigned long long fr, size, avail, used;
-        if (i < argc) {
-            if (j >= (size_t)(argc - i))
+        char cell[64], **row;
+        if (nops) {
+            if (j >= (size_t)nops)
                 break;
-            path = argv[i + j];
+            path = ops[j];
             at = mount_of(m, nm, path);
         } else {
+            size_t later;
             if (j >= nm)
                 break;
             path = m[j].dir;
             at = (int)j;
+            /* (one line a mount point: the mount that lies on top) */
+            for (later = j + 1; later < nm; later++)
+                if (!strcmp(m[later].dir, m[j].dir))
+                    skip = 1;
         }
+        if (skip)
+            continue;
         if (statvfs(path, &v) < 0) {
-            warn("%s: %s", path, strerror(errno));
-            err = 1;
+            if (nops) {
+                warn("%s: %s", path, strerror(errno));
+                err = 1;
+            }
             continue;
         }
-        if (i >= argc && v.f_blocks == 0)
-            continue; /* (proc, sysfs and such, as df without -a) */
+        if (!nops && !all && v.f_blocks == 0)
+            continue; /* (proc, sysfs and such) */
+        if (at >= 0 && ntypes) {
+            for (t = 0; t < ntypes && strcmp(types[t], m[at].type); t++) {}
+            if (t == ntypes)
+                continue;
+        }
+        for (t = 0; at >= 0 && t < nxtypes; t++)
+            if (!strcmp(xtypes[t], m[at].type))
+                skip = 1;
+        if (skip)
+            continue;
         fr = v.f_frsize ? v.f_frsize : v.f_bsize;
         size = (unsigned long long)v.f_blocks * fr;
         avail = (unsigned long long)v.f_bavail * fr;
         used = ((unsigned long long)v.f_blocks - v.f_bfree) * fr;
+        tot[0] += size, tot[1] += used, tot[2] += avail;
+        row = xmalloc((size_t)nf * sizeof *row);
         for (k = 0; k < nf; k++) {
             const char *f = fields[k];
-            if (k)
-                printf(" ");
-            if (!strcmp(f, "source"))
-                printf("%s", at >= 0 ? m[at].src : "-");
-            else if (!strcmp(f, "size"))
-                put_size(size, human, unit);
-            else if (!strcmp(f, "used"))
-                put_size(used, human, unit);
-            else if (!strcmp(f, "avail"))
-                put_size(avail, human, unit);
-            else if (!strcmp(f, "pcent")) {
-                if (used + avail)
-                    printf("%llu%%", (used * 100 + used + avail - 1) / (used + avail));
-                else
-                    printf("-");
-            } else
-                printf("%s", at >= 0 ? m[at].dir : path);
+            cell[0] = 0;
+            if (!strcmp(f, "source")) row[k] = xstrdup(at >= 0 ? m[at].src : "-");
+            else if (!strcmp(f, "fstype")) row[k] = xstrdup(at >= 0 ? m[at].type : "-");
+            else if (!strcmp(f, "target")) row[k] = xstrdup(at >= 0 ? m[at].dir : path);
+            else if (!strcmp(f, "file")) row[k] = xstrdup(nops ? path : "-");
+            else {
+                if (!strcmp(f, "size")) size_text(cell, sizeof cell, size, human, unit);
+                else if (!strcmp(f, "used")) size_text(cell, sizeof cell, used, human, unit);
+                else if (!strcmp(f, "avail")) size_text(cell, sizeof cell, avail, human, unit);
+                if (unit_letter && !human && (!strcmp(f, "size") || !strcmp(f, "used") || !strcmp(f, "avail"))) {
+                    size_t cl = strlen(cell);
+                    cell[cl] = (char)unit_letter, cell[cl + 1] = 0;
+                }
+                if (!strcmp(f, "size") || !strcmp(f, "used") || !strcmp(f, "avail"))
+                    ;
+                else if (!strcmp(f, "pcent")) {
+                    if (used + avail)
+                        snprintf(cell, sizeof cell, "%llu%%", (used * 100 + used + avail - 1) / (used + avail));
+                    else
+                        snprintf(cell, sizeof cell, "-");
+                } else if (!strcmp(f, "itotal")) size_text(cell, sizeof cell, (unsigned long long)v.f_files, human, 1);
+                else if (!strcmp(f, "iused")) size_text(cell, sizeof cell, (unsigned long long)(v.f_files - v.f_ffree), human, 1);
+                else if (!strcmp(f, "iavail")) size_text(cell, sizeof cell, (unsigned long long)v.f_ffree, human, 1);
+                else if (!strcmp(f, "ipcent")) {
+                    unsigned long long iu = (unsigned long long)(v.f_files - v.f_ffree), it = (unsigned long long)v.f_files;
+                    if (it)
+                        snprintf(cell, sizeof cell, "%llu%%", (iu * 100 + it - 1) / it);
+                    else
+                        snprintf(cell, sizeof cell, "-");
+                }
+                row[k] = xstrdup(cell);
+            }
         }
-        printf("\n");
+        rows = xrealloc(rows, (size_t)(nrows + 2) * sizeof *rows);
+        rows[nrows++] = row;
     }
-    for (j = 0; j < nm; j++) {
-        free(m[j].src);
-        free(m[j].dir);
+    if (total) {
+        char cell[64], **row = xmalloc((size_t)nf * sizeof *row);
+        for (k = 0; k < nf; k++) {
+            const char *f = fields[k];
+            cell[0] = '-', cell[1] = 0;
+            if (!strcmp(f, "source")) snprintf(cell, sizeof cell, "total");
+            else if (!strcmp(f, "size")) size_text(cell, sizeof cell, tot[0], human, unit);
+            else if (!strcmp(f, "used")) size_text(cell, sizeof cell, tot[1], human, unit);
+            else if (!strcmp(f, "avail")) size_text(cell, sizeof cell, tot[2], human, unit);
+            else if (!strcmp(f, "pcent") && tot[1] + tot[2])
+                snprintf(cell, sizeof cell, "%llu%%", (tot[1] * 100 + tot[1] + tot[2] - 1) / (tot[1] + tot[2]));
+            row[k] = xstrdup(cell);
+        }
+        rows[nrows++] = row;
     }
-    free(m);
-    free(outp);
+    /* each column as wide as its widest cell; names to the left, numbers to the right, the last column as it comes */
+    for (k = 0; k < nf; k++) {
+        const char *f = fields[k];
+        width[k] = !strcmp(f, "source") ? 14 : !strcmp(f, "size") || !strcmp(f, "used") || !strcmp(f, "avail") ? 5 : 0;
+        for (i = 0; i < nrows; i++)
+            if ((int)strlen(rows[i][k]) > width[k])
+                width[k] = (int)strlen(rows[i][k]);
+    }
+    for (i = 0; i < nrows && nrows > 1; i++) {
+        for (k = 0; k < nf; k++) {
+            const char *f = fields[k];
+            int left = !strcmp(f, "source") || !strcmp(f, "fstype") || !strcmp(f, "target") || !strcmp(f, "file");
+            if (k)
+                putchar(' ');
+            if (k == nf - 1 && left)
+                fputs(rows[i][k], stdout);
+            else
+                printf(left ? "%-*s" : "%*s", width[k], rows[i][k]);
+        }
+        putchar('\n');
+    }
     return err;
 }
 

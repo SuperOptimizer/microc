@@ -6,7 +6,7 @@ ok() { echo "ok $1"; }
 bad() { echo "FAIL $1"; }
 mkdir ref
 # (GNU's tools are gnuNAME on a machine whose NAME is another implementation)
-for t in date touch xargs cut; do
+for t in date touch xargs cut du df; do
     if [ -x /usr/bin/gnu$t ]; then ln -s /usr/bin/gnu$t ref/$t; elif [ -x /usr/bin/$t ]; then ln -s /usr/bin/$t ref/$t; fi
 done
 ref/date --version 2>/dev/null | $B/grep -q GNU || { echo "skip: gnu (no GNU coreutils on this machine)"; exit 0; }
@@ -63,4 +63,23 @@ for a in "f" "-f 0 f" "-f 1-0 f" "-f 3-1 f" "-f a f" "-f - f" "-f , f" "-f '' f"
     c cut "$a"
 done
 done_group cut
+# ---- du (a tree on this file system, so that the blocks are the same for both), df (the numbers move: the digits are compared as digits)
+mkdir -p t/du/a/b/c t/du/e; (cd t/du && seq 1 5000 > big && seq 1 100 > a/small && seq 1 20000 > a/b/mid && echo x > a/b/c/tiny && ln a/small a/hard && ln -s big link && : > e/empty)
+for a in "du" "-a du" "-s du" "-sh du" "-h du" "-d 1 du" "-d 0 du" "--max-depth=1 du" "--max-depth=2 -h du" "-ad 1 du" "-c du/a du/e" "-sc du/a du/e du/big" "-b du" "-sb du" \
+    "-k du" "-m du" "-sm du" "-ab du" "--apparent-size du" "-s --apparent-size -h du" "-s du/big du/link" "-L -s du/link 2>/dev/null | cut -f2" "-s du/nothing" "-s du/nothing du/e" \
+    "-B 1 -s du" "-B1K du/a" "-BM -s du" "-sk du/a/small du/a/hard" "-s du/a/small du/a/hard" "-ah du/a/b" "-d 1 -a du/a" "-s -d 1 du" "--bogus du 2>&1 | grep -c unrecognized" "-d x du 2>&1 | grep -c 'invalid maximum depth'" "-0 -s du | od -c | head -2" \
+    "-sh du/a du/e | sort -h" "--summarize --human-readable du" "--all --max-depth=1 du" "--total -s du/a" "-S du 2>/dev/null | wc -l" "-x -s du" "-s du/" "-s du/a/" "-hs du/big"; do
+    c du "$a"
+done
+done_group du
+D='s/[0-9]/N/g; s/N*N/N/g; s/  */ /g'
+for a in "/" "-h /" "-hT /" "-T /" "-i /" "-hi /" "-P /" "-k /" "-m /" "-B1M /" "-BG /" "-h / /tmp" "-hT /tmp /proc" "-h ." "--output=source,target /" "--output=fstype,size,pcent /" \
+    "--output /" "-h --output=size,used,avail /" "--total -h / /tmp" "-H /" "--si /" "-a / | wc -l | sed 's/[0-9]*/N/'" "-t tmpfs 2>/dev/null | grep -c ' /tmp\$'" "-x tmpfs 2>/dev/null | grep -c ' /tmp\$'" \
+    "/nothing-here" "/ /nothing-here" "--bogus" "-Z /" "--output=bogus /" "-hT / | head -1 | cat -A" "-h / | head -1 | cat -A" "/ | head -1 | cat -A" "-i / | head -1 | cat -A" \
+    "-P / | head -1 | cat -A" "-h /dev/null" "-T /proc/self" "--type=proc -a | wc -l" "-l / | wc -l" "--human-readable --print-type /" "--inodes /" "--portability /" "t/du/big"; do
+    c df "$a | sed '$D'"
+done
+# the columns are GNU's: the same places for the same numbers
+[ "$(df -hT / | sed 's/[0-9.]\+[KMGT%]\?/#/g')" = "$($R/df -hT / | sed 's/[0-9.]\+[KMGT%]\?/#/g')" ] && ok df-columns || bad df-columns
+done_group df
 exit 0

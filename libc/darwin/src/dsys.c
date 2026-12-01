@@ -36,6 +36,7 @@ int rmdir(const char *path) { return (int)CALL1(137, path); }
 ssize_t readlink(const char *path, char *buf, size_t n) { return CALL3(58, path, buf, n); }
 int symlink(const char *to, const char *path) { return (int)CALL2(57, to, path); }
 int link(const char *from, const char *to) { return (int)CALL2(9, from, to); }
+int linkat(int fd, const char *from, int td, const char *to, int flags) { return (int)check(__syscall(471, (long)fd, (long)from, (long)td, (long)to, (long)flags, 0)); }
 int chmod(const char *path, mode_t mode) { return (int)CALL2(15, path, mode); }
 int fchmod(int fd, mode_t mode) { return (int)CALL2(124, fd, mode); }
 int chown(const char *path, uid_t u, gid_t g) { return (int)CALL3(16, path, u, g); }

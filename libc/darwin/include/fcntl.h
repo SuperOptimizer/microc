@@ -26,6 +26,9 @@
 #define F_GETPATH 50
 #define FD_CLOEXEC 1
 #define AT_FDCWD (-2)
+#define AT_SYMLINK_NOFOLLOW 0x20
+#define AT_SYMLINK_FOLLOW 0x40
+#define AT_REMOVEDIR 0x80
 int open(const char *path, int flags, ...);
 int creat(const char *path, mode_t mode);
 int fcntl(int fd, int cmd, ...);

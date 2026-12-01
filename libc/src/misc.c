@@ -209,14 +209,17 @@ static const char *tz_from_file(const char *name)
     if (have && !strncmp(key, name ? name : "", sizeof key - 1) && strlen(name ? name : "") < sizeof key)
         return *rule ? rule : 0;
     have = 1;
-    snprintf(key, sizeof key, "%s", name ? name : "");
+    key[0] = 0;
+    strncat(key, name ? name : "", sizeof key - 1); /* (no snprintf: the C89 flavour of <stdio.h> does not declare it) */
     rule[0] = 0;
     if (name && (strstr(name, "..") || strlen(name) > 100))
         return 0;
     if (!name)
-        snprintf(path, sizeof path, "/etc/localtime");
-    else
-        snprintf(path, sizeof path, name[0] == '/' ? "%s" : "/usr/share/zoneinfo/%s", name);
+        strcpy(path, "/etc/localtime");
+    else {
+        strcpy(path, name[0] == '/' ? "" : "/usr/share/zoneinfo/");
+        strcat(path, name); /* (at most 100 characters: checked above) */
+    }
     if (!(f = fopen(path, "rb")))
         return 0;
     if (fseek(f, 0, SEEK_END) == 0 && (end = ftell(f)) > 44) {

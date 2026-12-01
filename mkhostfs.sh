@@ -71,7 +71,8 @@ $CC $LINK -o $R/usr/mbox $objs
 $CC $LINK -Ilibc/linux -o $R/usr/bin/dlcheck libc/linux/dlcheck.c
 # gpuinfo: what nvidia-smi says (the GPUs by the CUDA driver API, NVML's view), from a static program: nvidia-smi is a glibc
 # program and does not run here (libc/linux/gpuinfo.c)
-$CC $LINK -o $R/usr/bin/gpuinfo libc/linux/gpuinfo.c
+# (with this tree's revision in it: each image's gpuinfo is a different file, tests/hostfs/gpukill.md)
+$CC $LINK -DGPUINFO_REV="\"$REV\"" -o $R/usr/bin/gpuinfo libc/linux/gpuinfo.c
 
 # every tool by name. The applet list is the host mbox's: the same source.
 for a in $($D/mbox --list); do

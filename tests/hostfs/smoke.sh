@@ -10,6 +10,8 @@ is init-pid1 "$(tr '\0' ' ' < /proc/1/cmdline | cut -d' ' -f1)" /usr/bin/init
 is uid "$(id -u)" 0
 is whoami "$(whoami)" root
 is uname "$(uname -sm)" "Linux x86_64"
+# gpuinfo carries the image's revision (each image's is a different file: tests/hostfs/gpukill.md)
+is gpuinfo-rev "$(gpuinfo -V)" "gpuinfo $(cat /usr/VERSION)"
 
 # every name in /usr/bin leads somewhere
 n=0; broken=

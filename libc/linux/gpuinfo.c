@@ -8,12 +8,20 @@
    nvidia-smi is). CUDA_VISIBLE_DEVICES applies to the CUDA part as to any CUDA program.
        gpuinfo        the report
        gpuinfo -L     one line per CUDA device, as nvidia-smi -L
+       gpuinfo -V     the revision it was built from (GPUINFO_REV; mkhostfs.sh gives the tree's)
+   Each image's gpuinfo differs from every other's by its revision: on RunPod (2026-12-01) something outside the
+   container killed (SIGKILL, while every thread was in the kernel) one exact build of this file on every host
+   tried, and the same program with one byte more at the end of the file ran; tests/hostfs/gpukill.md.
    Status: 0 when at least one CUDA device answered, 1 when the driver is there and sees none, 2 without
    libcuda.so.1. */
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef GPUINFO_REV
+#define GPUINFO_REV "unknown"
+#endif
+const char gpuinfo_rev[] = "gpuinfo " GPUINFO_REV;
 
 typedef int (*cu_i)(unsigned);
 typedef int (*cu_pi)(int *);
@@ -207,8 +215,12 @@ static void nvml(void)
 int main(int argc, char **argv)
 {
     int list = argc > 1 && !strcmp(argv[1], "-L"), st;
+    if (argc > 1 && !strcmp(argv[1], "-V")) {
+        printf("%s\n", gpuinfo_rev);
+        return 0;
+    }
     if (argc > 1 && !list) {
-        fprintf(stderr, "usage: gpuinfo [-L]\n");
+        fprintf(stderr, "usage: gpuinfo [-L | -V]\n");
         return 2;
     }
     st = cuda(list);

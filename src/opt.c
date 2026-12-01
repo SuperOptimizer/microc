@@ -4309,6 +4309,12 @@ static int unsw_mem(int ty)
 }
 
 /* One loop unswitched on one value. Returns the number of instructions copied, 0 if nothing was done. */
+static int unsw_cmp_u32(const void *a, const void *b)
+{
+    u32 x = *(const u32 *)a, y = *(const u32 *)b;
+    return x < y ? -1 : x > y;
+}
+
 static u32 unswitch_one(u32 room, u32 minbr, u32 per, int *slots)
 {
     u32 *mark, *stack, *vmap, *bmap, *lblk, nl, k, p, v, sp, n0, nb0, q;
@@ -4319,7 +4325,12 @@ static u32 unswitch_one(u32 room, u32 minbr, u32 per, int *slots)
     stack = mark + nb0;
     bmap = stack + nb0;
     lblk = bmap + nb0;
-    /* the loop and the value: the most branches, of the innermost loops first */
+    /* the loop and the value: the most branches, of the innermost loops first. mark[b] == h says b is in h's loop
+       (each head marks with its own number, so nothing is cleared between loops), and lblk lists the loop's blocks:
+       what is done per loop is by the loop's size, not the function's (1300 loops in a function of 20000 blocks,
+       a generated program, took 35 G instructions here, six rounds of it) */
+    for (p = 0; p < nb0; p++)
+        mark[p] = 0;
     for (k = nrpo; k-- > 0;) {
         u32 size = 0, cand[16], cnt[16], nc = 0, nout = 0;
         Block *hb;
@@ -4338,14 +4349,15 @@ static u32 unswitch_one(u32 room, u32 minbr, u32 per, int *slots)
             fprintf(stderr, "  head b%lu: %lu back, %lu other\n", (unsigned long)h, (unsigned long)sp, (unsigned long)nout);
         if (!sp || nout != 1 || h == 1)
             continue;
-        for (p = 0; p < nb0; p++)
-            mark[p] = 0;
         mark[h] = h;
+        nl = 0;
+        lblk[nl++] = h;
         while (sp) {
             u32 x = stack[--sp];
             if (mark[x] == h)
                 continue;
             mark[x] = h;
+            lblk[nl++] = x;
             for (p = 0; p < f->blk[x].npreds; p++) {
                 q = f->blk[x].preds[p];
                 if (mark[q] != h && sp < nb0)
@@ -4354,9 +4366,13 @@ static u32 unswitch_one(u32 room, u32 minbr, u32 per, int *slots)
                     ok = 0;
             }
         }
-        for (p = 1; p < nb0 && ok; p++) {
-            Block *bb = &f->blk[p];
-            if (mark[p] != h)
+        if (ok && nl > 1)
+            qsort(lblk, nl, sizeof(u32), unsw_cmp_u32); /* (in the order of their numbers, as the values are counted) */
+        for (sp = 0; sp < nl && ok; sp++) {
+            Block *bb;
+            p = lblk[sp];
+            bb = &f->blk[p];
+            if (!p)
                 continue;
             if (rpo_num[p] == 0xffffffffU || (bb->term != TERM_JMP && bb->term != TERM_BR)) {
                 ok = 0;

@@ -327,8 +327,8 @@ static void each_member(Archive *a, int whole)
                 if (want) {
                     File *f;
                     for (f = files; f; f = f->next)
-                        if (strcmp(f->name, full) == 0)
-                            break;
+                        if (strcmp(f->name, full) == 0 && (a->thin || f->d == md))
+                            break; /* (by its place too: an archive may hold two members of one name, as `ar rcs lib.a fsck.o refs/fsck.o` makes) */
                     if (!f)
                         load_object(full, md, mlen);
                 }

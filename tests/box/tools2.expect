@@ -1,0 +1,29 @@
+750
+644 d1/a
+644 d1/b
+600
+one
+755
+two
+a
+>>b
+>c
+>>d
+a
+b
+d
+a
+>c
+link/sub
+link/sub
+real/sub
+link
+real/sub
+real/sub
+link real/sub
+2 2 5
+7
+diff 0
+diff 1
+Only in t2: only
+exit 0

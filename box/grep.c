@@ -463,6 +463,8 @@ static char **dx_list(const char *d, int *n)
     *n = 0;
     if (!dp)
         return 0;
+    v = xmalloc(sizeof *v); /* (an empty directory is a list too, not a failure) */
+    cap = 1;
     while ((e = readdir(dp)) != 0) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..") || dx_skip(e->d_name))
             continue;

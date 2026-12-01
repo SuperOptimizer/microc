@@ -30,7 +30,7 @@ struct lconv *localeconv(void)
     return &lc;
 }
 
-/* ---- time: UTC only ---- */
+/* ---- time ---- */
 
 time_t time(time_t *t)
 {
@@ -89,6 +89,10 @@ struct tm *__gmtime_r(const time_t *t, struct tm *out)
     out->tm_mon = m;
     out->tm_mday = (int)days + 1;
     out->tm_isdst = 0;
+#ifdef __MCC_TM_ZONE
+    out->tm_gmtoff = 0;
+    out->tm_zone = "UTC";
+#endif
     return out;
 }
 
@@ -98,12 +102,232 @@ struct tm *gmtime(const time_t *t)
     return __gmtime_r(t, &tm);
 }
 
-struct tm *localtime(const time_t *t)
+/* ---- the local time zone: what TZ says in POSIX's form, "EST5EDT,M3.2.0,M11.1.0", "<+0330>-3:30", "UTC0";
+   anything else (no TZ, a name of the zone database, which is not here) is UTC ---- */
+
+struct tzrule {
+    int kind, m, w, d; /* 'M': month, week, day of week; 'J': day 1..365, no leap day; 0: day 0..365 */
+    long at;           /* seconds after midnight, local */
+};
+struct tzone {
+    char name[2][12];
+    long off[2]; /* seconds east of UTC: standard, summer */
+    int dst;
+    struct tzrule r[2];
+};
+
+static const char *tz_name(const char *s, char *out)
 {
-    return gmtime(t);
+    int n = 0;
+    if (*s == '<') {
+        for (s++; *s && *s != '>'; s++)
+            if (n < 11)
+                out[n++] = *s;
+        if (*s != '>')
+            return 0;
+        s++;
+    } else {
+        for (; (*s >= 'A' && *s <= 'Z') || (*s >= 'a' && *s <= 'z'); s++)
+            if (n < 11)
+                out[n++] = *s;
+    }
+    out[n] = 0;
+    return n >= 3 ? s : 0;
 }
 
-time_t mktime(struct tm *tm)
+static const char *tz_num(const char *s, long *out)
+{
+    long v = 0;
+    if (*s < '0' || *s > '9')
+        return 0;
+    while (*s >= '0' && *s <= '9')
+        v = v * 10 + (*s++ - '0');
+    *out = v;
+    return s;
+}
+
+/* [+-]hh[:mm[:ss]] in seconds */
+static const char *tz_time(const char *s, long *out)
+{
+    long h, m = 0, sec = 0;
+    int neg = 0;
+    if (*s == '-' || *s == '+')
+        neg = *s++ == '-';
+    if (!(s = tz_num(s, &h)))
+        return 0;
+    if (*s == ':') {
+        if (!(s = tz_num(s + 1, &m)))
+            return 0;
+        if (*s == ':' && !(s = tz_num(s + 1, &sec)))
+            return 0;
+    }
+    *out = h * 3600 + m * 60 + sec;
+    if (neg)
+        *out = -*out;
+    return s;
+}
+
+static const char *tz_rule(const char *s, struct tzrule *r)
+{
+    long v;
+    r->at = 7200;
+    if (*s == 'M') {
+        r->kind = 'M';
+        if (!(s = tz_num(s + 1, &v)) || *s != '.' || v < 1 || v > 12)
+            return 0;
+        r->m = (int)v;
+        if (!(s = tz_num(s + 1, &v)) || *s != '.' || v < 1 || v > 5)
+            return 0;
+        r->w = (int)v;
+        if (!(s = tz_num(s + 1, &v)) || v > 6)
+            return 0;
+        r->d = (int)v;
+    } else {
+        r->kind = 0;
+        if (*s == 'J') {
+            r->kind = 'J';
+            s++;
+        }
+        if (!(s = tz_num(s, &v)) || v > 365)
+            return 0;
+        r->d = (int)v;
+    }
+    if (*s == '/' && !(s = tz_time(s + 1, &r->at)))
+        return 0;
+    return s;
+}
+
+static int tz_get(struct tzone *z)
+{
+    const char *s = getenv("TZ");
+    long v;
+    memset(z, 0, sizeof *z);
+    strcpy(z->name[0], "UTC");
+    strcpy(z->name[1], "UTC");
+    if (!s || !*s)
+        return 0;
+    if (*s == ':')
+        s++;
+    if (!(s = tz_name(s, z->name[0])) || !(s = tz_time(s, &v)))
+        goto utc;
+    z->off[0] = -v;
+    if (!*s)
+        return 1;
+    if (!(s = tz_name(s, z->name[1])))
+        goto utc;
+    z->off[1] = z->off[0] + 3600;
+    if (*s && *s != ',') {
+        if (!(s = tz_time(s, &v)))
+            goto utc;
+        z->off[1] = -v;
+    }
+    if (*s == ',') {
+        if (!(s = tz_rule(s + 1, &z->r[0])) || *s != ',' || !(s = tz_rule(s + 1, &z->r[1])) || *s)
+            goto utc;
+    } else {
+        tz_rule("M3.2.0", &z->r[0]);
+        tz_rule("M11.1.0", &z->r[1]);
+    }
+    z->dst = 1;
+    return 1;
+utc:
+    memset(z, 0, sizeof *z);
+    strcpy(z->name[0], "UTC");
+    strcpy(z->name[1], "UTC");
+    return 0;
+}
+
+static long days_to_year(long y)
+{
+    long k, days = 0;
+    for (k = 1970; k < y; k++)
+        days += leap(k) ? 366 : 365;
+    for (k = y; k < 1970; k++)
+        days -= leap(k) ? 366 : 365;
+    return days;
+}
+
+/* when a rule changes the clock in year y: seconds since 1970 of that moment, read on the local clock before it */
+static long tz_when(const struct tzrule *r, long y)
+{
+    long day = days_to_year(y), d;
+    int m;
+    if (r->kind == 'J')
+        d = r->d - 1 + (leap(y) && r->d > 59);
+    else if (r->kind == 0)
+        d = r->d;
+    else {
+        long first, wd;
+        d = 0;
+        for (m = 0; m < r->m - 1; m++)
+            d += mdays[m] + (m == 1 && leap(y));
+        first = ((day + d) % 7 + 11) % 7; /* the weekday of the month's first day */
+        wd = (r->d - first + 7) % 7 + 7 * (r->w - 1);
+        if (wd >= mdays[r->m - 1] + (r->m == 2 && leap(y)))
+            wd -= 7;
+        d += wd;
+    }
+    return (day + d) * 86400L + r->at;
+}
+
+/* is summer time in force at t (UTC)? */
+static int tz_isdst(const struct tzone *z, time_t t)
+{
+    struct tm tm;
+    time_t lt = t + z->off[0];
+    long y, a, b;
+    if (!z->dst)
+        return 0;
+    __gmtime_r(&lt, &tm);
+    y = tm.tm_year + 1900L;
+    a = tz_when(&z->r[0], y) - z->off[0];
+    b = tz_when(&z->r[1], y) - z->off[1];
+    return a < b ? t >= a && t < b : !(t >= b && t < a);
+}
+
+struct tm *__localtime_r(const time_t *t, struct tm *out)
+{
+    static char names[2][12];
+    struct tzone z;
+    time_t lt;
+    int d;
+    tz_get(&z);
+    d = tz_isdst(&z, *t);
+    lt = *t + z.off[d];
+    __gmtime_r(&lt, out);
+    out->tm_isdst = d;
+#ifdef __MCC_TM_ZONE
+    out->tm_gmtoff = z.off[d];
+    strcpy(names[d], z.name[d]);
+    out->tm_zone = names[d];
+#else
+    (void)names;
+#endif
+    return out;
+}
+
+/* what tzset() publishes: the two names and the standard offset, west of UTC */
+void __tz_names(char **names, long *west, int *dst)
+{
+    static char keep[2][12];
+    struct tzone z;
+    tz_get(&z);
+    strcpy(keep[0], z.name[0]);
+    strcpy(keep[1], z.name[z.dst]);
+    names[0] = keep[0];
+    names[1] = keep[1];
+    *west = -z.off[0];
+    *dst = z.dst;
+}
+
+struct tm *localtime(const time_t *t)
+{
+    static struct tm tm;
+    return __localtime_r(t, &tm);
+}
+
+/* The time that calendar fields name, taken as UTC; the fields are put in range. */
+time_t __timegm(struct tm *tm)
 {
     long y = tm->tm_year + 1900L, days = 0, k;
     int m;
@@ -114,15 +338,35 @@ time_t mktime(struct tm *tm)
         m += 12;
         y--;
     }
-    for (k = 1970; k < y; k++)
-        days += leap(k) ? 366 : 365;
-    for (k = y; k < 1970; k++)
-        days -= leap(k) ? 366 : 365;
+    days = days_to_year(y);
     for (k = 0; k < m; k++)
         days += mdays[k] + (k == 1 && leap(y));
     days += tm->tm_mday - 1;
     t = days * 86400L + tm->tm_hour * 3600L + tm->tm_min * 60L + tm->tm_sec;
     __gmtime_r(&t, tm);
+#ifdef __MCC_TM_ZONE
+    tm->tm_gmtoff = 0;
+    tm->tm_zone = "UTC";
+#endif
+    return t;
+}
+
+time_t mktime(struct tm *tm)
+{
+    struct tzone z;
+    int want = tm->tm_isdst;
+    time_t l, t;
+    if (!tz_get(&z))
+        return __timegm(tm);
+    l = __timegm(tm);
+    if (want > 0 && z.dst)
+        t = l - z.off[1];
+    else {
+        t = l - z.off[0];
+        if (want < 0 && tz_isdst(&z, t) && tz_isdst(&z, l - z.off[1]))
+            t = l - z.off[1];
+    }
+    __localtime_r(&t, tm);
     return t;
 }
 
@@ -177,8 +421,17 @@ size_t strftime(char *s, size_t max, const char *fmt, const struct tm *tm)
             case 'X': sprintf(tmp, "%02d:%02d:%02d", tm->tm_hour, tm->tm_min, tm->tm_sec); break;
             case 'y': sprintf(tmp, "%02d", tm->tm_year % 100); break;
             case 'Y': sprintf(tmp, "%d", tm->tm_year + 1900); break;
+#ifdef __MCC_TM_ZONE
+            case 'Z': piece = tm->tm_zone ? tm->tm_zone : "UTC"; break;
+            case 'z': {
+                long o = tm->tm_gmtoff < 0 ? -tm->tm_gmtoff : tm->tm_gmtoff;
+                sprintf(tmp, "%c%02ld%02ld", tm->tm_gmtoff < 0 ? '-' : '+', o / 3600 % 100, o / 60 % 60);
+                break;
+            }
+#else
             case 'Z': piece = "UTC"; break;
             case 'z': piece = "+0000"; break;
+#endif
             case 'e': sprintf(tmp, "%2d", tm->tm_mday); break;
             case 'h': sprintf(tmp, "%.3s", mon_names[tm->tm_mon]); break;
             case 'D': sprintf(tmp, "%02d/%02d/%02d", tm->tm_mon + 1, tm->tm_mday, tm->tm_year % 100); break;

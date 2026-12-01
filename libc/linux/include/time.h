@@ -17,6 +17,7 @@ struct tm {
     long tm_gmtoff;
     const char *tm_zone;
 };
+#define __MCC_TM_ZONE 1
 #define CLOCK_REALTIME 0
 #define CLOCK_MONOTONIC 1
 #define CLOCK_PROCESS_CPUTIME_ID 2

@@ -6,6 +6,7 @@ int rmdir_main(int argc, char **argv);
 int mv_main(int argc, char **argv);
 int cp_main(int argc, char **argv);
 int ln_main(int argc, char **argv);
+int install_main(int argc, char **argv);
 int touch_main(int argc, char **argv);
 int chmod_main(int argc, char **argv);
 int ls_main(int argc, char **argv);
@@ -40,6 +41,7 @@ int tr_main(int argc, char **argv);
 int cut_main(int argc, char **argv);
 int sort_main(int argc, char **argv);
 int uniq_main(int argc, char **argv);
+int comm_main(int argc, char **argv);
 int od_main(int argc, char **argv);
 int xargs_main(int argc, char **argv);
 int sha1sum_main(int argc, char **argv);
@@ -82,6 +84,7 @@ static const struct {
     { "mv", mv_main },
     { "cp", cp_main },
     { "ln", ln_main },
+    { "install", install_main },
     { "touch", touch_main },
     { "chmod", chmod_main },
     { "ls", ls_main },
@@ -117,6 +120,7 @@ static const struct {
     { "cut", cut_main },
     { "sort", sort_main },
     { "uniq", uniq_main },
+    { "comm", comm_main },
     { "od", od_main },
     { "xargs", xargs_main },
     { "sha1sum", sha1sum_main },

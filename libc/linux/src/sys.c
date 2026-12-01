@@ -308,6 +308,11 @@ int truncate(const char *path, off_t len) { return (int)S2(45, path, len); }
 int ftruncate(int fd, off_t len) { return (int)S2(46, fd, len); }
 int fsync(int fd) { return (int)S1(82, fd); }
 int fdatasync(int fd) { return (int)S1(83, fd); }
+int inotify_init1(int flags) { return (int)S1(26, flags); }
+int inotify_init(void) { return inotify_init1(0); }
+int inotify_add_watch(int fd, const char *path, unsigned mask) { return (int)S3(27, fd, path, mask); }
+int inotify_rm_watch(int fd, int wd) { return (int)S2(28, fd, wd); }
+int sync_file_range(int fd, off_t off, off_t len, unsigned flags) { return (int)S4(84, fd, off, len, flags); }
 void sync(void) { S0(81); }
 int flock(int fd, int op) { return (int)S2(32, fd, op); }
 mode_t umask(mode_t mask) { return (mode_t)S1(166, mask); }

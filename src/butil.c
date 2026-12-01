@@ -38,12 +38,18 @@ typedef struct Member {
 static Member *members;
 static u32 nmembers;
 
+static u32 ar_nold; /* how many members the archive had when the command began */
+
 static void add_member(char *name, const u8 *data, size_t len)
 {
     u32 k;
-    for (k = 0; k < nmembers; k++)
+    /* a member replaces one of its name that the archive held before this command; two files of one name given
+       together are both kept, as GNU ar does (`ar rcs libgit.a fsck.o refs/fsck.o`) */
+    for (k = 0; k < ar_nold; k++)
         if (strcmp(members[k].name, name) == 0)
             break;
+    if (k >= ar_nold)
+        k = nmembers;
     if (k == nmembers) {
         if ((nmembers & (nmembers + 1)) == 0)
             members = (Member *)xrealloc(members, (2 * nmembers + 2) * sizeof(Member));
@@ -188,6 +194,7 @@ int elf_ar_main(int argc, char **argv)
             ar_thin = 1;
         ar_each(d, len, add_existing);
     }
+    ar_nold = op == 'q' ? 0 : nmembers;
     for (i = 2; i < argc; i++) {
         size_t flen;
         u8 *fd = os_read_file(argv[i], &flen);

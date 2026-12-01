@@ -920,14 +920,23 @@ int get_nprocs(void) { return 1; }
 char *tzname[2] = {"UTC", "UTC"};
 long timezone;
 int daylight;
-void tzset(void) {}
+void __tz_names(char **names, long *west, int *dst);
+void tzset(void) { __tz_names(tzname, &timezone, &daylight); } /* (TZ in POSIX's form: libc/src/misc.c) */
 
 struct tm *__gmtime_r(const time_t *t, struct tm *out);
+struct tm *__localtime_r(const time_t *t, struct tm *out);
+time_t __timegm(struct tm *tm);
 
-struct tm *gmtime_r(const time_t *t, struct tm *out) { return __gmtime_r(t, out); }
-struct tm *localtime_r(const time_t *t, struct tm *out) { return __gmtime_r(t, out); }
+struct tm *gmtime_r(const time_t *t, struct tm *out)
+{
+    __gmtime_r(t, out);
+    out->tm_gmtoff = 0;
+    out->tm_zone = "UTC";
+    return out;
+}
+struct tm *localtime_r(const time_t *t, struct tm *out) { return __localtime_r(t, out); }
 
-time_t timegm(struct tm *tm) { return mktime(tm); }
+time_t timegm(struct tm *tm) { return __timegm(tm); }
 
 static int two(const char **s, int max_digits, int *out)
 {

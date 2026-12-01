@@ -498,6 +498,88 @@ static int parse_mode(const char *s, int old, int dir)
     return mode;
 }
 
+/* install [-c] [-p] [-s] [-D] [-m MODE] [-o OWNER] [-g GROUP] FILE... DEST | -t DIR FILE... | -d DIR...: copy files into
+   place with a mode (0755 unless said), or make directories with their parents. -s, -o and -g are taken and do nothing. */
+int install_main(int argc, char **argv)
+{
+    int i, dirs = 0, mode = 0755, lead = 0, keep = 0, st = 0;
+    const char *dest = 0, *tdir = 0;
+    for (i = 1; i < argc && argv[i][0] == '-' && argv[i][1]; i++) {
+        const char *p;
+        if (!strcmp(argv[i], "--")) {
+            i++;
+            break;
+        }
+        for (p = argv[i] + 1; *p; p++) {
+            if (*p == 'd')
+                dirs = 1;
+            else if (*p == 'D')
+                lead = 1;
+            else if (*p == 'p')
+                keep = CP_KEEP;
+            else if (*p == 'm' || *p == 'o' || *p == 'g' || *p == 't') {
+                const char *v = p[1] ? p + 1 : i + 1 < argc ? argv[++i] : 0;
+                if (!v)
+                    die("-%c: missing argument", *p);
+                if (*p == 'm')
+                    mode = parse_mode(v, 0, 0);
+                else if (*p == 't')
+                    tdir = v;
+                break;
+            } else if (*p != 'c' && *p != 's' && *p != 'v')
+                die("unknown option -%c", *p);
+        }
+    }
+    if (dirs) {
+        if (i >= argc)
+            die("missing operand");
+        for (; i < argc; i++) {
+            char *d = xstrdup(argv[i]);
+            if (mkdir_p(d, 0755) < 0 || chmod(d, (mode_t)mode) < 0) {
+                warn("%s: %s", argv[i], strerror(errno));
+                st = 1;
+            }
+            free(d);
+        }
+        return st;
+    }
+    if (!tdir) {
+        if (argc - i < 2)
+            die("missing operand");
+        dest = argv[--argc];
+        if (argc - i > 1 && !isdir(dest))
+            die("%s: not a directory", dest);
+    } else {
+        if (i >= argc)
+            die("missing operand");
+        dest = tdir;
+        if (lead) {
+            char *d = xstrdup(dest);
+            mkdir_p(d, 0755);
+            free(d);
+        }
+    }
+    for (; i < argc; i++) {
+        char *to = isdir(dest) ? joinpath(dest, base_of(argv[i])) : xstrdup(dest);
+        if (lead && !tdir) {
+            char *d = xstrdup(to), *sl = strrchr(d, '/');
+            if (sl && sl != d) {
+                *sl = 0;
+                mkdir_p(d, 0755);
+            }
+            free(d);
+        }
+        unlink(to); /* (a new file: a running program or a link that was there stays as it was) */
+        if (cp_path(argv[i], to, keep) != 0 || chmod(to, (mode_t)mode) < 0) {
+            if (errno)
+                warn("%s: %s", to, strerror(errno));
+            st = 1;
+        }
+        free(to);
+    }
+    return st;
+}
+
 static int chmod_path(const char *path, const char *spec, int rec)
 {
     struct stat st;

@@ -569,6 +569,22 @@ static regex_t *compile_re(const char *s)
             case 'r': bputc(&b, '\r'); break;
             case '/': bputc(&b, '/'); break;
             case '"': bputc(&b, '"'); break;
+            case 'a': bputc(&b, 7); break;
+            case 'f': bputc(&b, 12); break;
+            case 'v': bputc(&b, 11); break;
+            case '0': case '1': case '2': case '3': case '4': case '5': case '6': case '7': {
+                /* \ddd: the character with that code, itself and not what it means in an expression */
+                int v = *s - '0', n;
+                for (n = 0; n < 2 && s[1] >= '0' && s[1] <= '7'; n++)
+                    v = v * 8 + (*++s - '0');
+                v &= 255;
+                if (!v)
+                    break;
+                if (!inbr && strchr(".[]()*+?{}|^$\\", v))
+                    bputc(&b, '\\');
+                bputc(&b, v);
+                break;
+            }
             default:
                 if (inbr && *s != ']' && *s != '\\' && *s != '^' && *s != '-') {
                     bputc(&b, *s);

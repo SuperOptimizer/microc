@@ -64,6 +64,7 @@ hostfs: tools x64 cuda
 	@[ ! -d $(EXT)/zlib-1.4 ] || EXT=$(EXT) ARCH=x86_64 THREADS=$(THREADS) build/stage$(STAGE)/bin/sh mkulibs.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
 	@[ ! -d $(EXT)/dropbear-$(DROPBEAR_VERSION) ] || EXT=$(EXT) DROPBEAR_VERSION=$(DROPBEAR_VERSION) build/stage$(STAGE)/bin/sh mkssh.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
 	@[ ! -d $(EXT)/bash-$(BASH_SRC_VERSION) ] || EXT=$(EXT) BASH_SRC_VERSION=$(BASH_SRC_VERSION) build/stage$(STAGE)/bin/sh mkbash.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
+	@[ ! -d $(EXT)/git-$(GIT_VERSION) ] || [ ! -d $(EXT)/curl-8.11.0 ] || EXT=$(EXT) GIT_VERSION=$(GIT_VERSION) build/stage$(STAGE)/bin/sh mkgit.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
 	@[ ! -d $(EXT)/curl-8.11.0 ] || EXT=$(EXT) build/stage$(STAGE)/bin/sh mkcurl.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
 	@SSH=$(SSH) build/stage$(STAGE)/bin/sh mkhostfs.sh build/stage$(STAGE)/mcc build/hostfs
 # dlcheck: the same check on this machine (build/dlcheck FILE.so ...: copies of a driver's libraries)
@@ -83,6 +84,7 @@ SSH =
 DOCKER =
 DROPBEAR_VERSION = 2026.90
 BASH_SRC_VERSION = 5.3
+GIT_VERSION = 2.56.1
 UFSM_GPU_TESTS =
 # mcc cross-built for x86-64 Linux, then building itself and running the C tests there
 test-x64-self: x64

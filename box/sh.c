@@ -1942,12 +1942,53 @@ static int b_continue(int argc, char **argv)
     return 0;
 }
 
+/* is path the directory this process is in? */
+static int is_cwd(const char *path)
+{
+    struct stat a, b;
+    return path && path[0] == '/' && stat(path, &a) == 0 && stat(".", &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+}
+
+/* dir as seen from pwd, with "." and ".." taken out as text (cd's logical way: a link that was entered is left by "..") */
+static char *logical_dir(const char *pwd, const char *dir)
+{
+    Buf b;
+    const char *p = dir;
+    memset(&b, 0, sizeof b);
+    if (dir[0] != '/')
+        bputs(&b, pwd);
+    while (*p) {
+        const char *e;
+        while (*p == '/')
+            p++;
+        for (e = p; *e && *e != '/'; e++)
+            ;
+        if (e - p == 2 && p[0] == '.' && p[1] == '.') {
+            while (b.n && b.s[b.n - 1] != '/')
+                b.n--;
+            if (b.n)
+                b.n--;
+        } else if (e > p && !(e - p == 1 && p[0] == '.')) {
+            bputc(&b, '/');
+            bput(&b, p, (size_t)(e - p));
+        }
+        p = e;
+    }
+    if (!b.n)
+        bputc(&b, '/');
+    return bstr(&b);
+}
+
 static int b_cd(int argc, char **argv)
 {
-    const char *dir;
-    char cwd[4096];
-    int print = 0;
+    const char *dir, *pwd = var_get("PWD");
+    char cwd[4096], *l = 0;
+    int print = 0, phys = 0;
     while (argc > 1 && argv[1][0] == '-' && argv[1][1]) { /* -L, -P, -- */
+        if (argv[1][1] == 'P')
+            phys = 1;
+        else if (argv[1][1] == 'L')
+            phys = 0;
         argv++;
         argc--;
     }
@@ -1956,24 +1997,37 @@ static int b_cd(int argc, char **argv)
         dir = var_get("OLDPWD");
         print = 1;
     }
-    if (!dir || chdir(dir) < 0) {
+    if (dir && *dir && !phys && is_cwd(pwd)) {
+        l = logical_dir(pwd, dir);
+        if (chdir(l) < 0) {
+            free(l);
+            l = 0;
+        }
+    }
+    if (!l && (!dir || chdir(dir) < 0)) {
         sh_err("cd: can't cd to %s", dir ? dir : "HOME");
         return 1;
     }
-    if (var_get("PWD"))
-        var_set("OLDPWD", var_get("PWD"), 0);
-    if (getcwd(cwd, sizeof cwd))
+    if (pwd)
+        var_set("OLDPWD", pwd, 0);
+    if (l)
+        var_set("PWD", l, 0);
+    else if (getcwd(cwd, sizeof cwd))
         var_set("PWD", cwd, 0);
     if (print)
-        puts(cwd);
+        puts(var_get("PWD"));
+    free(l);
     return 0;
 }
 
 static int b_pwd(int argc, char **argv)
 {
     char cwd[4096];
-    (void)argc;
-    (void)argv;
+    const char *pwd = var_get("PWD");
+    if (!(argc > 1 && !strcmp(argv[1], "-P")) && is_cwd(pwd)) {
+        puts(pwd);
+        return 0;
+    }
     if (!getcwd(cwd, sizeof cwd))
         return 1;
     puts(cwd);
@@ -3352,7 +3406,9 @@ int sh_main(int argc, char **argv)
     var_set("OPTIND", "1", 0);
     sprintf(num, "%d", (int)getppid());
     var_set("PPID", num, 0);
-    if (getcwd(cwd, sizeof cwd))
+    if (is_cwd(var_get("PWD"))) /* (the way the parent came here, which may be through a link) */
+        var_set("PWD", var_get("PWD"), V_EXPORT);
+    else if (getcwd(cwd, sizeof cwd))
         var_set("PWD", cwd, V_EXPORT);
     for (i = 1; i < argc; i++) {
         char *a = argv[i];

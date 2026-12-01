@@ -68,4 +68,8 @@ int fcntl(int fd, int cmd, ...);
 int posix_fadvise(int fd, off_t off, off_t len, int advice);
 int posix_fallocate(int fd, off_t off, off_t len);
 int fallocate(int fd, int mode, off_t off, off_t len);
+#define SYNC_FILE_RANGE_WAIT_BEFORE 1
+#define SYNC_FILE_RANGE_WRITE 2
+#define SYNC_FILE_RANGE_WAIT_AFTER 4
+int sync_file_range(int fd, off_t off, off_t len, unsigned flags);
 #endif

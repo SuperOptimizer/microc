@@ -1551,3 +1551,41 @@ int sha256sum_main(int argc, char **argv)
         st |= sha256_file(argv[i]);
     return st;
 }
+
+/* comm [-123] FILE1 FILE2: the lines of two sorted files in three columns: only in the first, only in the second, in both */
+int comm_main(int argc, char **argv)
+{
+    int i, hide[3], ha, hb;
+    FILE *fa, *fb;
+    Buf a, b;
+    const char *p;
+    memset(&a, 0, sizeof a);
+    memset(&b, 0, sizeof b);
+    hide[0] = hide[1] = hide[2] = 0;
+    for (i = 1; i < argc && argv[i][0] == '-' && argv[i][1]; i++)
+        for (p = argv[i] + 1; *p; p++) {
+            if (*p < '1' || *p > '3')
+                die("unknown option -%c", *p);
+            hide[*p - '1'] = 1;
+        }
+    if (argc - i != 2)
+        die("usage: comm [-123] FILE1 FILE2");
+    fa = xfopen(argv[i], "r");
+    fb = xfopen(argv[i + 1], "r");
+    ha = readline(fa, &a);
+    hb = readline(fb, &b);
+    while (ha || hb) {
+        int c = !ha ? 1 : !hb ? -1 : strcmp(bstr(&a), bstr(&b)), col = c < 0 ? 0 : c > 0 ? 1 : 2, k;
+        if (!hide[col]) {
+            for (k = 0; k < col; k++)
+                if (!hide[k])
+                    putchar('\t');
+            puts(c > 0 ? bstr(&b) : bstr(&a));
+        }
+        if (c <= 0)
+            ha = readline(fa, &a);
+        if (c >= 0)
+            hb = readline(fb, &b);
+    }
+    return 0;
+}

@@ -120,6 +120,10 @@ fi
 if [ -f $D/linux-x64/curl/curl ]; then
     cp $D/linux-x64/curl/curl $R/usr/bin/curl
 fi
+# git: built by mcc from its source (mkgit.sh); not ours. /usr/bin/git, /usr/libexec/git-core, /usr/share/git-core, /etc/gitconfig
+if [ -x $D/linux-x64/git/usr/bin/git ]; then
+    (cd $D/linux-x64/git && tar cf - usr etc) | (cd $R && tar xf -)
+fi
 # ssh: Dropbear, built by mcc from its source (mkssh.sh); not ours. Keys only; no key is in the image.
 if [ -f $D/linux-x64/ssh/dropbearmulti ]; then
     cp $D/linux-x64/ssh/dropbearmulti $R/usr/dropbearmulti

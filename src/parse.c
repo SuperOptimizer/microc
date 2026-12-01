@@ -4856,6 +4856,8 @@ static int builtin(Expr *e)
     const char *nm = intern_str(tok.v), *b;
     u32 loc = tok.loc;
     Expr a, x;
+    Type *ovf_typed = 0;
+    int ovf_p = 0;
     if (nm[0] != '_' || nm[1] != '_')
         return 0;
     if (nm[2] == 'a' || nm[2] == 's')
@@ -5282,12 +5284,233 @@ static int builtin(Expr *e)
             return 1;
         }
     }
+    {
+        /* The classification and comparison of floating-point values, which <math.h> is written with (glibc's
+           isnan, isgreater ... are these): of the operand's own type; with an f or l for a suffix, of that type.
+           The operand is evaluated once. A comparison here raises nothing for a quiet NaN on x86-64 or arm64 as
+           the ordinary one is compiled, so the two are one. */
+        static const char *const cls[] = {"isnan", "isinf", "isfinite", "isnormal", "signbit", "isinf_sign", "finite",
+                                          "fpclassify", 0};
+        static const char *const cmp[] = {"isgreater", "isgreaterequal", "isless", "islessequal", "islessgreater",
+                                          "isunordered", 0};
+        size_t bl = strlen(b);
+        int k, which = -1, suffix = 0;
+        for (k = 0; cls[k] && which < 0; k++) {
+            size_t n = strlen(cls[k]);
+            if (strncmp(b, cls[k], n) == 0 && (bl == n || (bl == n + 1 && k != 7 && (b[n] == 'f' || b[n] == 'l')))) {
+                which = k;
+                suffix = b[n];
+            }
+        }
+        if (which >= 0) {
+            Expr cv[5];
+            u32 v, r, pinf, ninf, nan, inf, fin, norm, mn;
+            int it;
+            next();
+            expect(T_LPAREN);
+            for (k = 0; which == 7 && k < 5; k++) {
+                assign_expr(&cv[k]);
+                rvalue(&cv[k]);
+                convert(&cv[k], ty_int);
+                expect(T_COMMA);
+            }
+            assign_expr(&a);
+            rvalue(&a);
+            expect(T_RPAREN);
+            if (!type_is_arith(a.ty) || VK(a.ty))
+                error_at(loc, "the operand of __builtin_%s must be a real number", b);
+            if (suffix == 'f')
+                convert(&a, ty_float);
+            else if (suffix == 'l')
+                convert(&a, ty_ldouble);
+            else if (a.ty->kind != TY_FLOAT && a.ty->kind != TY_DOUBLE && a.ty->kind != TY_LDOUBLE)
+                convert(&a, ty_double);
+            it = type_ir(a.ty);
+            v = a.v;
+            /* (the infinities and the least normal number, by their bits) */
+            pinf = ir_fconst_bits(F, it, it == IT_F32 ? 0x7f800000u : (u64)0x7ff0 << 48);
+            ninf = ir_fconst_bits(F, it, it == IT_F32 ? 0xff800000u : (u64)0xfff0 << 48);
+            mn = ir_fconst_bits(F, it, it == IT_F32 ? 0x00800000u : (u64)0x0010 << 48);
+            nan = ir_ins(F, OP_FNE, IT_I32, v, v);
+            inf = ir_ins(F, OP_OR, IT_I32, ir_ins(F, OP_FEQ, IT_I32, v, pinf), ir_ins(F, OP_FEQ, IT_I32, v, ninf));
+            fin = ir_ins(F, OP_AND, IT_I32, ir_ins(F, OP_FLT, IT_I32, v, pinf), ir_ins(F, OP_FGT, IT_I32, v, ninf));
+            norm = ir_ins(F, OP_OR, IT_I32, ir_ins(F, OP_FGE, IT_I32, v, mn),
+                          ir_ins(F, OP_FLE, IT_I32, v, ir_fconst_bits(F, it, it == IT_F32 ? 0x80800000u : (u64)0x8010 << 48)));
+            norm = ir_ins(F, OP_AND, IT_I32, fin, norm);
+            switch (which) {
+            case 0: r = nan; break;
+            case 1: r = inf; break;
+            case 2: case 6: r = fin; break;
+            case 3: r = norm; break;
+            case 4: {
+                /* the sign as it is stored, a NaN's or a zero's too */
+                Type *bt = it == IT_F32 ? ty_int : ty_long;
+                u32 slot = new_temp(a.ty), bits;
+                store_val(a.ty, slot, v);
+                bits = load_val(bt, slot);
+                r = ir_ins(F, OP_SLT, IT_I32, bits, ir_const(F, type_ir(bt), 0));
+                break;
+            }
+            case 5:
+                r = ir_ins(F, OP_SUB, IT_I32, ir_ins(F, OP_FEQ, IT_I32, v, pinf), ir_ins(F, OP_FEQ, IT_I32, v, ninf));
+                break;
+            default: {
+                /* fpclassify (nan, infinite, normal, subnormal, zero, x): the one of the five that x is */
+                u32 slot = new_temp(ty_int), zero = ir_ins(F, OP_FEQ, IT_I32, v, ir_fconst_bits(F, it, 0));
+                u32 pick[4], vals[5], j;
+                pick[0] = nan;
+                pick[1] = inf;
+                pick[2] = norm;
+                pick[3] = zero;
+                vals[0] = cv[0].v;
+                vals[1] = cv[1].v;
+                vals[2] = cv[2].v;
+                vals[3] = cv[4].v;
+                vals[4] = cv[3].v;
+                if (F->cur) {
+                    u32 end = ir_new_block(F);
+                    for (j = 0; j < 4; j++) {
+                        u32 tb = ir_new_block(F), eb = ir_new_block(F);
+                        ir_br(F, pick[j], tb, eb);
+                        F->cur = tb;
+                        store_val(ty_int, slot, vals[j]);
+                        ir_jmp(F, end);
+                        F->cur = eb;
+                    }
+                    store_val(ty_int, slot, vals[4]);
+                    ir_jmp(F, end);
+                    F->cur = end;
+                }
+                r = load_val(ty_int, slot);
+                break;
+            }
+            }
+            set_expr(e, ty_int, r, 0);
+            return 1;
+        }
+        for (k = 0; cmp[k] && which < 0; k++)
+            if (strcmp(b, cmp[k]) == 0)
+                which = k;
+        if (which >= 0) {
+            Type *t;
+            u32 r;
+            next();
+            expect(T_LPAREN);
+            assign_expr(&a);
+            rvalue(&a);
+            expect(T_COMMA);
+            assign_expr(&x);
+            rvalue(&x);
+            expect(T_RPAREN);
+            if (!type_is_arith(a.ty) || !type_is_arith(x.ty) || VK(a.ty) || VK(x.ty))
+                error_at(loc, "the operands of __builtin_%s must be real numbers", b);
+            t = type_usual(a.ty, x.ty);
+            if (t->kind != TY_FLOAT && t->kind != TY_DOUBLE && t->kind != TY_LDOUBLE)
+                t = ty_double;
+            convert(&a, t);
+            convert(&x, t);
+            switch (which) {
+            case 0: r = ir_ins(F, OP_FGT, IT_I32, a.v, x.v); break;
+            case 1: r = ir_ins(F, OP_FGE, IT_I32, a.v, x.v); break;
+            case 2: r = ir_ins(F, OP_FLT, IT_I32, a.v, x.v); break;
+            case 3: r = ir_ins(F, OP_FLE, IT_I32, a.v, x.v); break;
+            case 4:
+                r = ir_ins(F, OP_OR, IT_I32, ir_ins(F, OP_FLT, IT_I32, a.v, x.v), ir_ins(F, OP_FGT, IT_I32, a.v, x.v));
+                break;
+            default:
+                r = ir_ins(F, OP_OR, IT_I32, ir_ins(F, OP_FNE, IT_I32, a.v, a.v), ir_ins(F, OP_FNE, IT_I32, x.v, x.v));
+                break;
+            }
+            set_expr(e, ty_int, r, 0);
+            return 1;
+        }
+    }
+    if (strncmp(b, "clrsb", 5) == 0 && (!b[5] || strcmp(b + 5, "l") == 0 || strcmp(b + 5, "ll") == 0)) {
+        /* the copies of the sign bit under it: the zeros that lead x ^ (x >> (bits - 1)), less one */
+        int wide = b[5] == 'l', it = wide ? IT_I64 : IT_I32;
+        u32 y, n, sel;
+        next();
+        expect(T_LPAREN);
+        assign_expr(&a);
+        rvalue(&a);
+        expect(T_RPAREN);
+        convert(&a, wide ? ty_long : ty_int);
+        y = ir_ins(F, OP_XOR, it, a.v, ir_ins(F, OP_SAR, it, a.v, ir_const(F, it, wide ? 63 : 31)));
+        /* (y has its top bit clear: 2y + 1 is never 0 and has one leading zero fewer) */
+        n = ir_ins(F, OP_CLZ, it, ir_ins(F, OP_OR, it, ir_ins(F, OP_SHL, it, y, ir_const(F, it, 1)), ir_const(F, it, 1)), 0);
+        sel = n;
+        set_expr(e, wide ? ty_ulong : ty_uint, sel, 0);
+        convert(e, ty_int);
+        return 1;
+    }
+    if (strcmp(b, "trap") == 0) {
+        /* ends the program abnormally: abort does */
+        tok.v = intern_cstr("abort");
+        if (!lookup(tok.v))
+            implicit_func(tok.v, ty_void);
+        return 0;
+    }
+    if (strcmp(b, "LINE") == 0 || strcmp(b, "FILE") == 0 || strcmp(b, "FUNCTION") == 0) {
+        const char *file;
+        u32 line, col;
+        loc_decode(loc, &file, &line, &col);
+        next();
+        expect(T_LPAREN);
+        expect(T_RPAREN);
+        if (b[0] == 'L') {
+            set_int(e, ty_int, line);
+        } else {
+            const char *str = b[1] == 'I' ? file : cur_fn_name;
+            size_t len = strlen(str) + 1;
+            set_expr(e, type_array(ty_char, len, 1), ir_addr(F, string_sym((const u8 *)str, len), 0), 1);
+        }
+        return 1;
+    }
+    if (strcmp(b, "classify_type") == 0) {
+        /* gcc's number for the kind of type of the operand, which is not evaluated (as <typeclass.h> has them) */
+        Type *t;
+        u32 saved = F->cur;
+        int c;
+        next();
+        expect(T_LPAREN);
+        F->cur = 0;
+        if (is_typename(&tok)) {
+            t = type_name();
+        } else {
+            assign_expr(&a);
+            t = a.ty;
+        }
+        dead_close();
+        F->cur = saved;
+        expect(T_RPAREN);
+        t = unqual(t);
+        c = t->kind == TY_VOID ? 0 : VK(t) == 2 ? 9 : VK(t) == 1 ? 19 : type_is_int(t) ? 1 : type_is_float(t) ? 8
+          : t->kind == TY_PTR || t->kind == TY_ARRAY || t->kind == TY_FUNC ? 5 : t->kind == TY_STRUCT ? 12
+          : t->kind == TY_UNION ? 13 : -1;
+        set_int(e, ty_int, (u64)(i64)c);
+        return 1;
+    }
+    if (strcmp(b, "speculation_safe_value") == 0) {
+        next();
+        expect(T_LPAREN);
+        assign_expr(e);
+        rvalue(e);
+        if (accept(T_COMMA)) {
+            assign_expr(&a);
+            rvalue(&a);
+        }
+        expect(T_RPAREN);
+        return 1;
+    }
     if (strcmp(b, "nan") == 0 || strcmp(b, "nanf") == 0 || strcmp(b, "inf") == 0 || strcmp(b, "inff") == 0 ||
-        strcmp(b, "huge_val") == 0 || strcmp(b, "huge_valf") == 0) {
-        /* values no constant in the language's own notation gives */
+        strcmp(b, "huge_val") == 0 || strcmp(b, "huge_valf") == 0 || strcmp(b, "nanl") == 0 || strcmp(b, "infl") == 0 ||
+        strcmp(b, "huge_vall") == 0 || strcmp(b, "nans") == 0 || strcmp(b, "nansf") == 0 || strcmp(b, "nansl") == 0) {
+        /* values no constant in the language's own notation gives (a signalling NaN is given as a quiet one) */
         double val;
         u64 infbits = (u64)0x7ff << 52;
-        Type *ft = b[strlen(b) - 1] == 'f' && strcmp(b, "inf") != 0 ? ty_float : ty_double;
+        size_t bn = strlen(b);
+        Type *ft = b[bn - 1] == 'f' && strcmp(b, "inf") != 0 ? ty_float
+                 : b[bn - 1] == 'l' && strcmp(b, "huge_val") != 0 ? ty_ldouble : ty_double;
         memcpy(&val, &infbits, sizeof val); /* (by its bits: not big * big in the compiler's own arithmetic) */
         if (b[0] == 'n') {
             /* the quiet NaN with the sign clear, as gcc and clang make it (0 / 0 on x86-64 is the negative one, and
@@ -5311,6 +5534,29 @@ static int builtin(Expr *e)
         expect(T_RPAREN);
         return 1;
     }
+    {
+        /* [s|u](add|sub|mul)[l|ll]_overflow: the operands are first of that type; (add|sub|mul)_overflow_p: the third
+           operand gives the type by being of it, and nothing is stored */
+        const char *q = b;
+        if ((q[0] == 's' || q[0] == 'u') && (strncmp(q + 1, "add", 3) == 0 || strncmp(q + 1, "sub", 3) == 0 || strncmp(q + 1, "mul", 3) == 0))
+            q++;
+        ovf_typed = 0;
+        ovf_p = 0;
+        if (strncmp(q, "add", 3) == 0 || strncmp(q, "sub", 3) == 0 || strncmp(q, "mul", 3) == 0) {
+            const char *r3 = q + 3;
+            int wide = 0;
+            if (q != b && r3[0] == 'l') {
+                wide = 1;
+                r3 += r3[1] == 'l' ? 2 : 1;
+            }
+            if (strcmp(r3, "_overflow") == 0 || (q == b && strcmp(r3, "_overflow_p") == 0)) {
+                ovf_p = r3[9] != 0;
+                if (q != b)
+                    ovf_typed = b[0] == 's' ? (wide ? ty_long : ty_int) : (wide ? ty_ulong : ty_uint);
+                b = q[0] == 'a' ? "add_overflow" : q[0] == 's' ? "sub_overflow" : "mul_overflow";
+            }
+        }
+    }
     if (strcmp(b, "add_overflow") == 0 || strcmp(b, "sub_overflow") == 0 || strcmp(b, "mul_overflow") == 0) {
         /* The exact result as a 128-bit number (hi, lo): each operand is
            widened with its own sign, and the sum, difference or product of
@@ -5331,10 +5577,15 @@ static int builtin(Expr *e)
         assign_expr(&r);
         rvalue(&r);
         expect(T_RPAREN);
+        if (ovf_typed && type_is_int(a.ty) && type_is_int(x.ty)) {
+            convert(&a, ovf_typed);
+            convert(&x, ovf_typed);
+        }
         if (!type_is_int(a.ty) || !type_is_int(x.ty) || type_is_128(a.ty) || type_is_128(x.ty) ||
-            r.ty->kind != TY_PTR || !type_is_int(r.ty->base) || type_is_128(r.ty->base))
+            (ovf_p ? !type_is_int(r.ty) || type_is_128(r.ty)
+                   : r.ty->kind != TY_PTR || !type_is_int(r.ty->base) || type_is_128(r.ty->base)))
             error_at(loc, "unsupported operands of an overflow builtin");
-        t = r.ty->base;
+        t = ovf_p ? r.ty : r.ty->base;
         al = type_ir(a.ty) == IT_I64 ? a.v : ir_ins(F, type_is_unsigned(a.ty) ? OP_ZEXT32 : OP_SEXT32, IT_I64, a.v, 0);
         bl = type_ir(x.ty) == IT_I64 ? x.v : ir_ins(F, type_is_unsigned(x.ty) ? OP_ZEXT32 : OP_SEXT32, IT_I64, x.v, 0);
         ah = type_is_unsigned(a.ty) ? zero : ir_ins(F, OP_SAR, IT_I64, al, ir_const(F, IT_I64, 63));
@@ -5365,7 +5616,8 @@ static int builtin(Expr *e)
         s = type_ir(t) == IT_I64 ? lo : ir_ins(F, OP_TRUNC, IT_I32, lo, 0);
         if (t->kind == TY_BOOL)
             s = ir_ins(F, OP_AND, IT_I32, s, ir_const(F, IT_I32, 1));
-        ir_store(F, type_mem(t), r.v, s);
+        if (!ovf_p)
+            ir_store(F, type_mem(t), r.v, s);
         if (type_is_unsigned(t) || t->kind == TY_BOOL) {
             ov = ir_ins(F, OP_NE, IT_I32, hi, zero);
             if (bits < 64)
@@ -5422,10 +5674,32 @@ static int builtin(Expr *e)
         /* the rest are functions: library ones under another name, or
            ones the code generator has to supply */
         static const char *const lib[] = {"memcpy", "memmove", "memset", "memchr", "strcpy", "strncpy", "strcat",
-                                          "strncat", "strchr", "strrchr", "strstr", "malloc", 0};
+                                          "strncat", "strchr", "strrchr", "strstr", "malloc", "calloc", "realloc",
+                                          "aligned_alloc", "strdup", "strndup", "stpcpy", "stpncpy", "mempcpy", "index",
+                                          "rindex", "strpbrk", 0};
         static const char *const libint[] = {"memcmp", "strcmp", "strncmp", "abs", "printf", "sprintf", "snprintf",
-                                             "vsnprintf", "puts", "putchar", "abort", "free", "exit", "bcmp", 0};
+                                             "vsnprintf", "puts", "putchar", "abort", "free", "exit", "bcmp", "fputs",
+                                             "fputc", "putc", "fprintf", "vprintf", "vfprintf", "vsprintf", "toupper",
+                                             "tolower", "isalnum", "isalpha", "isblank", "iscntrl", "isdigit", "isgraph",
+                                             "islower", "isprint", "ispunct", "isspace", "isupper", "isxdigit",
+                                             "strcasecmp", "strncasecmp", "bzero", "_exit", "_Exit", 0};
+        static const char *const liblong[] = {"labs", "llabs", "strspn", "strcspn", "strnlen", "fwrite", 0};
         int k;
+        if (strcmp(b, "parity") == 0 || strcmp(b, "parityl") == 0 || strcmp(b, "parityll") == 0) {
+            /* the count of the bits that are set, odd or even */
+            tok.v = intern_cstr(b[6] ? "__builtin_popcountl" : "__builtin_popcount");
+            if (!builtin(e))
+                return 0;
+            e->v = ir_ins(F, OP_AND, IT_I32, e->v, ir_const(F, IT_I32, 1));
+            return 1;
+        }
+        for (k = 0; liblong[k]; k++)
+            if (strcmp(b, liblong[k]) == 0) {
+                tok.v = intern_cstr(b);
+                if (!lookup(tok.v))
+                    implicit_func(tok.v, b[0] == 'l' ? ty_long : ty_ulong);
+                return 0;
+            }
         for (k = 0; lib[k]; k++)
             if (strcmp(b, lib[k]) == 0) {
                 tok.v = intern_cstr(b);
@@ -5438,7 +5712,9 @@ static int builtin(Expr *e)
                 /* declared by being a builtin, as the ones above: "__builtin_abort ()" needs no <stdlib.h> */
                 tok.v = intern_cstr(b);
                 if (!lookup(tok.v))
-                    implicit_func(tok.v, strcmp(b, "abort") == 0 || strcmp(b, "free") == 0 || strcmp(b, "exit") == 0 ? ty_void : ty_int);
+                    implicit_func(tok.v, strcmp(b, "abort") == 0 || strcmp(b, "free") == 0 || strcmp(b, "exit") == 0 ||
+                                             strcmp(b, "bzero") == 0 || strcmp(b, "_exit") == 0 || strcmp(b, "_Exit") == 0
+                                             ? ty_void : ty_int);
                 return 0;
             }
         if (strcmp(b, "strlen") == 0) {
@@ -5455,26 +5731,55 @@ static int builtin(Expr *e)
                                              "tgamma", "logb", 0};
             static const char *const m2[] = {"pow", "fmod", "fmin", "fmax", "copysign", "atan2", "hypot", "remainder", "fdim",
                                              "nextafter", 0};
+            /* (what they return and take besides a number: 'l' return a long, 'i' an int; 'n' take an int too, 'L' a
+               long, 'p' a pointer to an int, 'P' to a number) */
+            static const struct { const char *n; char k; } m3[] = {
+                {"lrint", 'l'}, {"llrint", 'l'}, {"lround", 'l'}, {"llround", 'l'}, {"ilogb", 'i'}, {"scalbn", 'n'},
+                {"ldexp", 'n'}, {"scalbln", 'L'}, {"frexp", 'p'}, {"modf", 'P'}, {"asinh", 0}, {"acosh", 0},
+                {"atanh", 0}, {"exp10", 0}, {0, 0}};
+            char dn[32];
             size_t bl = strlen(b);
-            int isf = bl > 1 && b[bl - 1] == 'f', np = 0;
-            for (k = 0; m1[k] && !np; k++)
-                if (strlen(m1[k]) == bl - (size_t)isf && strncmp(b, m1[k], bl - (size_t)isf) == 0)
-                    np = 1;
-            for (k = 0; m2[k] && !np; k++)
-                if (strlen(m2[k]) == bl - (size_t)isf && strncmp(b, m2[k], bl - (size_t)isf) == 0)
-                    np = 2;
-            if (strcmp(b, "fma") == 0 || strcmp(b, "fmaf") == 0)
-                np = 3;
+            int isf = 0, np = 0, pass, kind = 0;
+            /* long double is double: sqrtl is sqrt (after the names as they are: ceil and ceilf end in l and f too) */
+            for (pass = 0; pass < 3 && !np && bl < sizeof dn - 1; pass++) {
+                size_t dl = bl - (pass ? 1 : 0);
+                if (pass && (bl < 2 || b[bl - 1] != (pass == 1 ? 'f' : 'l')))
+                    continue;
+                isf = pass == 1;
+                memcpy(dn, b, dl);
+                dn[dl] = 0;
+                for (k = 0; m1[k] && !np; k++)
+                    if (strcmp(dn, m1[k]) == 0)
+                        np = 1;
+                for (k = 0; m2[k] && !np; k++)
+                    if (strcmp(dn, m2[k]) == 0)
+                        np = 2;
+                if (strcmp(dn, "fma") == 0)
+                    np = 3;
+                for (k = 0; m3[k].n && !np; k++)
+                    if (strcmp(dn, m3[k].n) == 0) {
+                        np = 1;
+                        kind = m3[k].k;
+                    }
+            }
             if (np) {
-                u32 name = intern_cstr(b);
+                u32 name;
+                if (isf)
+                    strcat(dn, "f");
+                name = intern_cstr(dn);
                 tok.v = name;
                 if (!lookup(name)) {
                     Type *ft = isf ? ty_float : ty_double;
+                    Type *rt = kind == 'l' ? ty_long : kind == 'i' ? ty_int : ft;
                     Type **ps = (Type **)arena_alloc(&A, 3 * sizeof(Type *));
-                    Sym *fs = implicit_func(name, ft);
+                    Sym *fs = implicit_func(name, rt);
                     ps[0] = ps[1] = ps[2] = ft;
+                    if (kind == 'n' || kind == 'L' || kind == 'p' || kind == 'P') {
+                        ps[1] = kind == 'n' ? ty_int : kind == 'L' ? ty_long : type_ptr(kind == 'p' ? ty_int : ft);
+                        np = 2;
+                    }
                     if (fs->ty->oldstyle)
-                        fs->ty = type_func(ft, ps, 0, (u32)np, 0, 0);
+                        fs->ty = type_func(rt, ps, 0, (u32)np, 0, 0);
                 }
                 return 0;
             }

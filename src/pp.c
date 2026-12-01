@@ -7,7 +7,7 @@
 #define MAX_PARAMS 127
 #define MAX_INCLUDE_DEPTH 200
 
-enum { BI_NONE, BI_LINE, BI_FILE, BI_COUNTER, BI_LEVEL, BI_HAS_ATTR, BI_PRAGMA, BI_HAS_INCLUDE };
+enum { BI_NONE, BI_LINE, BI_FILE, BI_COUNTER, BI_LEVEL, BI_HAS_ATTR, BI_PRAGMA, BI_HAS_INCLUDE, BI_HAS_C_ATTR };
 static SrcFile *find_include(const char *name, size_t namelen, int angled, int next, u32 *where);
 
 typedef struct Macro {
@@ -349,13 +349,18 @@ static int expand(Macro *m, const Token *name)
             push_src(list, 1, 0, name->loc, lead, 0);
             return 1;
         }
-        if (m->builtin == BI_HAS_ATTR) {
+        if (m->builtin == BI_HAS_ATTR || m->builtin == BI_HAS_C_ATTR) {
             /* __has_attribute(name): 1 for the attributes mcc acts on or can leave alone */
             static const char *const known[] = {"packed", "weak", "noreturn", "always_inline", "noinline", "used",
                                                 "gnu_inline", "naked", "error", "aligned", "section", "alias",
                                                 "mode", "unused", "const", "pure", "format", "cold", "malloc",
                                                 "deprecated", "warn_unused_result", 0};
-            int yes = 0, depth = 0, k;
+            /* __has_c_attribute(name) (C23): when the standard took the attribute, as a year and a month; 1 for
+               "gnu::name" where __has_attribute(name) is 1 */
+            static const char *const std[] = {"deprecated", "201904L", "fallthrough", "201910L", "maybe_unused", "202106L",
+                                              "nodiscard", "202003L", "noreturn", "202202L", "_Noreturn", "202202L", 0};
+            const char *val = 0;
+            int yes = 0, depth = 0, k, nid = 0, gnu = 0;
             if (!next_is_lparen())
                 return 0;
             for (;;) {
@@ -378,14 +383,25 @@ static int expand(Macro *m, const Token *name)
                         sp += 2;
                         sl -= 4;
                     }
+                    yes = 0;
+                    val = 0;
                     for (k = 0; known[k]; k++)
                         if (strlen(known[k]) == sl && memcmp(known[k], sp, sl) == 0)
                             yes = 1;
+                    for (k = 0; std[k] && !nid; k += 2)
+                        if (strlen(std[k]) == sl && memcmp(std[k], sp, sl) == 0)
+                            val = std[k + 1];
+                    if (!nid)
+                        gnu = sl == 3 && memcmp(sp, "gnu", 3) == 0;
+                    nid++;
                     buf_free(&sb);
                 }
             }
             list = (Token *)arena_alloc_raw(&exp_arena, sizeof(Token));
-            make_token(list, T_NUM, yes ? "1" : "0", 1, name->loc);
+            if (m->builtin == BI_HAS_C_ATTR && nid == 1)
+                make_token(list, T_NUM, val ? val : "0", val ? strlen(val) : 1, name->loc);
+            else
+                make_token(list, T_NUM, yes && (gnu || m->builtin == BI_HAS_ATTR) ? "1" : "0", 1, name->loc);
             push_src(list, 1, 0, name->loc, lead, 0);
             return 1;
         }
@@ -1464,6 +1480,7 @@ void pp_open(const char *path)
     builtin("__INCLUDE_LEVEL__", BI_LEVEL);
     if (opt_gnu) {
         builtin("__has_attribute", BI_HAS_ATTR);
+        builtin("__has_c_attribute", BI_HAS_C_ATTR);
         builtin("__has_include", BI_HAS_INCLUDE);
         builtin("_Pragma", BI_PRAGMA);
     }

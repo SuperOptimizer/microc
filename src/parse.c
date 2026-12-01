@@ -8285,7 +8285,9 @@ static Type *enum_spec(void)
             fresh = 0; /* named before ("enum e;", GNU): it has been taken for an int since, and stays one */
         next();
     }
-    if (opt_cxx && accept(T_COLON)) {
+    /* (C23 has the fixed type too: "enum e : unsigned char { A, B }"; in a record "enum e : 3" is still a bit-field
+       without a name, a width starts with no type) */
+    if ((opt_cxx || (tok.kind == T_COLON && is_declstart(peek()))) && accept(T_COLON)) {
         base = unqual(declspec(0));
         if (!type_is_int(base))
             error_at(tok.loc, "the type under an enumeration must be an integer type");
@@ -8297,7 +8299,7 @@ static Type *enum_spec(void)
     }
     if (!accept(T_LBRACE))
         return base;
-    if (!opt_cxx)
+    if (!opt_cxx && !fixed)
         base = ty_int; /* (the enumerators are ints; the type itself is settled below) */
     while (tok.kind != T_RBRACE) {
         Sym *s;
@@ -8308,7 +8310,7 @@ static Type *enum_spec(void)
         attributes(&at);
         if (accept(T_ASSIGN))
             val = const_int_expr();
-        if (base == ty_int && val != (i64)(i32)val)
+        if (base == ty_int && !fixed && val != (i64)(i32)val)
             s->ty = val == (i64)(u32)val ? ty_uint : ty_long; /* GNU: a constant too big for int */
         if (val < lo)
             lo = val;

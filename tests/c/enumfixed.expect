@@ -1,0 +1,4 @@
+2 1 4 8 2
+short uchar int ull ushort short
+-3 202 3 201 65535 18446744073709551615 4
+exit 0

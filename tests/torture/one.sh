@@ -75,12 +75,13 @@ exec_check() {
     if [ -n "$exp" ]; then
         if [ "$exp_stderr" = 1 ]; then cat "$out/stdout" "$out/stderr" | $filt >"$out/got.$lv"; else $filt <"$out/stdout" >"$out/got.$lv"; fi
         [ "$exp_exit" = 1 ] && echo "exit $rc" >>"$out/got.$lv"
+        if [ "$exp_hash" = 1 ]; then md5sum <"$out/got.$lv" | cut -d' ' -f1 >"$out/got.$lv.md5"; mv "$out/got.$lv.md5" "$out/got.$lv"; fi
         if ! $T_CMP "$exp" "$out/got.$lv" >/dev/null 2>&1; then emit "$lv" OUTDIFF "$(cmp "$exp" "$out/got.$lv" 2>&1 | cut -c1-80 | sed "s|$T_ROOT/||;s|$out/||")"; return; fi
     fi
     emit "$lv" PASS ""
 }
 T_CMP=${T_CMP:-cmp -s}
-runargs=; exp_stderr=0; exp_exit=0; altstd=
+runargs=; exp_stderr=0; exp_exit=0; exp_hash=0; altstd=
 
 # ---- GCC's dg directives, as far as a test's meaning needs them ----
 FOREIGN='aarch64\|arm[^a-z]\|arm\*\|powerpc\|rs6000\|mips\|s390\|sparc\|ia64\|alpha\|hppa\|m68k\|riscv\|avr\|msp430\|sh-\|sh\*\|nvptx\|xtensa\|cris\|bfin\|pdp11\|vax\|h8300\|loongarch\|darwin\|mingw\|cygwin\|solaris\|vxworks\|hpux\|aix\|nios2\|arc-\|csky\|epiphany\|frv\|ft32\|iq2000\|lm32\|m32c\|m32r\|mcore\|microblaze\|mmix\|mn10300\|moxie\|nds32\|or1k\|pru\|rl78\|rx-\|stormy\|tic6x\|tilegx\|v850\|visium\|bpf\|ilp32\|ia32\|x32\|llp64\|int16\|avr_\|arm_\|freebsd\|netbsd\|openbsd\|dragonfly\|uclibc\|musl\|newlib\|tpf'
@@ -229,15 +230,17 @@ llvm-*)
     exp_exit=1; exp_stderr=1
     fl=
     [ -f "$d/$b.reference_output.small" ] && { exp=$d/$b.reference_output.small; fl=-DSMALL_PROBLEM_SIZE; }
-    case $name in *Polybench*) fl="$fl -I$T_ROOT/Benchmarks/Polybench/utilities -DPOLYBENCH_DUMP_ARRAYS -DFP_ABSTOLERANCE=1e-5 -DFMA_DISABLED=1" ;; esac
+    case $name in *Polybench*) [ -z "$fl" ] || fl="$fl -DSMALL_DATASET"; fl="$fl -I$T_ROOT/Benchmarks/Polybench/utilities -DPOLYBENCH_DUMP_ARRAYS -DFP_ABSTOLERANCE=1e-5 -DFMA_DISABLED=1" ;; esac
     case $name in */Vector/AVX512*)
         grep -q avx512bw /proc/cpuinfo || all SKIP "no AVX-512 on this machine"
-        # (their build passes -fms-extensions, for __int64)
-        fl="$fl -mavx512f -mavx512bw -mavx512dq -mavx512vl -D__int64=long" ;;
+        # (their build passes -fms-extensions, for __int64 and __declspec(align(n)))
+        fl="$fl -mavx512f -mavx512bw -mavx512dq -mavx512vl -D__int64=long -D__declspec(x)=__attribute__((x)) -Dalign=aligned" ;;
     esac
     # the arguments their build runs the program with (RUN_OPTIONS in the directory's Makefile; read, never run)
     case $name in */SignlessTypes/*) runargs=31415926 ;; esac
     T_CMP="sh $T_HERE/fpcmp.sh"
+    # the reference is the MD5 of the output where their build says so (HASH_PROGRAM_OUTPUT in CMakeLists.txt; read, never run)
+    if grep -q 'HASH_PROGRAM_OUTPUT' "$d/CMakeLists.txt" 2>/dev/null; then exp_hash=1; T_CMP="cmp -s"; fi
     for lv in $T_LEVELS; do
         # shellcheck disable=SC2086
         compile "$lv" "$out/t.$lv" $STD -w -I"$d" -I"$d/.." $fl "$f" -lm -pthread || continue

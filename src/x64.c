@@ -2708,9 +2708,14 @@ static void sel_phi_moves(u32 b, u32 s)
         if (sb->preds[k] == b)
             pred = k;
     memset(&tmp, 0, sizeof tmp);
-    /* a source that is itself overwritten by this parallel copy is saved first */
+    /* a source that is itself overwritten by this parallel copy is saved first. The source is looked at as the
+       register it is: a value that only names another's register (FUSE_ALIAS: (int) of a 64-bit phi of this block,
+       as iv_widen leaves the old counter) is that phi here, or the phi was written before its low half was read:
+       "to = j" round a loop counting j down gave the next j (sass/px_ra.c's ra_ldlup, tests/x64c/phialias.c) */
     for (p = sb->phis; p; p = f->ins[p].next) {
         u32 src = f->xargs[f->ins[p].a + pred], t = NOREG;
+        while (fused[src] == FUSE_ALIAS)
+            src = f->ins[src].a;
         if (src != p && f->ins[src].op == OP_PHI && f->ins[src].blk == s) {
             t = new_vreg(cls_of(f->ins[src].ty));
             emit(X_MOV, 1, t, VREG0 + src, NOREG);
@@ -2720,6 +2725,8 @@ static void sel_phi_moves(u32 b, u32 s)
     for (p = sb->phis; p; p = f->ins[p].next, n++) {
         u32 src = f->xargs[f->ins[p].a + pred], t;
         memcpy(&t, tmp.p + n * sizeof(u32), sizeof t);
+        while (fused[src] == FUSE_ALIAS)
+            src = f->ins[src].a;
         if (src == p)
             continue;
         if (t != NOREG)

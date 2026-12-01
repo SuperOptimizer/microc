@@ -91,6 +91,7 @@ int sha1sum_main(int argc, char **argv);
 int sha256sum_main(int argc, char **argv);
 int grep_main(int argc, char **argv);
 int diff_main(int argc, char **argv);
+int readelf_main(int argc, char **argv);
 int bc_main(int argc, char **argv);
 int sed_main(int argc, char **argv);
 int find_main(int argc, char **argv);
@@ -230,6 +231,7 @@ static const struct {
     { "egrep", grep_main },
     { "fgrep", grep_main },
     { "diff", diff_main },
+    { "readelf", readelf_main },
     { "bc", bc_main },
     { "sed", sed_main },
     { "find", find_main },

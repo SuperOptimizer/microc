@@ -6738,7 +6738,16 @@ static void primary(Expr *e)
         /* this thread's copy */
         set_expr(e, s->ty, ir_ins(F, OP_TLS, IT_I64, ir_addr(F, sym_obj(s), 0), 0), 1);
     } else {
-        set_expr(e, s->ty, ir_addr(F, sym_obj(s), 0), s->ty->kind != TY_FUNC);
+    {
+        /* an object that is another one under a second name (__attribute__((alias("a")))) is read and written as that one,
+           or the optimiser would take the two names for two objects (gcc.c-torture alias-2.c: "b[off] = 1; a[off] = 2;"
+           read b[off] back as 1). A weak alias may still be replaced when linking and stays itself. */
+        Sym *o = s;
+        if (s->alias && s->ty->kind != TY_FUNC && !(s->aflags & AT_WEAK) && s->alias < names_cap && gsyms[s->alias] &&
+            gsyms[s->alias]->kind == SK_VAR && gsyms[s->alias]->ty && gsyms[s->alias]->ty->kind != TY_FUNC && !gsyms[s->alias]->alias)
+            o = gsyms[s->alias];
+        set_expr(e, s->ty, ir_addr(F, sym_obj(o), 0), s->ty->kind != TY_FUNC);
+    }
     }
 }
 

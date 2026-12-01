@@ -8,6 +8,15 @@ fail=0
 
 ok() { pass=$((pass + 1)); }
 bad() { fail=$((fail + 1)); echo "FAIL: $1"; }
+# skip COUNT what and why: tests that this machine cannot run are said and counted, never taken for passed
+skip() { n=$1; shift; skipped=$((skipped + n)); echo "SKIP: $*"; }
+# the Mach-O writer, mcc's Mach-O linker and the arm64 assembler are checked against an arm64 Mac's own tools
+# (running the executable, codesign, cc, otool): only there
+MAC=0
+[ "$(uname -s)-$(uname -m)" = Darwin-arm64 ] && MAC=1
+# an x86-64 Linux with mcc's C library beside mcc: the static link with mcc's own linker can be tested too
+LXLIBC=0
+[ "$(uname -s)-$(uname -m)" = Linux-x86_64 ] && [ -f "$(dirname "$MCC")/linux-x64/lib/libc.a" ] && LXLIBC=1
 
 # expect_exit name want command...
 expect_exit() {
@@ -150,9 +159,23 @@ if [ -d tests/lto ]; then
     for f in a c; do "$MCC" -flto -c -o "$OUT/lto_$f.o" "tests/lto/$f.c"; done
     "$MCC" -c -o "$OUT/lto_b.o" tests/lto/b.c
     rm -f "$OUT/lto_c.a"
-    "$MCC" ar "$OUT/lto_c.a" "$OUT/lto_c.o"
+    # (mcc ar writes a Mac's archive, mcc elf ar an ELF system's, with the index its linker asks for)
+    if [ "$(uname -s)" = Darwin ]; then "$MCC" ar "$OUT/lto_c.a" "$OUT/lto_c.o"; else "$MCC" elf ar rcs "$OUT/lto_c.a" "$OUT/lto_c.o"; fi
+    : >"$OUT/lto2.out"
     "$MCC" -o "$OUT/lto2" "$OUT/lto_a.o" "$OUT/lto_b.o" "$OUT/lto_c.a" && "$OUT/lto2" >"$OUT/lto2.out"
     if cmp -s "$OUT/lto2.out" tests/lto/expect; then ok; else bad "lto (objects)"; fi
+    if [ $LXLIBC = 1 ]; then
+        # the same two, static, with mcc's C library and its own linker (the -flto objects went to that linker
+        # uncompiled: main was at address 0)
+        : >"$OUT/lto3.out"; : >"$OUT/lto4.out"
+        "$MCC" -mno-glibc -flto -o "$OUT/lto3" tests/lto/a.c tests/lto/b.c tests/lto/c.c && "$OUT/lto3" >"$OUT/lto3.out"
+        if cmp -s "$OUT/lto3.out" tests/lto/expect; then ok; else bad "lto (one command, static)"; fi
+        "$MCC" -mno-glibc -o "$OUT/lto4" "$OUT/lto_a.o" "$OUT/lto_b.o" "$OUT/lto_c.a" && "$OUT/lto4" >"$OUT/lto4.out"
+        if cmp -s "$OUT/lto4.out" tests/lto/expect; then ok; else bad "lto (objects, static)"; fi
+        if nm "$OUT/lto3" | grep -q unused; then bad "lto (dead functions kept, static)"; else ok; fi
+    else
+        skip 3 "lto (static): the static link with mcc's linker is for x86-64 Linux with its C library built (make x64)"
+    fi
     # functions nothing refers to are left out
     if nm "$OUT/lto1" | grep -q unused; then bad "lto (dead functions kept)"; else ok; fi
 fi

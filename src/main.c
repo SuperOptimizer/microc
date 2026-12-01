@@ -351,50 +351,175 @@ static void sys_temp(const char *out_path, Buf *obj)
     sys_obj(path);
 }
 
+/* The static link with mcc's own linker (x86-64 Linux, no sysroot): its inputs wait here until all are known, since
+   -flto objects among them (functions as IR in .mcc.ir, also as members of archives) are merged and compiled as
+   one object first (lto_link), as sys_lto does before the system's linker; they went to the linker as they were,
+   which left main at address 0. What is kept: main, and what the other inputs (and the other members of their
+   archives) refer to by name. */
+typedef struct LxIn {
+    const char *name;
+    const u8 *d;
+    size_t len;
+} LxIn;
+static LxIn *lx_ins;
+static size_t nlx_ins;
+
+static void lx_add(const char *name, const u8 *d, size_t len)
+{
+    if ((nlx_ins & (nlx_ins - 1)) == 0)
+        lx_ins = (LxIn *)xrealloc(lx_ins, (nlx_ins ? nlx_ins * 2 : 1) * sizeof(LxIn));
+    lx_ins[nlx_ins].name = name;
+    lx_ins[nlx_ins].d = d;
+    lx_ins[nlx_ins].len = len;
+    nlx_ins++;
+}
+
+static void lx_add_file(const char *path)
+{
+    size_t len;
+    u8 *d = os_read_file(path, &len);
+    if (!d)
+        die("cannot read %s", path);
+    lx_add(path, d, len);
+}
+
+/* The next ELF object among the members of the archive d (GNU or BSD names), from *at on (8 at first). */
+static int ar_next_elf(const u8 *d, size_t len, size_t *at, const u8 **m, size_t *ml)
+{
+    while (*at + 60 <= len) {
+        const u8 *h = d + *at;
+        size_t size = 0, skip = 0, j, end;
+        for (j = 48; j < 58 && h[j] >= '0' && h[j] <= '9'; j++)
+            size = size * 10 + (size_t)(h[j] - '0');
+        end = *at + 60 + size;
+        if (end > len)
+            return 0;
+        if (memcmp(h, "#1/", 3) == 0) /* (BSD: the name is the first bytes of the member) */
+            for (j = 3; j < 16 && h[j] >= '0' && h[j] <= '9'; j++)
+                skip = skip * 10 + (size_t)(h[j] - '0');
+        *at = end + (end & 1);
+        if (skip > size || size - skip < 64 || memcmp(h + 60 + skip, "\177ELF", 4) != 0)
+            continue; /* (the index, the long names, something else) */
+        *m = h + 60 + skip;
+        *ml = size - skip;
+        return 1;
+    }
+    return 0;
+}
+
+static void lx_flush(const char *entry, int lto)
+{
+    Obj **objs = 0;
+    size_t n = 0, k, nir = 0, before = 0;
+    for (k = 0; k < nlx_ins && opt_arch == ARCH_X64 && lto; k++) {
+        const u8 *d = lx_ins[k].d;
+        size_t len = lx_ins[k].len, at = 8;
+        int ar = len >= 8 && memcmp(d, "!<arch>\n", 8) == 0;
+        if (!ar && !(len >= 64 && memcmp(d, "\177ELF", 4) == 0 && d[16] == 1 && d[17] == 0))
+            continue; /* (a shared object, a thin archive, something else: the linker's) */
+        for (;;) {
+            const u8 *m = d;
+            size_t ml = len;
+            Obj *o;
+            if (ar && !ar_next_elf(d, len, &at, &m, &ml))
+                break;
+            o = elf_read_obj(lx_ins[k].name, m, ml, 1);
+            if (o && o->sec[SEC_IR].len) {
+                nir++;
+            } else {
+                o = elf_read_obj(lx_ins[k].name, m, ml, 0);
+                if (!nir)
+                    before++;
+            }
+            if ((n & (n - 1)) == 0)
+                objs = (Obj **)xrealloc(objs, (n ? n * 2 : 1) * sizeof(Obj *));
+            objs[n++] = o ? o : obj_new(lx_ins[k].name);
+            if (!ar) {
+                if (o && o->sec[SEC_IR].len)
+                    lx_ins[k].d = 0; /* (in the merged object) */
+                break;
+            }
+        }
+    }
+    if (nir) {
+        Buf out;
+        lto_link(objs, &n, entry ? entry : "main");
+        memset(&out, 0, sizeof out);
+        elf_write_obj(&out, objs[before]); /* (lto_link put its object where the first IR object was) */
+        if (getenv("MCC_LTO_KEEP"))
+            os_write_file(getenv("MCC_LTO_KEEP"), out.p, out.len, 0); /* (to look at what the step made) */
+        eld_add("the -flto objects", out.p, out.len, 0);
+    }
+    for (k = 0; k < nlx_ins; k++)
+        if (lx_ins[k].d)
+            eld_add(lx_ins[k].name, lx_ins[k].d, lx_ins[k].len, 0);
+    free(objs);
+    nlx_ins = 0;
+}
+
 /* Link-time optimisation before the system's linker (-flto objects carry their functions as IR in .mcc.ir, which
    ld cannot read): every such object among the inputs is read back, lto_link merges and compiles them as one, and the
    one object it gives takes the place of the first of them; objects of other compilers only say what must be kept
    (their undefined symbols). MCC_LTO_TIME=1 prints how long it took. */
 static void sys_lto(const char *out_path, const char *entry)
 {
-    Obj **objs;
-    size_t n = 0, k, nir = 0, first = (size_t)-1;
+    Obj **objs = 0;
+    size_t n = 0, k, nir = 0, before = 0, first = (size_t)-1;
     u8 *isir;
     int nkept = 0;
     if (!nsys_objs || opt_arch != ARCH_X64)
         return;
-    objs = (Obj **)xmalloc((size_t)nsys_objs * sizeof(Obj *));
     isir = (u8 *)xmalloc((size_t)nsys_objs);
     for (k = 0; k < (size_t)nsys_objs; k++) {
-        size_t len;
+        size_t len, at = 8;
         u8 *d = os_read_file(sys_objs[k], &len);
-        Obj *o = d ? elf_read_obj(sys_objs[k], d, len, 1) : 0;
-        isir[k] = o && o->sec[SEC_IR].len;
-        if (isir[k]) {
-            if (first == (size_t)-1)
-                first = k;
-            nir++;
-        } else if (d) {
-            o = elf_read_obj(sys_objs[k], d, len, 0); /* (only what it needs from the others) */
+        /* (an archive: its -flto members are compiled with the rest; the linker then finds what they define in the
+           object made here, which stands before the archive, and has no need of them) */
+        int ar = d && len >= 8 && memcmp(d, "!<arch>\n", 8) == 0;
+        isir[k] = 0;
+        for (;;) {
+            const u8 *m = d;
+            size_t ml = len;
+            Obj *o;
+            if (ar && !ar_next_elf(d, len, &at, &m, &ml))
+                break;
+            o = d ? elf_read_obj(sys_objs[k], m, ml, 1) : 0;
+            if (o && o->sec[SEC_IR].len) {
+                if (first == (size_t)-1)
+                    first = k;
+                nir++;
+                isir[k] = !ar;
+            } else {
+                if (d)
+                    o = elf_read_obj(sys_objs[k], m, ml, 0); /* (only what it needs from the others) */
+                if (!nir)
+                    before++;
+            }
+            if ((n & (n - 1)) == 0)
+                objs = (Obj **)xrealloc(objs, (n ? n * 2 : 1) * sizeof(Obj *));
+            objs[n++] = o ? o : obj_new(sys_objs[k]);
+            if (!ar)
+                break;
         }
-        objs[n++] = o ? o : obj_new(sys_objs[k]);
         free(d); /* (the object's sections are copies) */
     }
     if (nir) {
         Buf out;
         char *path = (char *)xmalloc(strlen(out_path) + 32);
+        const char **kept = (const char **)xmalloc((size_t)(nsys_objs + 1) * sizeof(char *));
         lto_link(objs, &n, entry);
         memset(&out, 0, sizeof out);
-        elf_write_obj(&out, objs[first]); /* (lto_link put its object where the first IR object was) */
+        elf_write_obj(&out, objs[before]); /* (lto_link put its object where the first IR object was) */
         sprintf(path, "%s.mcc%d.o", out_path, nsys_temps++);
         os_write_file(path, out.p, out.len, 0);
         buf_free(&out);
         for (k = 0; k < (size_t)nsys_objs; k++) {
             if (k == first)
-                sys_objs[nkept++] = path;
-            else if (!isir[k])
-                sys_objs[nkept++] = sys_objs[k];
+                kept[nkept++] = path;
+            if (!isir[k])
+                kept[nkept++] = sys_objs[k];
         }
+        sys_objs = kept;
         nsys_objs = nkept;
     }
     free(isir);
@@ -1178,7 +1303,7 @@ static int cc_main(const char *argv0, int argc, char **argv)
                 if (sysroot)
                     sys_temp(out_path ? out_path : "a.out", &out);
                 else
-                    eld_add(in, out.p, out.len, 0);
+                    lx_add(in, out.p, out.len);
                 continue;
             }
             if (!out_path)
@@ -1197,7 +1322,7 @@ static int cc_main(const char *argv0, int argc, char **argv)
             if (sysroot)
                 sys_obj(in);
             else if (opt_target == TARGET_LINUX)
-                eld_add_file(in, 0);
+                lx_add_file(in);
             else
                 macho_load_file(in, &objs, &nobjs);
             continue;
@@ -1402,7 +1527,7 @@ static int cc_main(const char *argv0, int argc, char **argv)
             if (sysroot)
                 sys_temp(out_path ? out_path : "a.out", &out);
             else
-                eld_add(in, out.p, out.len, 0);
+                lx_add(in, out.p, out.len);
             write_deps(dep_path, out_path ? out_path : "a.out");
             continue;
         }
@@ -1468,12 +1593,14 @@ static int cc_main(const char *argv0, int argc, char **argv)
         return code != 0;
     }
     if (!compile_only && opt_target == TARGET_LINUX && relocatable) {
+        lx_flush(0, 0);
         eld_relocatable(out_path ? out_path : "a.out");
         return 0;
     }
     if (!compile_only && opt_target == TARGET_LINUX) {
         /* A dynamic link (x86-64): asked for (-dynamic, -pie, -shared), or the default by MCC_DYNAMIC=1, unless -static. */
         int dynamic = 0, static_pie = 0;
+        lx_flush(entry, link_mode != 's'); /* (a shared object has no main to start from: its -flto objects are refused) */
         if (opt_arch == ARCH_X64) {
             const char *env = getenv("MCC_DYNAMIC");
             if (!link_mode && !link_static && !sysroot && !nostdlib && lx_lib) {

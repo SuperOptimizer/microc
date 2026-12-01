@@ -248,6 +248,9 @@ static void load_object(const char *name, const u8 *d, size_t len)
         } else if (shndx == 0xfff1) {
             s->def = ABSOLUTE;
         } else {
+            if (shndx < shnum && strcmp(f->secs[shndx].name, ".mcc.ir") == 0)
+                die("%s: %s is still to be compiled (an -flto object that the link-time step did not take: it is not "
+                    "reached from main or from an object given to the link)", name, s->name);
             s->def = DEFINED;
             s->sec = &f->secs[shndx];
         }

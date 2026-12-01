@@ -200,6 +200,8 @@ int opt_avx;           /* x86-64: -mavx, -mavx2, -march=...: GNU vectors may be 
 static int vec_binop_x64(int op, Expr *l, Expr *r);
 static int vec_ity(int mem);
 static int vec_unary_x64(int op, Expr *e);
+static int vec_binop_parts(int op, Expr *l, Expr *r);
+static int vec_unary_parts(int op, Expr *e);
 static u32 id_complex, id_float16, id_bf16, id_real, id_imag, id_alignas, id_alignas2;
 
 /* 1: a GNU vector type, 2: a complex type, else 0 */
@@ -2291,6 +2293,8 @@ static void vec_binop(int op, Expr *l, Expr *r, u32 loc)
         error_at(loc, "invalid operands to binary '%s'", tok_names[op]);
     if (vec_binop_x64(op, l, r))
         return;
+    if (vec_binop_parts(op, l, r))
+        return;
     if (cmp)
         rt = type_vector(int_of_size(type_size(vt->base)), n, 1);
     tmp = new_temp(rt);
@@ -2324,6 +2328,8 @@ static void vec_unary(int op, Expr *e)
     Type *vt = e->ty->canon, *et = vt->base;
     u32 n = (u32)vt->len, i, tmp;
     if (vec_unary_x64(op, e))
+        return;
+    if (vec_unary_parts(op, e))
         return;
     tmp = new_temp(vt);
     for (i = 0; i < n; i++) {
@@ -4297,6 +4303,84 @@ static int vec_unary_x64(int op, Expr *e)
         return 0;
     a = ir_load(F, vec_ity(mem), mem, e->v);
     vec_result(e, vt, vec_ins(op == T_TILDE ? OP_NOT : fl ? OP_FNEG : OP_NEG, vec_ity(mem), lane, a, 0));
+    return 1;
+}
+
+/* A vector wider than the registers there are (64 bytes without AVX-512, 128 bytes and more with it) that is a whole
+   number of them: the type of one part (32 bytes, or 64 with AVX-512) and how many parts, else 0. Such a vector stays
+   a record in memory, but its arithmetic is done a register at a time, not a lane at a time. */
+static Type *vec_part(Type *t, u32 *parts)
+{
+    u64 size, ps;
+    Type *vt;
+    if (opt_arch != ARCH_X64 || cur_fn_dev || VK(t) != 1 || !(opt_avx || cur_fn_avx) || getenv("MCC_NOVPARTS"))
+        return 0;
+    vt = t->canon;
+    size = type_size(vt);
+    ps = opt_avx512 || cur_fn_avx512 ? 64 : 32;
+    if (size <= ps || size % ps || vt->len % (size / ps) || vec_lane(vt) < 0)
+        return 0;
+    *parts = (u32)(size / ps);
+    return type_vector(vt->base, (u32)(vt->len / (size / ps)), 1);
+}
+
+/* part j (of type pt) of the vector e, or e itself if it is a scalar */
+static void vec_part_of(Expr *e, Type *pt, u32 j, Expr *out)
+{
+    *out = *e;
+    if (VK(e->ty) == 1)
+        set_expr(out, pt, j ? ir_ins(F, OP_ADD, IT_I64, e->v, ir_const(F, IT_I64, j * type_size(pt))) : e->v, 0);
+}
+
+/* l op r part by part (vec_part); 0 if the vectors have no such parts or the parts no instruction for op */
+static int vec_binop_parts(int op, Expr *l, Expr *r)
+{
+    Type *vt = VK(l->ty) ? l->ty->canon : r->ty->canon, *rt = vt, *pt;
+    u32 parts = 0, j, tmp = 0, pv;
+    int pmem;
+    if (VK(l->ty) && VK(r->ty) && l->ty->canon != r->ty->canon)
+        return 0;
+    pt = vec_part(vt, &parts);
+    if (!pt)
+        return 0;
+    if (op >= T_LT && op <= T_NE)
+        rt = type_vector(int_of_size(type_size(vt->base)), (u32)vt->len, 1);
+    for (j = 0; j < parts; j++) {
+        Expr a, b;
+        vec_part_of(l, pt, j, &a);
+        vec_part_of(r, pt, j, &b);
+        if (!vec_binop_x64(op, &a, &b))
+            return 0; /* (the first part: nothing is made yet but loads that nothing reads) */
+        if (j == 0)
+            tmp = new_temp(rt);
+        pmem = vec_memx(a.ty);
+        pv = ir_load(F, vec_ity(pmem), pmem, a.v);
+        ir_store(F, pmem, j ? ir_ins(F, OP_ADD, IT_I64, tmp, ir_const(F, IT_I64, j * type_size(pt))) : tmp, pv);
+    }
+    set_expr(l, rt, tmp, 0);
+    return 1;
+}
+
+static int vec_unary_parts(int op, Expr *e)
+{
+    Type *vt = e->ty->canon, *pt;
+    u32 parts = 0, j, tmp = 0, pv;
+    int pmem;
+    pt = vec_part(vt, &parts);
+    if (!pt)
+        return 0;
+    for (j = 0; j < parts; j++) {
+        Expr a;
+        vec_part_of(e, pt, j, &a);
+        if (!vec_unary_x64(op, &a))
+            return 0;
+        if (j == 0)
+            tmp = new_temp(vt);
+        pmem = vec_memx(a.ty);
+        pv = ir_load(F, vec_ity(pmem), pmem, a.v);
+        ir_store(F, pmem, j ? ir_ins(F, OP_ADD, IT_I64, tmp, ir_const(F, IT_I64, j * type_size(pt))) : tmp, pv);
+    }
+    set_expr(e, vt, tmp, 0);
     return 1;
 }
 

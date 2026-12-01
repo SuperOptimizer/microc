@@ -14,7 +14,8 @@ typedef __builtin_va_list __gnuc_va_list;
 #define _VA_LIST
 typedef __gnuc_va_list va_list;
 #endif
-#define va_start(ap, last) __builtin_va_start(ap, last)
+/* (C23: the last named parameter need not be given, and there need be none) */
+#define va_start(ap, ...) __builtin_va_start(ap)
 #define va_arg(ap, type) __builtin_va_arg(ap, type)
 #define va_end(ap) __builtin_va_end(ap)
 #define va_copy(d, s) __builtin_va_copy(d, s)

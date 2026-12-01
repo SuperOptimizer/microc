@@ -7040,6 +7040,13 @@ static void primary(Expr *e)
             return;
         }
     }
+    if (!s && !opt_cxx && peek()->kind == T_LPAREN && strcmp(intern_str(tok.v), "alloca") == 0) {
+        /* alloca with no declaration is the builtin, as gcc and clang have it (it is no function of the C library
+           to declare as int alloca() and call) */
+        tok.v = intern_cstr("__builtin_alloca");
+        if (builtin(e))
+            return;
+    }
     if (!s) {
         /* C89: a call to an undeclared function declares it as int f(); C++ / CUDA have no implicit declarations (nvcc and
            clang stop here: a missing header showed up only at the link, as an undefined int-returning function) */

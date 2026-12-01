@@ -159,6 +159,26 @@ void inline_save(Func *f)
                 return;
             if (i->op == OP_CALL && f->ins[i->c].op == OP_ADDR && f->ins[i->c].a == f->sym)
                 return; /* recursive */
+            /* stack taken by alloca or a variable length array is given back when the function returns: in a
+               caller's loop it would pile up (llvm 2004-08-12-InlinerAndAllocas.c ran out of stack). A function
+               declared always_inline is taken at its word, as by gcc */
+            if (i->op == OP_CALL && (i->flags & IF_ALLOCA) && f->ins[i->c].op == OP_CONST && f->ins[i->c].a == 0 &&
+                opt_inline_mode != 1)
+                return;
+            /* setjmp returns a second time, into a frame that must still be this function's: what the caller holds in
+               registers was saved by the call of this function, and is as it was then (llvm 2008-07-13-InlineSetjmp.c:
+               main's own variable, written through a pointer before the longjmp, read back as before) */
+            if (i->op == OP_CALL && !(i->flags & (IF_ASM | IF_ATOMIC | IF_ALLOCA)) && f->ins[i->c].op == OP_ADDR && opt_obj &&
+                opt_obj->syms[f->ins[i->c].a].name) {
+                const char *cn = intern_str(opt_obj->syms[f->ins[i->c].a].name);
+                if (cn[0] == '_')
+                    cn++;
+                if (cn[0] == '_')
+                    cn++;
+                if (strcmp(cn, "setjmp") == 0 || strcmp(cn, "sigsetjmp") == 0 || strcmp(cn, "vfork") == 0 ||
+                    strcmp(cn, "getcontext") == 0)
+                    return;
+            }
         }
     }
     /* a function the profile saw running is kept up to a larger size, for

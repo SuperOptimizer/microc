@@ -133,7 +133,7 @@ fi
 # ssh: Dropbear, built by mcc from its source (mkssh.sh); not ours. Keys only; no key is in the image.
 if [ -f $D/linux-x64/ssh/dropbearmulti ]; then
     cp $D/linux-x64/ssh/dropbearmulti $R/usr/dropbearmulti
-    for a in dropbear dbclient ssh dropbearkey scp; do
+    for a in dropbear dbclient ssh dropbearkey; do   # (scp is mbox's own)
         ln -s ../dropbearmulti $R/usr/bin/$a
     done
     cat > $R/usr/bin/start-ssh <<'XEOF'

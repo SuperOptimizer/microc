@@ -62,6 +62,8 @@ int zstd_main(int argc, char **argv);
 int xz_main(int argc, char **argv);
 int zip_main(int argc, char **argv);
 int unzip_main(int argc, char **argv);
+int msync_main(int argc, char **argv);
+int scp_main(int argc, char **argv);
 int patch_main(int argc, char **argv);
 int init_main(int argc, char **argv);
 int timeout_main(int argc, char **argv);
@@ -160,6 +162,8 @@ static const struct {
     { "xzcat", xz_main },
     { "zip", zip_main },
     { "unzip", unzip_main },
+    { "msync", msync_main },
+    { "scp", scp_main },
     { "patch", patch_main },
     { "tar", tar_main },
     { "init", init_main },

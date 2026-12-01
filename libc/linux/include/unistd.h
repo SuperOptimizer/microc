@@ -7,6 +7,10 @@
 #define SEEK_SET 0
 #define SEEK_CUR 1
 #define SEEK_END 2
+#ifdef __linux__ /* (where a file's data and holes are: Linux's numbers) */
+#define SEEK_DATA 3
+#define SEEK_HOLE 4
+#endif
 #define F_OK 0
 #define X_OK 1
 #define W_OK 2

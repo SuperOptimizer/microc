@@ -51,8 +51,10 @@ struct fstrim_range {
 #define INR_OPEN_MAX 4096
 #define BLOCK_SIZE_BITS 10
 #define BLOCK_SIZE (1 << BLOCK_SIZE_BITS)
+#ifndef SEEK_DATA
 #define SEEK_DATA 3
 #define SEEK_HOLE 4
+#endif
 /* reflinks: a file's extents shared into another (btrfs, xfs), and a range of them */
 struct file_clone_range { __s64 src_fd; __u64 src_offset, src_length, dest_offset; };
 #define FICLONE _IOW(0x94, 9, int)

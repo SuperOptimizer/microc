@@ -323,7 +323,9 @@ int cp_main(int argc, char **argv)
         }
         for (p = argv[i] + 1; *p; p++) {
             if (*p == 'r' || *p == 'R')
-                flags |= CP_REC;
+                flags |= CP_REC | CP_LINKS; /* (links in a tree are copied as links unless -L follows) */
+            else if (*p == 'L')
+                flags &= ~CP_LINKS;
             else if (*p == 'a')
                 flags |= CP_REC | CP_LINKS | CP_KEEP;
             else if (*p == 'd' || *p == 'P')

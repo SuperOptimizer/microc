@@ -353,7 +353,7 @@ static int minmax_of(Ins *i)
            values, give e, as the select's false arm does (minps likewise with <). With >= or <= equal values
            give t, which differs only in a zero's sign: -fno-signed-zeros. */
         int strict = q->op == OP_FGT || q->op == OP_FLT;
-        if (opt_arch != ARCH_X64 || !(q->op >= OP_FLT && q->op <= OP_FGE) || (!strict && !opt_no_signed_zeros))
+        if (opt_arch != ARCH_X64 || !(q->op >= OP_FLT && q->op <= OP_FGE) || (!strict && !(f->fp & FP_NSZ)))
             return 0;
         gt = q->op == OP_FGT || q->op == OP_FGE;
         if (q->a != i->b)
@@ -1074,8 +1074,8 @@ static int try_loop(u32 l, u32 n0)
                every lane. What differs is the order in which the lanes' results are combined, and that changes only
                which zero comes out: so -fno-signed-zeros suffices when the false arm keeps m. m = m > x ? m : x keeps
                the last NaN seen, an order no lanes can follow: that one needs -ffinite-math-only. */
-            int fl = (ri->ty == IT_F32 || ri->ty == IT_F64) && opt_fast_math && opt_arch == ARCH_X64 &&
-                     (opt_finite_math || (opt_no_signed_zeros && takes_x_when_true));
+            int fl = (ri->ty == IT_F32 || ri->ty == IT_F64) && (f->fp & FP_REASSOC) && opt_arch == ARCH_X64 &&
+                     ((f->fp & FP_FINITE) || ((f->fp & FP_NSZ) && takes_x_when_true));
             if ((ri->ty != IT_I32 && !fl) || INV(ri->a) || cnt[ri->a] != 1 || cnt[ph] != 2 || (ri->b != ph && ri->c != ph) || x == ph ||
                 !((q->a == x && q->b == ph) || (q->a == ph && q->b == x)))
                 MISS("a value carried from one iteration to the next that is not a sum, maximum or minimum");
@@ -1100,7 +1100,7 @@ static int try_loop(u32 l, u32 n0)
             /* floating-point sums come out differently when added in another order: only on request.
                x86-64: any |= s[k], all &= m[i], parity ^= b[i] likewise, in any order (MCC_NOVECBITRED: not) */
             int bitred = (ri->op == OP_OR || ri->op == OP_AND || ri->op == OP_XOR) && vec_bitred && (ri->ty == IT_I32 || ri->ty == IT_I64);
-            if (!(ri->op == OP_ADD || (ri->op == OP_FADD && opt_fast_math) || bitred) || (ri->a != ph && ri->b != ph) || ri->a == ri->b ||
+            if (!(ri->op == OP_ADD || (ri->op == OP_FADD && (f->fp & FP_REASSOC)) || bitred) || (ri->a != ph && ri->b != ph) || ri->a == ri->b ||
                 cnt[ph] != 1)
                 MISS("a value carried from one iteration to the next that is not a sum (floating-point sums need -ffast-math)");
             red_op[nred] = ri->op;
@@ -1992,7 +1992,7 @@ static int try_loop(u32 l, u32 n0)
             } else if (ir_opcount_tab[in.op] == 1) {
                 /* x86-64 takes only unsigned values below 2^31 (x64_has): the signed conversion */
                 nv = mk(V, opt_arch == ARCH_X64 && in.op == OP_UITOF ? OP_SITOF : opt_arch == ARCH_X64 && in.op == OP_FTOUI ? OP_FTOSI : in.op, vt_of(in.ty), vec_operand(in.a, VP), 0);
-            } else if (in.op == OP_FDIV && INV(in.b) && (opt_reciprocal_math || exact_recip(in.b)) && nsplat < MAX_SPLATS) {
+            } else if (in.op == OP_FDIV && INV(in.b) && ((f->fp & FP_RECIP) || exact_recip(in.b)) && nsplat < MAX_SPLATS) {
                 /* x / c as x * (1 / c), 1 / c worked out once in the preheader: exact when 1 / c is (c a power of
                    two), else -freciprocal-math (in -ffast-math). A vector division takes ten times a multiplication. */
                 for (k = 0; k < nrcp && rcp_of[k] != in.b; k++)

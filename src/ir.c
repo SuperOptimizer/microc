@@ -6,11 +6,18 @@
 
 static void opcount_init(void);
 
+int ir_fp_mode(void)
+{
+    return (opt_fast_math ? FP_REASSOC : 0) | (opt_fp_contract ? FP_CONTRACT : 0) | (opt_reciprocal_math ? FP_RECIP : 0) |
+           (opt_no_signed_zeros ? FP_NSZ : 0) | (opt_finite_math ? FP_FINITE : 0);
+}
+
 Func *ir_func_new(void)
 {
     Func *f = (Func *)xmalloc(sizeof(Func));
     opcount_init();
     memset(f, 0, sizeof *f);
+    f->fp = (u8)ir_fp_mode();
     f->capins = 1024;
     f->ins = (Ins *)xmalloc(f->capins * sizeof(Ins));
     f->capblk = 64;
@@ -1375,11 +1382,12 @@ static u32 fold(Func *f, int op, int ty, u32 a, u32 b)
             /* identities: exact for every x (NaNs, infinities, zeros of either sign) unless said otherwise */
             int ca = ir_is_fconst(f, a, &dx), cb = ir_is_fconst(f, b, &dy);
             int nb = cb && dy == 0 && 1 / dy < 0, pb = cb && dy == 0 && 1 / dy > 0;
-            if ((op == OP_FADD && (nb || (pb && opt_no_signed_zeros))) || (op == OP_FSUB && (pb || (nb && opt_no_signed_zeros))))
+            int nsz = (f->fp & FP_NSZ) != 0;
+            if ((op == OP_FADD && (nb || (pb && nsz))) || (op == OP_FSUB && (pb || (nb && nsz))))
                 return a; /* x + -0, x - +0 (x + +0, x - -0: -fno-signed-zeros) */
-            if (op == OP_FADD && ca && dx == 0 && (1 / dx < 0 || opt_no_signed_zeros))
+            if (op == OP_FADD && ca && dx == 0 && (1 / dx < 0 || nsz))
                 return b;
-            if (op == OP_FSUB && ca && dx == 0 && (1 / dx < 0 || opt_no_signed_zeros))
+            if (op == OP_FSUB && ca && dx == 0 && (1 / dx < 0 || nsz))
                 return ir_ins(f, OP_FNEG, ty, b, 0); /* -0 - x (0 - x: -fno-signed-zeros) */
             if ((op == OP_FMUL || op == OP_FDIV) && cb && (dy == 1.0 || dy == -1.0))
                 return dy == 1.0 ? a : ir_ins(f, OP_FNEG, ty, a, 0);
@@ -1405,7 +1413,7 @@ static u32 fold(Func *f, int op, int ty, u32 a, u32 b)
                     exact = !(bc & (((u64)1 << 52) - 1)) && !(br & (((u64)1 << 52) - 1)) && (bc >> 52 & 0x7ff) && (bc >> 52 & 0x7ff) != 0x7ff &&
                             (br >> 52 & 0x7ff) && (br >> 52 & 0x7ff) != 0x7ff;
                 }
-                if (exact || (opt_reciprocal_math && r - r == 0 && r != 0))
+                if (exact || ((f->fp & FP_RECIP) && r - r == 0 && r != 0))
                     return ir_ins(f, OP_FMUL, ty, a, ir_fconst(f, ty, r));
             }
         }

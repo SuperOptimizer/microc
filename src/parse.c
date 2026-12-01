@@ -11773,6 +11773,7 @@ static void func_def(Sym *s, Type *ty, u32 loc)
     cur_fn_avx = (s->aflags & AT_AVX) != 0;
     cur_fn_avx512 = (s->aflags & AT_AVX512) != 0;
     F->avx = (u8)(opt_avx || cur_fn_avx);
+    F->fp = (u8)ir_fp_mode();
     cur_fn_kernel = cur_fn_dev && (s->aflags & AT_GLOBAL) != 0;
     cur_fn_maxntid = cur_fn_kernel ? s->maxntid & 0xffff : 0;
     opt_dev_parse = cur_fn_dev && ((s->aflags & AT_GLOBAL) || !(s->aflags & AT_HOST)); /* (not what is host code as well) */

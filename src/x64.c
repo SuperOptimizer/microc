@@ -3474,11 +3474,11 @@ static void prepare(void)
     /* -ffp-contract with FMA: a product used only by a sum or difference is rounded with it, in one vfmadd */
     free(fma_sum);
     fma_sum = 0;
-    if (opt_fp_contract && opt_x64_fma) {
+    if ((f->fp & FP_CONTRACT) && opt_x64_fma) {
         fma_sum = (u8 *)xmalloc(f->nins);
         memset(fma_sum, 0, f->nins);
     }
-    for (k = 0; opt_fp_contract && opt_x64_fma && k < nlayout; k++)
+    for (k = 0; (f->fp & FP_CONTRACT) && opt_x64_fma && k < nlayout; k++)
         for (v = f->blk[layout[k]].first; v; v = f->ins[v].next) {
             Ins *i = &f->ins[v];
             u32 side;

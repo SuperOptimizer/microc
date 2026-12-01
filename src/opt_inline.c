@@ -38,6 +38,7 @@ typedef struct Body {
     u8 has_sret;
     u8 variadic;
     u8 avx;
+    u8 fp;
     u8 always; /* always_inline */
     u8 hinted; /* declared inline (opt_inline_mode 3): opt_inline_hint instead of opt_inline_limit */
     u8 once;   /* called from one place only (opt_inline_once): up to ONCE_INLINE_INS there */
@@ -126,6 +127,7 @@ static Body *body_copy(Func *f)
     y->has_sret = f->has_sret;
     y->variadic = f->variadic;
     y->avx = f->avx;
+    y->fp = f->fp;
     y->copies = f->copies;
     return y;
 }
@@ -253,6 +255,7 @@ static void body_load(Func *f, Body *y, u32 sym)
     f->has_sret = y->has_sret;
     f->variadic = y->variadic;
     f->avx = y->avx;
+    f->fp = y->fp;
     f->copies = y->copies;
     f->sym = sym;
     ir_rehash(f);
@@ -650,6 +653,8 @@ int inline_calls(Func *fn)
             if (c->op != OP_ADDR || c->b != 0 || c->a >= nbodies || !bodies[c->a] || c->a == f->sym)
                 continue;
             y = bodies[c->a];
+            if (y->fp != f->fp)
+                continue; /* a strict function's arithmetic stays strict, a fast one's fast: each keeps its own body */
             if (i->ty != y->ret_ty || (f->nins > MAX_CALLER_INS && !y->always && !(opt_dev_fn && y->size <= 16 + y->nparams)))
                 continue;
             {

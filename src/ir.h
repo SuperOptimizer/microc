@@ -191,10 +191,22 @@ typedef struct Func {
     u8 has_sret; /* parameter 0 is the struct return pointer; 1 + n: the caller wants the n bytes in x0 and x1 */
     u8 variadic;
     u8 avx; /* x86-64: compiled for AVX (-mavx2 ..., or target("avx2")): 128-bit vector work in VEX encoding */
+    u8 fp;  /* FP_*: what may be done to this function's floating-point arithmetic (ir_fp_mode() from the options when the function
+               is made; a strict region clears bits). Every transformation that is not exact asks here, not the options. */
     const char *name;
     Arena arena; /* predecessor lists and other per-function data */
 } Func;
 
+/* Func.fp. None of them lets a value be changed where it is only carried (assigned, selected, loaded, stored, passed,
+   returned, its bits read): FP_FINITE and FP_NSZ are about comparisons and arithmetic alone. Functions with different
+   bits are not put in line in one another (opt_inline.c); -flto keeps the bits with the function (lto.c). */
+#define FP_REASSOC 1   /* -fassociative-math: sums and products may be reordered (vector reductions) */
+#define FP_CONTRACT 2  /* -ffp-contract=fast: a * b + c may be rounded once */
+#define FP_RECIP 4     /* -freciprocal-math: x / c may be x * (1 / c) */
+#define FP_NSZ 8       /* -fno-signed-zeros: +0 and -0 may be taken for each other in arithmetic */
+#define FP_FINITE 16   /* -ffinite-math-only: a comparison's or an operation's operands may be taken for finite numbers */
+#define FP_FAST 31
+int ir_fp_mode(void); /* the bits the command line's options give */
 Func *ir_func_new(void);
 void ir_rehash(Func *f);
 int ir_is_bool(Func *f, u32 v, int depth); /* is v known to be 0 or 1? */

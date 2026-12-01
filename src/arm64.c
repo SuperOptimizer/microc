@@ -2331,7 +2331,7 @@ static void prepare(void)
         }
     }
     /* -ffp-contract=fast: a product used once, by a sum or difference, becomes part of it */
-    for (k = 0; opt_fp_contract && k < nlayout; k++) {
+    for (k = 0; (f->fp & FP_CONTRACT) && k < nlayout; k++) {
         Block *bb = &f->blk[layout[k]];
         for (v = bb->first; v; v = f->ins[v].next) {
             Ins *i = &f->ins[v];

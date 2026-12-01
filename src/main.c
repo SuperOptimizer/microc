@@ -547,7 +547,7 @@ static void target_macros(void)
         "__PTRDIFF_MAX__=0x7fffffffffffffffL", "__INTMAX_MAX__=0x7fffffffffffffffL",
         "__UINTMAX_MAX__=0xffffffffffffffffUL", "__INTPTR_MAX__=0x7fffffffffffffffL",
         "__UINTPTR_MAX__=0xffffffffffffffffUL", "__WCHAR_MAX__=0xffffffffU", "__WCHAR_MIN__=0U",
-        "__USER_LABEL_PREFIX__=", "__REGISTER_PREFIX__=", "__GNUC_GNU_INLINE__", "__OPTIMIZE__",
+        "__USER_LABEL_PREFIX__=", "__REGISTER_PREFIX__=", "__GNUC_GNU_INLINE__",
         "__NO_MATH_ERRNO__", "__STDC_HOSTED__=1", "__STDC_NO_THREADS__=1",
         "__ATOMIC_RELAXED=0", "__ATOMIC_CONSUME=1", "__ATOMIC_ACQUIRE=2", "__ATOMIC_RELEASE=3", "__ATOMIC_ACQ_REL=4",
         "__ATOMIC_SEQ_CST=5", "__GCC_ATOMIC_BOOL_LOCK_FREE=2", "__GCC_ATOMIC_CHAR_LOCK_FREE=2",
@@ -570,6 +570,8 @@ static void target_macros(void)
         pp_define("__MCC_NOLDGV"); /* mcuda_device.h: __ldg of the vector types field by field (for the GPU A/B) */
     if (getenv("MCC_WMMASOFT"))
         pp_define("__MCC_WMMA_SOFT"); /* mma.h: nvcuda::wmma in plain arithmetic, no tensor core (the sums as before 2026-11-28) */
+    if (opt_level)
+        pp_define("__OPTIMIZE__"); /* (not at -O0: headers and programs ask it whether calls are folded and inlined) */
     if (opt_c99)
         pp_define("restrict=__restrict");
     if (opt_c23)

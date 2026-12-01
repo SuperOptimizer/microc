@@ -32,16 +32,54 @@ void opt_cfg_clean(Func *f)
                 f->ins[v].blk = 0;
                 f->ins[v].prev = f->ins[v].next = 0;
             }
+            for (v = bb->phis; v; v = nx) {
+                nx = f->ins[v].next;
+                f->ins[v].blk = 0;
+                f->ins[v].next = 0;
+            }
             bb->first = bb->last = bb->phis = 0;
             bb->npreds = 0;
             bb->term = TERM_NONE;
             continue;
         }
+        /* The predecessors that cannot be reached go, and with each the argument every phi of the block has for
+           it. (The arguments stayed: after the first promotion there are phis, and one of a block that lost a
+           predecessor here then had an argument too many, each read for the wrong predecessor from there on -
+           csmith seed 1333 at -O2: "inlining met an unmapped value", the argument of the edge that was gone.) */
         n = 0;
         for (k = 0; k < bb->npreds; k++)
-            if (f->blk[bb->preds[k]].flag)
+            if (f->blk[bb->preds[k]].flag) {
+                if (n != k) {
+                    u32 v;
+                    for (v = bb->phis; v; v = f->ins[v].next)
+                        f->xargs[f->ins[v].a + n] = f->xargs[f->ins[v].a + k];
+                }
                 bb->preds[n++] = bb->preds[k];
-        bb->npreds = n;
+            }
+        if (n != bb->npreds) {
+            u32 v, nx;
+            for (v = bb->phis; v; v = nx) {
+                Ins *i = &f->ins[v];
+                nx = i->next;
+                i->b = n;
+                if (n == 1) {
+                    /* one way in: the phi is that value (a phi that names only itself: of a loop that cannot be
+                       entered any more, any value will do) */
+                    u32 with = ir_resolve(f, f->xargs[i->a]);
+                    if (with == v)
+                        with = i->ty == IT_F32 || i->ty == IT_F64 ? ir_fconst_bits(f, i->ty, 0) : ir_const(f, i->ty, 0);
+                    i = &f->ins[v];
+                    i->op = OP_COPY;
+                    i->a = with;
+                    i->blk = 0;
+                    i->next = 0;
+                    f->copies = 1;
+                }
+            }
+            if (n == 1)
+                bb->phis = 0;
+            bb->npreds = n;
+        }
     }
     free(stack);
 }

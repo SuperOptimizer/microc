@@ -21,9 +21,10 @@ P=libc/ext/curl
 O=$D/linux-x64/obj/curl
 rm -rf $O $D/linux-x64/curl
 mkdir -p $O $D/linux-x64/curl
-# DYNAMIC=1: linked dynamically against our own libc.so instead (interpreter /usr/lib/ld-mcc-x86_64.so.1, or MCC_INTERP);
-# the third-party libraries stay the static archives.
-LINK=-static; [ -z "$DYNAMIC" ] || LINK=-dynamic
+# Linked dynamically against our own libc.so (the third-party libraries stay the static archives); the interpreter it
+# names is the loader beside the compiler's libc.so, so that it runs where it is built (the tests), and mkhostfs.sh
+# gives it the image's when it puts it there. STATIC=1: linked statically, as it used to be.
+LINK=-dynamic; [ -z "$STATIC" ] || LINK=-static
 CC="$MCC --target=x86_64-linux-gnu -mno-glibc -O2"
 fl="-DCURL_OS=\"x86_64-linux-mcc\" -D_GNU_SOURCE -DHAVE_CONFIG_H -DCURL_STATICLIB -DULIBS_THREADS -I$P -I$Z/include -I$Z/lib -I$Z/src -I$X/include"
 objs=

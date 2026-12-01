@@ -24,9 +24,10 @@ rm -rf $O $D/linux-x64/git
 mkdir -p $O $D/linux-x64/git
 (cd $Z && tar cf - .) | (cd $O && tar xf -)
 cd $O
-# DYNAMIC=1: linked dynamically against our own libc.so instead (interpreter /usr/lib/ld-mcc-x86_64.so.1, or MCC_INTERP);
-# the third-party libraries stay the static archives.
-LINK=-static; [ -z "$DYNAMIC" ] || LINK=-dynamic
+# Linked dynamically against our own libc.so (the third-party libraries stay the static archives); the interpreter it
+# names is the loader beside the compiler's libc.so, so that it runs where it is built (the tests), and mkhostfs.sh
+# gives it the image's when it puts it there. STATIC=1: linked statically, as it used to be.
+LINK=-dynamic; [ -z "$STATIC" ] || LINK=-static
 cat > config.mak <<XEOF
 CC = $MCC --target=x86_64-linux-gnu -mno-glibc
 AR = $MCC ar

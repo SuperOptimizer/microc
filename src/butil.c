@@ -666,3 +666,50 @@ int elf_objdump_main(int argc, char **argv)
     }
     return 0;
 }
+
+/* ---- interp FILE [PATH]: the interpreter (loader) a dynamically linked program names; with PATH it is set, in place ----
+   A program linked in a build tree names that tree's loader, so that it runs where it was built; installed into a root
+   file system it must name the loader's place there (mkhostfs.sh). The new name goes into the room of the old one, which
+   must be at least as long. A file that is no ELF program with an interpreter is left alone: status 1, nothing said. */
+int elf_interp_main(int argc, char **argv)
+{
+    size_t len, n;
+    u8 *d;
+    u64 phoff, off, size;
+    u32 k, phnum;
+    if (argc < 1 || argc > 2)
+        die("usage: interp FILE [PATH]");
+    d = os_read_file(argv[0], &len);
+    if (!d)
+        die("interp: cannot read %s", argv[0]);
+    if (len < 64 || d[0] != 0x7f || d[1] != 'E' || d[2] != 'L' || d[3] != 'F' || d[4] != 2 || d[5] != 1)
+        return 1;
+    phoff = (u64)d[32] | (u64)d[33] << 8 | (u64)d[34] << 16 | (u64)d[35] << 24 | (u64)d[36] << 32 | (u64)d[37] << 40;
+    phnum = (u32)d[56] | (u32)d[57] << 8;
+    for (k = 0; k < phnum; k++) {
+        const u8 *ph = d + phoff + 56 * (u64)k;
+        if (phoff + 56 * (u64)(k + 1) > len)
+            return 1;
+        if (((u32)ph[0] | (u32)ph[1] << 8 | (u32)ph[2] << 16 | (u32)ph[3] << 24) != 3)
+            continue;
+        off = (u64)ph[8] | (u64)ph[9] << 8 | (u64)ph[10] << 16 | (u64)ph[11] << 24 | (u64)ph[12] << 32;
+        size = (u64)ph[32] | (u64)ph[33] << 8 | (u64)ph[34] << 16 | (u64)ph[35] << 24;
+        if (off + size > len || !size || d[off + size - 1])
+            return 1;
+        if (argc == 1) {
+            printf("%s\n", (const char *)d + off);
+            return 0;
+        }
+        n = strlen(argv[1]);
+        if (n + 1 > size)
+            die("interp: %s: no room for %s (%lu bytes where %lu are needed)", argv[0], argv[1], (unsigned long)size,
+                (unsigned long)(n + 1));
+        if (strcmp((const char *)d + off, argv[1]) == 0)
+            return 0;
+        memset(d + off, 0, (size_t)size);
+        memcpy(d + off, argv[1], n);
+        os_write_file(argv[0], d, len, 1);
+        return 0;
+    }
+    return 1;
+}

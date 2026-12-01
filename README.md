@@ -771,22 +771,33 @@ times slower than gcc -O2's.
 
 ### Dynamic linking
 
-Static linking is the default and stays it: one file, no loader, nothing to find at run time. The same linker,
-C library and compiler also do dynamic linking, all of it ours: no GNU C library and no `ld.so` is linked,
-loaded or needed (x86-64 Linux only).
+The linker, the C library and the compiler do dynamic linking, all of it ours: no GNU C library and no `ld.so` is
+linked, loaded or needed (x86-64 Linux only). **What `mcc` links when nothing is said** follows the system: where our
+loader is installed at its fixed place, `/usr/lib/ld-mcc-x86_64.so.1` (the root file system of `mkhostfs.sh`, below:
+every program in it is dynamically linked), and the compiler has its `libc.so`, programs are linked dynamically;
+anywhere else (a build tree, a compiler installed under a home directory, a cross build) statically: one file, no
+loader, nothing to find at run time. `-static` and `-dynamic` say it either way, `MCC_DYNAMIC=1` / `0` in the
+environment sets the default.
 
     mcc -fPIC -shared -o libx.so x.c        # a shared object
     mcc -dynamic -o prog main.c -L. -lx     # a dynamically linked program at a fixed address
     mcc -pie -o prog main.c -L. -lx         # the same, loadable anywhere (-fPIE / -fPIC are accepted with it)
     MCC_DYNAMIC=1 mcc -o prog main.c        # dynamic as the default of one build; -static overrides
+    mcc elf interp prog [PATH]              # the interpreter a program names; with PATH: set, in place
     mcc -static-pie -o prog main.c          # static and loadable anywhere: no loader, it relocates itself
     make test-dyn                           # tests/dyn.sh (SELF=0: without the long ones, ORACLE=0: without gcc,
                                             # GPU=1: also cuInit, a context and NVML through NVIDIA's libraries)
 
 **The pieces.** `DIR/linux-x64/lib/libc.so` is the whole C library (libc, libm, pthread, dl in one, as `libc.a` is)
-*and* the loader: `ld-mcc-x86_64.so.1` beside it is a link to it, and `/usr/lib/ld-mcc-x86_64.so.1` is the
-interpreter a program names (`-Wl,--dynamic-linker=PATH`, or `MCC_INTERP=PATH` in the environment of the link,
-for another place: the tests name the build tree's). Run as a command it loads a program:
+*and* the loader (it is linked like a static position-independent program and relocates itself):
+`ld-mcc-x86_64.so.1` beside it is a link to it. The interpreter a program names is, in this order: what
+`-Wl,--dynamic-linker=PATH` says; `MCC_INTERP` of the link's environment; `/usr/lib/ld-mcc-x86_64.so.1` if that is
+there; else the loader beside the compiler's own `libc.so`, by its full path. So a program linked with `-dynamic`
+in a build tree, or by a compiler installed as `~/.local/mcc/mcc` (which has `linux-x64/lib/libc.so` and the loader
+link beside it: nothing in a system directory, no root), runs on that machine as long as that directory is there; it
+is not a program to copy elsewhere, which is why such a compiler links statically unless asked. A program built
+outside the root file system for it gets the fixed name when it is put there (`mcc elf interp`; `mkhostfs.sh` does
+it). Run as a command it loads a program:
 `ld-mcc-x86_64.so.1 [--library-path DIRS] [--preload OBJECTS] [--list] PROGRAM [ARGS]`. A shared object is looked for
 in `LD_LIBRARY_PATH`, the `DT_RUNPATH` / `DT_RPATH` of the object that needs it (`-Wl,-rpath,DIR`; `$ORIGIN`),
 then `/usr/lib` and the usual system directories. `LD_PRELOAD` and `LD_LIBRARY_PATH` are not read by set-id programs.
@@ -830,23 +841,31 @@ x86-64 Linux. `libc.so` binds its own calls to itself (`-Bsymbolic-functions`): 
 program and other objects, not by the library's own callers of it. An object built for the GNU C library is never
 unloaded. Link-time optimisation and dynamic linking do not combine.
 
-**How much it saves.** A program loses the 0.13 to 0.3 MB of C library it had in it; `libc.so` is 0.45 MB once. hello: 142 KB static,
-10 KB dynamic. In the root file system (below; `DYNAMIC=1 mkhostfs.sh`, and `DYNAMIC=1` for `mkcurl.sh`, `mkgit.sh`,
-`mkbash.sh`, `mkssh.sh`), KB static / dynamic: mcc 2,490 / 2,363; mbox 1,001 / 846; curl 1,112 / 946; git 6,152 /
-5,989; dlcheck 155 / 23; gpuinfo 304 / 15; the whole `hostfs.tar` (with curl and git, without bash, ssh and the
-CUDA run time) 31.5 MB / 30.4 MB. So with ten programs it is a megabyte: the
-default stays static, and the choice is for programs that must share one C library with objects they load, or for
-many small ones. Both images pass the same checks (`tests/hostfs.sh`: 34 static, 42 dynamic, where the image's mcc also
-builds shared objects and itself, to its own bytes); mbox, curl, git, bash and Dropbear linked dynamically pass
-`tests/box.sh` (12) and `tests/tools.sh` (232, ssh included) as the static ones do.
+**What it costs and saves.** A program loses the 0.13 to 0.3 MB of C library it had in it; `libc.so` is 0.45 MB
+once. hello: 142 KB static, 10 KB dynamic. In the root file system, KB static (`STATIC=1`) / dynamic: mcc 2,533 / 2,409;
+mbox 1,059 / 899; bash 1,615 / 1,448; curl 1,116 / 946; git 6,183 / 6,022; Dropbear 1,435 / 1,282; gpuinfo 304 / 15;
+dlcheck 156 / 23; the whole `hostfs.tar` with all of them and the CUDA run time 36.6 MB / 36.2 MB, the dynamic one
+with the static rescue mbox (1.06 MB) in it. Starting a program costs more: one that does nothing runs 2 thousand
+instructions of its own and 88 thousand of the kernel's when static, 118 thousand and 224 thousand when dynamic (the
+library is mapped and relocates itself and the program: about 950 relocations, twice, for the move into the first
+thread's area), which was 0.21 against 0.35 ms of processor time per `exec` on a busy 32-thread desk. A build does
+not show it: `make -j12` of ultra (41 compilations and a link, by the image's make, sh and mcc) took 1.7 to 2.3 s
+with the static tools and 1.7 to 1.9 s with the dynamic ones, three runs each. Tests in dynamic mode: `make test-dyn`
+(above); `tests/hostfs.sh` on the default image 75 checks (62 on the `STATIC=1` one), where the image's mcc builds
+shared objects and itself, to its own bytes; mbox, curl, git, bash and Dropbear linked dynamically pass `tests/box.sh`
+(12) and `tests/tools.sh` (ssh included) as the static ones do; ultra built in the image with its default flags
+passes its tests there, the ones on the GPU through NVIDIA's libraries included.
 
 ## hostfs: a container root file system
 
 `mkhostfs.sh MCC OUTDIR` (or `make hostfs`, into `build/hostfs`) makes a root file system for x86-64 Linux
-containers in which every program is built by mcc from this tree against our own C library, statically
-(`DYNAMIC=1`: dynamically against our own `libc.so`, with `/usr/lib/libc.so`, the loader
-`/usr/lib/ld-mcc-x86_64.so.1`, a link to it, and `/usr/linux-x64/lib/libc.so` for the image's compiler to link against;
-see "Dynamic linking". Not the default, and a default image has no shared object in it):
+containers in which every program is built by mcc from this tree and linked dynamically against our own C library:
+`/usr/lib/libc.so`, which is also the loader, `/usr/lib/ld-mcc-x86_64.so.1` (a link to it: the interpreter every
+program names) and `/usr/linux-x64/lib/libc.so` (a link: what the image's compiler links against, by default; see
+"Dynamic linking"). One program is there statically linked as well, `/usr/bin/mbox.static`: the shell and tools for
+the day `libc.so` is missing or broken (`/usr/bin/mbox.static sh`; `mbox.static cp ...`). The third-party libraries
+and the CUDA run time are static archives. `STATIC=1` (`make hostfs STATIC=1`): everything statically linked, no
+shared object and no loader in the image, as it used to be; its mcc then links statically.
 `OUTDIR/rootfs`, the same as `OUTDIR/hostfs.tar` (the archive is written by mbox's `tar`, with owner root and
 one fixed time, so the same tree gives the same bytes), and a `Dockerfile` (`FROM scratch`, `ADD hostfs.tar /`).
 About 12 MB. Nothing in it comes from a distribution. Two things in it are not this tree's: the list of
@@ -882,8 +901,8 @@ orphan a process 1 inherits, passes TERM, INT, HUP and QUIT on to the command an
 
 `tests/hostfs.sh` needs no Docker and no root: on the x86-64 machine it unpacks the archive, checks with that
 machine's `readelf` that every ELF file in it is a static executable or a relocatable object (no interpreter,
-no dynamic section; in a `DYNAMIC=1` image also a program whose interpreter is our loader and that needs only our
-`libc.so`, and that library), and runs `tests/hostfs/smoke.sh` inside it through bubblewrap (`bwrap --bind rootfs /
+no dynamic section) or a program whose interpreter is our loader and that needs only our `libc.so`, or that
+library, and runs `tests/hostfs/smoke.sh` inside it through bubblewrap (`bwrap --bind rootfs /
 --unshare-all --as-pid-1`), started by the image's `init`: the tools, a C program, one with threads, make with
 `ar` and `ld -r`, a program linking every third-party library through `pkg-config`, a CUDA unit compiled,
 linked with `-lcudart` and its kernel run, and mcc building itself to the bytes of the installed `/usr/mcc`. With `UFSM=dir`, ufsm's tests
@@ -896,6 +915,7 @@ code, so kernels run slowly.
 
 ### The GPU from a static program
 
+(And from a dynamically linked one, which is what the image's programs are now: the same code in `libc.so`.)
 The image has no GNU C library and no `ld.so`, and NVIDIA's driver library `libcuda.so.1` is a shared object
 made for both. Three pieces of ours stand in, and nothing of NVIDIA's is in the image: the container run time
 brings the driver's libraries and device nodes, as it does for any image.
@@ -970,7 +990,7 @@ that is a multiple of 4 but not of 8, which `ld.global.nc.v2.u32` does not take 
 
 The image's ssh is **Dropbear, which is not ours** (Matt Johnston's, MIT licence): the second thing in the
 image, after the certificate authorities, that this tree did not write. It is built from its source by mcc
-against our C library, statically, like everything else (`mkssh.sh MCC DIR`; `make hostfs` runs it when
+against our C library like everything else (`mkssh.sh MCC DIR`; `make hostfs` runs it when
 `build/ext/dropbear-2026.90` is there, and otherwise builds an image without ssh and says so in its last
 line; `make hostfs SSH=1` makes that an error): `/usr/dropbearmulti`, one program that is `dropbear` (the server),
 `dbclient` / `ssh` (the client), `dropbearkey` and `scp`. Its `configure` and makefiles are not run:

@@ -22,12 +22,16 @@
 #                                CACERTS, a file of PEM certificates; by default this machine's own:
 #                                /etc/ssl/certs/ca-certificates.crt (Linux) or /etc/ssl/cert.pem (macOS).
 #                                CACERTS=none leaves it out. Nothing is downloaded.
-# DYNAMIC=1: the programs built here (mcc, mbox, dlcheck, gpuinfo) are linked dynamically against our own shared C
-# library instead, which is also their loader: /usr/lib/libc.so, /usr/lib/ld-mcc-x86_64.so.1 (a link to it; what the
-# programs name as their interpreter) and /usr/linux-x64/lib/libc.so (a link: what `mcc -dynamic`, -pie and -shared link
-# against in the image). curl, git, bash and ssh are as their own scripts built them (DYNAMIC=1 there too). The default
-# stays static: an image without DYNAMIC has no shared object and no loader in it, and its mcc links statically
-# (-dynamic would find no libc.so). No GNU C library in either.
+# The programs are linked dynamically against our own shared C library, which is also their loader:
+#   /usr/lib/libc.so, /usr/lib/ld-mcc-x86_64.so.1   the library and the name programs know it by as their interpreter
+#                                (a link); /usr/linux-x64/lib/libc.so (a link): what the image's mcc links against,
+#                                which it does by default there, because the loader is at its place (-static: not)
+#   /usr/bin/mbox.static         the shell and tools once more, statically linked: what still runs when libc.so is
+#                                missing or broken (`/usr/bin/mbox.static sh`; every applet: `mbox.static ls` ...)
+# The programs that other scripts built (curl, git, bash, ssh) name the loader of the build tree, so that they run
+# there; here they are given the image's (`mcc elf interp`). No GNU C library anywhere.
+# STATIC=1: everything linked statically instead, and no shared object or loader in the image (as it was before);
+# then the other scripts must have been run with STATIC=1 too.
 # SOURCE_DATE_EPOCH: the time every member of the archive carries (so that the same tree, with the same
 # certificates, gives the same archive).
 set -e
@@ -49,10 +53,11 @@ if [ ! -f $D/linux-x64/ssh/dropbearmulti ] && [ -n "$SSH" ]; then
     exit 1
 fi
 CC="$MCC --target=x86_64-linux-gnu -mno-glibc"
-LINK=
-if [ -n "$DYNAMIC" ]; then
-    [ -f $D/linux-x64/lib/libc.so ] || { echo "mkhostfs: DYNAMIC=$DYNAMIC, and there is no $D/linux-x64/lib/libc.so (make x64)" >&2; exit 1; }
-    LINK="-dynamic -Wl,--dynamic-linker=/usr/lib/ld-mcc-x86_64.so.1"
+LOADER=/usr/lib/ld-mcc-x86_64.so.1
+LINK=-static
+if [ -z "$STATIC" ]; then
+    [ -f $D/linux-x64/lib/libc.so ] || { echo "mkhostfs: there is no $D/linux-x64/lib/libc.so (make x64; STATIC=1 for an image without it)" >&2; exit 1; }
+    LINK="-dynamic -Wl,--dynamic-linker=$LOADER"
 fi
 EPOCH=${SOURCE_DATE_EPOCH:-1700000000}
 rm -rf $R $T $OUT/hostfs.tar
@@ -67,6 +72,7 @@ for f in box/*.c; do
     objs="$objs $o"
 done
 $CC $LINK -o $R/usr/mbox $objs
+[ -n "$STATIC" ] || $CC -static -o $R/usr/bin/mbox.static $objs
 # dlcheck: what a driver's libraries import that the C library's dlopen has not (libc/linux/dlcheck.c)
 $CC $LINK -Ilibc/linux -o $R/usr/bin/dlcheck libc/linux/dlcheck.c
 # gpuinfo: what nvidia-smi says (the GPUs by the CUDA driver API, NVML's view), from a static program: nvidia-smi is a glibc
@@ -190,11 +196,20 @@ XEOF
 fi
 ln -s usr/bin $R/bin
 ln -s usr/bin $R/sbin
+# the programs other scripts built: their interpreter is the image's loader; in a static image there is none
+for f in $R/usr/bin/bash $R/usr/bin/curl $R/usr/dropbearmulti $(find $R/usr/bin $R/usr/libexec -type f -name 'git*' 2>/dev/null); do
+    [ -f $f ] || continue
+    if [ -z "$STATIC" ]; then
+        $MCC elf interp $f $LOADER || true   # (status 1: no ELF program with an interpreter: a script, or linked statically)
+    elif $MCC elf interp $f > /dev/null; then
+        echo "mkhostfs: STATIC=$STATIC, and ${f#$R} is linked dynamically (build it with STATIC=1 too)" >&2; exit 1
+    fi
+done
 
 # the C library, the third-party libraries, the CUDA headers
 cp -R $D/linux-x64/include $R/usr/linux-x64/include
 cp $D/linux-x64/lib/crt1.o $D/linux-x64/lib/libc.a $R/usr/linux-x64/lib/
-if [ -n "$DYNAMIC" ]; then
+if [ -z "$STATIC" ]; then
     mkdir -p $R/usr/lib
     cp $D/linux-x64/lib/libc.so $R/usr/lib/libc.so
     ln -s libc.so $R/usr/lib/ld-mcc-x86_64.so.1

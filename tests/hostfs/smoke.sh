@@ -217,11 +217,17 @@ XEOF
     is bash-script "$(bash b.sh 2>&1)" "A3HELLOheLLoNhere1"
 fi
 
-# an image made with DYNAMIC=1 has our shared C library, which is the loader too, and its programs are linked against it:
-# a shared object and a program built here find each other, dlopen works, and a static program still links and runs
-dyn=
+# the image has our shared C library, which is the loader too, and its programs are linked against it (not one made with
+# STATIC=1): what mcc links is dynamic unless told otherwise, a shared object and a program built here find each other,
+# dlopen works, a static program still links and runs, and the static mbox is there for the day libc.so is not
 if [ -f /usr/lib/libc.so ]; then
-    dyn=-dynamic
+    echo 'int main(void) { return 0; }' > ddef.c
+    check dyn-default mcc -o ddef ddef.c
+    is dyn-default-interp "$(mcc elf interp ddef)" /usr/lib/ld-mcc-x86_64.so.1
+    is dyn-tools-interp "$(mcc elf interp /usr/mbox) $(mcc elf interp /usr/mcc)" "/usr/lib/ld-mcc-x86_64.so.1 /usr/lib/ld-mcc-x86_64.so.1"
+    is rescue-static "$(mcc elf interp /usr/bin/mbox.static; echo $?)" 1
+    is rescue-runs "$(/usr/bin/mbox.static sh -c 'echo a | /usr/bin/mbox.static tr a b; /usr/bin/mbox.static ls /usr/lib/libc.so')" "b
+/usr/lib/libc.so"
     cat > dso.c <<'XEOF'
 #include <stdio.h>
 __thread int dso_tls = 5;
@@ -257,7 +263,7 @@ fi
 # the compiler builds itself here, to the bytes of the one that is installed
 if [ -f src.tar ]; then
     tar -xf src.tar
-    check self-build mcc $dyn -o mcc2 src/*.c
+    check self-build mcc -o mcc2 src/*.c
     cmp -s mcc2 /usr/mcc && ok self-identical || bad self-identical
 fi
 echo "== done =="

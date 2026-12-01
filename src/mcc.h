@@ -327,6 +327,7 @@ int elf_ld_main(int argc, char **argv);
 int elf_ar_main(int argc, char **argv);
 int elf_nm_main(int argc, char **argv);
 int elf_objdump_main(int argc, char **argv);
+int elf_interp_main(int argc, char **argv);
 int elf_objcopy_main(int argc, char **argv, int strip);
 extern Buf *opt_asm_text; /* -S: inline assembly is collected here, not assembled */
 void pp_define(const char *def); /* "NAME" or "NAME=value" */

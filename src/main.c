@@ -222,9 +222,15 @@ static int unsupported(const char *a)
 
 static int hosted;  /* --hosted: the POSIX flavour of the library on this machine */
 int opt_pic, opt_tls_model, opt_vis_hidden, opt_interpose = 1;
-/* How an x86-64 Linux program is linked against our own C library: 0 statically (the default; MCC_DYNAMIC=1 in the
-   environment makes 'd' the default), 'd' against shared objects (-dynamic), 'p' the same and loadable anywhere
-   (-pie), 's' a shared object (-shared) */
+/* How an x86-64 Linux program is linked against our own C library: 0 statically, 'd' against shared objects
+   (-dynamic), 'p' the same and loadable anywhere (-pie), 's' a shared object (-shared). With none of them said it is 'd'
+   on a system that has our loader at its fixed place, LOADER_PATH (the root file system of mkhostfs.sh), and where
+   the compiler has a libc.so; statically anywhere else (-static: always). MCC_DYNAMIC=1 / 0 in the environment
+   decides the default instead. The interpreter a program names: -Wl,--dynamic-linker=, MCC_INTERP of the
+   environment, LOADER_PATH if it is there, or else the loader beside the compiler's own libc.so, by its full path:
+   so a program linked in a build tree or an installed compiler's directory runs on that machine, with nothing in a
+   system directory. */
+#define LOADER_PATH "/usr/lib/ld-mcc-x86_64.so.1"
 static int link_mode, link_static, pic_said;
 
 /* one option for the linker, from -Wl,... or -Xlinker; next: the one after it, if it is an argument. 2: next was used */
@@ -1431,8 +1437,16 @@ static int cc_main(const char *argv0, int argc, char **argv)
         int dynamic = 0, static_pie = 0;
         if (opt_arch == ARCH_X64) {
             const char *env = getenv("MCC_DYNAMIC");
-            if (!link_mode && !link_static && env && env[0] && env[0] != '0')
-                link_mode = 'd';
+            if (!link_mode && !link_static && !sysroot && !nostdlib && lx_lib) {
+                if (env && env[0])
+                    link_mode = env[0] != '0' ? 'd' : 0;
+                else if (os_exists(LOADER_PATH)) {
+                    char *so = (char *)xmalloc(strlen(lx_lib) + 16);
+                    sprintf(so, "%s/libc.so", lx_lib);
+                    if (os_exists(so))
+                        link_mode = 'd';
+                }
+            }
             static_pie = link_static == 2 && link_mode == 'p';
             if (link_static && link_mode != 's' && !static_pie)
                 link_mode = 0;
@@ -1445,6 +1459,14 @@ static int cc_main(const char *argv0, int argc, char **argv)
                 eld_dyn_option('p', 0);
             if (dynamic && !static_pie && getenv("MCC_INTERP"))
                 eld_dyn_option('J', getenv("MCC_INTERP"));
+            else if (dynamic && !static_pie && link_mode != 's' && !os_exists(LOADER_PATH) && lx_lib) {
+                /* the loader beside our libc.so, if it is there (else the name stays LOADER_PATH: a program for another system) */
+                char *cwd = lx_lib[0] != '/' ? os_getcwd() : 0;
+                char *own = (char *)xmalloc(strlen(lx_lib) + (cwd ? strlen(cwd) : 0) + 32);
+                sprintf(own, "%s%s%s/ld-mcc-x86_64.so.1", cwd ? cwd : "", cwd ? "/" : "", lx_lib);
+                if (os_exists(own))
+                    eld_dyn_option('J', own);
+            }
         } else if (link_mode)
             die("dynamic linking (-shared, -pie, -dynamic) is for x86-64 Linux only");
         /* libraries: -lname is libname.a in a -L directory or mcc's own (in a dynamic link libname.so first); the
@@ -1538,6 +1560,8 @@ int main(int argc, char **argv, char **envp)
                 return elf_ld_main(argc - skip, argv + skip);
             if (strcmp(t, "objdump") == 0)
                 return elf_objdump_main(argc - skip, argv + skip);
+            if (strcmp(t, "interp") == 0)
+                return elf_interp_main(argc - skip, argv + skip);
             if (strcmp(t, "gcc") == 0 || strcmp(t, "cc") == 0 || strcmp(t, "nvcc") == 0) {
                 /* the compiler, for this target */
                 char **v = (char **)xmalloc((size_t)(argc + 3) * sizeof(char *));

@@ -13,7 +13,7 @@ PATH=$G/usr/bin:$D/bin
 export HOME GIT_EXEC_PATH GIT_TEMPLATE_DIR GIT_CONFIG_SYSTEM PATH
 is version "$(git --version)" "git version ${GIT_VERSION:-2.56.1}"
 git config --global user.name Tester && git config --global user.email tester@example.com && git config --global init.defaultBranch main
-is system-config "$(git config --system ssh.variant) $(git config --system core.sshCommand) $(git config --system color.pager)" "ssh /usr/libexec/git-core/git-ssh false"
+is system-config "$(git config --system ssh.variant) $(git config --system core.sshCommand)" "ssh /usr/libexec/git-core/git-ssh"
 git init -q a && cd a || { bad init; exit 0; }
 seq 1 200 > nums; echo one > f; mkdir d; echo two > d/g; ln -s f link
 git add . && git commit -q -m first && ok commit || bad commit
@@ -26,6 +26,14 @@ is diff-text "$(git diff nums | grep '^[-+][^-+]' | tr '\n' ,)" "-100,+hundred,"
 git commit -q -a -m second && is log2 "$(git rev-list --count HEAD)" 2
 git checkout -q -b side HEAD~1 && echo side > s && git add s && git commit -q -m side && git checkout -q main &&
     git merge -q -m merged side && is merge "$(git log --format=%p -1 | wc -w | tr -d ' ') $(cat s)" "2 side"
+# at a terminal git pages through mbox's less, in colour (this machine's python3 makes the terminal)
+if [ -x /usr/bin/python3 ]; then
+    unset LESS
+    /usr/bin/python3 $S/term.py 10 60 'q' git log > ../paged 2>&1
+    is pager-colour "$(grep "$(printf '\033')\[33mcommit" ../paged | wc -l | tr -dc 1-9 | cut -c1 | tr 1-9 yyyyyyyyy) $(tail -1 ../paged)" "y EXIT 0"
+    /usr/bin/python3 $S/term.py 30 60 '' git log --oneline > ../paged 2>&1
+    is pager-short-not-paged "$(grep -c 1049 ../paged) $(grep -c merged ../paged) $(tail -1 ../paged)" "0 1 EXIT 0"
+fi
 git tag -a -m v1 v1 && is tag "$(git describe)" v1
 git stash list > /dev/null && echo dirty >> f && git stash -q && is stash "$(git status --porcelain | grep -c ' M')" 0
 git stash pop -q && git checkout -q f

@@ -1,4 +1,4 @@
-# kill (the applet: env kill; the shell has its own builtin), gzip -t, less and view without a terminal (box/procs.c, box/gzip.c, box/vi.c)
+# kill (the applet: env kill; the shell has its own builtin), gzip -t, less and view without a terminal (box/procs.c, box/gzip.c, box/less.c, box/vi.c)
 env kill -l 9; env kill -l 143
 sleep 30 & p=$!
 env kill -s TERM $p; wait $p; echo "TERM: $?"

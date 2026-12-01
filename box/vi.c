@@ -8,9 +8,8 @@
      insert   text; Enter, Backspace (joins lines), Tab, arrows; Esc back to normal
      :        :w [FILE], :w!, :q, :q!, :wq, :x, :N (line N), :$, :e! (read the file again)
    Tabs show to the next multiple of 8, control characters as ^X, bytes of UTF-8 after the first take no column.
-   less [FILE] / view FILE: the same, read only: what changes the text is refused; q leaves, Space / f and b page.
-   less reads standard input when it is not a terminal (cmd | less; the keys then come from /dev/tty) and copies
-   its input through when standard output is not a terminal. */
+   view FILE: the same, read only: what changes the text is refused; q leaves, Space / f and b page (less is
+   box/less.c). */
 #include "box.h"
 #include <poll.h>
 #include <sys/ioctl.h>

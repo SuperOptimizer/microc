@@ -67,7 +67,7 @@ rm -rf $G/share/gitweb $G/share/perl5 $G/share/locale
 # it takes -p PORT like OpenSSH, so say so. git also passes `-o SendEnv=GIT_PROTOCOL`, which that client does not know
 # and says so on every connection: git-ssh, a few lines of shell beside git's own programs, leaves that out and is
 # what git runs (core.sshCommand; GIT_SSH_COMMAND still takes its place). The pager and the editor are mbox's less and vi.
-# That less shows text as it is, not colours: color.pager = false (colours stay where the output is the terminal itself).
+# (git's LESS=FRX is what that less takes: colours through, nothing paged that fits the screen).
 cat > $G/libexec/git-core/git-ssh <<'XEOF'
 #!/bin/sh
 # git-ssh: ssh as git calls it, without the `-o SendEnv=...` that Dropbear's client does not know (mkgit.sh)
@@ -85,5 +85,5 @@ exec ssh "$@"
 XEOF
 chmod 755 $G/libexec/git-core/git-ssh
 mkdir -p $D/linux-x64/git/etc
-printf '[ssh]\n\tvariant = ssh\n[core]\n\tsshCommand = /usr/libexec/git-core/git-ssh\n[color]\n\tpager = false\n' > $D/linux-x64/git/etc/gitconfig
+printf '[ssh]\n\tvariant = ssh\n[core]\n\tsshCommand = /usr/libexec/git-core/git-ssh\n' > $D/linux-x64/git/etc/gitconfig
 echo "git: $D/linux-x64/git (git $VERSION, $(wc -c < $G/bin/git) bytes; $(du -sk $D/linux-x64/git | cut -f1) KB in all)"

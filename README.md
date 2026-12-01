@@ -254,7 +254,8 @@ user space for it, with no tool from the system involved:
 | host compiler (fixdep, kconfig, modpost, dtc, ...) | `mcc --hosted`: a POSIX C library over raw Darwin system calls |
 | sh                             | `mbox sh` (box/sh.c): a POSIX shell                             |
 | a machine to boot the result   | `mvm` (vm/): an arm64 virtual machine, see below                |
-| awk, sed, grep, find, bc, expr, xargs, sort, tr, cut, od, dd, cmp, diff, sha1sum, gzip, bzip2, rm, mkdir, mv, cp, ln, cat, ... | `mbox` (box/): about sixty tools in one 280 KB binary |
+| awk, sed, grep, find, bc, expr, xargs, sort, tr, cut, od, dd, cmp, diff, comm, sha1sum, sha256sum, install, rm, mkdir, mv, cp, ln, cat, ... | `mbox` (box/): about eighty tools in one binary |
+| tar, gzip, bzip2, zstd, xz, zip, unzip | `mbox` too, each written here from the format's description (below) |
 
 `mbox` is built by `mcc --hosted` from the strict C89 sources in `box/`. Its
 shell runs the tools in the same process image after `fork` (no `exec`), runs
@@ -262,6 +263,51 @@ shell runs the tools in the same process image after `fork` (no `exec`), runs
 `/usr/bin/NAME` to mean its own tool when it has one. `mcc make` uses the `sh`
 installed beside it for recipes. The host C library's `system` and `popen` use
 the `sh` on PATH.
+
+The archivers are mbox's own, both ways, and pass the data through in pieces, so a file of any size takes the
+same memory (the format's window: 32 KB for gzip, a block for bzip2, up to 8 MB for zstd and xz as written here,
+what the file asks for when reading):
+
+| tool | writes | reads |
+| --- | --- | --- |
+| `tar` | ustar with GNU long names, sizes of 8 GB and more as GNU's binary numbers; `-z` `-j` `-J` `--zstd`, `-a` by the archive's name; `--exclude=`, `--owner=`, `--group=`, `--mtime=` | ustar, GNU and pax (`path`, `linkpath`, `size`); the compression is recognised from the archive's first bytes, also on a pipe; runs of zeros become holes; `--strip-components=`; a name with `..` is not unpacked |
+| `gzip`, `gunzip`, `zcat` | deflate with hash chains, one Huffman code per block (`-0`: stored) | any deflate stream; several members; CRC and length checked |
+| `bzip2`, `bunzip2`, `bzcat` | blocks of 100 to 900 KB, sorted by prefix doubling (slow: about 1.5 MB/s) | any bzip2 file but the "randomised" blocks of versions before 0.9.5; block and stream CRCs checked |
+| `zstd`, `unzstd`, `zstdcat` | a small compressor of our own: hash-chain matches, Huffman literals, the predefined FSE tables for the sequences; a window of 512 KB to 8 MB by level, checksum always. About gzip's ratio, not the reference tool's | every valid frame: all block and literal kinds, all four table modes, repeated offsets, skippable frames, several frames, the checksum; windows up to 128 MB (the reference tool's limit without `--long`); no dictionaries |
+| `xz`, `unxz`, `xzcat` | a small LZMA encoder of our own (the longest match or the last distance again, coded as it comes) in LZMA2 chunks; one block, CRC-64; dictionary 1 to 8 MB by level | LZMA2 with any `lc`/`lp`/`pb` and dictionary; several blocks and streams, padding; the checks none, CRC-32, CRC-64 and SHA-256, the headers, index and footer all verified; the BCJ and delta filters are refused by name |
+| `zip`, `unzip` | deflate or stored (`-0`), directories with `-r`, symbolic links as links, Unix modes and times, zip64 when a member or the archive passes 4 GB; the archive is always written anew | stored and deflated members, zip64, data descriptors, modes, links, times; `-l`, `-t`, `-d DIR`, members by pattern; CRC and length of every member checked; a name with `..` is not unpacked; no encryption, no other methods |
+
+A damaged or cut-short file is refused with status 1, and the file being written is removed. `tests/tools/arch.sh`
+(`make test-rootfs-tools`, on an x86-64 Linux machine that has the usual tools) checks all of this against GNU tar,
+gzip, bzip2, xz, zstd and Info-ZIP in both directions, with every level of theirs, cut and altered files, and with
+`BIG=1` 5 GB through each compressor in a process limited to 300 MB, a 9 GB member in a tar and a 4.5 GB one in a zip.
+
+Files between machines go through the ssh client's standard input and output (the transport stays Dropbear's; nothing
+here does cryptography), by two tools of mbox:
+
+- `msync [-a] [-r] [-l] [-p] [-t] [-v] [-n] [--delete] [-e SSH] SRC... DEST` is used as rsync is: a source that ends in `/`
+  gives its contents, another gives itself; `[USER@]HOST:PATH` on either side; a file whose size and time are the
+  source's is left alone; `--delete` removes from the directories copied what the source has not; `-n` says what would
+  be done. It is not rsync and does not talk to one: it starts itself on the far side (`ssh HOST msync --server`;
+  `--msync-path=` names it, `-e` or `MSYNC_RSH` the ssh command) and the two speak a protocol of their own: the
+  source's list (kind, mode, time, size, name), back the numbers of the files wanted, then those files whole, each
+  with an XXH64 of its bytes. A file arrives beside its place and is moved there when it is whole and its checksum is
+  right; runs of zeros travel as their length and become holes. No block deltas (a changed file is sent whole), `-z`
+  is taken and compresses nothing, hard links are not kept as such. Between two directories of one machine the two
+  sides are two processes that talk the same way.
+- `scp [-r] [-p] [-q] [-P PORT] [-i KEY] [-S SSH] SRC... DEST` speaks the old scp (rcp) protocol with the `scp -t` /
+  `scp -f` it starts on the far side, which is what OpenSSH's and Dropbear's servers run, and is that far side itself
+  (so another machine's `scp -O` can copy to and from the image). It does not speak sftp: a server that has no scp
+  program is told apart (`it has no scp program to talk to`) and the status is 1. The image's `scp` is this one, not
+  Dropbear's.
+
+`tests/tools/sync.sh` runs both against a Dropbear server of ours on the loopback: trees with links, empty
+directories, odd names and a 4.5 GB file that is nearly all hole, both directions, changes and `--delete`; scp
+with ours on both sides, with OpenSSH's scp on the far side, and with OpenSSH's scp on the near side.
+
+`patch` applies unified diffs (`diff -u`, `git diff`): `-pN`, `-R`, `-N`, `-d`, `-i`, `-o`, `--dry-run`; a hunk is looked
+for where it says, then farther away, then with one or two outer context lines left out; new and removed files, a
+patch that is in already, and hunks that fit nowhere (`FILE.rej`, status 1) are handled (`tests/box/patch.sh`).
 
 With linux-5.15 and busybox-1.36 unpacked on a case-sensitive volume, the
 scripts in `linux/tools/` (not part of this tree) do the following; `jail.sh`
@@ -714,7 +760,7 @@ unpacked rootfs serves as a build sysroot on another machine (ufsm's `cmake --pr
 | `/usr/cuda` | `include`: what a `.cu` file includes; `lib64/libcudart.a`: the CUDA run time, which runs kernels on the GPU when NVIDIA's driver is there and on the CPU otherwise (with a `libcublasLt.a` and a `libstdc++.a` that hold nothing) |
 | `/usr/dropbearmulti` | ssh: Dropbear's server, client, `dropbearkey` and `scp` (not ours, built here from source: below), and `/usr/bin/start-ssh` |
 | `/usr/bin/curl` | the curl command-line tool, 8.11.0 as the libcurl in `ext` (not ours: built here by mcc from its source, `mkcurl.sh`, nothing patched; `make hostfs` builds it when `build/ext/curl-8.11.0` is there): HTTP and HTTPS through BearSSL, checked against the certificate file below; `-L`, `-C -`, `-r`, `-O`, `-w` ... as upstream, no HTTP/2, no built-in manual. `tests/tools/curl.sh` (`make test-rootfs-tools [NET=1]`, on an x86-64 Linux machine): 14 checks against `tests/ulibs/tls_server.c` on the loopback (wrong authority, wrong name, redirect, range and resume) and 6 against public servers |
-| `/usr/bin/git`, `/usr/libexec/git-core`, `/usr/share/git-core`, `/etc/gitconfig` | git 2.56.1 (not ours: built here by mcc from its source, `mkgit.sh`, nothing patched; `make hostfs` builds it when `build/ext/git-2.56.1` is there, which `libc/ext/fetch.sh` fetches). Its own Makefile is run, by `mcc make` and mbox's `sh` with only our tools on `PATH`; no Perl, Python, Tcl, gettext, expat, OpenSSL or Rust. HTTPS is `git-remote-https` over the libcurl in `ext` (smart HTTP fetch and push; the certificate file below); ssh goes through the image's `ssh` (Dropbear's client: `/etc/gitconfig` says `ssh.variant = ssh`, so `ssh://host:port/` works; the client says once per connection that it ignores `SendEnv`) and the far side's `git-upload-pack` / `git-receive-pack`, which are here too. Not in it: `git send-email`, `svn`, `p4`, `cvs*`, `instaweb`, `daemon`, `http-backend`, `imap-send`, `shell`, `scalar`, gitk and git-gui; there is no pager and no editor in the image yet (`core.pager = cat`; `git commit` wants `-m` or `GIT_EDITOR`). 19 MB. Tests: `tests/tools/git.sh` (31 checks: a repository's daily work, clone / fetch / push over `file://`, over ssh between Dropbear's client and server on the loopback, and with `NET=1` over HTTPS from a public server, with a wrong authority refused); of git's own suite, run by mbox's `sh` with mbox's tools, `t0*` to `t14*` (156 scripts, 10 of them skipped whole for want of Perl and the like): every test passes that is not marked a known breakage upstream (8,923 pass, 69 known breakages) |
+| `/usr/bin/git`, `/usr/libexec/git-core`, `/usr/share/git-core`, `/etc/gitconfig` | git 2.56.1 (not ours: built here by mcc from its source, `mkgit.sh`, nothing patched; `make hostfs` builds it when `build/ext/git-2.56.1` is there, which `libc/ext/fetch.sh` fetches). Its own Makefile is run, by `mcc make` and mbox's `sh` with only our tools on `PATH`; no Perl, Python, Tcl, gettext, expat, OpenSSL or Rust. HTTPS is `git-remote-https` over the libcurl in `ext` (smart HTTP fetch and push; the certificate file below); ssh goes through the image's `ssh` (Dropbear's client: `/etc/gitconfig` says `ssh.variant = ssh`, so `ssh://host:port/` works, and `core.sshCommand = /usr/libexec/git-core/git-ssh`, a few lines of shell that leave out the `-o SendEnv=GIT_PROTOCOL` that client does not know) and the far side's `git-upload-pack` / `git-receive-pack`, which are here too. Not in it: `git send-email`, `svn`, `p4`, `cvs*`, `instaweb`, `daemon`, `http-backend`, `imap-send`, `shell`, `scalar`, gitk and git-gui; the pager and the editor are mbox's `less` and `vi` (`color.pager = false`: that pager shows text, not colours). 19 MB. Tests: `tests/tools/git.sh` (32 checks: a repository's daily work, clone / fetch / push over `file://`, over ssh between Dropbear's client and server on the loopback, and with `NET=1` over HTTPS from a public server, with a wrong authority refused); of git's own suite, run by mbox's `sh` with mbox's tools, `t0*` to `t14*` (156 scripts, 10 of them skipped whole for want of Perl and the like): every test passes that is not marked a known breakage upstream (8,923 pass, 69 known breakages) |
 | `/usr/bin/dlcheck` | what a driver's libraries import that our `dlopen` has not (below) |
 | `/etc/passwd`, `group`, `hosts` | root alone; `/tmp`, `/root`, `/proc`, `/sys`, `/dev` are empty |
 | `/etc/ssl/certs/ca-certificates.crt` | the certificate authorities HTTPS trusts (libcurl's default file; `/etc/ssl/cert.pem` is a link to it). **The one file that is data from outside this tree**: a copy of `CACERTS=file` (PEM), by default the build machine's own `/etc/ssl/certs/ca-certificates.crt` (Linux) or `/etc/ssl/cert.pem` (macOS: 128 certificates, readable by anyone; the keychain's list, `security find-certificate -a -p /System/Library/Keychains/SystemRootCertificates.keychain > roots.pem`, also needs no rights and can be given as `CACERTS=roots.pem`). `CACERTS=none` leaves it out. Nothing is downloaded; `mkhostfs.sh` prints the file's SHA-256, and the same file gives the same archive |

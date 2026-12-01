@@ -13,7 +13,7 @@ PATH=$G/usr/bin:$D/bin
 export HOME GIT_EXEC_PATH GIT_TEMPLATE_DIR GIT_CONFIG_SYSTEM PATH
 is version "$(git --version)" "git version ${GIT_VERSION:-2.56.1}"
 git config --global user.name Tester && git config --global user.email tester@example.com && git config --global init.defaultBranch main
-is system-config "$(git config --system ssh.variant)" ssh
+is system-config "$(git config --system ssh.variant) $(git config --system core.sshCommand) $(git config --system color.pager)" "ssh /usr/libexec/git-core/git-ssh false"
 git init -q a && cd a || { bad init; exit 0; }
 seq 1 200 > nums; echo one > f; mkdir d; echo two > d/g; ln -s f link
 git add . && git commit -q -m first && ok commit || bad commit
@@ -48,8 +48,10 @@ git clone -q --bare a b.git && git clone -q file://$W/b.git c && is clone "$(git
 DB=$D/linux-x64/ssh/dropbearmulti
 . $S/sshd.inc
 if sshd_start 28522; then
-    GIT_SSH_COMMAND="ssh -y"; export GIT_SSH_COMMAND
+    # (git-ssh is what /etc/gitconfig names in the image; here it is named by its place in the build, with -y for the new host)
+    GIT_SSH_COMMAND="$GIT_EXEC_PATH/git-ssh -y"; export GIT_SSH_COMMAND
     git clone -q ssh://$me@127.0.0.1:$SSHD_PORT$W/b.git viassh < /dev/null 2> ssh.err && is ssh-clone "$(git -C viassh rev-list --count HEAD)" 5 || { bad ssh-clone; head -5 ssh.err sshd/log; }
+    is ssh-no-sendenv-noise "$(grep -c SendEnv ssh.err)" 0
     (cd viassh && echo ssh >> f && git commit -q -a -m viassh && git push -q origin main < /dev/null 2> ../push.err) &&
         is ssh-push "$(git -C b.git log --format=%s -1)" viassh || { bad ssh-push; head -5 push.err; }
     (cd c && git fetch -q $me@127.0.0.1:$W/b.git 2> ../noport.err < /dev/null; :)   # (scp-like address, port 22: only that it is refused or served, not hung)

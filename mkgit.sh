@@ -64,7 +64,26 @@ done
 rm -f $G/bin/git-cvsserver $G/bin/git-shell $G/bin/scalar
 rm -rf $G/share/gitweb $G/share/perl5 $G/share/locale
 # /etc/gitconfig: the image's ssh is Dropbear's client, which git cannot recognise by asking it (`ssh -G` is OpenSSH's):
-# it takes -p PORT like OpenSSH, so say so. No pager and no editor are in the image: output goes straight to the terminal.
+# it takes -p PORT like OpenSSH, so say so. git also passes `-o SendEnv=GIT_PROTOCOL`, which that client does not know
+# and says so on every connection: git-ssh, a few lines of shell beside git's own programs, leaves that out and is
+# what git runs (core.sshCommand; GIT_SSH_COMMAND still takes its place). The pager and the editor are mbox's less and vi.
+# That less shows text as it is, not colours: color.pager = false (colours stay where the output is the terminal itself).
+cat > $G/libexec/git-core/git-ssh <<'XEOF'
+#!/bin/sh
+# git-ssh: ssh as git calls it, without the `-o SendEnv=...` that Dropbear's client does not know (mkgit.sh)
+n=$#
+while [ $n -gt 0 ]; do
+    a=$1; shift; n=$((n - 1))
+    if [ "$a" = -o ] && [ $n -gt 0 ]; then
+        case $1 in
+        SendEnv=*) shift; n=$((n - 1)); continue;;
+        esac
+    fi
+    set -- "$@" "$a"
+done
+exec ssh "$@"
+XEOF
+chmod 755 $G/libexec/git-core/git-ssh
 mkdir -p $D/linux-x64/git/etc
-printf '[ssh]\n\tvariant = ssh\n[core]\n\tpager = cat\n' > $D/linux-x64/git/etc/gitconfig
+printf '[ssh]\n\tvariant = ssh\n[core]\n\tsshCommand = /usr/libexec/git-core/git-ssh\n[color]\n\tpager = false\n' > $D/linux-x64/git/etc/gitconfig
 echo "git: $D/linux-x64/git (git $VERSION, $(wc -c < $G/bin/git) bytes; $(du -sk $D/linux-x64/git | cut -f1) KB in all)"

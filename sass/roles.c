@@ -19,6 +19,7 @@
  * An instruction this file is not sure about sets SASS_RU_UNSURE: nothing
  * that moves registers may touch a function that has one. */
 #include "roles.h"
+#include <stdlib.h>
 #include <string.h>
 
 static unsigned char cur_pos; /* the first bit of the field being looked at */
@@ -189,6 +190,14 @@ void sass_roles(const struct sass_insn *in, struct sass_ru *o)
          * old values wanted (it ends no range). */
         dw = aw = bw = cw = ow = 4; /* (ow: the scale operands of OMMA / QMMA: ptxas has an OMMA wait for a load of
                                        the fourth register from the one it names) */
+        /* (the dense block-scaled products of 64 and 32 columns: b is two registers and each scale operand one, as
+           PTX has them - ultra's kernels hand four b fragments out of one LDS.128 and the scales out of
+           neighbouring registers, and four wide every product seemed to read what the next one's operands
+           were being made in. SASS_ROLES_MMA4: four wide as before) */
+        if ((!strncmp(mn, "OMMA.SF.16864.", 14) || !strncmp(mn, "QMMA.SF.16832.", 14)) && !getenv("SASS_ROLES_MMA4")) {
+            bw = 2;
+            ow = 1;
+        }
         maydef = 1;
     } else if (base_is(mn, "CS2R")) {
         dw = 2; /* 64 bits unless .32 */

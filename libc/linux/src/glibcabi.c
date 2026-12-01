@@ -149,6 +149,63 @@ int __glibc_sigemptyset(unsigned long *set)
     return 0;
 }
 const char *__glibc_gnu_get_libc_version(void) { return "2.35"; }
+int __glibc_sigfillset(unsigned long *set)
+{
+    memset(set, 0xff, 16 * sizeof *set);
+    return 0;
+}
+
+/* what NVML (libnvidia-ml.so.1) asks for besides */
+/* <ctype.h>'s table of the GNU library: 384 traits for -128 .. 255 (the C locale: ASCII; nothing above 127), the
+   pointer at 0. Its bits on a little-endian machine: upper 0x100, lower 0x200, alpha 0x400, digit 0x800,
+   xdigit 0x1000, space 0x2000, print 0x4000, graph 0x8000, blank 0x1, cntrl 0x2, punct 0x4, alnum 0x8 */
+static unsigned short glibc_ctype[384];
+static const unsigned short *glibc_ctype_p;
+const unsigned short **__glibc_ctype_b_loc(void)
+{
+    if (!glibc_ctype_p) {
+        int c;
+        for (c = 0; c < 128; c++) {
+            unsigned short t = 0;
+            int up = c >= 'A' && c <= 'Z', lo = c >= 'a' && c <= 'z', di = c >= '0' && c <= '9';
+            int sp = c == ' ' || (c >= '\t' && c <= '\r'), pr = c >= 32 && c < 127;
+            if (up) t |= 0x100;
+            if (lo) t |= 0x200;
+            if (up || lo) t |= 0x400;
+            if (di) t |= 0x800;
+            if (di || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) t |= 0x1000;
+            if (sp) t |= 0x2000;
+            if (pr) t |= 0x4000;
+            if (pr && c != ' ') t |= 0x8000;
+            if (c == ' ' || c == '\t') t |= 0x1;
+            if (c < 32 || c == 127) t |= 0x2;
+            if (pr && c != ' ' && !up && !lo && !di) t |= 0x4;
+            if (up || lo || di) t |= 0x8;
+            glibc_ctype[128 + c] = t;
+        }
+        glibc_ctype_p = glibc_ctype + 128;
+    }
+    return &glibc_ctype_p;
+}
+int __glibc_fxstatat(int ver, int dir, const char *path, struct stat *st, int flags)
+{
+    (void)ver;
+    return fstatat(dir, path, st, flags);
+}
+void *__glibc_sched_cpualloc(size_t count) { return calloc((count + 63) / 64, 8); }
+void __glibc_sched_cpufree(void *set) { free(set); }
+int __glibc_iopl(int level) { return (int)syscall(172, level); }
+ssize_t __glibc_readlinkat(int dir, const char *path, char *buf, size_t n) { return (ssize_t)syscall(267, dir, path, buf, n); }
+extern char *program_invocation_short_name;
+void __glibc_warnx(const char *fmt, ...)
+{
+    va_list ap;
+    fprintf(stderr, "%s: ", program_invocation_short_name);
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    fputc('\n', stderr);
+}
 
 /* the GNU one: the message itself, in buf only when it had to be made */
 char *__glibc_strerror_r(int err, char *buf, size_t n)

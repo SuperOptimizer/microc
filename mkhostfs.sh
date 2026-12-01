@@ -32,6 +32,9 @@ case $OUT in /*) ;; *) OUT=$PWD/$OUT;; esac
 D=${MCC%/*}
 [ -x $D/bin/sh ] && [ -x $D/bin/tar ] || { echo "mkhostfs: no tools in $D/bin (make tools)" >&2; exit 1; }
 [ -f $D/linux-x64/lib/libc.a ] || { echo "mkhostfs: no x86-64 Linux C library in $D/linux-x64 (make x64)" >&2; exit 1; }
+# /usr/VERSION: the revision of this tree (what a project pinned to an mcc revision checks), with "+" when it has changes
+REV=$(git rev-parse --short=7 HEAD 2>/dev/null || echo unknown)
+[ "$REV" = unknown ] || git diff --quiet HEAD 2>/dev/null || REV="$REV+"
 PATH=$D/bin; LC_ALL=C; export PATH LC_ALL # (LC_ALL: src/*.c in the order the image itself will see them)
 R=$OUT/rootfs; T=$OUT/obj
 # ssh is in the image only when mkssh.sh has built it (SSH=1: and it is an error when it has not)
@@ -55,6 +58,9 @@ done
 $CC -o $R/usr/mbox $objs
 # dlcheck: what a driver's libraries import that the C library's dlopen has not (libc/linux/dlcheck.c)
 $CC -Ilibc/linux -o $R/usr/bin/dlcheck libc/linux/dlcheck.c
+# gpuinfo: what nvidia-smi says (the GPUs by the CUDA driver API, NVML's view), from a static program: nvidia-smi is a glibc
+# program and does not run here (libc/linux/gpuinfo.c)
+$CC -o $R/usr/bin/gpuinfo libc/linux/gpuinfo.c
 
 # every tool by name. The applet list is the host mbox's: the same source.
 for a in $($D/mbox --list); do
@@ -163,7 +169,9 @@ fi
 keys=
 for f in $dir/dropbear_*_host_key; do keys="$keys -r $f"; done
 # -s: no passwords (there are none in this build anyway)   -E: messages to standard error, not syslog
-dropbear -s -E -p "$port" -P /tmp/dropbear.pid $keys 2>> /tmp/dropbear.log
+# -e: sessions get this environment, the container's as its platform set it (RunPod's RUNPOD_*, CUDA_VISIBLE_DEVICES,
+#     PATH, ...), also for a command (ssh HOST CMD), which reads no profile
+dropbear -e -s -E -p "$port" -P /tmp/dropbear.pid $keys 2>> /tmp/dropbear.log
 XEOF
     chmod 755 $R/usr/bin/start-ssh
 fi
@@ -188,7 +196,44 @@ if [ -f $D/linux-x64/cuda/lib/libmcuda.a ]; then
     cp $D/linux-x64/cuda/lib/libcudart.a $D/linux-x64/cuda/lib/libcublasLt.a $D/linux-x64/cuda/lib/libstdc++.a $R/usr/cuda/lib64/
 fi
 
-printf 'root:x:0:0:root:/root:/bin/sh\n' > $R/etc/passwd
+echo "$REV" > $R/usr/VERSION
+# root logs in to bash when it is here (line editing, history), to mbox's sh otherwise
+LOGINSH=/bin/sh; [ -f $R/usr/bin/bash ] && LOGINSH=/usr/bin/bash
+printf 'root:x:0:0:root:/root:%s\n' $LOGINSH > $R/etc/passwd
+printf '/bin/sh\n%s\n' $LOGINSH | uniq > $R/etc/shells
+# what a login shell (an ssh session) reads: the container's own environment as its platform set it for process 1 (saved by
+# start-container into /etc/container.env: RunPod's RUNPOD_*, CUDA_VISIBLE_DEVICES, ...), then PATH, HOME, TERM, a prompt
+cat > $R/etc/profile <<'XEOF'
+# /etc/profile (mkhostfs.sh): read by login shells
+[ -r /etc/container.env ] && . /etc/container.env
+PATH=/usr/local/bin:/usr/bin; HOME=${HOME:-/root}; TERM=${TERM:-xterm}
+[ "$TERM" = dumb ] || [ -n "$PS1" ] || PS1='\u@\h:\w\$ '
+export PATH HOME TERM
+[ -n "$BASH_VERSION" ] && [ -r /etc/bash.bashrc ] && . /etc/bash.bashrc
+XEOF
+printf '# /etc/bash.bashrc (mkhostfs.sh)\nPS1="\\u@\\h:\\w\\$ "\nHISTFILE=${HOME:-/root}/.bash_history\n' > $R/etc/bash.bashrc
+# start-container: the image's default command. With a terminal (docker run -it) it is a login shell. Without one (a pod on a
+# GPU cloud: RunPod, ...) it saves the environment the platform gave for login shells, starts ssh when a public key was given
+# (start-ssh: PUBLIC_KEY, SSH_PUBLIC_KEY or AUTHORIZED_KEYS) and stays up until the container is stopped.
+cat > $R/usr/bin/start-container <<'XEOF'
+#!/bin/sh
+# start-container (mkhostfs.sh): a login shell on a terminal; otherwise ssh (when a key is given) and stay up
+if [ -t 0 ]; then exec $(awk -F: '$1 == "root" { print $7 }' /etc/passwd) -l; fi
+umask 022
+# the environment for ssh sessions, as shell assignments; never the keys themselves
+env | while IFS= read -r kv; do
+    k=${kv%%=*}; v=${kv#*=}
+    case $k in ''|*[!A-Za-z0-9_]*|PUBLIC_KEY|SSH_PUBLIC_KEY|AUTHORIZED_KEYS|HOME|PWD|OLDPWD|SHLVL|TERM|_) continue;; esac
+    printf "export %s='%s'\n" "$k" "$(printf %s "$v" | sed "s/'/'\\\\''/g")"
+done > /etc/container.env
+chmod 600 /etc/container.env
+echo "start-container: $(date) $(cat /usr/VERSION 2>/dev/null)"
+if [ -x /usr/bin/start-ssh ]; then start-ssh && echo "start-container: ssh on ${SSH_PORT:-22}"; fi
+[ -x /usr/bin/gpuinfo ] && gpuinfo -L 2>&1
+# stay up: process 1 (init) waits for this and passes a stop signal on to it
+while :; do sleep 3600; done
+XEOF
+chmod 755 $R/usr/bin/start-container
 printf 'root:x:0:\n' > $R/etc/group
 printf '127.0.0.1 localhost\n' > $R/etc/hosts
 CA=${CACERTS-}
@@ -215,10 +260,10 @@ cat > $OUT/Dockerfile <<'XEOF'
 # docker build -t mcc-hostfs .        (or, without this file: docker import hostfs.tar mcc-hostfs)
 FROM scratch
 ADD hostfs.tar /
-ENV PATH=/usr/bin HOME=/root
+ENV PATH=/usr/local/bin:/usr/bin HOME=/root
 WORKDIR /root
 ENTRYPOINT ["/usr/bin/init"]
-CMD ["/bin/sh"]
+CMD ["/usr/bin/start-container"]
 XEOF
 rm -rf $T
 echo "hostfs: $OUT/hostfs.tar ($(wc -c < $OUT/hostfs.tar) bytes, $(tar -tf $OUT/hostfs.tar | wc -l) members)"

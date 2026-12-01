@@ -312,6 +312,51 @@
     A(__strtok_r, strtok_r) \
     A(gnu_get_libc_version, __glibc_gnu_get_libc_version) \
     A(sigemptyset, __glibc_sigemptyset) \
+    /* and what NVML (libnvidia-ml.so.1, driver 595) imports: gpuinfo */ \
+    A(__ctype_b_loc, __glibc_ctype_b_loc) \
+    A(__fxstatat, __glibc_fxstatat) \
+    A(__fxstatat64, __glibc_fxstatat) \
+    D(__progname_full, program_invocation_name) \
+    A(__sched_cpualloc, __glibc_sched_cpualloc) \
+    A(__sched_cpufree, __glibc_sched_cpufree) \
+    F(alphasort) \
+    F(asprintf) \
+    F(atof) \
+    F(atoi) \
+    F(dirfd) \
+    F(endmntent) \
+    F(fdopendir) \
+    F(getmntent_r) \
+    F(getpeername) \
+    F(getsockname) \
+    F(htonl) \
+    A(iopl, __glibc_iopl) \
+    F(localtime) \
+    F(modff) \
+    F(ntohl) \
+    F(pread) \
+    A(pread64, pread) \
+    D(program_invocation_name, program_invocation_name) \
+    F(pthread_sigmask) \
+    F(pwrite) \
+    A(pwrite64, pwrite) \
+    A(readlinkat, __glibc_readlinkat) \
+    F(recv) \
+    F(rewinddir) \
+    F(scandir) \
+    F(sched_getaffinity) \
+    F(sched_setaffinity) \
+    F(select) \
+    F(send) \
+    F(setmntent) \
+    A(sigfillset, __glibc_sigfillset) \
+    F(sleep) \
+    F(socketpair) \
+    F(strsep) \
+    F(strspn) \
+    F(syslog) \
+    F(vfork) \
+    A(warnx, __glibc_warnx) \
     /* end */
 #endif
 

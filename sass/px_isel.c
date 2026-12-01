@@ -83,6 +83,7 @@ long (*px_isel_xslot)(const char *name);
 int px_isel_reach;
 int px_isel_nopack;
 int px_isel_safe;
+int px_isel_nopweb;
 long (*px_isel_cplace)(const char *name);
 
 static void fail(struct is *s, const char *why, const struct px_stmt *st)
@@ -919,6 +920,52 @@ static const struct px_stmt *line_def(const struct px_func *f, const struct px_s
     return 0;
 }
 
+/* How often a register stands in the function's statements, written or read or as a guard. */
+static const struct px_func *ru_f;
+static int *ru_tab;
+static int reg_occ(const struct px_func *f, int reg)
+{
+    int i;
+    if (ru_f != f) {
+        ru_f = f;
+        ru_tab = (int *)realloc(ru_tab, ((size_t)f->nreg + 1) * sizeof(int));
+        memset(ru_tab, 0, ((size_t)f->nreg + 1) * sizeof(int));
+        for (i = 0; i < f->nop; i++) {
+            const struct px_opnd *x = &f->op[i];
+            if ((x->kind == PX_O_REG || x->kind == PX_O_MEM) && x->reg >= 0 && x->reg < f->nreg)
+                ru_tab[x->reg]++;
+            if (x->kind == PX_O_REG && x->reg2 >= 0 && x->reg2 < f->nreg)
+                ru_tab[x->reg2]++;
+        }
+        for (i = 0; i < f->nst; i++)
+            if (f->st[i].guard && f->st[i].greg >= 0 && f->st[i].greg < f->nreg)
+                ru_tab[f->st[i].greg]++;
+    }
+    return reg >= 0 && reg < f->nreg ? ru_tab[reg] : 99;
+}
+
+/* "add.s64 d, a, x" (x operand side of st) whose x is "shl.b64 x, c, k" in the same straight line, k 1 to 31,
+   read by this sum alone, c still what the shift read: the shift's statement, else 0. */
+static const struct px_stmt *lea64_shift(struct is *s, const struct px_stmt *st, int side)
+{
+    const struct px_opnd *x, *y, *c, *kk;
+    const struct px_stmt *d;
+    if (px_isel_safe || !getenv("PX_LEA64") || st->kind != PX_S_INSN || st->nop != 3 || st->guard || (strcmp(st->name, "add.s64") && strcmp(st->name, "add.u64")))
+        return 0;
+    x = &s->f->op[st->op0 + side], y = &s->f->op[st->op0 + 3 - side];
+    if (x->kind != PX_O_REG || y->kind != PX_O_REG || x->reg == y->reg || x->reg2 >= 0 || y->reg2 >= 0 || reg_occ(s->f, x->reg) != 2)
+        return 0;
+    d = line_def(s->f, st, x->reg);
+    if (!d || strcmp(d->name, "shl.b64") || d->nop != 3)
+        return 0;
+    c = &s->f->op[d->op0 + 1], kk = &s->f->op[d->op0 + 2];
+    if (c->kind != PX_O_REG || c->reg == x->reg || kk->kind != PX_O_IMM || kk->v < 1 || kk->v > 31)
+        return 0;
+    if (line_def(s->f, st, c->reg) != line_def(s->f, d, c->reg))
+        return 0;
+    return d;
+}
+
 /* Whether the register that is operand k of st is, there, at least the smallest normal number or not a number
    at all: "add.f32 d, c, e" in the same straight line, c a number written out that is so (as it stands or
    by a mov.f32), e the result of ex2.approx (nothing below zero comes from that). PX_NODIVRNG: never. */
@@ -1496,8 +1543,23 @@ static void sel(struct is *s, const struct px_stmt *st)
         return;
     }
     if (na == 3 && (!strcmp(op, "add") || !strcmp(op, "sub")) && (!strcmp(t, "s32") || !strcmp(t, "u32") || is64(t)) && strcmp(t, "f64")) {
-        int w64 = is64(t), sub = op[0] == 's';
+        int w64 = is64(t), sub = op[0] == 's', side;
         struct val b = V(s, st, 2);
+        /* a + (c << k), 64 bits, the shift of c read by this sum alone and made in the same straight line:
+           "LEA lo, P, c, a, k; LEA.HI.X hi, c, a.hi, c.hi, k, P", as ptxas has it, and the shift's two
+           instructions go with nothing left to read them. Only with PX_LEA64: fewer instructions (25
+           such pairs in ufsm's head forward kernel) and slower, 18.35 ms for 17.13 */
+        for (side = 2; side >= 1 && w64 && !sub; side--) {
+            const struct px_stmt *d = lea64_shift(s, st, side);
+            if (d) {
+                struct val tmp = R(newv(s, PX_R_B64)), cy = R(newv(s, PX_R_PRED)), cv = VR(s, d, 1, PX_R_B64), av = VR(s, st, 3 - side, PX_R_B64);
+                px_u64 k = s->f->op[d->op0 + 2].v;
+                E(s, "LEA ^0, @1, $2, $3, $4", 5, tmp, cy, cv, av, I(k));
+                E(s, "LEA.HI.X @0h, $1, $2h, $1h, $3, $4", 5, tmp, cv, av, I(k), cy);
+                E(s, "MOV.64 @0, $1", 2, V(s, st, 0), tmp);
+                return;
+            }
+        }
         if (b.kind == 1) {
             if (w64 && (b.imm >> 31) != 0 && (b.imm >> 31) != ((px_u64)-1 >> 31))
                 b = VR(s, st, 2, PX_R_B64); /* (does not fit a signed 32-bit constant) */
@@ -1733,6 +1795,19 @@ static void sel(struct is *s, const struct px_stmt *st)
         E(s, "IMAD @0h, $1, $2h, $0h", 3, tmp, a, b);
         E(s, "MOV.64 @0, $1", 2, V(s, st, 0), tmp);
         return;
+    }
+    if (na == 3 && !strcmp(st->name, "shl.b64") && arg(s, st, 0) && arg(s, st, 0)->kind == PX_O_REG) {
+        /* (the sum that alone reads it makes it itself: see add) */
+        const struct px_stmt *q;
+        int dr = arg(s, st, 0)->reg, j, n = 0, hit = 0;
+        for (q = st + 1; q < s->f->st + s->f->nst && q->kind == PX_S_INSN && n < 48 && !hit; q++, n++)
+            for (j = q->op0; j < q->op0 + q->nop; j++)
+                if ((s->f->op[j].kind == PX_O_REG || s->f->op[j].kind == PX_O_MEM) && s->f->op[j].reg == dr) {
+                    hit = 1;
+                    if ((q->nop == 3 && j == q->op0 + 1 && lea64_shift(s, q, 1) == st) || (q->nop == 3 && j == q->op0 + 2 && lea64_shift(s, q, 2) == st))
+                        return;
+                    break;
+                }
     }
     if (na == 3 && (!strcmp(op, "shr") || !strcmp(op, "shl")) && is64(t)) {
         struct val d = V(s, st, 0), a = VR(s, st, 1, PX_R_B64), tmp = R(newv(s, PX_R_B64));
@@ -5424,6 +5499,19 @@ static void cl_coalesce(struct px_mfunc *o)
    register is then the earlier one's wherever it is read, and it goes. Until nothing changes: what read
    two registers that are one now may be the same as another. Not across more than PX_GVNMAX instructions
    (400): a value kept alive over a long way costs a register there. */
+/* (a 64-bit value that is a sum of 64-bit registers, or a parameter of the kernel from the bank - the bank
+   is not written: values like the others where the register is written whole and once. PTX has
+   "cvta.to.local.u64 b, a" in front of every load from a local array, a load from the bank and a sum each
+   time: 24 of each in the inner loop of ufsm's fp4 wgrad kernel. PX_NOGVN64) */
+static int gvn_wide(const struct px_minsn *mi)
+{
+    if (getenv("PX_NOGVN64") || px_isel_safe || mi->target >= 0)
+        return 0;
+    if (!strncmp(mi->text, "IADD.64 \1" "0, ", 12) && !strchr(mi->text, '[') && !strstr(mi->text, "UR"))
+        return 1;
+    return mi->nop == 1 && !strncmp(mi->text, "LDC.64 \1" "0, c[0x0][0x", 20);
+}
+
 static void cl_gvn(struct px_mfunc *o)
 {
     int nv = o->nv, i, k, round, total = 0;
@@ -5561,10 +5649,11 @@ static void cl_gvn(struct px_mfunc *o)
                 mi->guard = ren[mi->guard];
             if (!reach[blk[i]] || !mi->text[0] || mi->guard >= 0 || mi->label >= 0 || mi->nop < 1 || !mi->op[0].def ||
                 /* (a load from the bank of constants at a number is a computation too: the bank is not written) */
-                !(plain(mi) || (mi->nop == 1 && !strncmp(mi->text, "LDC \1" "0, c[0x3][0x", 17) && !getenv("PX_NOGVNLDC"))))
+                !(plain(mi) || gvn_wide(mi) || (mi->nop == 1 && !strncmp(mi->text, "LDC \1" "0, c[0x3][0x", 17) && !getenv("PX_NOGVNLDC"))))
                 continue;
             v = mi->op[0].v;
-            if (ndef[v] != 1 || pk[v] || (o->vkind[v] > PX_R_B32 && o->vkind[v] != PX_R_F32))
+            if (ndef[v] != 1 || pk[v] || (o->vkind[v] > PX_R_B32 && o->vkind[v] != PX_R_F32 && !(o->vkind[v] == PX_R_B64 && gvn_wide(mi)) &&
+                                          !(o->vkind[v] == PX_R_PRED && !px_isel_safe && !px_isel_nopweb && !!getenv("PX_PWEB"))))
                 continue;
             for (k = 1; k < mi->nop && ok; k++)
                 if (mi->op[k].def || mi->op[k].half || ndef[mi->op[k].v] != 1 || mi->op[k].v == v)
@@ -5578,7 +5667,8 @@ static void cl_gvn(struct px_mfunc *o)
             hv[i] = h;
             for (j = head[h & (unsigned long)(nh - 1)]; j >= 0; j = next[j]) {
                 const struct px_minsn *mj = &o->i[j];
-                if (hv[j] != h || mj->nop != mi->nop || strcmp(mj->text, mi->text) || o->vkind[mj->op[0].v] != o->vkind[v] || i - j > far)
+                if (hv[j] != h || mj->nop != mi->nop || strcmp(mj->text, mi->text) || o->vkind[mj->op[0].v] != o->vkind[v] || i - j > far ||
+                    (o->vkind[v] == PX_R_PRED && i - j > (getenv("PX_GVNPRED") ? atoi(getenv("PX_GVNPRED")) : 64)))
                     continue;
                 for (k = 1; k < mi->nop; k++)
                     if (mj->op[k].v != mi->op[k].v)
@@ -6230,6 +6320,292 @@ static void cl_dse(struct px_mfunc *o)
         fprintf(stderr, "dse: %d frame stores are not done\n", n);
 }
 
+/* A load from the frame that the same load - the same place by the same register, the same width - stands in
+   front of on every way to it, with no store to the frame that may be that place nor anything else that names
+   memory other than global, shared or constant since, both registers written once in the kernel, is a copy
+   of what the first one read (PTX reads an element of a local array wherever it is used:
+   ufsm's fp4 wgrad kernel has 24 loads in its inner loop where ptxas has 8, and a load from the frame is
+   waited for). PX_NOLDLCSE; PX_LDLCSELOG. */
+/* (the register an address in the frame is made of: PTX has "cvta.to.local.u64 b, a" in front of every load,
+   "IADD.64 b, a, -w" with w the window's base from the bank - a, where b is that and nothing else) */
+static int ldl_root(const struct px_mfunc *o, const int *nd, const int *di, int v)
+{
+    const struct px_minsn *d, *w;
+    if (v < 0 || nd[v] != 1)
+        return v;
+    d = &o->i[di[v]];
+    if (d->guard >= 0 || d->nop != 3 || strcmp(d->text, "IADD.64 \1" "0, \1" "1, -\1" "2") || d->op[0].half || d->op[1].half || nd[d->op[2].v] != 1)
+        return v;
+    w = &o->i[di[d->op[2].v]];
+    if (w->guard >= 0 || w->nop != 1 || strcmp(w->text, "LDC.64 \1" "0, c[0x0][0x2f8]"))
+        return v;
+    return d->op[1].v;
+}
+
+/* PTX from the front end has one predicate, %p0, for nearly every condition: hundreds of writes of one register.
+   Each value of it that is read only in the block that makes it - an unguarded write up to the next one, or
+   to the block's end where the predicate is not alive beyond - gets a register of its own. Then a condition is
+   a value like any other: the same comparison a little further down is not made again (cl_gvn takes
+   predicates of one write, no further apart than PX_GVNPRED instructions, 64: there are seven of them) -
+   ufsm's fp4 wgrad kernel asks "lane < 40" a dozen times in its inner loop, 61 comparisons where ptxas has 6.
+   Only with PX_PWEB: bench_s2b's dilated path is 9% slower so (117 ms for 107) and nothing else more than 4%
+   faster. px_isel_nopweb: px_compile's second try where the predicates did not suffice. PX_PWEBLOG. */
+static void cl_pweb(struct px_mfunc *o)
+{
+    int ni = o->ni, nv = o->nv, i, k, b, nb = 0, ch, nren = 0, ndefs = 0, v;
+    int *nd, *blk, *first, *last, *lab2blk;
+    unsigned char *ue, *kill, *li, *lo, *pk;
+    if (px_isel_safe || px_isel_nopweb || !getenv("PX_PWEB") || ni < 4)
+        return;
+    nd = (int *)calloc((size_t)nv + 1, sizeof(int));
+    pk = (unsigned char *)calloc((size_t)nv + 1, 1);
+    for (i = 0; i < o->npack; i++) {
+        pk[o->pack[i].g] = 1;
+        for (k = 0; k < o->pack[i].n; k++)
+            pk[o->pack[i].v[k]] = 1;
+    }
+    for (i = 0; i < ni; i++)
+        for (k = 0; k < o->i[i].nop; k++)
+            if (o->i[i].op[k].def && o->vkind[o->i[i].op[k].v] == PX_R_PRED) {
+                nd[o->i[i].op[k].v]++;
+                ndefs++;
+                if (o->i[i].op[k].half || o->i[i].op[k].def != 1)
+                    pk[o->i[i].op[k].v] = 1;
+            }
+    blk = (int *)malloc((size_t)(ni + 1) * sizeof(int));
+    for (i = 0; i < ni; i++) {
+        if (i && (o->i[i].label >= 0 || o->i[i - 1].target >= 0 || !strcmp(o->i[i - 1].text, "EXIT")))
+            nb++;
+        blk[i] = nb;
+    }
+    nb++;
+    first = (int *)malloc((size_t)(2 * nb + 2) * sizeof(int));
+    last = first + nb + 1;
+    lab2blk = (int *)malloc((size_t)(o->nlab + 1) * sizeof(int));
+    for (i = 0; i < o->nlab; i++)
+        lab2blk[i] = -1;
+    for (i = 0; i < ni; i++) {
+        if (!i || blk[i] != blk[i - 1])
+            first[blk[i]] = i;
+        last[blk[i]] = i;
+        if (o->i[i].label >= 0 && o->i[i].label < o->nlab)
+            lab2blk[o->i[i].label] = blk[i];
+    }
+    ue = (unsigned char *)malloc((size_t)nb * 4);
+    kill = ue + nb, li = kill + nb, lo = li + nb;
+    o->vkind = (unsigned char *)realloc(o->vkind, (size_t)(nv + ndefs + 1));
+    for (v = 0; v < nv; v++) {
+        if (o->vkind[v] != PX_R_PRED || nd[v] < 3 || pk[v])
+            continue;
+        /* where v is alive at a block's end */
+        memset(ue, 0, (size_t)nb * 4);
+        for (b = 0; b < nb; b++)
+            for (i = first[b]; i <= last[b] && !kill[b]; i++) {
+                const struct px_minsn *mi = &o->i[i];
+                int rd = mi->guard == v, wr = 0;
+                for (k = 0; k < mi->nop; k++)
+                    if (mi->op[k].v == v) {
+                        if (mi->op[k].def)
+                            wr = 1;
+                        else
+                            rd = 1;
+                    }
+                if (rd || (wr && mi->guard >= 0))
+                    ue[b] = 1;
+                else if (wr)
+                    kill[b] = 1;
+                if (ue[b])
+                    break;
+            }
+        do {
+            ch = 0;
+            for (b = nb - 1; b >= 0; b--) {
+                const struct px_minsn *m_ = &o->i[last[b]];
+                int u_ = (m_->target >= 0 || !strcmp(m_->text, "EXIT")) && m_->guard < 0 && !m_->fall;
+                int s0 = !u_ && b + 1 < nb ? b + 1 : -1, s1 = m_->target >= 0 && m_->target < o->nlab ? lab2blk[m_->target] : -1;
+                unsigned char x = (unsigned char)((s0 >= 0 && li[s0]) || (s1 >= 0 && li[s1]) || (m_->target >= 0 && s1 < 0)), y;
+                y = (unsigned char)(ue[b] || (x && !kill[b]));
+                if (x != lo[b] || y != li[b])
+                    lo[b] = x, li[b] = y, ch = 1;
+            }
+        } while (ch);
+        for (b = 0; b < nb; b++) {
+            int cur = v;
+            for (i = first[b]; i <= last[b]; i++) {
+                struct px_minsn *mi = &o->i[i];
+                int wr = -1;
+                if (mi->guard == v)
+                    mi->guard = cur;
+                for (k = 0; k < mi->nop; k++)
+                    if (mi->op[k].v == v) {
+                        if (mi->op[k].def)
+                            wr = k;
+                        else
+                            mi->op[k].v = cur;
+                    }
+                if (wr < 0)
+                    continue;
+                if (mi->guard < 0) {
+                    /* (a new value: its own register, if the next unguarded write is in this block or the
+                       predicate is not alive behind it) */
+                    int j, q, full = 0;
+                    for (j = i + 1; j <= last[b] && !full; j++)
+                        for (q = 0; q < o->i[j].nop; q++)
+                            if (o->i[j].op[q].v == v && o->i[j].op[q].def && o->i[j].guard < 0)
+                                full = 1;
+                    if (full || !lo[b]) {
+                        cur = o->nv++;
+                        o->vkind[cur] = PX_R_PRED;
+                        nren++;
+                    } else
+                        cur = v;
+                }
+                mi->op[wr].v = cur;
+            }
+        }
+    }
+    if (getenv("PX_PWEBLOG"))
+        fprintf(stderr, "pweb: %d values of predicates have registers of their own (%d writes)\n", nren, ndefs);
+    free(nd), free(pk), free(blk), free(first), free(lab2blk), free(ue);
+}
+
+#define LC_MAX 256
+#define LC_W (LC_MAX / 32)
+static void cl_ldlcse(struct px_mfunc *o)
+{
+    int ni = o->ni, i, k, n = 0, nc = 0, nb = 0, b, ch, round;
+    int ci[LC_MAX], croot[LC_MAX], cw[LC_MAX], *nd, *di, *blk, *first, *last, *lab2blk, *cand;
+    long co[LC_MAX];
+    unsigned *in, *out, cur[LC_W];
+    if (getenv("PX_NOLDLCSE") || px_isel_safe || ni < 2)
+        return;
+    nd = (int *)calloc((size_t)o->nv + 1, sizeof(int));
+    di = (int *)calloc((size_t)o->nv + 1, sizeof(int));
+    cand = (int *)malloc((size_t)(ni + 1) * sizeof(int));
+    for (i = 0; i < ni; i++)
+        for (k = 0; k < o->i[i].nop; k++)
+            if (o->i[i].op[k].def) {
+                nd[o->i[i].op[k].v] += o->i[i].op[k].half || o->i[i].op[k].def != 1 || o->i[i].guard >= 0 ? 2 : 1;
+                di[o->i[i].op[k].v] = i;
+            }
+    /* the loads that may stand for later ones: of 32 or 64 bits, without a guard, into a register written
+       nowhere else, by a register written once */
+    for (i = 0; i < ni; i++) {
+        const struct px_minsn *mi = &o->i[i];
+        int lb, lw;
+        long lo;
+        cand[i] = -1;
+        if (strncmp(mi->text, "LDL", 3) || mi->guard >= 0 || mi->nop < 1 || mi->nop > 2 || mi->op[0].def != 1 || mi->op[0].half || nd[mi->op[0].v] != 1 ||
+            !dse_place(mi, &lb, &lo, &lw) || (lw != 4 && lw != 8) || nc == LC_MAX)
+            continue;
+        if (lb >= 0) {
+            lb = ldl_root(o, nd, di, lb);
+            if (nd[lb] != 1)
+                continue;
+        }
+        ci[nc] = i, croot[nc] = lb, co[nc] = lo, cw[nc] = lw;
+        cand[i] = nc++;
+    }
+    if (nc < 2) {
+        free(nd), free(di), free(cand);
+        return;
+    }
+    blk = (int *)malloc((size_t)(ni + 1) * sizeof(int));
+    for (i = 0; i < ni; i++) {
+        if (i && (o->i[i].label >= 0 || o->i[i - 1].target >= 0 || !strcmp(o->i[i - 1].text, "EXIT")))
+            nb++;
+        blk[i] = nb;
+    }
+    nb++;
+    first = (int *)malloc((size_t)(2 * nb + 2) * sizeof(int));
+    last = first + nb + 1;
+    lab2blk = (int *)malloc((size_t)(o->nlab + 1) * sizeof(int));
+    for (i = 0; i < o->nlab; i++)
+        lab2blk[i] = -1;
+    for (i = 0; i < ni; i++) {
+        if (!i || blk[i] != blk[i - 1])
+            first[blk[i]] = i;
+        last[blk[i]] = i;
+        if (o->i[i].label >= 0 && o->i[i].label < o->nlab)
+            lab2blk[o->i[i].label] = blk[i];
+    }
+    in = (unsigned *)malloc((size_t)nb * 2 * LC_W * sizeof(unsigned));
+    out = in + (size_t)nb * LC_W;
+    memset(out, 0xff, (size_t)nb * LC_W * sizeof(unsigned));
+    /* which of them have been done, and the frame not written where they read, wherever a block is come
+       to from (round 99: the loads are made copies) */
+    for (round = 0; round < 100; round++) {
+        memset(in, 0xff, (size_t)nb * LC_W * sizeof(unsigned));
+        memset(in, 0, LC_W * sizeof(unsigned));
+        for (b = 0; b < nb; b++) {
+            const struct px_minsn *m_ = &o->i[last[b]];
+            int u_ = (m_->target >= 0 || !strcmp(m_->text, "EXIT")) && m_->guard < 0 && !m_->fall;
+            int s0 = !u_ && b + 1 < nb ? b + 1 : -1, s1 = m_->target >= 0 && m_->target < o->nlab ? lab2blk[m_->target] : -1;
+            /* (a branch to a label that is not here: anything may be behind it) */
+            if (m_->target >= 0 && s1 < 0)
+                memset(out + (size_t)b * LC_W, 0, LC_W * sizeof(unsigned));
+            for (k = 0; k < LC_W; k++) {
+                if (s0 >= 0)
+                    in[(size_t)s0 * LC_W + k] &= out[(size_t)b * LC_W + k];
+                if (s1 >= 0)
+                    in[(size_t)s1 * LC_W + k] &= out[(size_t)b * LC_W + k];
+            }
+        }
+        ch = 0;
+        for (b = 0; b < nb; b++) {
+            memcpy(cur, in + (size_t)b * LC_W, sizeof cur);
+            for (i = first[b]; i <= last[b]; i++) {
+                struct px_minsn *mi = &o->i[i];
+                const char *t = mi->text;
+                int lb, lw, isl = !strncmp(t, "LDL", 3), iss = !strncmp(t, "STL", 3);
+                long lo;
+                if (strstr(t, "CALL") || (strchr(t, '[') && !isl && !iss && strncmp(t, "LDS", 3) && strncmp(t, "STS", 3) && strncmp(t, "LDG", 3) &&
+                                           strncmp(t, "STG", 3) && strncmp(t, "LDC", 3)))
+                    memset(cur, 0, sizeof cur);
+                if (iss) {
+                    if (!dse_place(mi, &lb, &lo, &lw))
+                        memset(cur, 0, sizeof cur);
+                    else {
+                        if (lb >= 0)
+                            lb = ldl_root(o, nd, di, lb);
+                        for (k = 0; k < nc; k++)
+                            if (croot[k] != lb || (co[k] < lo + lw && lo < co[k] + cw[k]))
+                                cur[k / 32] &= ~(1u << (k % 32));
+                    }
+                }
+                if (cand[i] >= 0) {
+                    int c = cand[i], hit = -1;
+                    if (round == 99) {
+                        for (k = 0; k < nc && hit < 0; k++)
+                            if (k != c && (cur[k / 32] >> (k % 32) & 1) && croot[k] == croot[c] && co[k] == co[c] && cw[k] == cw[c] &&
+                                !strncmp(o->i[ci[k]].text, "LDL", 3) && o->vkind[o->i[ci[k]].op[0].v] == o->vkind[mi->op[0].v])
+                                hit = k;
+                        if (hit >= 0) {
+                            sprintf(mi->text, cw[c] == 8 ? "MOV.64 \1" "0, \1" "1" : "MOV \1" "0, \1" "1");
+                            mi->nop = 2;
+                            mi->op[1] = o->i[ci[hit]].op[0];
+                            mi->op[1].def = 0;
+                            n++;
+                        }
+                    }
+                    cur[c / 32] |= 1u << (c % 32);
+                }
+            }
+            if (round < 99 && memcmp(cur, out + (size_t)b * LC_W, sizeof cur)) {
+                memcpy(out + (size_t)b * LC_W, cur, sizeof cur);
+                ch = 1;
+            }
+        }
+        if (round == 99)
+            break;
+        if (!ch)
+            round = 98;
+    }
+    if (getenv("PX_LDLCSELOG"))
+        fprintf(stderr, "ldlcse: %d of %d loads from the frame are copies\n", n, nc);
+    free(nd), free(di), free(cand), free(blk), free(first), free(lab2blk), free(in);
+}
+
 static void cleanup(struct px_mfunc *o)
 {
     int navmax = getenv("PX_CSEWIN") ? atoi(getenv("PX_CSEWIN")) : 200;
@@ -6247,13 +6623,16 @@ static void cleanup(struct px_mfunc *o)
     cl_addr(o);
     cl_ldsvec(o);
     cl_dse(o);
+    cl_ldlcse(o);
     ni = o->ni;
     if (ni < 2)
         return;
     cl_unroll(o);
     cl_dse(o);
+    cl_ldlcse(o);
     cl_licm(o);
     cl_layout(o);
+    cl_pweb(o);
     cl_gvn(o);
     cl_shortc(o);
     cl_predsplit(o);

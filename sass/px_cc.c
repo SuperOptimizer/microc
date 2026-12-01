@@ -29,7 +29,7 @@ int px_compile(const struct px_module *m, const struct px_func *f, struct px_cod
 {
     static char errbuf[400];
     struct px_mfunc *o;
-    int j, n = 0, pre, *pos, *labpos, ok = 0, reach = 0;
+    int j, n = 0, pre, *pos, *labpos, ok = 0, reach = 0, raok;
     char line[PX_MTEXT + 80];
     memset(out, 0, sizeof *out);
     if (!f->entry) {
@@ -42,9 +42,20 @@ int px_compile(const struct px_module *m, const struct px_func *f, struct px_cod
         *err = "left out (PX_ONLY, PX_SKIP)";
         return 0;
     }
+    px_isel_nopweb = 0;
     if (!(o = px_isel(m, f, err)))
         return 0;
-    if (!px_ra(o, err) && !px_isel_safe) {
+    raok = px_ra(o, err);
+    if (!raok && !px_isel_safe && getenv("PX_PWEB")) {
+        /* (conditions that are kept and not made again are predicates alive longer, and there are seven:
+           first without that - px_isel_nopweb stays for whatever else is tried for this kernel) */
+        px_mfree(o);
+        px_isel_nopweb = 1;
+        if (!(o = px_isel(m, f, err)))
+            return 0;
+        raok = px_ra(o, err);
+    }
+    if (!raok && !px_isel_safe) {
         /* (what puts stretches under guards keeps predicates alive longer, and there are seven: without it) */
         px_mfree(o);
         px_isel_safe = 1;

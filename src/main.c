@@ -548,6 +548,8 @@ static void target_macros(void)
         "__UINTMAX_MAX__=0xffffffffffffffffUL", "__INTPTR_MAX__=0x7fffffffffffffffL",
         "__UINTPTR_MAX__=0xffffffffffffffffUL", "__WCHAR_MAX__=0xffffffffU", "__WCHAR_MIN__=0U",
         "__USER_LABEL_PREFIX__=", "__REGISTER_PREFIX__=", "__GNUC_GNU_INLINE__",
+        /* gcc's other spellings of its keywords for complex numbers */
+        "__complex__=_Complex", "__complex=_Complex", "__real=__real__", "__imag=__imag__",
         /* what <float.h> says, under the names gcc and clang predefine (long double is double here) */
         "__FLT_RADIX__=2", "__FLT_MANT_DIG__=24", "__FLT_DIG__=6", "__FLT_MIN_EXP__=(-125)", "__FLT_MIN_10_EXP__=(-37)",
         "__FLT_MAX_EXP__=128", "__FLT_MAX_10_EXP__=38", "__FLT_MAX__=3.40282347e+38F", "__FLT_MIN__=1.17549435e-38F",
@@ -1035,6 +1037,8 @@ static int cc_main(const char *argv0, int argc, char **argv)
            <math.h> under -std=c23, they came back as int and every box mapped to 0,0,0 with no diagnostic */
         else if (strcmp(a, "-fpermissive") == 0)
             opt_permissive = PERM_IMPLICIT_FN | PERM_IMPLICIT_INT;
+        else if (strcmp(a, "-pedantic") == 0 || strcmp(a, "-pedantic-errors") == 0)
+            ; /* (gcc's: diagnostics for what the standard does not have; mcc gives none of them) */
         else if (strcmp(a, "-Wno-error=implicit-function-declaration") == 0)
             opt_permissive |= PERM_IMPLICIT_FN;
         else if (strcmp(a, "-Wno-error=implicit-int") == 0)

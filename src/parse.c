@@ -5290,9 +5290,9 @@ static int builtin(Expr *e)
            The operand is evaluated once. A comparison here raises nothing for a quiet NaN on x86-64 or arm64 as
            the ordinary one is compiled, so the two are one. */
         static const char *const cls[] = {"isnan", "isinf", "isfinite", "isnormal", "signbit", "isinf_sign", "finite",
-                                          "fpclassify", 0};
+                                          "fpclassify", "issignaling", 0};
         static const char *const cmp[] = {"isgreater", "isgreaterequal", "isless", "islessequal", "islessgreater",
-                                          "isunordered", 0};
+                                          "isunordered", "iseqsig", 0};
         size_t bl = strlen(b);
         int k, which = -1, suffix = 0;
         for (k = 0; cls[k] && which < 0; k++) {
@@ -5354,6 +5354,17 @@ static int builtin(Expr *e)
             case 5:
                 r = ir_ins(F, OP_SUB, IT_I32, ir_ins(F, OP_FEQ, IT_I32, v, pinf), ir_ins(F, OP_FEQ, IT_I32, v, ninf));
                 break;
+            case 8: {
+                /* a NaN whose first bit of the fraction is clear */
+                Type *bt = it == IT_F32 ? ty_int : ty_long;
+                int bi = type_ir(bt);
+                u32 slot = new_temp(a.ty), bits;
+                store_val(a.ty, slot, v);
+                bits = load_val(bt, slot);
+                bits = ir_ins(F, OP_AND, bi, bits, ir_const(F, bi, it == IT_F32 ? 0x00400000u : (u64)0x0008 << 48));
+                r = ir_ins(F, OP_AND, IT_I32, nan, ir_ins(F, OP_EQ, IT_I32, bits, ir_const(F, bi, 0)));
+                break;
+            }
             default: {
                 /* fpclassify (nan, infinite, normal, subnormal, zero, x): the one of the five that x is */
                 u32 slot = new_temp(ty_int), zero = ir_ins(F, OP_FEQ, IT_I32, v, ir_fconst_bits(F, it, 0));
@@ -5417,6 +5428,7 @@ static int builtin(Expr *e)
             case 4:
                 r = ir_ins(F, OP_OR, IT_I32, ir_ins(F, OP_FLT, IT_I32, a.v, x.v), ir_ins(F, OP_FGT, IT_I32, a.v, x.v));
                 break;
+            case 6: r = ir_ins(F, OP_FEQ, IT_I32, a.v, x.v); break;
             default:
                 r = ir_ins(F, OP_OR, IT_I32, ir_ins(F, OP_FNE, IT_I32, a.v, a.v), ir_ins(F, OP_FNE, IT_I32, x.v, x.v));
                 break;

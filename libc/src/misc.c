@@ -197,6 +197,44 @@ static const char *tz_rule(const char *s, struct tzrule *r)
     return s;
 }
 
+/* The rule a zone file ends with (the POSIX TZ string after its tables: what holds from the last change on), for the machine's own
+   zone, /etc/localtime, when TZ is not set, and for TZ=Area/City. Kept from one call to the next while TZ stays what it was. */
+static const char *tz_from_file(const char *name)
+{
+    static char key[80], rule[80];
+    static int have;
+    char path[160], tail[128];
+    FILE *f;
+    long n, i, end;
+    if (have && !strncmp(key, name ? name : "", sizeof key - 1) && strlen(name ? name : "") < sizeof key)
+        return *rule ? rule : 0;
+    have = 1;
+    snprintf(key, sizeof key, "%s", name ? name : "");
+    rule[0] = 0;
+    if (name && (strstr(name, "..") || strlen(name) > 100))
+        return 0;
+    if (!name)
+        snprintf(path, sizeof path, "/etc/localtime");
+    else
+        snprintf(path, sizeof path, name[0] == '/' ? "%s" : "/usr/share/zoneinfo/%s", name);
+    if (!(f = fopen(path, "rb")))
+        return 0;
+    if (fseek(f, 0, SEEK_END) == 0 && (end = ftell(f)) > 44) {
+        long from = end > (long)sizeof tail ? end - (long)sizeof tail : 0;
+        fseek(f, from, SEEK_SET);
+        n = (long)fread(tail, 1, (size_t)(end - from), f);
+        if (n > 2 && tail[n - 1] == '\n') {
+            for (i = n - 2; i >= 0 && tail[i] != '\n'; i--) {}
+            if (i >= 0 && n - 2 - i < (long)sizeof rule) {
+                memcpy(rule, tail + i + 1, (size_t)(n - 2 - i));
+                rule[n - 2 - i] = 0;
+            }
+        }
+    }
+    fclose(f);
+    return *rule ? rule : 0;
+}
+
 static int tz_get(struct tzone *z)
 {
     const char *s = getenv("TZ");
@@ -204,6 +242,18 @@ static int tz_get(struct tzone *z)
     memset(z, 0, sizeof *z);
     strcpy(z->name[0], "UTC");
     strcpy(z->name[1], "UTC");
+    if (!s)
+        s = tz_from_file(0);
+    else if (*s) {
+        /* Area/City (or :Area/City, or a path): a zone file; anything with a digit or a comma in it is a rule as written */
+        const char *t = *s == ':' ? s + 1 : s, *q;
+        int plain = *t != 0;
+        for (q = t; *q; q++)
+            if ((*q >= '0' && *q <= '9') || *q == ',' || *q == '<')
+                plain = 0;
+        if (plain && (strchr(t, '/') || *s == ':') && (q = tz_from_file(t)) != 0)
+            s = q;
+    }
     if (!s || !*s)
         return 0;
     if (*s == ':')

@@ -472,11 +472,150 @@ static char *plain_name(const ZCodec *c, const char *name)
 /* gzip, zstd, xz, bzip2 and their other names: [-d] [-c] [-k] [-f] [-t] [-q] [-LEVEL] [-o FILE] [--rm] [FILE...]
    Without files, or for "-": standard input to standard output. A file is replaced by its other form (zstd keeps it
    unless --rm; -k keeps it); one that fails leaves nothing behind and the rest are still done. */
+/* -l: what a compressed file holds, read from its headers and not by unpacking it. gzip: sizes from the trailer, as gzip -l prints
+   them; zstd: its frames walked block by block, as zstd -l prints them. */
+static void zl_human(unsigned long long v, char *num, size_t n, const char **suffix)
+{
+    double d = (double)v;
+    int prec;
+    *suffix = " B";
+    if (v >= 1ULL << 30)
+        d /= (double)(1ULL << 30), *suffix = " GiB";
+    else if (v >= 1ULL << 20)
+        d /= (double)(1ULL << 20), *suffix = " MiB";
+    else if (v >= 1ULL << 10)
+        d /= (double)(1ULL << 10), *suffix = " KiB";
+    prec = d >= 100 || (double)(unsigned long long)d == d ? 0 : d >= 10 ? 1 : d > 1 ? 2 : 3;
+    snprintf(num, n, "%.*f", prec, d);
+}
+static int zl_frames, zl_skips, zl_check, zl_files, zl_unknown;
+static int zcodec_list(const ZCodec *c, const char *name, int fd, off_t fsize, int first, int verbose, unsigned long long *tc, unsigned long long *tu)
+{
+    unsigned char h[64];
+    if (!strcmp(c->name, "gzip")) {
+        unsigned char tr[8];
+        unsigned long long usize, hdr = 10, crc;
+        long n = pread(fd, h, 10, 0);
+        char *plain, tm[32];
+        size_t nl = strlen(name);
+        double ratio;
+        if (n != 10 || h[0] != 0x1f || h[1] != 0x8b || fsize < 18 || pread(fd, tr, 8, fsize - 8) != 8) {
+            warn("%s: not in gzip format", name);
+            return 1;
+        }
+        if (h[3] & 4) {
+            unsigned char x[2];
+            if (pread(fd, x, 2, (off_t)hdr) == 2)
+                hdr += 2 + (x[0] | (unsigned)x[1] << 8);
+        }
+        for (n = 3; n <= 4; n++) /* the name, the comment */
+            if (h[3] & (1 << n)) {
+                unsigned char ch;
+                while (pread(fd, &ch, 1, (off_t)hdr++) == 1 && ch) {}
+            }
+        if (h[3] & 2)
+            hdr += 2;
+        crc = tr[0] | (unsigned long long)tr[1] << 8 | (unsigned long long)tr[2] << 16 | (unsigned long long)tr[3] << 24;
+        usize = tr[4] | (unsigned long long)tr[5] << 8 | (unsigned long long)tr[6] << 16 | (unsigned long long)tr[7] << 24;
+        plain = xstrdup(name);
+        if (nl > 3 && !strcmp(name + nl - 3, ".gz"))
+            plain[nl - 3] = 0;
+        else if (nl > 4 && !strcmp(name + nl - 4, ".tgz"))
+            strcpy(plain + nl - 4, ".tar");
+        ratio = usize ? 100.0 * (1.0 - (double)((unsigned long long)fsize - hdr - 8) / (double)usize) : 0.0;
+        if (first)
+            printf("%s%19s %19s  ratio uncompressed_name\n", verbose ? "method  crc     date  time  " : "", "compressed", "uncompressed");
+        if (verbose) {
+            time_t t = (time_t)(h[4] | (unsigned long)h[5] << 8 | (unsigned long)h[6] << 16 | (unsigned long)h[7] << 24);
+            struct stat sb;
+            if (!t && fstat(fd, &sb) == 0)
+                t = sb.st_mtime;
+            strftime(tm, sizeof tm, "%b %e %H:%M", localtime(&t));
+            printf("defla %08llx %s ", crc, tm);
+        }
+        printf("%19llu %19llu %5.1f%% %s\n", (unsigned long long)fsize, usize, ratio, plain);
+        *tc += (unsigned long long)fsize, *tu += usize;
+        free(plain);
+        return 0;
+    }
+    if (!strcmp(c->name, "zstd")) {
+        off_t at = 0;
+        int frames = 0, skips = 0, check = 0, known = 1;
+        unsigned long long usize = 0;
+        char cn[32], un[32];
+        const char *cs, *us;
+        while (at < fsize) {
+            unsigned magic, fhd, fcs_flag, single, dict, fcs_len, k;
+            unsigned long long fcs = 0;
+            if (pread(fd, h, 18, at) < 5)
+                goto bad;
+            magic = h[0] | (unsigned)h[1] << 8 | (unsigned)h[2] << 16 | (unsigned)h[3] << 24;
+            if ((magic & 0xfffffff0u) == 0x184d2a50u) {
+                at += 8 + (off_t)(h[4] | (unsigned)h[5] << 8 | (unsigned)h[6] << 16 | (unsigned)h[7] << 24);
+                skips++;
+                continue;
+            }
+            if (magic != 0xfd2fb528u)
+                goto bad;
+            fhd = h[4];
+            fcs_flag = fhd >> 6, single = fhd >> 5 & 1, dict = fhd & 3;
+            fcs_len = fcs_flag == 0 ? single : fcs_flag == 1 ? 2 : fcs_flag == 2 ? 4 : 8;
+            k = 5 + !single + (dict == 3 ? 4 : dict);
+            if (fcs_len) {
+                unsigned b;
+                for (b = 0; b < fcs_len; b++)
+                    fcs |= (unsigned long long)h[k + b] << (8 * b);
+                if (fcs_len == 2)
+                    fcs += 256;
+                usize += fcs;
+            } else
+                known = 0;
+            if (fhd & 4)
+                check = 1;
+            at += k + fcs_len;
+            for (;;) {
+                unsigned bh;
+                if (pread(fd, h, 3, at) != 3)
+                    goto bad;
+                bh = h[0] | (unsigned)h[1] << 8 | (unsigned)h[2] << 16;
+                at += 3 + ((bh >> 1 & 3) == 1 ? 1 : (off_t)(bh >> 3));
+                if (bh & 1)
+                    break;
+            }
+            if (fhd & 4)
+                at += 4;
+            frames++;
+        }
+        if (at != fsize)
+            goto bad;
+        zl_human((unsigned long long)fsize, cn, sizeof cn, &cs);
+        zl_human(usize, un, sizeof un, &us);
+        if (first)
+            printf("Frames  Skips  Compressed  Uncompressed  Ratio  Check  Filename\n");
+        if (known)
+            printf("%6d  %5d  %6s%4s  %8s%4s  %5.3f  %5s  %s\n", frames, skips, cn, cs, un, us, fsize ? (double)usize / (double)fsize : 0.0, check ? "XXH64" : "None", name);
+        else
+            printf("%6d  %5d  %6s%4s  %12s  %5s  %5s  %s\n", frames, skips, cn, cs, "", "", check ? "XXH64" : "None", name);
+        *tc += (unsigned long long)fsize, *tu += usize;
+        zl_frames += frames, zl_skips += skips, zl_check |= check, zl_files++, zl_unknown |= !known;
+        return 0;
+    bad:
+        if (first)
+            printf("Frames  Skips  Compressed  Uncompressed  Ratio  Check  Filename\n");
+        printf("File \"%s\" not compressed by zstd \n", name);
+        return 1;
+    }
+    warn("-l is for gzip and zstd files");
+    return 1;
+}
+
 int zcodec_main(const ZCodec *c, int argc, char **argv, int decompress, int tostdout)
 {
-    int i, keep = c->keep, force = 0, test = 0, level = c->level, st = 0, nfiles = 0, quiet = 0;
+    int i, keep = c->keep, force = 0, test = 0, level = c->level, st = 0, nfiles = 0, quiet = 0, list = 0, verbose = 0, nlisted = 0;
+    unsigned long long tc = 0, tu = 0;
     const char *oname_given = 0;
     char **files = xmalloc((size_t)(argc + 1) * sizeof *files);
+    zl_frames = zl_skips = zl_check = zl_files = zl_unknown = 0;
     for (i = 1; i < argc; i++) {
         const char *a = argv[i], *p;
         if (a[0] != '-' || !a[1]) {
@@ -495,6 +634,8 @@ int zcodec_main(const ZCodec *c, int argc, char **argv, int decompress, int tost
                 decompress = 0;
             else if (!strcmp(a, "--stdout") || !strcmp(a, "--to-stdout"))
                 tostdout = 1;
+            else if (!strcmp(a, "--list"))
+                list = 1;
             else if (!strcmp(a, "--keep"))
                 keep = 1;
             else if (!strcmp(a, "--rm"))
@@ -524,6 +665,8 @@ int zcodec_main(const ZCodec *c, int argc, char **argv, int decompress, int tost
                 tostdout = 1;
             else if (*p == 'k')
                 keep = 1;
+            else if (*p == 'l')
+                list = 1;
             else if (*p == 'f')
                 force = 1;
             else if (*p == 't')
@@ -531,7 +674,7 @@ int zcodec_main(const ZCodec *c, int argc, char **argv, int decompress, int tost
             else if (*p == 'q')
                 quiet = 1;
             else if (*p == 'v' || *p == 'e' || *p == 'n' || *p == 'N')
-                ;
+                verbose |= *p == 'v';
             else if (*p == 'T') { /* -T4, -T 4: threads; there is one */
                 if (p[1])
                     break;
@@ -567,6 +710,26 @@ int zcodec_main(const ZCodec *c, int argc, char **argv, int decompress, int tost
             if (in < 0 || fstat(in, &sb) < 0) {
                 warn("%s: %s", name, strerror(errno));
                 st = 1;
+                continue;
+            }
+            if (list && !S_ISDIR(sb.st_mode)) {
+                st |= zcodec_list(c, name, in, sb.st_size, nlisted++ == 0, verbose, &tc, &tu);
+                close(in);
+                if (i == nfiles - 1 && zl_files > 1 && !strcmp(c->name, "zstd")) {
+                    char cn[32], un[32];
+                    const char *cs, *us;
+                    zl_human(tc, cn, sizeof cn, &cs);
+                    zl_human(tu, un, sizeof un, &us);
+                    printf("----------------------------------------------------------------- \n");
+                    if (zl_unknown)
+                        printf("%6d  %5d  %6s%4s  %12s  %5s  %5s  %d files\n", zl_frames, zl_skips, cn, cs, "", "", zl_check ? "XXH64" : "None", zl_files);
+                    else
+                        printf("%6d  %5d  %6s%4s  %8s%4s  %5.3f  %5s  %d files\n", zl_frames, zl_skips, cn, cs, un, us, tc ? (double)tu / (double)tc : 0.0,
+                               zl_check ? "XXH64" : "None", zl_files);
+                }
+                if (i == nfiles - 1 && nlisted > 1 && !strcmp(c->name, "gzip"))
+                    printf("%s%19llu %19llu %5.1f%% (totals)\n", verbose ? "                            " : "", tc, tu,
+                           tu ? 100.0 * (1.0 - (double)tc / (double)tu) : 0.0);
                 continue;
             }
             if (S_ISDIR(sb.st_mode)) {

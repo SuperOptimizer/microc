@@ -6,7 +6,7 @@ ok() { echo "ok $1"; }
 bad() { echo "FAIL $1"; }
 mkdir ref
 # (GNU's tools are gnuNAME on a machine whose NAME is another implementation)
-for t in date touch xargs cut du df; do
+for t in date touch xargs cut du df gzip zstd tar; do
     if [ -x /usr/bin/gnu$t ]; then ln -s /usr/bin/gnu$t ref/$t; elif [ -x /usr/bin/$t ]; then ln -s /usr/bin/$t ref/$t; fi
 done
 ref/date --version 2>/dev/null | $B/grep -q GNU || { echo "skip: gnu (no GNU coreutils on this machine)"; exit 0; }
@@ -82,4 +82,30 @@ done
 # the columns are GNU's: the same places for the same numbers
 [ "$(df -hT / | sed 's/[0-9.]\+[KMGT%]\?/#/g')" = "$($R/df -hT / | sed 's/[0-9.]\+[KMGT%]\?/#/g')" ] && ok df-columns || bad df-columns
 done_group df
+# ---- gzip -l, zstd -l, tar -tv: what an archive holds, as the usual tools list it (the archives are the reference tools' own)
+if [ -x $R/gzip ] && [ -x $R/zstd ] && $R/tar --version 2>/dev/null | grep -q GNU; then
+    mkdir -p t/d/sub; (cd t && seq 1 50000 > l1.txt && echo hello > l2.txt && : > l0.txt && $R/gzip -k l1.txt l2.txt l0.txt && $R/gzip -c < l1.txt > noname.gz &&
+        $R/zstd -kq l1.txt l2.txt l0.txt && cat l1.txt.zst l2.txt.zst > two.zst && $R/zstd -qc < l1.txt > stream.zst && $R/zstd -qc --no-check l2.txt > nocheck.zst &&
+        echo hi > d/a && seq 1 20000 > d/sub/big && ln -s a d/l && ln d/a d/h && chmod 750 d/sub && chmod 4755 d/a && $B/mkfifo d/pipe &&
+        $R/touch -d '2026-11-30 10:00' d/a d/sub/big d/sub d && $R/touch -h -d '2020-01-02 03:04' d/l && $R/tar -cf d.tar d && $R/tar -czf d.tgz d &&
+        $R/tar --owner=0 --group=0 --numeric-owner -cf root.tar d && $R/tar --owner=someverylongusername:1234 --group=agroupwithalongname:99 -cf long.tar d)
+    for a in "-l l1.txt.gz" "-l l2.txt.gz" "-l l0.txt.gz" "-l l1.txt.gz l2.txt.gz l0.txt.gz" "-lv l1.txt.gz | sed 's/[A-Z][a-z][a-z] [ 0-9][0-9] [0-9:]*/DATE/'" "-l noname.gz" \
+        "-l l1.txt" "-l nothing.gz" "-l l1.txt.gz nothing.gz l2.txt.gz" "--list l2.txt.gz" "-l d.tgz"; do
+        c gzip "$a"
+    done
+    done_group gzip-l
+    for a in "-l l1.txt.zst" "-l l2.txt.zst" "-l l0.txt.zst" "-l l1.txt.zst l2.txt.zst" "-l two.zst" "-l stream.zst" "-l nocheck.zst" "-l l1.txt" \
+        "-l l1.txt.zst l1.txt l2.txt.zst" "--list two.zst stream.zst"; do
+        c zstd "$a"
+    done
+    done_group zstd-l
+    for a in "-tvf d.tar" "tvf d.tar" "-tvzf d.tgz" "-tvf d.tgz" "-tvf root.tar" "-tvf long.tar" "--numeric-owner -tvf d.tar" "--numeric-owner -tvf long.tar" "-tvf d.tar d/sub" \
+        "-tf d.tar --wildcards '*/sub*'" "-tf d.tar --wildcards 'd/[ah]'" "-tf d.tar --wildcards '*big'" "-tf d.tar '*big' 2>&1 | grep -v 'attern matching' | sed 's|^[^ ]*/ref/tar: |tar: |'" "-tf d.tar d/nothing d/a; echo \$?" "-xf d.tar nothing; echo \$?" "-tvf d.tar --wildcards '*/l'" \
+        "-tf d.tar" "-tf d.tar d/a d/sub/big" "-tf d.tar --no-wildcards 'd/a'" "--list --verbose --file=d.tar" "-tvf d.tar | wc -l"; do
+        c tar "$a 2>&1 | sed 's|^[^ ]*/ref/tar: |tar: |'"; 
+    done
+    done_group tar-list
+else
+    echo "skip: gzip -l, zstd -l, tar -tv (no reference gzip, zstd, GNU tar on this machine)"
+fi
 exit 0

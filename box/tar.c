@@ -23,7 +23,7 @@
 #define T_PREFIX 345
 
 static FILE *tar_f;
-static int tar_verbose;
+static int tar_verbose, tar_wild, tar_numeric, tar_ugswidth = 19, tar_stdout;
 static long tar_owner = -1, tar_group = -1, tar_mtime = -1;
 static int tar_err;
 
@@ -352,20 +352,38 @@ static void set_mtime(const char *path, unsigned long mtime)
     utimes(path, tv);
 }
 
+static char *tar_hit; /* which of the names asked for were found */
 static int wanted(const char *name, char **pats, int npats)
 {
-    int i;
+    int i, any = 0;
     size_t n;
     if (npats == 0)
         return 1;
     for (i = 0; i < npats; i++) {
+        int hit;
         n = strlen(pats[i]);
         while (n > 1 && pats[i][n - 1] == '/')
             n--;
-        if (!strncmp(name, pats[i], n) && (name[n] == 0 || name[n] == '/'))
-            return 1;
+        hit = !strncmp(name, pats[i], n) && (name[n] == 0 || name[n] == '/');
+        if (!hit && tar_wild) { /* --wildcards: the pattern, for the member or for a directory above it */
+            char *copy = xstrdup(name), *sl;
+            size_t cl = strlen(copy);
+            while (cl > 1 && copy[cl - 1] == '/')
+                copy[--cl] = 0;
+            hit = fnmatch(pats[i], copy, 0) == 0;
+            while (!hit && (sl = strrchr(copy, '/')) != 0) {
+                *sl = 0;
+                hit = *copy && fnmatch(pats[i], copy, 0) == 0;
+            }
+            free(copy);
+        }
+        if (hit) {
+            any = 1;
+            if (tar_hit)
+                tar_hit[i] = 1;
+        }
     }
-    return 0;
+    return any;
 }
 
 static int tar_read(int extract, char **pats, int npats)
@@ -468,7 +486,38 @@ static int tar_read(int extract, char **pats, int npats)
                 take = 0;
             }
         }
-        if (take && (tar_verbose || !extract))
+        if (take && tar_verbose && !extract) {
+            /* -tv: as GNU tar lists: mode, owner/group and size (in a column that widens as needed), time, name */
+            char mode[12], who[80], sz[32], tm[32];
+            unsigned m = (unsigned)strtoul(h + T_MODE, 0, 8);
+            time_t t = (time_t)strtoul(h + T_MTIME, 0, 8);
+            int pad;
+            mode[0] = type == '5' ? 'd' : type == '2' ? 'l' : type == '1' ? 'h' : type == '3' ? 'c' : type == '4' ? 'b' : type == '6' ? 'p' : '-';
+            mode[1] = m & 0400 ? 'r' : '-', mode[2] = m & 0200 ? 'w' : '-', mode[3] = m & 04000 ? (m & 0100 ? 's' : 'S') : m & 0100 ? 'x' : '-';
+            mode[4] = m & 040 ? 'r' : '-', mode[5] = m & 020 ? 'w' : '-', mode[6] = m & 02000 ? (m & 010 ? 's' : 'S') : m & 010 ? 'x' : '-';
+            mode[7] = m & 04 ? 'r' : '-', mode[8] = m & 02 ? 'w' : '-', mode[9] = m & 01000 ? (m & 01 ? 't' : 'T') : m & 01 ? 'x' : '-';
+            mode[10] = 0;
+            if (h[T_UNAME] && !tar_numeric)
+                snprintf(who, sizeof who, "%.32s/%.32s", h + T_UNAME, h[T_GNAME] ? h + T_GNAME : "");
+            else
+                snprintf(who, sizeof who, "%lu/%lu", strtoul(h + T_UID, 0, 8), strtoul(h + T_GID, 0, 8));
+            if (h[T_UNAME] && !tar_numeric && !h[T_GNAME])
+                snprintf(who + strlen(who), sizeof who - strlen(who), "%lu", strtoul(h + T_GID, 0, 8));
+            if (type == '3' || type == '4')
+                snprintf(sz, sizeof sz, "%lu,%lu", strtoul(h + 329, 0, 8), strtoul(h + 337, 0, 8));
+            else
+                snprintf(sz, sizeof sz, "%llu", (unsigned long long)size);
+            strftime(tm, sizeof tm, "%Y-%m-%d %H:%M", localtime(&t));
+            pad = (int)(strlen(who) + 1 + strlen(sz));
+            if (pad > tar_ugswidth)
+                tar_ugswidth = pad;
+            printf("%s %s %*s %s %s", mode, who, tar_ugswidth - (int)strlen(who) - 1, sz, tm, name);
+            if (type == '2')
+                printf(" -> %s", target);
+            else if (type == '1')
+                printf(" link to %s", target);
+            putchar('\n');
+        } else if (take && (tar_verbose || !extract))
             fprintf(extract ? stderr : stdout, "%s\n", name);
         if (take && extract) {
             const char *to = safe_name(name);
@@ -588,7 +637,8 @@ int tar_main(int argc, char **argv)
     int npaths = 0;
     char zero[BLK * 2];
     prog = "tar";
-    tar_verbose = 0;
+    tar_verbose = tar_wild = tar_numeric = 0;
+    tar_ugswidth = 19;
     tar_err = 0;
     tar_owner = tar_group = tar_mtime = -1;
     tar_strip = tar_nexcl = 0;
@@ -601,7 +651,19 @@ int tar_main(int argc, char **argv)
         else if (!strncmp(a, "--mtime=@", 9))
             tar_mtime = atol(a + 9);
         else if (!strcmp(a, "--numeric-owner"))
+            tar_numeric = 1;
+        else if (!strcmp(a, "--wildcards"))
+            tar_wild = 1;
+        else if (!strcmp(a, "--no-wildcards"))
+            tar_wild = 0;
+        else if (!strcmp(a, "--no-same-owner") || !strcmp(a, "--no-same-permissions") || !strcmp(a, "--same-owner") || !strcmp(a, "--preserve-permissions") ||
+                 !strcmp(a, "--overwrite") || !strcmp(a, "--no-recursion") || !strncmp(a, "--warning=", 10) || !strcmp(a, "--totals") ||
+                 !strncmp(a, "--format=", 9) || !strcmp(a, "--touch") || !strcmp(a, "--no-auto-compress"))
             ;
+        else if (!strcmp(a, "--version")) {
+            puts("tar (mbox)");
+            return 0;
+        }
         else if (!strcmp(a, "--gzip") || !strcmp(a, "--gunzip"))
             codec = &gz_codec;
         else if (!strcmp(a, "--zstd"))
@@ -696,8 +758,18 @@ int tar_main(int argc, char **argv)
         tar_out(zero, sizeof zero);
         if (fflush(tar_f) != 0)
             die("write: %s", strerror(errno));
-    } else
+    } else {
+        tar_hit = xmalloc((size_t)npaths + 1);
+        memset(tar_hit, 0, (size_t)npaths + 1);
         tar_read(mode == 'x', paths, npaths);
+        for (k = 0; k < npaths; k++)
+            if (!tar_hit[k]) {
+                warn("%s: Not found in archive", paths[k]);
+                tar_err = 2;
+            }
+        if (tar_err == 2)
+            warn("Exiting with failure status due to previous errors");
+    }
     if (codec) {
         /* (-x / -t: what is left of the stream is drained, so the other process is not stopped by a closed pipe) */
         char sink[4096];

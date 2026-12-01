@@ -250,6 +250,7 @@ static int is_fp(int ty)
 #define VC_V512 (2 | 8 | 32)
 #define VC_SPILL 16
 static int fn_avx;  /* the function is compiled for AVX, or uses intrinsics or 256-bit vectors (VEX code anyway) */
+static int fn_vex; /* fn_avx, and legacy SSE encodings are written as VEX too (legacy_vex) */
 static int vlegacy; /* the function has 128-bit operations in sel_vec's legacy SSE: its 128-bit vectors are not spilled */
 
 static int is_vec(int ty)
@@ -3302,6 +3303,7 @@ static void prepare(void)
     for (v = 1; v < f->nins && !fn_avx; v++)
         if (f->ins[v].blk && (f->ins[v].op == OP_XI || f->ins[v].ty == IT_V256 || f->ins[v].ty == IT_V512))
             fn_avx = 1;
+    fn_vex = fn_avx && !getenv("MCC_NOVEXSSE");
     vlegacy = 0;
     for (v = 1; v < f->nins && !vlegacy; v++) {
         Ins *i = &f->ins[v];
@@ -4205,6 +4207,61 @@ static u32 legacy_evex(u32 op, int w, u32 reg, u32 idx, u32 base, int mem)
     return fm & EV_T1 ? (ew ? 8 : 4) : fm & EV_FV ? 16 : 0;
 }
 
+/* The SSE instructions the code generator writes that have a VEX form but no EVEX one (evex_form knows the rest):
+   the comparisons into a vector, the masks into a general register, ptest, the stores of halves. */
+static u32 vex_only_form(u32 map, u32 pp, u32 opc)
+{
+    if (map == 1) {
+        if (opc == 0xc2)
+            return EV_OK | EV_NDS; /* cmpps cmppd cmpss cmpsd */
+        if (opc == 0x50 || opc == 0x13 || opc == 0x17 || opc == 0x2b)
+            return pp < 2 ? EV_OK : 0; /* movmskps / pd, movlps / movhps to memory, movntps */
+        if (pp == 1 && ((opc >= 0x64 && opc <= 0x66) || (opc >= 0x74 && opc <= 0x76)))
+            return EV_OK | EV_NDS; /* pcmpgt b w d, pcmpeq b w d */
+        if (pp == 1 && (opc == 0xd7 || opc == 0xe7))
+            return EV_OK; /* pmovmskb, movntdq */
+        return 0;
+    }
+    if (map == 2 && pp == 1) {
+        if (opc == 0x29 || opc == 0x37)
+            return EV_OK | EV_NDS; /* pcmpeqq pcmpgtq */
+        if (opc == 0x17)
+            return EV_OK; /* ptest */
+    }
+    return 0;
+}
+
+static void vex_prefix(u32 enc, u32 reg, u32 vvvv, u32 idx, u32 base);
+/* fn_vex: the function is VEX code (fn_avx), and what is written as legacy SSE gets its VEX encoding too, so no
+   instruction leaves the upper halves of the ymm registers as they were (a legacy SSE instruction among VEX ones waits
+   for them, or pays a state transition, by the processor). MCC_NOVEXSSE: not */
+
+/* op (an SSE instruction as op_rr / op_mem take it) in its VEX encoding: the prefix and opcode; 0 if it has none
+   (a general-register instruction, the blends by xmm0) and nothing is written. The legacy form's destination is the
+   first source where the VEX form has one (vvvv), so the 128-bit result is the same and the bits above are zero. */
+static int legacy_vex(u32 op, int w, u32 reg, u32 idx, u32 base, int mem)
+{
+    u32 map = op & O_3A ? 3 : op & O_38 ? 2 : 1, pre = op >> 16 & 0xff;
+    u32 pp = pre == 0x66 ? 1 : pre == 0xf3 ? 2 : pre == 0xf2 ? 3 : 0, fm, vv = NOREG;
+    if (!(op & O_0F) || (op & (O_B8R | O_B8M)))
+        return 0;
+    fm = evex_form(map, pp, op & 0xff);
+    if (map == 3 && (op & 0xff) == 0x25)
+        fm = 0;
+    if (!fm)
+        fm = vex_only_form(map, pp, op & 0xff);
+    if (!fm || ((fm & EV_NDD) && mem))
+        return 0;
+    if ((fm & EV_NDS) || ((fm & EV_NDSR) && !mem))
+        vv = reg;
+    if (fm & EV_NDD)
+        vv = base;
+    if (map == 1 && (op & 0xff) == 0x11 && pp >= 2 && !mem)
+        vv = base; /* movss / movsd in the storing direction: the register written is the r/m */
+    vex_prefix(VE(op & 0xff, map, pp, (fm & EV_WG) && w), reg, vv, idx, base);
+    return 1;
+}
+
 /* A memory operand after an EVEX prefix: disp8 in units of n bytes, or (n 0: not known) no disp8 at all. */
 static void mem_tail(u32 reg, const EA *ea, u32 immbytes);
 
@@ -4251,7 +4308,7 @@ static void op_rr(u32 op, int w, u32 reg, u32 rm)
 {
     if (XHI(reg) || XHI(rm))
         legacy_evex(op, w, reg, NOREG, rm, 0);
-    else
+    else if (!fn_vex || !legacy_vex(op, w, reg, NOREG, rm, 0))
         op_prefix(op, w, reg, NOREG, rm);
     b1(0xc0 | (reg & 7) << 3 | (rm & 7));
 }
@@ -4266,7 +4323,9 @@ static void op_mem(u32 op, int w, u32 reg, const EA *ea, u32 immbytes)
         evex_tail(n, reg, ea, immbytes);
         return;
     }
-    if (ea->sym != NOSLOT)
+    if (fn_vex && (ea->sym != NOSLOT ? legacy_vex(op, w, reg, NOREG, NOREG, 1) : legacy_vex(op, w, reg, ea->idx, ea->base, 1)))
+        ;
+    else if (ea->sym != NOSLOT)
         op_prefix(op, w, reg, NOREG, NOREG);
     else
         op_prefix(op, w, reg, ea->idx, ea->base);
@@ -8568,4 +8627,5 @@ void x64_gen(Func *fn, Obj *o)
     free(fused);
     free(cache_reg);
     free(cache_blk);
+    fn_vex = 0; /* (whatever is written outside a function is not VEX code) */
 }

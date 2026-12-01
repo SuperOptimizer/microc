@@ -6104,7 +6104,7 @@ static void cl_selfold(struct px_mfunc *o)
     labpos = (int *)malloc(((size_t)o->nlab + 1) * sizeof(int));
     touched = (unsigned char *)malloc((size_t)nv + 1);
     for (round = 0; round < 8; round++) {
-        int *blk, w, did = 0;
+        int *blk, w, did = 0, stale = 1;
         unsigned *lin = cl_livein(o, &blk, &w);
         memset(touched, 0, (size_t)nv + 1);
         for (i = 0; i < o->nlab; i++)
@@ -6128,8 +6128,11 @@ static void cl_selfold(struct px_mfunc *o)
                 continue;
             if (o->vkind[sel->op[3].v] != PX_R_PRED)
                 continue;
-            memset(nd, 0, ((size_t)nv + 1) * 2 * sizeof(int));
-            for (i = 0; i < ni; i++) {
+            /* (the counts of writes and reads: again only after a SEL was folded - counted for every SEL they were
+               three quarters of the time px took for a kernel of ufsm's with many of them) */
+            for (i = 0; i < ni && stale; i++) {
+                if (!i)
+                    memset(nd, 0, ((size_t)nv + 1) * 2 * sizeof(int));
                 if (o->i[i].guard >= 0)
                     nu[o->i[i].guard]++;
                 for (k = 0; k < o->i[i].nop; k++) {
@@ -6139,6 +6142,7 @@ static void cl_selfold(struct px_mfunc *o)
                         nu[o->i[i].op[k].v]++;
                 }
             }
+            stale = 0;
             for (side = 0; side < 2 && !done; side++) {
                 int d = sel->op[0].v, t = sel->op[1 + side].v, a = sel->op[2 - side].v, P = sel->op[3].v, b0 = j, di = -1, da = 0, ua = 0, ok = 1, waya = 1;
                 struct px_minsn m;
@@ -6230,6 +6234,7 @@ static void cl_selfold(struct px_mfunc *o)
                 o->i[di].nop = 0;
                 o->i[di].guard = -1;
                 *sel = m;
+                stale = 1;
                 for (i = 0; i < ni; i++)
                     for (k = 0; k < o->i[i].nop; k++)
                         if (o->i[i].op[k].v == d)

@@ -5864,6 +5864,63 @@ static Token *with_semi(const Token *t, u32 n)
     return out;
 }
 
+/* Collects the tokens from the current one up to the `close` (')' or ']') that ends what they are in, which
+   becomes the current token. The tokens are the caller's to free. */
+static u32 skim_to(int close, Token **out)
+{
+    Token *buf = 0;
+    u32 n = 0, cap = 0, depth = 0;
+    for (;;) {
+        int k = tok.kind;
+        if (k == T_EOF)
+            error_at(tok.loc, "unexpected end of file");
+        if (!depth && k == close)
+            break;
+        if (k == T_LPAREN || k == T_LBRACK || k == T_LBRACE)
+            depth++;
+        else if (k == T_RPAREN || k == T_RBRACK || k == T_RBRACE)
+            depth--;
+        if (n == cap) {
+            cap = cap ? cap * 2 : 32;
+            buf = (Token *)xrealloc(buf, cap * sizeof(Token));
+        }
+        buf[n++] = tok;
+        next();
+    }
+    *out = buf;
+    return n;
+}
+
+/* C99: the size of an array in a parameter may be any expression, of the parameters before it too ("void f(int n,
+   double a[n][n])", "int g(int i, int a[i++])"). Where the list is read there is no function to work it out in,
+   and the names are not yet declared; so a size that names a variable or something not declared is left out the
+   first time (the array is one of unknown size: as a parameter it is a pointer all the same, and a pointer to it
+   goes with a pointer to any array of its elements), and the definition reads the list a second time, in the
+   function, when the parameters are there (func_def): then the sizes are computed, in their order, once. */
+static int in_params;   /* parameter lists being read (the first time) */
+static int pvla_found;  /* the list being read has such a size */
+static Token *decl_ptoks; /* the outermost parameter list read last, if it has one: for func_def */
+static u32 decl_nptoks;
+
+/* At the size of an array in a parameter list: 1 if it is put off (the tokens are passed over, up to the ']'). */
+static int param_size_deferred(void)
+{
+    Token *t;
+    u32 n = skim_to(T_RBRACK, &t), k;
+    int deferred = 0;
+    for (k = 0; k < n && !deferred; k++)
+        if (t[k].kind == T_IDENT) {
+            Sym *s = lookup(t[k].v);
+            const char *nm = intern_str(t[k].v);
+            if (s ? s->kind == SK_VAR : strncmp(nm, "__builtin_", 10) != 0 && strcmp(nm, "__func__") != 0)
+                deferred = 1;
+        }
+    if (!deferred)
+        replay(t, n);
+    free(t);
+    return deferred;
+}
+
 /* [captures](parameters) -> type { body } */
 static void lambda_expr(Expr *e)
 {
@@ -7349,7 +7406,14 @@ static void unary(Expr *e)
         F->cur = 0; /* the operand is not evaluated */
         if (tok.kind == T_LPAREN && is_typename(peek())) {
             next();
-            t = type_name();
+            if (!al) {
+                /* (but the sizes in a type are: "sizeof(int[n])") */
+                F->cur = saved;
+                t = type_name();
+                saved = F->cur;
+                F->cur = 0;
+            } else
+                t = type_name();
             expect(T_RPAREN);
             if (tok.kind == T_LBRACE) {
                 compound_literal(e, t);
@@ -8535,6 +8599,8 @@ static void param_list(DOp *op)
     u32 *npd = 0;
 
     op->kind = D_FUNC;
+    if (!in_params)
+        decl_ptoks = 0;
     if (tok.kind == T_RPAREN) {
         op->oldstyle = (u8)!opt_cxx;
     } else if (tok.kind == KW(KW_VOID) && peek()->kind == T_RPAREN) {
@@ -8553,6 +8619,16 @@ static void param_list(DOp *op)
                 break;
         }
     } else {
+        Token *lt = 0;
+        u32 nlt = 0;
+        int outer_found = pvla_found;
+        if (!opt_cxx) {
+            /* (kept while it is read, for a second reading should a size in it need one) */
+            nlt = skim_to(T_RPAREN, &lt);
+            replay(lt, nlt);
+            pvla_found = 0;
+            in_params++;
+        }
         for (;;) {
             Type *t;
             u32 name = 0;
@@ -8589,6 +8665,16 @@ static void param_list(DOp *op)
             pnames[n++] = name;
             if (!accept(T_COMMA))
                 break;
+        }
+        if (!opt_cxx) {
+            in_params--;
+            if (pvla_found && !in_params) {
+                decl_ptoks = (Token *)arena_alloc(&A, (nlt ? nlt : 1) * sizeof(Token));
+                memcpy(decl_ptoks, lt, nlt * sizeof(Token));
+                decl_nptoks = nlt;
+            }
+            pvla_found |= outer_found;
+            free(lt);
         }
     }
     expect(T_RPAREN);
@@ -8704,6 +8790,8 @@ static DOp *declarator_ops(u32 *name)
                 next();
                 op->len = 1;
                 op->complete = 1;
+            } else if (tok.kind != T_RBRACK && in_params && !opt_cxx && param_size_deferred()) {
+                pvla_found = 1; /* (an array of unknown size for now) */
             } else if (tok.kind != T_RBRACK) {
                 i64 n = array_len(&op->vla);
                 if (n < 0)
@@ -8753,6 +8841,11 @@ static Type *declarator(Type *base, u32 *name)
                 base = type_ref(base);
             break;
         case D_ARRAY:
+            if (in_params && pvla_found && base->kind == TY_ARRAY && !base->complete && !base->vslot) {
+                /* (of arrays whose size is put off: put off with them) */
+                base = type_array(base, 0, 0);
+                break;
+            }
             if (base->kind == TY_FUNC || (!type_complete(base) && !(base->kind == TY_ARRAY && base->vslot)))
                 error_at(tok.loc, "array of an incomplete or function type");
             if ((op->vla || (base->kind == TY_ARRAY && base->vslot && op->complete)) && F->cur && level > 0) {
@@ -12077,7 +12170,7 @@ static void statement(void)
                 val = type_is_unsigned(cur_switch->ty) ? (i64)(u32)val : (i64)(i32)val;
                 hi = type_is_unsigned(cur_switch->ty) ? (i64)(u32)hi : (i64)(i32)hi;
             }
-            if (hi < val)
+            if (type_is_unsigned(cur_switch->ty) ? (u64)hi < (u64)val : hi < val)
                 error_at(loc, "case range is empty");
             if (ncases == cases_cap) {
                 cases_cap = cases_cap ? cases_cap * 2 : 64;
@@ -12449,6 +12542,8 @@ static u8 knr_seen[128]; /* func_def: the names of a K&R identifier list that ha
 
 static void func_def(Sym *s, Type *ty, u32 loc)
 {
+    Token *ptoks = decl_ptoks;
+    u32 nptoks = decl_nptoks;
     u32 i, v, dw_fn_save;
     Label *l;
 
@@ -12643,6 +12738,41 @@ static void func_def(Sym *s, Type *ty, u32 loc)
             binding_params = 1;
             bind(p);
             binding_params = 0;
+        }
+    }
+    if (ptoks && tok.kind == T_LBRACE) {
+        /* the parameter list a second time, for the sizes of arrays that were put off (see param_size_deferred):
+           each parameter that is a pointer gets the type that is read now */
+        replay(ptoks, nptoks);
+        for (;;) {
+            Type *t;
+            Sym *p;
+            u32 name = 0;
+            int storage;
+            Attr pa;
+            if (accept(T_ELLIPSIS))
+                break;
+            t = declspec(&storage);
+            t = declarator(t, &name);
+            memset(&pa, 0, sizeof pa);
+            decl_suffix(&pa);
+            if (t->kind == TY_ARRAY) {
+                Type *pt = type_ptr(t->base);
+                p = name ? lookup(name) : 0;
+                if (p && p->local && p->kind == SK_VAR && p->ty->kind == TY_PTR) {
+                    pt->restr = p->ty->restr;
+                    pt->quals = p->ty->quals;
+                    p->ty = pt;
+                }
+            } else if (t->kind == TY_PTR && name) {
+                p = lookup(name);
+                if (p && p->local && p->kind == SK_VAR && p->ty->kind == TY_PTR) {
+                    t->restr = p->ty->restr;
+                    p->ty = t;
+                }
+            }
+            if (!accept(T_COMMA))
+                break;
         }
     }
     expect(T_LBRACE);

@@ -6898,6 +6898,8 @@ static void primary(Expr *e)
         if (lex_number(&tok, &iv, &fv, &flags)) {
             Type *t = flags & NUM_FLOAT ? ty_float : flags & NUM_LONG ? ty_ldouble : ty_double;
             set_expr(e, t, ir_fconst(F, type_ir(t), fv), 0);
+            if (flags & NUM_IMAG)
+                cx_make(e, type_vector(t, 2, 2), ir_fconst_bits(F, type_ir(t), 0), e->v);
         } else {
             Type *t;
             int dec = flags & NUM_DECIMAL;
@@ -9079,8 +9081,8 @@ static void init_string(Init *in, Type *ty, u64 off)
     string_literal(&b);
     n = b.len;
     if (ty->complete) {
-        if (n - w > ty->len * w)
-            error_at(tok.loc, "string is too long for the array");
+        if (n - w > ty->len * w) /* (not allowed, but gcc and clang take it with this warning, and programs rely on that) */
+            warn_at(tok.loc, "string is too long for the array: the excess is dropped");
         if (n > ty->len * w)
             n = ty->len * w; /* the terminator may be dropped */
     }

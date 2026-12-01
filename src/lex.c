@@ -672,11 +672,19 @@ int lex_number(const Token *t, u64 *ival, double *fval, int *flags)
         /* m * 2^ex rounded once, by integer arithmetic (sf.c): also right where the value is subnormal */
         dbits = sf_scale_u64(m, ex, 1);
         memcpy(fval, &dbits, sizeof dbits);
+        if (q < end && opt_gnu && (*q == 'i' || *q == 'j')) {
+            f |= NUM_IMAG;
+            q++;
+        }
         if (q < end && (*q == 'f' || *q == 'F')) {
             f |= NUM_FLOAT;
             q++;
         } else if (q < end && (*q == 'l' || *q == 'L')) {
             f |= NUM_LONG;
+            q++;
+        }
+        if (q < end && opt_gnu && !(f & NUM_IMAG) && (*q == 'i' || *q == 'j')) {
+            f |= NUM_IMAG;
             q++;
         }
         if (q != end)
@@ -693,11 +701,20 @@ int lex_number(const Token *t, u64 *ival, double *fval, int *flags)
         memcpy(tmp, p, n);
         tmp[n] = 0;
         *fval = strtod(tmp, &e);
+        /* GNU: an i or j, before or after the other suffix, makes it an imaginary constant (2.2if, 1.0i) */
+        if (opt_gnu && (*e == 'i' || *e == 'j') && e != tmp) {
+            f |= NUM_IMAG;
+            e++;
+        }
         if (*e == 'f' || *e == 'F') {
             f |= NUM_FLOAT;
             e++;
         } else if (*e == 'l' || *e == 'L') {
             f |= NUM_LONG;
+            e++;
+        }
+        if (opt_gnu && !(f & NUM_IMAG) && (*e == 'i' || *e == 'j') && e != tmp) {
+            f |= NUM_IMAG;
             e++;
         }
         if (*e || e == tmp)

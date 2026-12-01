@@ -297,6 +297,7 @@ void tok_spell(const Token *t, Buf *b);
 #define NUM_FLOAT 4   /* f suffix */
 #define NUM_DECIMAL 8 /* decimal integer constant */
 #define NUM_LLONG 16  /* ll suffix (with NUM_LONG) */
+#define NUM_IMAG 32   /* GNU: i or j suffix of a floating constant */
 /* Returns 1 for a floating constant (value in *fval), 0 for an integer. */
 int lex_number(const Token *t, u64 *ival, double *fval, int *flags);
 int lex_char(const Token *t);

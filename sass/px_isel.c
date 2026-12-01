@@ -3458,9 +3458,26 @@ static void sel(struct is *s, const struct px_stmt *st)
         const char *sz = n == 4 ? "" : n == 8 ? ".64" : n == 16 ? ".128" : 0, *by = o.w[2][1] == 'g' ? ".BYPASS" : "";
         struct val src = R(newv(s, PX_R_B64)), p = R(newv(s, PX_R_PRED)), tt = R(newv(s, PX_R_B64));
         char doff[40];
+        int idle = 1;
         if (!sz || !da || !sa || da->kind != PX_O_MEM || da->reg < 0 || sa->kind != PX_O_MEM || sa->reg < 0) {
             fail(s, "an asynchronous copy of a kind not selected yet", st);
             return;
+        }
+        /* (the three idle loads go before the first copy of a block only: of the 298 copies in ptxas's cubins of
+           ultra's kernels the 110 that follow another one with no label, branch, call or barrier between
+           have none, 184 of the other 188 have them. PX_NOCPIDLE1: before every copy) */
+        if (!getenv("PX_NOCPIDLE1")) {
+            const struct px_stmt *pv;
+            for (pv = st - 1; pv >= s->f->st; pv--) {
+                if (pv->kind == PX_S_DECL || pv->kind == PX_S_OPEN || pv->kind == PX_S_CLOSE) continue;
+                if (pv->kind != PX_S_INSN || pv->guard || !strncmp(pv->name, "bra", 3) || !strncmp(pv->name, "call", 4) || !strncmp(pv->name, "bar", 3) ||
+                    !strncmp(pv->name, "ret", 3) || !strncmp(pv->name, "exit", 4) || !strncmp(pv->name, "trap", 4))
+                    break;
+                if (!strncmp(pv->name, "cp.async.c", 10)) {
+                    idle = 0;
+                    break;
+                }
+            }
         }
         doff[0] = 0;
         if (da->off)
@@ -3469,6 +3486,10 @@ static void sel(struct is *s, const struct px_stmt *st)
         E(s, "IADD.64 @0, $1, $2", 3, src, R(s->rb + sa->reg), I((px_u64)sa->off));
         /* (the count is all or nothing by a predicate, "selp n, 0, p" right before: the predicate itself
            says whether the bytes are valid, as ptxas has it; PX_NOCPSEL: the general way) */
+        /* (the count is the number of bytes itself, "cp.async ..., 16, 16", as 64 of ultra's 167 copies have
+           it: all are valid, the copy is the plain one; PX_NOCPALL: the general way, seven instructions more) */
+        if (na == 4 && isimm(s, st, 3) && V(s, st, 3).imm == n && !getenv("PX_NOCPALL"))
+            na = 3;
         if (na == 4 && st > s->f->st && !getenv("PX_NOCPSEL")) {
             const struct px_stmt *pv = st - 1;
             const struct px_opnd *c = arg(s, st, 3), *q0, *q1, *q2, *q3;
@@ -3476,13 +3497,43 @@ static void sel(struct is *s, const struct px_stmt *st)
                 q0 = &s->f->op[pv->op0], q1 = q0 + 1, q2 = q0 + 2, q3 = q0 + 3;
                 if (q0->kind == PX_O_REG && q0->reg == c->reg && q1->kind == PX_O_IMM && q1->v == n && q2->kind == PX_O_IMM && q2->v == 0 &&
                     q3->kind == PX_O_REG && !q3->neg) {
-                    E(s, "@!PT LDS RZ, [RZ]", 0);
-                    E(s, "@!PT LDS RZ, [RZ]", 0);
-                    E(s, "@!PT LDS RZ, [RZ]", 0);
+                    if (idle) {
+                        E(s, "@!PT LDS RZ, [RZ]", 0);
+                        E(s, "@!PT LDS RZ, [RZ]", 0);
+                        E(s, "@!PT LDS RZ, [RZ]", 0);
+                    }
                     sprintf(fmt, "LDGSTS.E%s%s.ZFILL [$0%s], desc[UR4][$1.64], $2", by, sz, doff);
                     E(s, fmt, 3, R(s->rb + da->reg), src, R(s->rb + q3->reg));
                     return;
                 }
+            }
+        }
+        /* (the count was made by "selp n, 0, p" further back in the block - mcc shares one among the copies of a
+           tile, 20 of the 36 in ultra's wg_k: it is n or 0, so that it is not 0 says the bytes are valid; one
+           ISETP for the five instructions of the general way. PX_NOCPSEL2) */
+        if (na == 4 && !getenv("PX_NOCPSEL2")) {
+            const struct px_opnd *c = arg(s, st, 3), *q0;
+            const struct px_stmt *pv;
+            int ok = 0;
+            for (pv = st - 1; c && c->kind == PX_O_REG && pv >= s->f->st; pv--) {
+                if (pv->kind == PX_S_DECL) continue;
+                if (pv->kind != PX_S_INSN || pv->guard || !strncmp(pv->name, "call", 4) || pv->nop < 1) break;
+                q0 = &s->f->op[pv->op0];
+                if (q0->kind == PX_O_VEC) break;
+                if (q0->kind != PX_O_REG || q0->reg != c->reg) continue;
+                ok = !strcmp(pv->name, "selp.b32") && pv->nop == 4 && q0[1].kind == PX_O_IMM && q0[1].v == n && q0[2].kind == PX_O_IMM && q0[2].v == 0;
+                break;
+            }
+            if (ok) {
+                E(s, "ISETP.NE.U32.AND @0, PT, $1, RZ, PT", 2, p, VR(s, st, 3, PX_R_B32));
+                if (idle) {
+                    E(s, "@!PT LDS RZ, [RZ]", 0);
+                    E(s, "@!PT LDS RZ, [RZ]", 0);
+                    E(s, "@!PT LDS RZ, [RZ]", 0);
+                }
+                sprintf(fmt, "LDGSTS.E%s%s.ZFILL [$0%s], desc[UR4][$1.64], $2", by, sz, doff);
+                E(s, fmt, 3, R(s->rb + da->reg), src, p);
+                return;
             }
         }
         if (na == 4) {
@@ -3495,9 +3546,11 @@ static void sel(struct is *s, const struct px_stmt *st)
             E(s, "MOV @0h, RZ", 1, tt);
             E(s, "IADD.64 @0, $0, $1", 2, src, tt);
         }
-        E(s, "@!PT LDS RZ, [RZ]", 0);
-        E(s, "@!PT LDS RZ, [RZ]", 0);
-        E(s, "@!PT LDS RZ, [RZ]", 0);
+        if (idle) {
+            E(s, "@!PT LDS RZ, [RZ]", 0);
+            E(s, "@!PT LDS RZ, [RZ]", 0);
+            E(s, "@!PT LDS RZ, [RZ]", 0);
+        }
         if (na == 4) {
             sprintf(fmt, "LDGSTS.E%s%s.ZFILL [$0%s], desc[UR4][$1.64], !$2", by, sz, doff);
             E(s, fmt, 3, R(s->rb + da->reg), src, p);

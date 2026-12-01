@@ -105,10 +105,12 @@ test-x64-self: x64
 	@sh tests/x64self.sh build/stage$(STAGE)
 test-x64-pgo: x64
 	@PGO=1 sh tests/x64self.sh build/stage$(STAGE)
-# the optimiser against itself on a real program: sass/'s px built at every level must write the cubins its -O0
-# build writes for the PTX of ultra's kernels (x86-64 Linux, run where the build is; PXDIFF_FLAGS: e.g. -mglibc)
+# the optimiser against itself on a real program: sass/'s px (30000 lines) built at each level must write the
+# cubins its -O0 build writes for the PTX of ultra's kernels (sass/exp/px/ultra.sh self; x86-64 Linux, run where
+# the build is, no GPU; PXDIFF_FLAGS: how mcc finds a C library, default -mglibc; PXDIFF_LEVELS)
+PXDIFF_LEVELS = -O1 -O2 -O3
 test-pxdiff: x64
-	@sh tests/pxdiff.sh build/stage$(STAGE)/mcc $(PXDIFF_FLAGS)
+	@LEVELS="$(PXDIFF_LEVELS)" sh sass/exp/px/ultra.sh self build/stage$(STAGE)/mcc $(PXDIFF_FLAGS)
 # mcc's output does not depend on the compiler that built mcc (cc-built against mcc-built, every src/*.c at -O3 / -O0; x86-64 Linux)
 test-selfrepro: x64
 	@sh tests/selfrepro.sh build/stage$(STAGE)

@@ -18,6 +18,7 @@
 #                             (read-only) and the /dev/nvidia* nodes are bound into the image, where and under
 #                             the names NVIDIA's container run time puts them, and tests/hostfs/gpu.sh runs too
 #                             (UFSM_GPU_TESTS="test_nn ...": tests of ufsm to run on the GPU, timed)
+#   GPU_ONLY=N                with GPU=1: of the GPUs only /dev/nvidiaN goes in (a machine whose other GPUs are busy)
 #   DOCKER=1                  the machine has Docker and this user may use it: the image is built from its
 #                             Dockerfile and the same scripts run in real containers too (with GPU: under
 #                             --gpus all, with what NVIDIA's container run time injects and nothing bound by
@@ -102,6 +103,7 @@ if [ -f work/gpu.sh ]; then
         if [ -n "$p" ]; then gpu="$gpu --ro-bind $p /usr/lib/x86_64-linux-gnu/$(basename $p)"; else echo "FAIL this machine has no $l"; fi
     done
     for d in /dev/nvidiactl /dev/nvidia-uvm /dev/nvidia-uvm-tools /dev/nvidia[0-9]*; do
+        case $d in /dev/nvidia[0-9]*) [ -z "$GPU_ONLY" ] || [ $d = /dev/nvidia$GPU_ONLY ] || continue;; esac
         if [ -e $d ]; then gpu="$gpu --dev-bind $d $d"; fi
     done
 fi
@@ -145,7 +147,7 @@ if [ -n "$DOCKER" ]; then
     echo "== docker over =="
 fi
 REOF
-(cd $W/in && tar cf - .) | $X64_SSH "rm -rf $R && mkdir -p $R && cd $R && tar xf - 2>/dev/null && DOCKER='$DOCKER' UFSM_TESTS='$UFSM_TESTS' UFSM_GPU_TESTS='$UFSM_GPU_TESTS' sh run.sh 2>&1; cd .. && rm -rf $R" > $W/log
+(cd $W/in && tar cf - .) | $X64_SSH "rm -rf $R && mkdir -p $R && cd $R && tar xf - 2>/dev/null && DOCKER='$DOCKER' GPU_ONLY='$GPU_ONLY' UFSM_TESTS='$UFSM_TESTS' UFSM_GPU_TESTS='$UFSM_GPU_TESTS' sh run.sh 2>&1; cd .. && rm -rf $R" > $W/log
 [ -f $W/ufsm-build.ok ] && cat $W/ufsm-build.ok >> $W/log
 grep -v '^ok ' $W/log
 pass=$(grep -c '^ok ' $W/log); fail=$(grep -c '^FAIL' $W/log)

@@ -28,5 +28,10 @@ tree's revision into gpuinfo (`gpuinfo -V`, an ordinary version report), so each
 `tests/hostfs/smoke.sh` checks the revision, and `tests/hostfs/gpu.sh` checks that `gpuinfo -L` answers. If a later
 gpuinfo is killed the same way, report it; do not work around it further.
 
+**Also observed (later the same day, an RTX PRO 4000 pod on an EPYC 7352 host):** a single-threaded CPU-only program
+(a vector multiply-add loop, no GPU, no driver) was SIGKILLed about 0.2 s into every run longer than about 0.5 s, and
+appending a byte to its file did not change that; ultra's longer CPU tests on such hosts were not killed. So what the
+host's killer goes by is not established; "a list of hashes" fits the gpuinfo observations and not this one.
+
 **Reproduce.** On a pod of `ufsm-hostfs:v5` (gpuinfo a50d353b...): `gpuinfo -L; echo $?` gives 137;
 `cp /usr/bin/gpuinfo /tmp/g && printf x >> /tmp/g && /tmp/g -L` lists the GPU.

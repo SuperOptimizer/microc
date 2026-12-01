@@ -4286,6 +4286,7 @@ static void br_bools(Func *fn)
 #define UNSW_PER 300 /* instructions of loop for each branch that goes */
 
 static int unsw_nocmp;
+static int unsw_sel; /* choices (OP_SELECT) on the value count and go as branches do (MCC_NOUNSWSEL: not) */
 
 /* the value a condition is about: x != 0 and x == 0 say what x says (*inv: the other way round) */
 static u32 unsw_base(u32 c, int *inv)
@@ -4369,6 +4370,25 @@ static u32 unswitch_one(u32 room, u32 minbr, u32 per, int *slots)
                 if ((i->op == OP_CALL && (i->flags & (IF_ALLOCA | IF_ASM))) ||
                     (ir_opcount_tab[i->op] == 255 && i->op != OP_CALL && i->op != OP_XI) || i->op == OP_COPY || i->op == OP_NOP)
                     ok = 0;
+                if (i->op == OP_SELECT && unsw_sel) {
+                    /* a choice on such a value (a branch that if-conversion took): both arms are computed every trip
+                       and the choice is on the way of whatever it feeds; it counts as two branches */
+                    int inv;
+                    u64 z;
+                    u32 sc = unsw_base(i->a, &inv);
+                    if (!ir_is_const(f, sc, &z) && (f->ins[sc].ty == IT_I32 || f->ins[sc].ty == IT_I64) &&
+                        defined_outside(sc, mark, h) && f->ins[sc].blk &&
+                        !(unsw_nocmp && ((f->ins[sc].op >= OP_EQ && f->ins[sc].op <= OP_UGE) || (f->ins[sc].op >= OP_FEQ && f->ins[sc].op <= OP_FGE)))) {
+                        for (q = 0; q < nc && cand[q] != sc; q++)
+                            ;
+                        if (q < nc)
+                            cnt[q] += 2;
+                        else if (nc < 16) {
+                            cand[nc] = sc;
+                            cnt[nc++] = 2;
+                        }
+                    }
+                }
             }
             if (bb->term == TERM_BR && bb->succ[0] != bb->succ[1] && bb->arg) {
                 int inv;
@@ -4628,6 +4648,11 @@ static u32 unswitch_one(u32 room, u32 minbr, u32 per, int *slots)
             u32 b = copy ? bmap[lblk[k]] : lblk[k], keep, drop;
             Block *bb = &f->blk[b];
             int inv;
+            for (v = bb->first; v && unsw_sel; v = q) {
+                q = f->ins[v].next;
+                if (f->ins[v].op == OP_SELECT && unsw_base(f->ins[v].a, &inv) == c)
+                    ir_replace(f, v, ((copy == 0) != (inv != 0)) ? f->ins[v].b : f->ins[v].c); /* this loop's arm */
+            }
             if (bb->term != TERM_BR || bb->succ[0] == bb->succ[1] || !bb->arg || unsw_base(bb->arg, &inv) != c)
                 continue;
             /* (the first loop runs where c is not 0) */
@@ -4663,6 +4688,7 @@ static void unswitch(Func *fn)
         if (getenv("MCC_UNSWMIN"))
             minbr = atoi(getenv("MCC_UNSWMIN"));
         unsw_nocmp = getenv("MCC_UNSWCMP") == 0;
+        unsw_sel = getenv("MCC_NOUNSWSEL") == 0;
         if (getenv("MCC_UNSWPER"))
             per = atoi(getenv("MCC_UNSWPER"));
     }

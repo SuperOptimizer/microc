@@ -206,9 +206,9 @@ if [ "$SELF" != 0 ]; then
     is "mcc linked dynamically builds the same mcc" "$(cmp -s $X/o/by_static $X/o/by_dynamic && echo same)" same
     $X/d/mcc -dynamic -o $X/o/dyn2 src/*.c
     is "and the same dynamically linked mcc as it is itself" "$(cmp -s $X/o/dyn2 $X/d/mcc && echo same)" same
-    # the toolchain installed into a directory of its own (mkdesk.sh, make desk-install): static unless asked, on a machine
+    # the toolchain installed into a directory of its own (mkinstall.sh, make desk-install): static unless asked, on a machine
     # without the loader at its fixed place; -dynamic names the installed loader; it is moved nowhere
-    if sh mkdesk.sh $D/mcc $X/desk > $X/desk.log 2>&1; then ok; else bad "mkdesk.sh: $(tail -1 $X/desk.log)"; fi
+    if sh mkinstall.sh $D/mcc $X/desk > $X/desk.log 2>&1; then ok; else bad "mkinstall.sh: $(tail -1 $X/desk.log)"; fi
     (unset MCC_INTERP; $X/desk/mcc -o $X/o/desk_s $S/data.c; $X/desk/mcc -dynamic -o $X/o/desk_d $S/data.c; $X/desk/mcc -fPIC -shared -o $X/o/desk.so $S/basic_lib.c)
     if [ ! -e /usr/lib/ld-mcc-x86_64.so.1 ]; then
         is "the installed compiler links statically when nothing is said" "$($X/desk/mcc elf interp $X/o/desk_s; echo $?)" 1

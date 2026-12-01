@@ -798,7 +798,7 @@ link beside it: nothing in a system directory, no root), runs on that machine as
 is not a program to copy elsewhere, which is why such a compiler links statically unless asked. A program built
 outside the root file system for it gets the fixed name when it is put there (`mcc elf interp`; `mkhostfs.sh` does
 it): the linker leaves 256 bytes for the name, so the file is then byte for byte what a link with the fixed name gives,
-and the image does not depend on the directory it was built in. `make desk-install DEST=DIR` (`mkdesk.sh MCC DIR`, a
+and the image does not depend on the directory it was built in. `make desk-install DEST=DIR` (`mkinstall.sh MCC DIR`, a
 new directory) installs such a compiler: `DIR/mcc` statically linked, `DIR/linux-x64` with `libc.a`, `libc.so` and
 the loader link, `DIR/cuda`, `DIR/VERSION`; it checks that what it links is static by default, that `-dynamic` works,
 and that both programs run. (The root file system's own `/usr/mcc` is dynamically linked and names the fixed loader:

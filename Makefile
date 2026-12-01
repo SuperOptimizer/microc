@@ -72,13 +72,13 @@ hostfs: tools x64 cuda
 	@[ ! -d $(EXT)/git-$(GIT_VERSION) ] || [ ! -d $(EXT)/curl-8.11.0 ] || EXT=$(EXT) GIT_VERSION=$(GIT_VERSION) STATIC=$(STATIC) build/stage$(STAGE)/bin/sh mkgit.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
 	@[ ! -d $(EXT)/curl-8.11.0 ] || EXT=$(EXT) STATIC=$(STATIC) build/stage$(STAGE)/bin/sh mkcurl.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
 	@SSH=$(SSH) STATIC=$(STATIC) build/stage$(STAGE)/bin/sh mkhostfs.sh build/stage$(STAGE)/mcc build/hostfs
-# desk-install: the toolchain for x86-64 Linux in a directory of its own on a machine that is not the image (mkdesk.sh):
+# desk-install: the toolchain for x86-64 Linux in a directory of its own on a machine that is not the image (mkinstall.sh):
 # make desk-install DEST=$$HOME/.local/mcc-REV (a new directory). A static mcc, linux-x64 with libc.a, libc.so and the
 # loader, cuda, VERSION; what it links is static unless -dynamic is said.
 desk-install: tools x64 cuda
 	@[ -n "$(DEST)" ] || { echo "make desk-install DEST=<new directory>"; exit 2; }
 	@[ ! -d $(EXT)/zlib-1.4 ] || [ -f build/stage$(STAGE)/linux-x64/ext/lib/libz.a ] || EXT=$(EXT) ARCH=x86_64 THREADS=$(THREADS) build/stage$(STAGE)/bin/sh mkulibs.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
-	@sh mkdesk.sh build/stage$(STAGE)/mcc $(DEST)
+	@sh mkinstall.sh build/stage$(STAGE)/mcc $(DEST)
 DEST =
 # dlcheck: the same check on this machine (build/dlcheck FILE.so ...: copies of a driver's libraries)
 dlcheck: $(MCC)

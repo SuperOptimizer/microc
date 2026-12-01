@@ -41,6 +41,7 @@ int tr_main(int argc, char **argv);
 int cut_main(int argc, char **argv);
 int sort_main(int argc, char **argv);
 int uniq_main(int argc, char **argv);
+int vi_main(int argc, char **argv);
 int comm_main(int argc, char **argv);
 int od_main(int argc, char **argv);
 int xargs_main(int argc, char **argv);
@@ -120,6 +121,7 @@ static const struct {
     { "cut", cut_main },
     { "sort", sort_main },
     { "uniq", uniq_main },
+    { "vi", vi_main },
     { "comm", comm_main },
     { "od", od_main },
     { "xargs", xargs_main },

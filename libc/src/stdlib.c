@@ -82,6 +82,12 @@ void *malloc(size_t n)
     int c;
     if (n == 0)
         n = 1;
+    if (n > (size_t)-1 / 2) {
+        /* (no object is that large, and the sizes below would wrap around: malloc((size_t)-1) gave a block of a few
+           bytes that claimed to hold them all) */
+        errno = ENOMEM;
+        return 0;
+    }
     if (n > BIG) {
         int best = -1;
         size = (n + HDR + 0x3fff) & ~(size_t)0x3fff;

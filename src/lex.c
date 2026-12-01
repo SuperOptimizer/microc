@@ -393,8 +393,11 @@ void lex_raw(Lexer *lx, Token *t)
     t->loc = lx->base + (u32)(p - lx->start);
     t->p = p;
 
-    if (cclass[c & 0xff] & C_START) {
+    /* in C (not in assembly): '$' is a letter, as with gcc and clang, and so are the bytes of UTF-8 above ASCII
+       (C99's extended identifiers, written in the source as they are) */
+    if ((cclass[c & 0xff] & C_START) || (!pp_asm && (c == '$' || (c & 0x80)))) {
         u32 h = HASH_INIT;
+        int xid = !pp_asm;
         if (c == 'L' && (p[1] == '\'' || p[1] == '"')) {
             t->flags |= TF_WIDE;
             p++;
@@ -417,7 +420,7 @@ void lex_raw(Lexer *lx, Token *t)
         do {
             h = HASH_STEP(h, *p);
             p++;
-        } while (cclass[(u8)*p] & C_IDENT);
+        } while ((cclass[(u8)*p] & C_IDENT) || (xid && (*p == '$' || (*p & 0x80))));
         t->kind = T_IDENT;
         t->v = intern_hashed(s, (size_t)(p - s), h);
         lx->p = p;
@@ -472,6 +475,7 @@ void lex_raw(Lexer *lx, Token *t)
         }
         kind = T_OTHER;
         break;
+    /* the digraphs of C95: <: :> <% %> %: %:%: */
     case '[': kind = T_LBRACK; break;
     case ']': kind = T_RBRACK; break;
     case '(': kind = T_LPAREN; break;
@@ -483,6 +487,7 @@ void lex_raw(Lexer *lx, Token *t)
     case ':':
         kind = T_COLON;
         if (opt_cxx && *p == ':') { p++; kind = T_SCOPE; }
+        else if (!opt_cxx && !pp_asm && *p == '>') { p++; kind = T_RBRACK; }
         break;
     case ',': kind = T_COMMA; break;
     case ';': kind = T_SEMI; break;
@@ -525,7 +530,12 @@ void lex_raw(Lexer *lx, Token *t)
         break;
     case '%':
         if (*p == '=') { p++; kind = T_MODEQ; }
-        else kind = T_PERCENT;
+        else if (!opt_cxx && !pp_asm && *p == '>') { p++; kind = T_RBRACE; }
+        else if (!opt_cxx && !pp_asm && *p == ':') {
+            p++;
+            kind = T_HASH;
+            if (*p == '%' && p[1] == ':') { p += 2; kind = T_HASHHASH; }
+        } else kind = T_PERCENT;
         break;
     case '^':
         if (*p == '=') { p++; kind = T_XOREQ; }
@@ -545,6 +555,8 @@ void lex_raw(Lexer *lx, Token *t)
             if (*p == '=') { p++; kind = T_SHLEQ; }
             else kind = T_SHL;
         } else if (*p == '=') { p++; kind = T_LE; }
+        else if (!opt_cxx && !pp_asm && *p == ':') { p++; kind = T_LBRACK; }
+        else if (!opt_cxx && !pp_asm && *p == '%') { p++; kind = T_LBRACE; }
         else kind = T_LT;
         break;
     case '>':
@@ -585,7 +597,12 @@ void tok_spell(const Token *t, Buf *b)
     case T_PLACEMARKER:
         break;
     default:
-        buf_put(b, tok_names[t->kind], strlen(tok_names[t->kind]));
+        /* a digraph is spelled as it was written ("#define STR(a) #a" of <: is "<:") */
+        if (t->p && (t->v == 2 || t->v == 4) && (t->p[0] == '<' || t->p[0] == '%' || t->p[0] == ':') &&
+            (t->p[1] == ':' || t->p[1] == '%' || t->p[1] == '>') && tok_names[t->kind][0] != t->p[0])
+            buf_put(b, t->p, t->v);
+        else
+            buf_put(b, tok_names[t->kind], strlen(tok_names[t->kind]));
         break;
     }
 }

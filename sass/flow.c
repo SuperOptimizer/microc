@@ -15,7 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-void sf_add(struct sf_set *s, const struct sass_reg *r)
+void sf_put(struct sf_set *s, const struct sass_reg *r)
 {
     unsigned i;
     for (i = r->n; i < (unsigned)r->n + r->w; i++) {
@@ -167,7 +167,7 @@ int sf_build(struct sf_flow *w, const struct sp_func *f)
                     else {
                         if (!(ru->flags & (SASS_RU_COND | SASS_RU_MAYDEF)))
                             for (k = 0; k < ru->nd; k++) sf_del(&in_, &ru->def[k]);
-                        for (k = 0; k < ru->nu; k++) sf_add(&in_, &ru->use[k]);
+                        for (k = 0; k < ru->nu; k++) sf_put(&in_, &ru->use[k]);
                     }
                     set_or(&out, &in_);
                 }
@@ -182,7 +182,7 @@ int sf_build(struct sf_flow *w, const struct sp_func *f)
                     else {
                         if (!(ru->flags & (SASS_RU_COND | SASS_RU_MAYDEF)))
                             for (k = 0; k < ru->nd; k++) sf_del(&in_, &ru->def[k]);
-                        for (k = 0; k < ru->nu; k++) sf_add(&in_, &ru->use[k]);
+                        for (k = 0; k < ru->nu; k++) sf_put(&in_, &ru->use[k]);
                     }
                     set_or(&out, &in_);
                 }
@@ -204,7 +204,7 @@ int sf_build(struct sf_flow *w, const struct sp_func *f)
             int j;
             if (ru->flags & (SASS_RU_CALL | SASS_RU_UNSURE)) set_all(&out);
             else if (!(ru->flags & SASS_RU_MAYDEF) || ru->nd <= SASS_MAXDEF)
-                for (k = 0; k < ru->nd; k++) sf_add(&out, &ru->def[k]);
+                for (k = 0; k < ru->nd; k++) sf_put(&out, &ru->def[k]);
             for (j = 0; j < 2; j++)
                 if (w->succ[2 * i + j] > 0) changed |= set_and(&w->def_in[w->succ[2 * i + j]], &out);
             for (j = 0; j < w->nbs; j++)

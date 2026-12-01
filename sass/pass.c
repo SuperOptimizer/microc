@@ -645,8 +645,8 @@ static int promote(struct sp_func *f, char *why)
             const char *cn = f->v[a].in.cls >= 0 ? sass_classes[f->v[a].in.cls].name : "";
             ru = &w.ru[a];
             if (f->v[a].in.cls < 0 || (ru->flags & (SASS_RU_UNSURE | SASS_RU_CALL | SASS_RU_RET))) ok = 0;
-            for (q = 0; q < ru->nd; q++) sf_add(&touched, &ru->def[q]);
-            for (q = 0; q < ru->nu; q++) sf_add(&touched, &ru->use[q]);
+            for (q = 0; q < ru->nd; q++) sf_put(&touched, &ru->def[q]);
+            for (q = 0; q < ru->nu; q++) sf_put(&touched, &ru->use[q]);
             fa = sp_frame_access(&f->v[a].in, &off, &reg, &wd);
             if (!fa) {
                 if (!strncmp(cn, "LDL_", 4) || !strncmp(cn, "STL_", 4) || !strncmp(cn, "LD_", 3) ||
@@ -683,7 +683,7 @@ static int promote(struct sp_func *f, char *why)
         }
         livein = w.live_out[t];
         ru = &w.ru[t];
-        for (q = 0; q < ru->nu; q++) sf_add(&livein, &ru->use[q]);
+        for (q = 0; q < ru->nu; q++) sf_put(&livein, &ru->use[q]);
         /* (what t itself writes is still taken as wanted: more is refused, never less) */
         for (;;) {
             int best = -1, r = -1;
@@ -881,8 +881,8 @@ static int pass_func(const char *pass, struct sp_func *f, char *why)
         sf_build(&w, f);
         memset(&used, 0, sizeof used);
         for (i = 0; i < f->n; i++) {
-            for (q = 0; q < w.ru[i].nd; q++) sf_add(&used, &w.ru[i].def[q]);
-            for (q = 0; q < w.ru[i].nu; q++) sf_add(&used, &w.ru[i].use[q]);
+            for (q = 0; q < w.ru[i].nd; q++) sf_put(&used, &w.ru[i].def[q]);
+            for (q = 0; q < w.ru[i].nu; q++) sf_put(&used, &w.ru[i].use[q]);
         }
         nv = (struct sp_ins *)calloc((size_t)(f->n + end + 1), sizeof *nv);
         for (i = 0; i < f->n; i++) {
@@ -903,7 +903,7 @@ static int pass_func(const char *pass, struct sp_func *f, char *why)
                                 if (one.kind == SASS_RK_R) in_.r[one.n >> 6] &= ~((sass_u64)1 << (one.n & 63));
                             }
                         }
-                    for (q = 0; q < ru->nu; q++) sf_add(&in_, &ru->use[q]);
+                    for (q = 0; q < ru->nu; q++) sf_put(&in_, &ru->use[q]);
                 }
                 for (q = 0; q < 255 && pick < 0; q++) {
                     x = (int)((q + rot) % 255);

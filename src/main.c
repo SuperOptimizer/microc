@@ -304,6 +304,7 @@ int opt_ptx_raw;
 int opt_ptx_pack = 2;
 const char *opt_ptx_file;
 char opt_cuda_target[24] = "sm_86"; /* CUDA: the .target of the PTX: the GPU of --cuda-arch */
+int opt_cuda_sass; /* CUDA: --cuda-sass=own: the run time makes the kernels' code itself (sass/, cuda/hw/sass.c), not the driver */
 static int cuda_arch = 860; /* CUDA: the value of __CUDA_ARCH__; --cuda-arch=N or nvcc's -arch=sm_NN */
 int opt_fmad = 1;
 int opt_fastmath;
@@ -975,6 +976,10 @@ static int cc_main(const char *argv0, int argc, char **argv)
             want_ptx_file = 1;
         else if (strncmp(a, "--cuda-ptx-pack=", 16) == 0 && a[16] >= '0' && a[16] <= '3' && !a[17])
             opt_ptx_pack = a[16] - '0';
+        else if (strcmp(a, "--cuda-sass=own") == 0 || strcmp(a, "--cuda-sass=driver") == 0)
+            /* who makes the device code of this unit's kernels: our own assembler in the run time (a kernel it
+               refuses stops the program, with the instruction named), or the driver's PTX compiler (the default) */
+            opt_cuda_sass = a[12] == 'o';
         else if (strncmp(a, "--cuda-arch=", 12) == 0) {
             /* N, ten times the GPU's number as __CUDA_ARCH__ has it; a letter after it is the GPU's own (1200a) */
             const char *q = a + 12;

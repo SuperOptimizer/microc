@@ -590,8 +590,8 @@ static int do_spill(int argc, char **argv)
                     int reg, wd;
                     ru = &w.ru[a];
                     if (ru->flags & (SASS_RU_UNSURE | SASS_RU_CALL)) memset(&touched, 0xff, sizeof touched);
-                    for (q = 0; q < ru->nd; q++) sf_add(&touched, &ru->def[q]);
-                    for (q = 0; q < ru->nu; q++) sf_add(&touched, &ru->use[q]);
+                    for (q = 0; q < ru->nd; q++) sf_put(&touched, &ru->def[q]);
+                    for (q = 0; q < ru->nu; q++) sf_put(&touched, &ru->use[q]);
                     acc += sp_frame_access(&f.v[a].in, &off, &reg, &wd) != 0;
                 }
                 /* wanted on entry to the header */
@@ -599,7 +599,7 @@ static int do_spill(int argc, char **argv)
                 ru = &w.ru[t];
                 if (ru->flags & (SASS_RU_UNSURE | SASS_RU_CALL | SASS_RU_RET)) memset(&livein, 0xff, sizeof livein);
                 else {
-                    for (q = 0; q < ru->nu; q++) sf_add(&livein, &ru->use[q]);
+                    for (q = 0; q < ru->nu; q++) sf_put(&livein, &ru->use[q]);
                 }
                 for (x = 0; x <= maxreg; x++) {
                     int tch = (int)((touched.r[x >> 6] >> (x & 63)) & 1), lv = (int)((livein.r[x >> 6] >> (x & 63)) & 1);

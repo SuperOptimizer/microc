@@ -51,7 +51,7 @@ struct sf_flow {
 
 int sf_build(struct sf_flow *w, const struct sp_func *f);
 void sf_free(struct sf_flow *w);
-void sf_add(struct sf_set *s, const struct sass_reg *r);
+void sf_put(struct sf_set *s, const struct sass_reg *r);
 int sf_has(const struct sf_set *s, const struct sass_reg *r);    /* any of r in s */
 int sf_hasall(const struct sf_set *s, const struct sass_reg *r); /* all of r in s */
 

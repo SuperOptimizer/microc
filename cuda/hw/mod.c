@@ -26,6 +26,10 @@
 #include <errno.h>
 #include <sys/file.h>
 
+/* sass.c: our own compiler from PTX to a cubin (sass/px_elf.h) */
+int hw_sass_cubin(const char *const *text, int ntext, unsigned char **out, size_t *olen, char *why);
+extern const char hw_sass_stamp[];
+
 typedef unsigned long long u64;
 
 typedef struct {
@@ -1687,10 +1691,33 @@ typedef struct {
     int have_path, r;
     size_t bytes;
     u64 h1, h2; /* (what the cache's name starts from: the program's part of it) */
+    void *own;   /* job_compile: the code we made ourselves (job_own), until the job is done with */
     int merged;  /* job_merge: texts[0] is all of them, and these are what it was: */
     Str text0;
     int ntext0;
 } Job;
+
+/* Whether the kernel's code is made here (sass/: px_cubin by way of sass.c) and not by the driver's PTX compiler:
+   MCUDA_SASS=own / MCUDA_SASS=driver says so for every kernel of the program; without it, a kernel of a unit that
+   mcc compiled with --cuda-sass=own, which writes the line below into the head of its PTX. A kernel our code
+   refuses stops the program with the instruction named: nothing is left to the other compiler unasked. */
+static int job_own(const Job *J)
+{
+    static int env = -1;
+    int i;
+    if (env < 0) {
+        const char *e = getenv("MCUDA_SASS");
+        env = !e ? 2 : !strcmp(e, "own") ? 1 : 0;
+        if (e && strcmp(e, "own") && strcmp(e, "driver"))
+            fprintf(stderr, "mcuda: MCUDA_SASS=%s: own or driver; taken as driver\n", e);
+    }
+    if (env != 2)
+        return env;
+    for (i = 0; i < J->ntext; i++)
+        if (J->texts[i].p && strstr(J->texts[i].p, "\n// sass: own\n"))
+            return 1;
+    return 0;
+}
 
 /* the cache's file for the job's texts as they are now, on this device under this driver */
 static void job_path(Job *J)
@@ -1709,6 +1736,10 @@ static void job_path(Job *J)
     hw.DriverGetVersion(&ver);
     h1 = fnv(h1, dn, strlen(dn));
     h2 = fnv(h2, (const char *)&ver, sizeof ver);
+    if (job_own(J)) { /* (our code, and of this build of it) */
+        h1 = fnv(h1, "sass own", 8);
+        h2 = fnv(h2, hw_sass_stamp, strlen(hw_sass_stamp));
+    }
     J->have_path = cache_path(J->path, sizeof J->path, h1, h2);
 }
 
@@ -1725,6 +1756,7 @@ static void job_free(Job *J)
             free(J->texts[i].p);
     free(J->lib.p);
     free(J->data.p);
+    free(J->own);
     free(J->texts);
     free((void *)J->tname);
     free(J->kg);
@@ -1981,6 +2013,30 @@ static int job_compile(Job *J, CUhandle *link, void **cubin, size_t *size)
         }
     log[0] = 0;
     *link = 0;
+    if (job_own(J)) {
+        /* our own code for it: the texts as they are (px_cubin takes the kernel's and the library's together) */
+        const char **tx = (const char **)xrealloc(0, (size_t)(J->ntext + 1) * sizeof *tx);
+        unsigned char *out = 0;
+        char why[256];
+        int n = 0;
+        for (i = 0; i < J->ntext; i++)
+            if (J->texts[i].p)
+                tx[n++] = J->texts[i].p;
+        why[0] = 0;
+        jit_enter();
+        r = hw_sass_cubin(tx, n, &out, size, why);
+        jit_leave();
+        free(tx);
+        if (r < 0) {
+            fprintf(stderr, "mcuda: fatal: %s: no code of our own for it: %s (MCUDA_SASS=driver: the driver's compiler for the program)\n", J->kname, why);
+            fflush(stderr);
+            exit(1);
+        }
+        free(J->own);
+        J->own = out;
+        *cubin = out;
+        return 0;
+    }
     jit_enter();
     job_check_version(J);
     r = hw.LinkCreate((unsigned)nopt, opt, val, link);
@@ -2141,6 +2197,8 @@ static void job_unmerge(Job *J)
 static int job_whole(const Job *J)
 {
     int i, any = 0;
+    if (job_own(J))
+        return 0; /* (job_compile makes the code) */
     for (i = 0; i < J->ntext; i++)
         any |= J->texts[i].p && strstr(J->texts[i].p, "setmaxnreg") != 0;
     if (any && J->ntext > 1)

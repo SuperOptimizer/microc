@@ -1014,6 +1014,31 @@ and reciprocal (`div.rn`, `sqrt.rn`, `rcp.rn`) are routines of the
 front end's own now; the scripts replayed from ptxas's code
 (`gen/px_rn.py`, `px_rn.h`) that an earlier state had are gone.
 
+## 4e. In the run time: `mcc --cuda-sass=own`, `MCUDA_SASS`
+
+The pieces above reach a program through mcudahw (`cuda/hw`), with no stand-in library between the program
+and the driver. `cuda/hw/sx_*.c` compile the sources of `sass/` into the run time (one file each, so the
+build scripts need not know them) and `cuda/hw/sass.c` is the one call, `hw_sass_cubin`: the PTX texts of a
+kernel (its unit's and the device library's) to a cubin by `px_cubin`. `mod.c` (`job_own`, `job_compile`)
+takes that way instead of the driver's linker and PTX compiler
+
+- for every kernel of a unit that was compiled with `mcc --cuda-sass=own` (the unit's PTX then starts with a
+  line `// sass: own`; `--cuda-sass=driver` is the default and writes nothing), and
+- for every kernel of the program with `MCUDA_SASS=own`; `MCUDA_SASS=driver` hands every kernel to the
+  driver's compiler whatever the units say (the oracle to compare with).
+
+The driver then only loads the cubin (`cuModuleLoadData`) and launches. A kernel that `px` refuses stops the
+program at its first launch, with the kernel and the reason named (`mcuda: fatal: KERNEL: no code of our own
+for it: ...`): nothing is handed to the other compiler unasked. The cubin goes into mcuda's cache like the
+driver's, under a name of its own (the texts, the device, the driver, and the build time of the run
+time: a new build of the library makes them again). Kernels that move registers between warps
+(`setmaxnreg`) and the whole-program path they take with the driver are not looked at in this mode.
+When the unit is compiled for sm_120 with `--cuda-sass=own`, mcc makes the code of each kernel text once
+itself and stops with an error naming the reason if `px` refuses it (`--cuda-sass=own: no code of our own for
+a kernel of this unit: ...`), so a refusal is found at the build and not at the first launch; a text that
+calls a routine of the device library, defined in another text, is left for the run time. Not done yet: the
+object holding the cubin (the run time makes it again at the first launch and keeps it in the cache).
+
 ## 5. External sources: what they give
 
 **redplait/denvdis** (code LGPL-2.1).

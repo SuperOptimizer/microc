@@ -207,6 +207,7 @@ typedef struct Func {
 #define FP_FINITE 16   /* -ffinite-math-only: a comparison's or an operation's operands may be taken for finite numbers */
 #define FP_FAST 31
 int ir_fp_mode(void); /* the bits the command line's options give */
+int ir_is_fconst_bits(Func *f, u32 v, u64 *bits);
 Func *ir_func_new(void);
 void ir_rehash(Func *f);
 int ir_is_bool(Func *f, u32 v, int depth); /* is v known to be 0 or 1? */

@@ -13,6 +13,14 @@ typedef short i16;
 typedef int i32;
 typedef long i64;
 
+/* sf.c: IEEE arithmetic on bit patterns with integers only (dbl: binary64, else binary32 in the low word). Constants are
+   computed with these, never with the host's float arithmetic. */
+u64 sf_add(u64 a, u64 b, int dbl), sf_sub(u64 a, u64 b, int dbl), sf_mul(u64 a, u64 b, int dbl), sf_div(u64 a, u64 b, int dbl);
+u64 sf_neg(u64 x, int dbl), sf_widen(u64 x), sf_narrow(u64 x), sf_from_u64(u64 v, int neg, int dbl), sf_from_i64(i64 v, int dbl);
+u64 sf_scale_u64(u64 m, int e2, int dbl);
+int sf_cmp(u64 a, u64 b, int dbl), sf_trunc_u64(u64 x, int dbl, u64 *mag);
+int sf_isnan(u64 x, int dbl), sf_isfinite(u64 x, int dbl), sf_iszero(u64 x, int dbl), sf_sign(u64 x, int dbl);
+
 /* ---- util.c ---- */
 
 void die(const char *fmt, ...);

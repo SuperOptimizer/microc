@@ -3452,29 +3452,29 @@ static void call(Expr *e)
                 k = j;
         }
         if (k >= 0) {
-            u32 x = args[0], r, pinf = ir_fconst(F, it, 1.0 / 0.0), ninf = ir_fconst(F, it, -1.0 / 0.0);
+            /* on the number's bits (its magnitude against infinity's as integers), not by comparing floats: x != x and
+               x == inf are what -ffinite-math-only lets a compiler decide without looking, and a program built that
+               way still asks these to tell it the truth */
+            int bt0 = f32 ? IT_I32 : IT_I64;
+            u64 infb = f32 ? (u64)0x7f800000 : (u64)0x7ff << 52, magm = f32 ? (u64)0x7fffffff : ~((u64)1 << 63);
+            u32 x = args[0], r, xb_ = ir_ins(F, OP_BITCAST, bt0, x, 0);
+            u32 mag = k < 3 ? ir_ins(F, OP_AND, bt0, xb_, ir_const(F, bt0, magm)) : 0;
             if (k == 0) {
-                r = ir_ins(F, OP_FNE, IT_I32, x, x);
+                r = ir_ins(F, OP_SGT, IT_I32, mag, ir_const(F, bt0, infb));
             } else if (k == 1) {
                 u32 sq43_ = ir_const(F, IT_I32, (u64)-1);
-                u32 sq44_ = ir_ins(F, OP_FEQ, IT_I32, x, ninf);
+                u32 sq44_ = ir_ins(F, OP_SLT, IT_I32, xb_, ir_const(F, bt0, 0));
                 u32 t = ir_raw(F, OP_SELECT, IT_I32, sq44_, sq43_);
-                F->ins[t].c = ir_const(F, IT_I32, 0);
+                F->ins[t].c = ir_const(F, IT_I32, 1);
                 ir_append(F, F->cur, t);
                 {
-                    u32 sq45_ = ir_const(F, IT_I32, 1);
-                    u32 sq46_ = ir_ins(F, OP_FEQ, IT_I32, x, pinf);
-                    r = ir_raw(F, OP_SELECT, IT_I32, sq46_, sq45_);
+                    u32 sq46_ = ir_ins(F, OP_EQ, IT_I32, mag, ir_const(F, bt0, infb));
+                    r = ir_raw(F, OP_SELECT, IT_I32, sq46_, t);
                 }
-                F->ins[r].c = t;
+                F->ins[r].c = ir_const(F, IT_I32, 0);
                 ir_append(F, F->cur, r);
             } else if (k == 2) {
-                /* both false for a NaN */
-                {
-                    u32 sq47_ = ir_ins(F, OP_FGT, IT_I32, x, ninf);
-                    u32 sq48_ = ir_ins(F, OP_FLT, IT_I32, x, pinf);
-                    r = ir_ins(F, OP_AND, IT_I32, sq48_, sq47_);
-                }
+                r = ir_ins(F, OP_SLT, IT_I32, mag, ir_const(F, bt0, infb));
             } else {
                 int bt = f32 ? IT_I32 : IT_I64;
                 {
@@ -5125,15 +5125,15 @@ static int builtin(Expr *e)
     if (strcmp(b, "nan") == 0 || strcmp(b, "nanf") == 0 || strcmp(b, "inf") == 0 || strcmp(b, "inff") == 0 ||
         strcmp(b, "huge_val") == 0 || strcmp(b, "huge_valf") == 0) {
         /* values no constant in the language's own notation gives */
-        double zero = 0, big = 1e300, val;
+        double val;
+        u64 infbits = (u64)0x7ff << 52;
         Type *ft = b[strlen(b) - 1] == 'f' && strcmp(b, "inf") != 0 ? ty_float : ty_double;
-        val = big * big;
+        memcpy(&val, &infbits, sizeof val); /* (by its bits: not big * big in the compiler's own arithmetic) */
         if (b[0] == 'n') {
             /* the quiet NaN with the sign clear, as gcc and clang make it (0 / 0 on x86-64 is the negative one, and
                no comparison tells the two apart, so its sign cannot be tested for) */
             u64 bits = (u64)0x7ff8 << 48;
             memcpy(&val, &bits, sizeof val);
-            (void)zero;
         }
         next();
         expect(T_LPAREN);

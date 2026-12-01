@@ -198,17 +198,13 @@ u32 ir_const(Func *f, int ty, u64 v)
     return cons(f, OP_CONST, ty, (u32)v, (u32)(v >> 32));
 }
 
+/* (a double here only carries a value: it is rounded to float by sf_narrow, not by the host) */
 u32 ir_fconst(Func *f, int ty, double v)
 {
     u64 bits = 0;
-    if (ty == IT_F32) {
-        float fv = (float)v;
-        u32 b32;
-        memcpy(&b32, &fv, 4);
-        bits = b32;
-    } else {
-        memcpy(&bits, &v, 8);
-    }
+    memcpy(&bits, &v, 8);
+    if (ty == IT_F32)
+        bits = sf_narrow(bits);
     return cons(f, OP_FCONST, ty, (u32)bits, (u32)(bits >> 32));
 }
 
@@ -263,19 +259,23 @@ int ir_is_const(Func *f, u32 v, u64 *val)
     return 1;
 }
 
-int ir_is_fconst(Func *f, u32 v, double *val)
+int ir_is_fconst_bits(Func *f, u32 v, u64 *bits)
 {
     Ins *i = &f->ins[v];
     if (i->op != OP_FCONST)
         return 0;
-    if (i->ty == IT_F32) {
-        float fv;
-        memcpy(&fv, &i->a, 4);
-        *val = fv;
-    } else {
-        u64 bits = (u64)i->a | ((u64)i->b << 32);
-        memcpy(val, &bits, 8);
-    }
+    *bits = i->ty == IT_F32 ? (u64)i->a : (u64)i->a | ((u64)i->b << 32);
+    return 1;
+}
+
+int ir_is_fconst(Func *f, u32 v, double *val)
+{
+    u64 bits;
+    if (!ir_is_fconst_bits(f, v, &bits))
+        return 0;
+    if (f->ins[v].ty == IT_F32)
+        bits = sf_widen(bits);
+    memcpy(val, &bits, 8);
     return 1;
 }
 
@@ -912,7 +912,7 @@ static u32 fold(Func *f, int op, int ty, u32 a, u32 b)
 {
     Ins *ia = &f->ins[a], *ib = &f->ins[b];
     u64 x, y = 0, r;
-    double dx, dy;
+    u64 xa = 0, xb = 0;
     int ca, cb;
 
     if (op == OP_ISCONST)
@@ -1332,96 +1332,84 @@ static u32 fold(Func *f, int op, int ty, u32 a, u32 b)
         return 0;
     case OP_SITOF:
         if (ir_is_const(f, a, &x))
-            return ir_fconst(f, ty, ty == IT_F32 ? (double)(float)(i64)x : (double)(i64)x);
+            return ir_fconst_bits(f, ty, sf_from_i64((i64)x, ty != IT_F32));
         return 0;
     case OP_UITOF:
         if (ir_is_const(f, a, &x)) {
             if (ia->ty == IT_I32)
                 x &= 0xffffffffUL;
-            return ir_fconst(f, ty, ty == IT_F32 ? (double)(float)x : (double)x);
+            return ir_fconst_bits(f, ty, sf_from_u64(x, 0, ty != IT_F32));
         }
         return 0;
     case OP_FTOSI:
-        if (ir_is_fconst(f, a, &dx) && dx > -9.0e18 && dx < 9.0e18)
-            return ir_const(f, ty, (u64)(i64)dx);
+        /* (a number below 2^63 in magnitude; anything else is left to the machine's instruction) */
+        if (ir_is_fconst_bits(f, a, &xa) && sf_trunc_u64(xa, ia->ty != IT_F32, &x) && x < (u64)1 << 63)
+            return ir_const(f, ty, sf_sign(xa, ia->ty != IT_F32) ? (u64)0 - x : x);
         return 0;
     case OP_FTOUI:
-        if (ir_is_fconst(f, a, &dx) && dx >= 0 && dx < 1.8e19)
-            return ir_const(f, ty, (u64)dx);
+        if (ir_is_fconst_bits(f, a, &xa) && sf_trunc_u64(xa, ia->ty != IT_F32, &x) && (!sf_sign(xa, ia->ty != IT_F32) || sf_iszero(xa, ia->ty != IT_F32)))
+            return ir_const(f, ty, x);
         return 0;
     case OP_FEXT:
     case OP_FTRUNC:
-        if (ir_is_fconst(f, a, &dx))
-            return ir_fconst(f, ty, dx);
+        if (ir_is_fconst_bits(f, a, &xa)) {
+            if (ia->ty == ty)
+                return ir_fconst_bits(f, ty, xa);
+            return ir_fconst_bits(f, ty, ty == IT_F32 ? sf_narrow(xa) : sf_widen(xa));
+        }
         return 0;
     case OP_FNEG:
-        if (ir_is_fconst(f, a, &dx))
-            return ir_fconst(f, ty, -dx);
+        if (ir_is_fconst_bits(f, a, &xa))
+            return ir_fconst_bits(f, ty, sf_neg(xa, ty != IT_F32)); /* the sign bit: -0 from 0, a NaN keeps its payload */
         return 0;
     case OP_FADD:
     case OP_FSUB:
     case OP_FMUL:
     case OP_FDIV:
-        if (ir_is_fconst(f, a, &dx) && ir_is_fconst(f, b, &dy)) {
-            double d;
-            if (ty == IT_F32) {
-                float fx = (float)dx, fy = (float)dy;
-                d = op == OP_FADD ? fx + fy : op == OP_FSUB ? fx - fy : op == OP_FMUL ? fx * fy : fx / fy;
-            } else {
-                d = op == OP_FADD ? dx + dy : op == OP_FSUB ? dx - dy : op == OP_FMUL ? dx * dy : dx / dy;
-            }
-            if (d != d && dx == dx && dy == dy) {
-                /* a NaN made here (0/0, inf - inf): the same one whatever machine the compiler runs on
-                   (x86 would make it negative) */
-                u64 nan = (u64)0x7ff8 << 48;
-                memcpy(&d, &nan, sizeof d);
-            }
-            return ir_fconst(f, ty, d);
+        if ((ty == IT_F32 || ty == IT_F64) && ir_is_fconst_bits(f, a, &xa) && ir_is_fconst_bits(f, b, &xb)) {
+            /* in the operation's own format, rounded once, by integer arithmetic (sf.c): the same constant whatever
+               compiler built this one and with whatever options, and on whatever machine it runs; a NaN made here
+               (0 / 0, inf - inf) is the positive quiet one (x86 would make it negative) */
+            int dbl = ty != IT_F32;
+            return ir_fconst_bits(f, ty, op == OP_FADD ? sf_add(xa, xb, dbl) : op == OP_FSUB ? sf_sub(xa, xb, dbl) :
+                                         op == OP_FMUL ? sf_mul(xa, xb, dbl) : sf_div(xa, xb, dbl));
         }
         if (!opt_dev_fn && !opt_dev_parse && (ty == IT_F32 || ty == IT_F64)) {
             /* identities: exact for every x (NaNs, infinities, zeros of either sign) unless said otherwise */
-            int ca = ir_is_fconst(f, a, &dx), cb = ir_is_fconst(f, b, &dy);
-            int nb = cb && dy == 0 && 1 / dy < 0, pb = cb && dy == 0 && 1 / dy > 0;
+            /* (all on the constants' bits: a test like c == 1.0 or 1 / c < 0 in the compiler's own arithmetic would
+               depend on how the compiler was built) */
+            int dbl = ty != IT_F32;
+            int ca = ir_is_fconst_bits(f, a, &xa), cb = ir_is_fconst_bits(f, b, &xb);
+            u64 one = dbl ? (u64)0x3ff << 52 : (u64)0x7f << 23;
+            int nb = cb && sf_iszero(xb, dbl) && sf_sign(xb, dbl), pb = cb && sf_iszero(xb, dbl) && !sf_sign(xb, dbl);
             int nsz = (f->fp & FP_NSZ) != 0;
             if ((op == OP_FADD && (nb || (pb && nsz))) || (op == OP_FSUB && (pb || (nb && nsz))))
                 return a; /* x + -0, x - +0 (x + +0, x - -0: -fno-signed-zeros) */
-            if (op == OP_FADD && ca && dx == 0 && (1 / dx < 0 || nsz))
+            if (op == OP_FADD && ca && sf_iszero(xa, dbl) && (sf_sign(xa, dbl) || nsz))
                 return b;
-            if (op == OP_FSUB && ca && dx == 0 && (1 / dx < 0 || nsz))
+            if (op == OP_FSUB && ca && sf_iszero(xa, dbl) && (sf_sign(xa, dbl) || nsz))
                 return ir_ins(f, OP_FNEG, ty, b, 0); /* -0 - x (0 - x: -fno-signed-zeros) */
-            if ((op == OP_FMUL || op == OP_FDIV) && cb && (dy == 1.0 || dy == -1.0))
-                return dy == 1.0 ? a : ir_ins(f, OP_FNEG, ty, a, 0);
-            if (op == OP_FMUL && ca && (dx == 1.0 || dx == -1.0))
-                return dx == 1.0 ? b : ir_ins(f, OP_FNEG, ty, b, 0);
-            if (op == OP_FDIV && cb && dy == dy && dy != 0 && dy - dy == 0) {
+            if ((op == OP_FMUL || op == OP_FDIV) && cb && (xb == one || xb == sf_neg(one, dbl)))
+                return xb == one ? a : ir_ins(f, OP_FNEG, ty, a, 0);
+            if (op == OP_FMUL && ca && (xa == one || xa == sf_neg(one, dbl)))
+                return xa == one ? b : ir_ins(f, OP_FNEG, ty, b, 0);
+            if (op == OP_FDIV && cb && sf_isfinite(xb, dbl) && !sf_iszero(xb, dbl)) {
                 /* x / c as x * (1 / c): exactly the same when c and 1 / c are both normal powers of two of the
-                   type; any c under -freciprocal-math */
-                double r = 1.0 / dy;
-                u64 bc, br;
-                int exact;
-                if (ty == IT_F32) {
-                    float fc = (float)dy, fr = (float)r;
-                    u32 xc, xr;
-                    memcpy(&xc, &fc, 4);
-                    memcpy(&xr, &fr, 4);
-                    exact = !(xc & 0x7fffff) && !(xr & 0x7fffff) && (xc >> 23 & 0xff) && (xc >> 23 & 0xff) != 0xff &&
-                            (xr >> 23 & 0xff) && (xr >> 23 & 0xff) != 0xff;
-                    r = fr;
-                } else {
-                    memcpy(&bc, &dy, 8);
-                    memcpy(&br, &r, 8);
-                    exact = !(bc & (((u64)1 << 52) - 1)) && !(br & (((u64)1 << 52) - 1)) && (bc >> 52 & 0x7ff) && (bc >> 52 & 0x7ff) != 0x7ff &&
-                            (br >> 52 & 0x7ff) && (br >> 52 & 0x7ff) != 0x7ff;
-                }
-                if (exact || ((f->fp & FP_RECIP) && r - r == 0 && r != 0))
-                    return ir_ins(f, OP_FMUL, ty, a, ir_fconst(f, ty, r));
+                   type; any c whose reciprocal is a finite number that is not zero under -freciprocal-math */
+                u64 xr = sf_div(one, xb, dbl), frac = dbl ? ((u64)1 << 52) - 1 : 0x7fffff;
+                int sh = dbl ? 52 : 23, em = dbl ? 0x7ff : 0xff;
+                int exact = !(xb & frac) && !(xr & frac) && (int)(xb >> sh & (u64)em) != 0 && (int)(xr >> sh & (u64)em) != 0 &&
+                            (int)(xr >> sh & (u64)em) != em;
+                if (exact || ((f->fp & FP_RECIP) && sf_isfinite(xr, dbl) && !sf_iszero(xr, dbl)))
+                    return ir_ins(f, OP_FMUL, ty, a, ir_fconst_bits(f, ty, xr));
             }
         }
-        if (op == OP_FMUL && !opt_dev_fn && !opt_dev_parse) {
+        if (op == OP_FMUL && !opt_dev_fn && !opt_dev_parse && (ty == IT_F32 || ty == IT_F64)) {
             /* twice x is x + x, exactly, and an addition is quicker */
-            if (ir_is_fconst(f, a, &dx) && dx == 2.0)
+            u64 two = ty != IT_F32 ? (u64)0x400 << 52 : (u64)0x80 << 23;
+            if (ir_is_fconst_bits(f, a, &xa) && xa == two)
                 return ir_ins(f, OP_FADD, ty, b, b);
-            if (ir_is_fconst(f, b, &dy) && dy == 2.0)
+            if (ir_is_fconst_bits(f, b, &xb) && xb == two)
                 return ir_ins(f, OP_FADD, ty, a, a);
         }
         return 0;
@@ -1431,9 +1419,10 @@ static u32 fold(Func *f, int op, int ty, u32 a, u32 b)
     case OP_FLE:
     case OP_FGT:
     case OP_FGE:
-        if (ir_is_fconst(f, a, &dx) && ir_is_fconst(f, b, &dy)) {
-            int v = op == OP_FEQ ? dx == dy : op == OP_FNE ? dx != dy : op == OP_FLT ? dx < dy :
-                    op == OP_FLE ? dx <= dy : op == OP_FGT ? dx > dy : dx >= dy;
+        if (ir_is_fconst_bits(f, a, &xa) && ir_is_fconst_bits(f, b, &xb) && ia->ty == ib->ty && (ia->ty == IT_F32 || ia->ty == IT_F64)) {
+            int c = sf_cmp(xa, xb, ia->ty != IT_F32); /* 2: unordered, which only != is true of */
+            int v = op == OP_FEQ ? c == 0 : op == OP_FNE ? c != 0 : op == OP_FLT ? c == -1 :
+                    op == OP_FLE ? c == -1 || c == 0 : op == OP_FGT ? c == 1 : c == 1 || c == 0;
             return ir_const(f, IT_I32, (u64)v);
         }
         return 0;

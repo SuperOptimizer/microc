@@ -609,8 +609,8 @@ int lex_number(const Token *t, u64 *ival, double *fval, int *flags)
                 isfloat = 2;
     if (isfloat == 2) {
         /* hexadecimal floating constant: exact as long as the digits fit in 64 bits */
-        double d = 0.0, scale;
         int ex = 0, neg = 0, n = 0, seen_dot = 0, pe = 0;
+        u64 dbits;
         u64 m = 0;
         for (q = p + 2; q < end && (hexval(*q) >= 0 || *q == '.'); q++) {
             if (*q == '.') {
@@ -622,8 +622,11 @@ int lex_number(const Token *t, u64 *ival, double *fval, int *flags)
                 n++;
                 if (seen_dot)
                     ex -= 4;
-            } else if (!seen_dot) {
-                ex += 4;
+            } else {
+                if (hexval(*q))
+                    m |= 1; /* digits past the sixteenth only say which way to round */
+                if (!seen_dot)
+                    ex += 4;
             }
         }
         if (q < end && (*q == 'p' || *q == 'P')) {
@@ -636,13 +639,9 @@ int lex_number(const Token *t, u64 *ival, double *fval, int *flags)
         } else {
             error_at(t->loc, "hexadecimal floating constant needs an exponent");
         }
-        d = (double)m;
-        scale = ex < 0 ? 0.5 : 2.0;
-        if (ex < 0)
-            ex = -ex;
-        while (ex-- > 0)
-            d *= scale;
-        *fval = d;
+        /* m * 2^ex rounded once, by integer arithmetic (sf.c): also right where the value is subnormal */
+        dbits = sf_scale_u64(m, ex, 1);
+        memcpy(fval, &dbits, sizeof dbits);
         if (q < end && (*q == 'f' || *q == 'F')) {
             f |= NUM_FLOAT;
             q++;

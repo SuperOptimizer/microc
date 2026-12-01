@@ -1422,8 +1422,8 @@ static void sel(struct is *s, const struct px_stmt *st)
         const struct px_opnd *a = arg(s, st, 1);
         /* "mov.b32 {a, b}, r": the halves of a word, the lower one first (the two f16 of an f16x2, each read
            by cvt.f32.f16 - ultra's fp4 kernels). A 16-bit register holds a whole word and who reads it takes
-           its lower half, so a is r and b is r shifted down (ptxas reads the upper half where it is,
-           "HADD2.F32 d, -RZ, r.H1_H1"). */
+           its lower half, so a is r and b is r shifted down; cl_fold then has "HADD2.F32 d, -RZ, r.H1_H1" read
+           the upper half where it is and the shift goes with cleanup's dead ones, as ptxas has it. */
         {
             const struct px_opnd *vec = st->nop > 0 ? &s->f->op[st->op0] : 0;
             if (na == 2 && !strcmp(st->name, "mov.b32") && vec && vec->kind == PX_O_VEC && vec->n == 2 && st->nop == 4 && vec[1].kind == PX_O_REG &&
@@ -5028,9 +5028,13 @@ static void cl_fold(struct px_mfunc *o)
 {
     int ni = o->ni, nv = o->nv, i, j, k, blkid = 1, nf = 0, nmk = 0, nma = 0, nmae = 0;
     int *nuse, *ndef, *defat, *stamp, *mat, *mm;
-    int npa = 0, nopand = getenv("PX_NOPAND") != 0;
+    int npa = 0, nopand = getenv("PX_NOPAND") != 0, nofold0 = getenv("PX_NOFOLD0") != 0, nokb = getenv("PX_NOKB") != 0, nkb = 0;
+    unsigned long *kb;
+    int *kbs;
     if (getenv("PX_NOFOLD"))
         return;
+    kb = (unsigned long *)calloc((size_t)nv + 1, sizeof *kb);
+    kbs = (int *)calloc((size_t)nv + 1, sizeof(int));
     nuse = (int *)calloc((size_t)(nv + 1) * 6, sizeof(int));
     ndef = nuse + nv + 1, defat = ndef + nv + 1, stamp = defat + nv + 1;
     mat = stamp + nv + 1, mm = mat + nv + 1; /* (of a register written by a mask: that instruction + 1, the mask) */
@@ -5095,6 +5099,72 @@ static void cl_fold(struct px_mfunc *o)
                         mi->op[1] = d->op[1];
                         sprintf(mi->text, "IADD \1" "0, \1" "1, 0x%lx", (unsigned long)(c1 + c2) & 0xfffffffful);
                         nuse[a] = 0;
+                        nuse[x]++;
+                        nf++;
+                    }
+                }
+            }
+        }
+        /* a shift by nothing and a 64-bit sum with nothing are copies (the first from a member of a struct
+           parameter at bit 0, the second from an address with no offset): cleanup's copies take them from
+           there. PX_NOFOLD0 */
+        if (mi->nop == 2 && mi->op[0].def == 1 && !mi->op[1].def && !mi->op[0].half && !mi->op[1].half && !nofold0) {
+            if (!strcmp(mi->text, "SHF.R.U32.HI \1" "0, RZ, 0x0, \1" "1") && o->vkind[mi->op[0].v] <= PX_R_B32 && o->vkind[mi->op[1].v] <= PX_R_B32)
+                strcpy(mi->text, "MOV \1" "0, \1" "1"), nf++;
+            else if (!strcmp(mi->text, "IADD.64 \1" "0, \1" "1, 0x0") && o->vkind[mi->op[0].v] == PX_R_B64 && o->vkind[mi->op[1].v] == PX_R_B64)
+                strcpy(mi->text, "MOV.64 \1" "0, \1" "1"), nf++;
+        }
+        /* "SHF.L.U32 a, x, k, RZ; LOP3 r = y | a" is r = (x << k) + y in one instruction, LEA, where no bit
+           can be set in both - the bytes of a word put together, "(b1 << 8) | b0", each from a mask, a
+           byte load, a minimum with a number or a shift of one of these (kb: the bits that may be set, of
+           a register written in this block). ptxas has IMAD or LEA there: 176 shifts to the left in the
+           part of one of ultra's conv kernels behind its matrix products where ptxas has 109, and 559
+           LOP3 for 370. The shift stays for whoever else reads it. PX_NOKB */
+        if (mi->guard < 0 && mi->nop == 3 && !strcmp(mi->text, "LOP3.LUT \1" "0, \1" "1, \1" "2, RZ, 0xfc, !PT") && mi->op[0].def == 1 && !mi->op[1].def &&
+            !mi->op[2].def && !mi->op[0].half && !mi->op[1].half && !mi->op[2].half && o->vkind[mi->op[0].v] == PX_R_B32 && !nokb) {
+            int p;
+            for (p = 2; p >= 1; p--) {
+                int a = mi->op[p].v, y = mi->op[3 - p].v, x;
+                long sh;
+                const struct px_minsn *d;
+                if (a == y || stamp[a] != blkid || stamp[y] != blkid || kbs[a] != blkid || kbs[y] != blkid || (kb[a] & kb[y]) || o->vkind[a] != PX_R_B32 ||
+                    o->vkind[y] != PX_R_B32)
+                    continue;
+                d = &o->i[defat[a]];
+                if (d->guard >= 0 || d->nop != 2 || d->op[0].def != 1 || d->op[1].def || d->op[0].half || d->op[1].half || d->op[0].v != a ||
+                    strncmp(d->text, "SHF.L.U32 \1" "0, \1" "1, ", 18) || !(k = cl_imm(d->text + 18, &sh)) || strcmp(d->text + 18 + k, ", RZ") || sh < 1 || sh > 31)
+                    continue;
+                x = d->op[1].v;
+                if (x == a || (stamp[x] == blkid && defat[x] > defat[a]) || o->vkind[x] != PX_R_B32)
+                    continue;
+                {
+                    struct px_mop other = mi->op[3 - p];
+                    mi->op[1] = d->op[1];
+                    mi->op[2] = other;
+                    sprintf(mi->text, "LEA \1" "0, \1" "1, \1" "2, 0x%lx", sh);
+                    nuse[a]--;
+                    nuse[x]++;
+                    nf++;
+                    nkb++;
+                }
+                break;
+            }
+        }
+        /* the upper half of a word as a float: "SHF.R.U32.HI a, RZ, 0x10, x; HADD2.F32 d, -RZ, a.H0_H0" reads
+           x.H1_H1, where x is not written between (PX_NOH1) */
+        if (mi->nop == 2 && !strcmp(mi->text, "HADD2.F32 \1" "0, -RZ, \1" "1.H0_H0") && mi->op[0].def == 1 && !mi->op[1].def && !mi->op[1].half &&
+            !getenv("PX_NOH1")) {
+            int a = mi->op[1].v, x;
+            const struct px_minsn *d;
+            if (stamp[a] == blkid) { /* (its last write in front of here, in this block) */
+                d = &o->i[defat[a]];
+                if (d->guard < 0 && d->nop == 2 && d->op[0].def == 1 && d->op[0].v == a && !d->op[1].def && !d->op[0].half && !d->op[1].half &&
+                    !strcmp(d->text, "SHF.R.U32.HI \1" "0, RZ, 0x10, \1" "1")) {
+                    x = d->op[1].v;
+                    if (x != a && !(stamp[x] == blkid && defat[x] > defat[a])) {
+                        mi->op[1] = d->op[1];
+                        strcpy(mi->text, "HADD2.F32 \1" "0, -RZ, \1" "1.H1_H1");
+                        nuse[a]--;
                         nuse[x]++;
                         nf++;
                     }
@@ -5237,6 +5307,69 @@ static void cl_fold(struct px_mfunc *o)
                 mm[r] = (int)m;
             }
         }
+        /* the bits that may be set in what this instruction writes (before defat and stamp are its own) */
+        if (!nokb && mi->nop >= 1 && mi->op[0].def == 1 && !mi->op[0].half && o->vkind[mi->op[0].v] == PX_R_B32) {
+            unsigned long m = 0xfffffffful;
+            long c;
+            int r = mi->op[0].v, known = 0;
+#define KB(q_) (mi->op[q_].half || o->vkind[mi->op[q_].v] != PX_R_B32 || stamp[mi->op[q_].v] != blkid || kbs[mi->op[q_].v] != blkid ? 0xfffffffful : kb[mi->op[q_].v])
+            if (mi->guard >= 0)
+                ;
+            else if (mi->nop == 2 && !mi->op[1].def && !strncmp(mi->text, "LOP3.LUT \1" "0, \1" "1, ", 17) && (k = cl_imm(mi->text + 17, &c)) != 0 &&
+                     !strcmp(mi->text + 17 + k, ", RZ, 0xc0, !PT")) {
+                m = KB(1) & ((unsigned long)c & 0xfffffffful), known = 1;
+                /* (a mask that takes no bit away is a copy: the byte of an fp4 pair, masked with 0xff) */
+                if (!(KB(1) & ~(unsigned long)c & 0xfffffffful) && mi->op[0].v != mi->op[1].v && o->vkind[mi->op[1].v] == PX_R_B32 && !mi->op[1].half) {
+                    strcpy(mi->text, "MOV \1" "0, \1" "1");
+                    nf++;
+                }
+            }
+            else if (mi->nop == 2 && !mi->op[1].def && !strcmp(mi->text, "PRMT \1" "0, \1" "1, 0x7710, RZ"))
+                m = KB(1) & 0xfffful, known = 1;
+            else if (mi->nop == 2 && !mi->op[1].def && !strcmp(mi->text, "PRMT \1" "0, \1" "1, 0x7770, RZ"))
+                m = KB(1) & 0xfful, known = 1;
+            else if (mi->nop == 2 && !mi->op[1].def && !strncmp(mi->text, "SHF.L.U32 \1" "0, \1" "1, ", 18) && (k = cl_imm(mi->text + 18, &c)) != 0 &&
+                     !strcmp(mi->text + 18 + k, ", RZ") && c >= 0 && c <= 31)
+                m = (KB(1) << c) & 0xfffffffful, known = 1;
+            else if (mi->nop == 2 && !mi->op[1].def && !strncmp(mi->text, "SHF.R.U32.HI \1" "0, RZ, ", 21) && (k = cl_imm(mi->text + 21, &c)) != 0 &&
+                     !strcmp(mi->text + 21 + k, ", \1" "1") && c >= 0 && c <= 31)
+                m = KB(1) >> c, known = 1;
+            else if (mi->nop == 3 && !mi->op[1].def && !mi->op[2].def && !strcmp(mi->text, "LOP3.LUT \1" "0, \1" "1, \1" "2, RZ, 0xfc, !PT"))
+                m = KB(1) | KB(2), known = 1;
+            else if (mi->nop == 3 && !mi->op[1].def && !mi->op[2].def && !strcmp(mi->text, "LOP3.LUT \1" "0, \1" "1, \1" "2, RZ, 0xc0, !PT"))
+                m = KB(1) & KB(2), known = 1;
+            else if (mi->nop == 3 && !mi->op[1].def && !mi->op[2].def && !strncmp(mi->text, "LEA \1" "0, \1" "1, \1" "2, ", 16) && cl_imm(mi->text + 16, &c) &&
+                     !((KB(1) << c) & 0xfffffffful & KB(2)) && c >= 0 && c <= 31)
+                m = ((KB(1) << c) & 0xfffffffful) | KB(2), known = 1; /* (no bit in both: the sum has no carry) */
+            else if (mi->nop == 2 && !mi->op[1].def && !strncmp(mi->text, "VIMNMX.U32 \1" "0, \1" "1, ", 19) && (k = cl_imm(mi->text + 19, &c)) != 0 &&
+                     !strcmp(mi->text + 19 + k, ", PT") && c >= 0) {
+                /* (the smaller of the two, without sign: nothing above the number's highest bit) */
+                unsigned long t = (unsigned long)c & 0xfffffffful;
+                t |= t >> 1, t |= t >> 2, t |= t >> 4, t |= t >> 8, t |= t >> 16;
+                m = KB(1) & t, known = 1;
+            } else if (mi->nop == 2 && !mi->op[1].def && !strcmp(mi->text, "MOV \1" "0, \1" "1"))
+                m = KB(1), known = 1;
+            else if (mi->nop == 1 && !strncmp(mi->text, "MOV \1" "0, 0x", 10) && cl_imm(mi->text + 8, &c) && !mi->text[8 + cl_imm(mi->text + 8, &c)])
+                m = (unsigned long)c & 0xfffffffful, known = 1;
+            else if (mi->nop == 3 && !strcmp(mi->text, "F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C \1" "0, \1" "1, \1" "2, RZ"))
+                m = 0xfful, known = 1; /* (two fp4 values in a byte, the rest from the third operand: nothing) */
+            else if (mi->nop >= 2 && !strncmp(mi->text, "LD", 2) && strchr(mi->text, '[')) {
+                const char *sp = strchr(mi->text, ' ');
+                size_t ml = sp ? (size_t)(sp - mi->text) : 0;
+                if (ml > 3 && !strncmp(sp - 3, ".U8", 3))
+                    m = 0xfful, known = 1;
+                else if (ml > 4 && !strncmp(sp - 4, ".U16", 4))
+                    m = 0xfffful, known = 1;
+            }
+#undef KB
+            if (known)
+                kb[r] = m, kbs[r] = blkid;
+            else
+                kbs[r] = 0;
+        } else
+            for (k = 0; k < mi->nop; k++)
+                if (mi->op[k].def)
+                    kbs[mi->op[k].v] = 0;
         for (k = 0; k < mi->nop; k++)
             if (mi->op[k].def) {
                 defat[mi->op[k].v] = j;
@@ -5245,6 +5378,10 @@ static void cl_fold(struct px_mfunc *o)
         if (mi->target >= 0 || !strcmp(mi->text, "EXIT"))
             blkid++;
     }
+    free(kb);
+    free(kbs);
+    if (getenv("PX_FOLDLOG"))
+        fprintf(stderr, "fold: sums of words with no bit in common %d\n", nkb);
     if (getenv("PX_FOLDLOG"))
         fprintf(stderr, "fold: %d, masks of masks %d, comparisons with and %d, products with their sum %d (%d where the product stood)\n", nf, nmk, npa, nma, nmae);
     free(nuse);

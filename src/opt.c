@@ -4124,6 +4124,23 @@ static int licm(void)
                        before the loop, and loads that every trip executes */
                     int aop = f->ins[i->a].op;
                     ok = aop == OP_SLOT || aop == OP_ADDR || always;
+                    if (ok && !always) {
+                        /* (fixed, but inside the object? "for (; a; a--) if (b[10000]) ..." with int b[2] reads
+                           nothing when a is 0, and must not before the loop either: gcc.dg/torture/pr60115.c) */
+                        const Ins *ad = &f->ins[i->a];
+                        i64 off = (i32)ad->b;
+                        u64 size = 0;
+                        if (aop == OP_SLOT) {
+                            size = f->slots[ad->a].size;
+                        } else if (opt_obj && ad->a < opt_obj->nsyms) {
+                            /* (its declaration's size; when units are put together at the link, what the definition
+                               or the common symbol says) */
+                            const ObjSym *os = &opt_obj->syms[ad->a];
+                            size = os->dsize ? os->dsize : os->sec == SEC_COMMON ? os->value : os->kind == 1 ? 0 : os->size;
+                        }
+                        if (size && (off < 0 || (u64)off + mem_size(i->mem) > size))
+                            ok = 0;
+                    }
                     for (p = 0; !ok && p < nderef; p++)
                         ok = deref[p] == i->a && mem_size(i->mem) <= deref_size[p];
                     if (ok)

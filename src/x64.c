@@ -55,6 +55,7 @@ enum {
     X_SHL, X_SHR, X_SAR,     /* the count is in rcx */
     X_SHLI, X_SHRI, X_SARI, X_RORI,
     X_NEG, X_NOT, X_BSWAP, X_BSF, X_CLZ,
+    X_POPCNT, /* d = the number of bits set in s0 (popcnt: -mpopcnt, -march=x86-64-v2 and up) */
     X_CQO,                   /* rdx = the sign of rax */
     X_IDIV, X_DIV,           /* rdx:rax by s0; quotient to rax, remainder to rdx */
     X_MULH, X_IMULH,         /* rdx = the high half of rax * s0 */
@@ -881,6 +882,7 @@ int opt_x64_fma;
 int opt_x64_xmm16; /* AVX-512 F, VL, BW and DQ (-march=native / x86-64-v4): xmm16-xmm31 hold the floating and vector values
                       that xmm0-xmm12 have no room for, where every instruction on them has an EVEX form (MCC_NOXMM16: off;
                       MCC_XMM16=2: such values go there first in every function, to test the encodings) */
+int opt_x64_popcnt; /* POPCNT (-mpopcnt, -march=native / x86-64-v2): __builtin_popcount is the instruction (MCC_NOPOPCNT: the shifts and masks) */
 int opt_x64_bmi2; /* BMI2 (-mbmi2, -march=native / x86-64-v3): shifts by a register count as shlx / shrx / sarx (MCC_NOSHLX: shl %cl) */
 int opt_math_errno = 1; /* sqrt of a negative number sets errno (as the C library's does): not done in line; -fno-math-errno */
 
@@ -2477,6 +2479,7 @@ static void sel_ins(u32 v)
     case OP_FNEG: op = X_FNEG; goto unary;
     case OP_CLZ: op = X_CLZ; goto unary;
     case OP_CTZ: op = X_BSF; goto unary;
+    case OP_POPCNT: op = X_POPCNT; goto unary;
     case OP_BSWAP: op = X_BSWAP; goto unary;
     case OP_ASMOUT:
         return; /* moved out of its register where the assembly is */
@@ -5667,6 +5670,11 @@ static void encode(MIns *i)
     case X_BSF:
         dr = dst(i->d, SCR0);
         op_loc(O_0F | 0xbc, w, dr, loc_of(i->s0));
+        fin(i->d, dr);
+        return;
+    case X_POPCNT:
+        dr = dst(i->d, SCR0);
+        op_loc(O_F3 | O_0F | 0xb8, w, dr, loc_of(i->s0));
         fin(i->d, dr);
         return;
     case X_CLZ:

@@ -599,6 +599,7 @@ static void target_macros(void)
         opt_x64_avx2 = (x86_feat & XF_AVX2) != 0;   /* 32-byte vectors in AVX functions */
         opt_x64_fma = (x86_feat & XF_FMA) != 0;     /* -ffp-contract: a * b + c as vfmadd */
         opt_x64_bmi2 = (x86_feat & XF_BMI2) != 0 && !getenv("MCC_NOSHLX");
+        opt_x64_popcnt = (x86_feat & XF_POPCNT) != 0 && !getenv("MCC_NOPOPCNT");
         /* xmm16-xmm31 take EVEX encodings of 128- and 256-bit instructions (VL), the byte and word ones (BW) and
            the bitwise float ones (DQ) among them */
         opt_x64_xmm16 = (x86_feat & (XF_AVX512F | XF_AVX512BW | XF_AVX512VL | XF_AVX512DQ)) ==

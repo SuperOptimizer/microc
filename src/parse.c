@@ -5057,8 +5057,8 @@ static int builtin(Expr *e)
             it = wide ? IT_I64 : IT_I32;
             convert(&a, at);
             op = k == 0 ? OP_CLZ : k == 3 ? OP_POPCNT : k == 4 ? OP_BSWAP : OP_CTZ;
-            if (k == 3 && F->ins[a.v].op != OP_CONST) {
-                /* no instruction counts bits in a general register */
+            if (k == 3 && F->ins[a.v].op != OP_CONST && !(opt_arch == ARCH_X64 && opt_x64_popcnt && !cur_fn_dev && !opt_cuda)) {
+                /* no instruction counts bits in a general register (x86-64 with -mpopcnt has one: OP_POPCNT stays) */
                 u64 m1 = 0x5555555555555555UL, m2 = 0x3333333333333333UL, m4 = 0x0f0f0f0f0f0f0f0fUL;
                 u32 x = a.v;
 #define C(c) ir_const(F, it, wide ? (c) : (u64)(u32)(c))

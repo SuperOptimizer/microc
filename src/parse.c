@@ -11084,6 +11084,16 @@ static void statement(void)
                             break_level = s_bl;
                             cont_level = s_cl;
                             grown = F->nins - n0;
+                            if (!cur_fn_dev && !getenv("MCC_NOUNROLLINL")) {
+                                /* host code: with what the body's calls bring when they are inlined (inline_grows) */
+                                u32 q;
+                                for (q = n0; q < F->nins; q++)
+                                    if (F->ins[q].op == OP_CALL) {
+                                        Ins *ce = &F->ins[ir_resolve(F, F->ins[q].c)];
+                                        if (ce->op == OP_ADDR && ce->b == 0)
+                                            grown += inline_grows(ce->a);
+                                    }
+                            }
                             /* (a load behind a test, "x[d] = act ? in[d] : 0": one run of code to look at, but the
                                load stays in its own block, ptxas does not unroll the loop, and the thread waits for
                                memory once a round: ufsm's k_attn_dq copied 48 values so, 7.0 ms where nvcc's

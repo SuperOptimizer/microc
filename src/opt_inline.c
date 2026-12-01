@@ -300,6 +300,40 @@ void func_stash(Func *f, int mode)
     stash[f->sym].dev = (u8)(mode >> 3 & 1);
 }
 
+/* The instructions a call of sym brings into its caller if, as far as can be told while the caller is still being
+   read, it will be inlined there: an always_inline function put aside as parsed, with what its own calls of such
+   functions bring (four deep), or a body already optimised that is within the limit of its kind; 0 if it stays a
+   call or is not known. parse.c's unroller measures a loop's body before its calls are inlined: without this, 16
+   copies of a body of four calls of always_inline kernels counted as 16 x 4 calls and became 16 x 4 kernels
+   (volcomp.h vf_dct16_inv_avx2: 19758 instructions where the loop as written is 1391). */
+static u32 grows(u32 sym, int depth)
+{
+    Body *y;
+    u32 n, v;
+    if (sym < nbodies && bodies[sym]) {
+        y = bodies[sym];
+        if (!y->always && y->size > (y->hinted && !opt_size ? (u32)opt_inline_hint : (u32)LIMIT) + y->nparams)
+            return 0;
+        return y->size;
+    }
+    if (sym >= nstash || stash[sym].state != 1 || stash[sym].mode != 1 || !stash[sym].y)
+        return 0;
+    y = stash[sym].y;
+    n = y->nins;
+    for (v = 1; v < y->nins && depth < 4; v++)
+        if (y->ins[v].op == OP_CALL && y->ins[v].c < y->nins) {
+            const Ins *c = &y->ins[y->ins[v].c];
+            if (c->op == OP_ADDR && c->b == 0 && c->a != sym)
+                n += grows(c->a, depth + 1);
+        }
+    return n;
+}
+
+u32 inline_grows(u32 sym)
+{
+    return grows(sym, 0);
+}
+
 int func_stashed(u32 sym)
 {
     return sym < nstash ? stash[sym].state : 0;

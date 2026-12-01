@@ -314,6 +314,7 @@ extern int opt_size; /* prefer smaller code where it costs speed */
 extern int opt_fp_contract; /* -ffp-contract=fast: a * b + c is rounded once (arm64.c: fmadd) */
 extern int opt_no_jump_tables; /* -fno-jump-tables: a switch stays a tree of comparisons (arm64.c) */
 int inline_saved(u32 sym);
+u32 inline_grows(u32 sym);
 void inline_restore(Func *f, u32 sym);
 void inline_save(Func *f);
 int inline_calls(Func *f);

@@ -225,6 +225,47 @@ static u32 narrow(u32 store, u32 val, int mem)
 
 u32 opt_promoted; /* how many locals the last opt_promote turned into values */
 
+static int cmp_u32_desc(const void *a, const void *b)
+{
+    u32 x = *(const u32 *)a, y = *(const u32 *)b;
+    return x > y ? -1 : x < y;
+}
+
+/* The table of definitions below has an entry for every block and variable. A function of tens of thousands of
+   blocks and as many locals (a generated one: a thousand loops in a row, each with its counters, all inlined into
+   one) asked for 20 GB and was refused, or was given them. The table is kept to 2^26 entries (256 MB, a tenth of
+   what the rest of such a compilation takes): when there are more variables than fit, the ones read and written
+   in the most places are promoted and the others stay in memory, which is correct and only slower. */
+static void promote_cap(Func *f)
+{
+    u32 k, b, v, n = 0, cap, *acc, *sorted, least;
+    for (k = 0; k < f->nslots; k++)
+        n += var_mem[k] < 0xfe;
+    cap = (u32)(((size_t)1 << 26) / (f->nblk ? f->nblk : 1));
+    if (n <= cap)
+        return;
+    acc = (u32 *)xmalloc(f->nslots * sizeof(u32));
+    sorted = (u32 *)xmalloc(n * sizeof(u32));
+    memset(acc, 0, f->nslots * sizeof(u32));
+    for (b = 1; b < f->nblk; b++)
+        for (v = f->blk[b].first; v; v = f->ins[v].next) {
+            Ins *i = &f->ins[v];
+            if ((i->op == OP_LOAD || i->op == OP_STORE) && f->ins[i->a].op == OP_SLOT)
+                acc[f->ins[i->a].a]++;
+        }
+    n = 0;
+    for (k = 0; k < f->nslots; k++)
+        if (var_mem[k] < 0xfe)
+            sorted[n++] = acc[k];
+    qsort(sorted, n, sizeof(u32), cmp_u32_desc);
+    least = sorted[cap]; /* (those used as often as the first that does not fit stay out with it) */
+    for (k = 0; k < f->nslots; k++)
+        if (var_mem[k] < 0xfe && acc[k] <= least)
+            var_mem[k] = 0xff;
+    free(acc);
+    free(sorted);
+}
+
 void opt_promote(Func *f)
 {
     u32 b, v, k, kk, n, nx, sweep;
@@ -281,6 +322,7 @@ void opt_promote(Func *f)
     }
     nvars = 0;
     opt_promoted = 0;
+    promote_cap(f);
     for (k = 0; k < f->nslots; k++) {
         if (var_mem[k] < 0xfe) {
             var_mem[nvars] = var_mem[k];

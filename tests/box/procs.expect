@@ -10,6 +10,7 @@ test ok 0
 a
 a.gz
 gzip: not in gzip format
+gzip: b.gz: failed
 test bad: 1
 gzip: unknown option -x
 unknown option: 2

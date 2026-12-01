@@ -14,7 +14,7 @@
 #                                GPU when NVIDIA's driver is there (libcuda.so.1, which the container run time
 #                                brings in) and on the CPU otherwise (cuda/mux)
 #   /usr/dropbearmulti           ssh (mkssh.sh: Dropbear, not ours, built by mcc from its source): dropbear the
-#                                server, dbclient / ssh the client, dropbearkey, scp; /usr/bin/start-ssh
+#                                server, dbclient / ssh the client, dropbearkey (scp is mbox's); /usr/bin/start-ssh
 #   /usr/bin/dlcheck             says what a driver's libraries import that our dlopen has not (libc/linux/dlcheck.c)
 #   /etc/passwd, group, hosts    root alone; /tmp, /root, /proc, /sys, /dev: empty
 #   /etc/ssl/certs/ca-certificates.crt   the certificate authorities HTTPS trusts (libcurl reads it): the one
@@ -271,7 +271,7 @@ XEOF
 rm -rf $T
 echo "hostfs: $OUT/hostfs.tar ($(wc -c < $OUT/hostfs.tar) bytes, $(tar -tf $OUT/hostfs.tar | wc -l) members)"
 if [ -f $D/linux-x64/ssh/dropbearmulti ]; then
-    echo "hostfs: with ssh (Dropbear: dropbear, dbclient, scp, start-ssh)"
+    echo "hostfs: with ssh (Dropbear: dropbear, dbclient, start-ssh; scp is mbox's)"
 else
     echo "hostfs: WITHOUT ssh: no server, no client in this image (Dropbear's source is not under build/ext, so mkssh.sh did not build it: README, \"ssh\"; SSH=1 makes this an error)"
 fi

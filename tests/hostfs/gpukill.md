@@ -20,10 +20,13 @@ On the desk it ran. It made no `kill`/`tgkill` call and got no signal-delivery s
 - Tested and ruled out: the thread pointer block. libcuda.so.1 595 has no `%fs`-relative instruction and no PT_TLS;
   neither has libnvidia-ml.so.1.
 
-So a host-side agent has that hash on a list (plausibly an anti-abuse process killer; the host cannot be seen
-from a pod). Nothing in microc needed fixing. The defence: `mkhostfs.sh` compiles the tree's revision into
-gpuinfo (`gpuinfo -V`), so each image's gpuinfo is a different file and a listed hash can only stop one image's.
-`tests/hostfs/smoke.sh` checks the revision, and `tests/hostfs/gpu.sh` checks that `gpuinfo -L` answers.
+**Observed:** the kill comes while the process makes no call that could cause it, and it depends only on the file's
+bytes. **Inferred, not seen:** an agent on the host kills processes by executable hash, and this hash is on its list
+(a false positive, perhaps of an anti-abuse process killer). A pod cannot see the host to confirm it. Nothing in
+microc was found wrong, and the imitation layer was left as it was. The only remedy taken: `mkhostfs.sh` compiles the
+tree's revision into gpuinfo (`gpuinfo -V`, an ordinary version report), so each image's gpuinfo is its own file.
+`tests/hostfs/smoke.sh` checks the revision, and `tests/hostfs/gpu.sh` checks that `gpuinfo -L` answers. If a later
+gpuinfo is killed the same way, report it; do not work around it further.
 
 **Reproduce.** On a pod of `ufsm-hostfs:v5` (gpuinfo a50d353b...): `gpuinfo -L; echo $?` gives 137;
 `cp /usr/bin/gpuinfo /tmp/g && printf x >> /tmp/g && /tmp/g -L` lists the GPU.

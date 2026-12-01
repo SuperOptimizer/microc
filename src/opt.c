@@ -5622,9 +5622,13 @@ static u32 sr_copy(u32 v, u32 p, u32 init, u32 pre, u32 nins0)
         return v;
     if (sr_clone[v])
         return sr_clone[v];
+    /* (the copies below add instructions, and the table of them may move: nothing is read through a pointer into
+       it from before a copy was made) */
+    a = f->ins[v].a;
+    b = f->ins[v].b;
+    a = sr_copy(a, p, init, pre, nins0);
+    b = sr_copy(b, p, init, pre, nins0);
     i = &f->ins[v];
-    a = sr_copy(i->a, p, init, pre, nins0);
-    b = sr_copy(i->b, p, init, pre, nins0);
     {
         u32 cur = f->cur;
         f->cur = pre;

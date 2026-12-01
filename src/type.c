@@ -186,8 +186,9 @@ void type_layout(Type *t, Field *fields, int packed, u32 minalign)
             f->off = (u32)(bitpos / unit * fsize);
             f->bitoff = (u8)(bitpos % unit);
             if (t->kind == TY_UNION) {
-                if (fsize > size)
-                    size = fsize;
+                /* (the bytes its bits take; a named one's type then rounds the union up by its alignment) */
+                if ((u64)(f->bitwidth + 7) / 8 > size)
+                    size = (u64)(f->bitwidth + 7) / 8;
             } else {
                 bitpos += f->bitwidth;
                 size = (bitpos + 7) / 8;
@@ -202,7 +203,9 @@ void type_layout(Type *t, Field *fields, int packed, u32 minalign)
             bitpos = (off + fsize) * 8;
             size = off + fsize;
         }
-        if (falign > align)
+        /* (x86-64: the type of an unnamed bit-field says nothing about the alignment of the structure, as the
+           psABI has it: "struct { char a; int : 3; }" is one byte, aligned to one) */
+        if (falign > align && !(f->bitwidth && !f->name && opt_arch == ARCH_X64))
             align = falign;
     }
     if (minalign > align)

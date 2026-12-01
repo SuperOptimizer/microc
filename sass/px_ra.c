@@ -123,6 +123,7 @@ static int cmp_ord(const void *x, const void *y)
    shared out among those threads, whole warps of them, and the count the cubin states is two more than are
    named. .maxnreg is a limit by itself. */
 int px_ra_maxreg;
+int px_ra_s2r; /* 1: SR_CTAID.* is not read again at each place that reads it (rm_ok) */
 
 static int reg_limit(const struct px_func *f)
 {
@@ -212,7 +213,8 @@ static int ur_pure(const struct px_minsn *mi)
     if (!strncmp(mi->text, "LDC", 3))
         return mi->nop == 1 && strstr(mi->text, ", c[0x0][0x") != 0;
     /* (what is the block's: where its shared memory is) */
-    if (mi->nop == 1 && (!strcmp(mi->text, "S2R \1" "0, SR_CgaCtaId") || !strcmp(mi->text, "S2R \1" "0, SR_SWINHI")))
+    if (mi->nop == 1 && (!strcmp(mi->text, "S2R \1" "0, SR_CgaCtaId") || !strcmp(mi->text, "S2R \1" "0, SR_SWINHI") ||
+                         (!getenv("PX_NOUCTAID") && !strncmp(mi->text, "S2R \1" "0, SR_CTAID.", 19))))
         return !getenv("PX_NOULDS");
     if (strchr(mi->text, '['))
         return 0;
@@ -2566,7 +2568,8 @@ static int rm_ok(const struct px_minsn *mi)
         m[n++] = *p++;
     m[n] = 0;
     if (!strcmp(m, "S2R"))
-        return strstr(mi->text, "SR_TID") || strstr(mi->text, "SR_CTAID");
+        return getenv("PX_REMATS2R") ? atoi(getenv("PX_REMATS2R")) == 2 ? strstr(mi->text, "SR_TID") != 0 : atoi(getenv("PX_REMATS2R")) == 1 :
+               strstr(mi->text, "SR_TID") || (!px_ra_s2r && strstr(mi->text, "SR_CTAID"));
     for (k = 0; ok[k]; k++)
         if (!strcmp(m, ok[k]))
             return 1;

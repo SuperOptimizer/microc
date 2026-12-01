@@ -87,6 +87,7 @@ int px_mprint(const struct px_mfunc *o, const struct px_minsn *mi, char *b);
 int px_ra(struct px_mfunc *o, const char **err);
 /* (not 0: no more registers than this, R0 ... R<n-1>; px_compile's, to try with fewer) */
 extern int px_ra_maxreg;
+extern int px_ra_s2r;     /* 1: the block's index is kept, not read again where it is read (px_cc tries both) */
 int px_mprint_phys(const struct px_mfunc *o, const struct px_minsn *mi, char *b);
 
 #endif

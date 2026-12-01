@@ -25,7 +25,9 @@ void px_code_free(struct px_code *c)
     c->tgt = 0;
 }
 
-int px_compile(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err)
+static int cc_ldl, cc_s2r; /* px_compile1's: the loads from the frame and the S2R SR_CTAID.x of what it made */
+
+static int px_compile1(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err)
 {
     static char errbuf[400];
     struct px_mfunc *o;
@@ -269,6 +271,14 @@ int px_compile(const struct px_module *m, const struct px_func *f, struct px_cod
         px_mfree(o);
         o = o2;
     }
+    /* The block's index, S2R SR_CTAID.x, is uniform and is read again in front of each of its readers if it
+       has no register left (ra_remat) - or it is kept, in a uniform register if there is one: what has fewer
+       loads from the frame of the two. ufsm's fp4 wgrad kernel has 78 so for 91 and is 116 ms for 129
+       (bench_wgl0, ptxas 60); its forward kernels, with all uniform registers taken, have 20 to 170 more.
+       PX_NOS2RTRY; not after PX_REMATS2R. */
+    cc_ldl = cc_s2r = 0;
+    for (j = 0; j < o->ni; j++)
+        cc_ldl += !strncmp(o->i[j].text, "LDL", 3), cc_s2r += !strncmp(o->i[j].text, "S2R", 3) && strstr(o->i[j].text, "SR_CTAID") != 0;
     pre = 1 + (o->frame != 0) + (o->uses_desc != 0);
     out->frame = o->frame;
     pos = (int *)malloc((size_t)(o->ni + 1) * sizeof *pos);
@@ -329,6 +339,35 @@ done:
     if (!ok)
         px_code_free(out);
     return ok;
+}
+
+/* The block's index, S2R SR_CTAID.x, is uniform and is read again in front of each of its readers if it has
+   no register left (ra_remat) - or it is kept, in a uniform register if there is one: the kernel is made both
+   ways if it loads from the frame, and what has fewer such loads and no more registers is taken. ufsm's fp4
+   wgrad kernel has 78 so for 91 and is 116 ms for 129 (bench_wgl0, ptxas 60); its forward kernels, with all
+   uniform registers taken, have 20 to 170 more and are 3 to 5% slower. PX_NOS2RTRY; not after PX_REMATS2R or
+   PX_NOREMAT; PX_TIGHTLOG. */
+int px_compile(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err)
+{
+    struct px_code o2;
+    const char *e2 = 0;
+    int r, l1, n1, r2;
+    px_ra_s2r = 0;
+    r = px_compile1(m, f, out, err);
+    if (!r || !cc_ldl || !cc_s2r || getenv("PX_NOS2RTRY") || getenv("PX_REMATS2R") || getenv("PX_NOREMAT"))
+        return r;
+    l1 = cc_ldl, n1 = out->nregs;
+    px_ra_s2r = 1;
+    r2 = px_compile1(m, f, &o2, &e2);
+    px_ra_s2r = 0;
+    if (getenv("PX_TIGHTLOG"))
+        fprintf(stderr, "s2r: %s: %d loads from the frame with the block's index kept, %d without (%d registers, %d)\n", f->name, r2 ? cc_ldl : -1, l1, r2 ? o2.nregs : -1, n1);
+    if (r2 && cc_ldl < l1 && o2.nregs <= n1) {
+        px_code_free(out);
+        *out = o2;
+    } else if (r2)
+        px_code_free(&o2);
+    return r;
 }
 
 static unsigned rd32(const unsigned char *p)

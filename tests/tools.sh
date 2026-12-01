@@ -14,7 +14,7 @@ names=$*
 pass=0; fail=0
 for n in $names; do
     rm -rf $OUT/$n; mkdir -p $OUT/$n
-    (cd $OUT/$n && D=$D S=$S U=$U M=$D/mcc NET=$NET $D/bin/sh $S/$n.sh) > $OUT/$n.log 2>&1
+    (cd $OUT/$n && D=$D S=$S U=$U M=$D/mcc NET=$NET BIG=$BIG $D/bin/sh $S/$n.sh) < /dev/null > $OUT/$n.log 2>&1
     echo "exit $?" >> $OUT/$n.log
     p=$(grep -c '^ok ' $OUT/$n.log); f=$(grep -c '^FAIL' $OUT/$n.log)
     grep -q '^exit 0$' $OUT/$n.log || { f=$((f + 1)); echo "FAIL $n: the script did not finish (see $OUT/$n.log)"; }

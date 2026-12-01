@@ -43,6 +43,44 @@ int sort_main(int argc, char **argv);
 int uniq_main(int argc, char **argv);
 int vi_main(int argc, char **argv);
 int less_main(int argc, char **argv);
+int stty_main(int argc, char **argv);
+int clear_main(int argc, char **argv);
+int reset_main(int argc, char **argv);
+int tput_main(int argc, char **argv);
+int tty_main(int argc, char **argv);
+int chown_main(int argc, char **argv);
+int mkfifo_main(int argc, char **argv);
+int sync_main(int argc, char **argv);
+int time_main(int argc, char **argv);
+int watch_main(int argc, char **argv);
+int tree_main(int argc, char **argv);
+int hexdump_main(int argc, char **argv);
+int xxd_main(int argc, char **argv);
+int strings_main(int argc, char **argv);
+int file_main(int argc, char **argv);
+int base64_main(int argc, char **argv);
+int cksum_main(int argc, char **argv);
+int printenv_main(int argc, char **argv);
+int yes_main(int argc, char **argv);
+int tac_main(int argc, char **argv);
+int nl_main(int argc, char **argv);
+int paste_main(int argc, char **argv);
+int split_main(int argc, char **argv);
+int column_main(int argc, char **argv);
+int wget_main(int argc, char **argv);
+int rsync_main(int argc, char **argv);
+int sums_main(int argc, char **argv);
+int ip_main(int argc, char **argv);
+int ifconfig_main(int argc, char **argv);
+int ping_main(int argc, char **argv);
+int nc_main(int argc, char **argv);
+int dmesg_main(int argc, char **argv);
+int mount_main(int argc, char **argv);
+int getent_main(int argc, char **argv);
+int top_main(int argc, char **argv);
+int uptime_main(int argc, char **argv);
+int lscpu_main(int argc, char **argv);
+int pidof_main(int argc, char **argv);
 int kill_main(int argc, char **argv);
 int free_main(int argc, char **argv);
 int comm_main(int argc, char **argv);
@@ -133,14 +171,59 @@ static const struct {
     { "uniq", uniq_main },
     { "vi", vi_main },
     { "less", less_main },
+    { "more", less_main },
+    { "stty", stty_main },
+    { "clear", clear_main },
+    { "reset", reset_main },
+    { "tput", tput_main },
+    { "tty", tty_main },
+    { "chown", chown_main },
+    { "chgrp", chown_main },
+    { "mkfifo", mkfifo_main },
+    { "sync", sync_main },
+    { "time", time_main },
+    { "watch", watch_main },
+    { "tree", tree_main },
+    { "hexdump", hexdump_main },
+    { "hd", hexdump_main },
+    { "xxd", xxd_main },
+    { "strings", strings_main },
+    { "file", file_main },
+    { "base64", base64_main },
+    { "cksum", cksum_main },
+    { "printenv", printenv_main },
+    { "yes", yes_main },
+    { "tac", tac_main },
+    { "nl", nl_main },
+    { "paste", paste_main },
+    { "split", split_main },
+    { "column", column_main },
+    { "wget", wget_main },
+    { "rsync", rsync_main },
+    { "sha224sum", sums_main },
+    { "sha384sum", sums_main },
+    { "sha512sum", sums_main },
+    { "ip", ip_main },
+    { "ifconfig", ifconfig_main },
+    { "ping", ping_main },
+    { "nc", nc_main },
+    { "dmesg", dmesg_main },
+    { "mount", mount_main },
+    { "umount", mount_main },
+    { "getent", getent_main },
+    { "top", top_main },
+    { "uptime", uptime_main },
+    { "lscpu", lscpu_main },
+    { "pidof", pidof_main },
+    { "killall", pidof_main },
     { "view", vi_main },
     { "kill", kill_main },
     { "free", free_main },
     { "comm", comm_main },
     { "od", od_main },
     { "xargs", xargs_main },
-    { "sha1sum", sha1sum_main },
-    { "sha256sum", sha256sum_main },
+    { "sha1sum", sums_main },
+    { "sha256sum", sums_main },
     { "grep", grep_main },
     { "egrep", grep_main },
     { "fgrep", grep_main },
@@ -176,7 +259,7 @@ static const struct {
     { "ps", ps_main },
     { "pgrep", pgrep_main },
     { "pkill", pgrep_main },
-    { "md5sum", md5sum_main },
+    { "md5sum", sums_main },
     { "setsid", setsid_main },
     { "nohup", nohup_main },
     { "lslocks", lslocks_main },

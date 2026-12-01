@@ -12,9 +12,14 @@
    and flock / nice / df need calls the macOS host library does not have. */
 #include "box.h"
 #ifdef __linux__
+#include <poll.h>
+#include <pwd.h>
 #include <sys/file.h>
+#include <sys/ioctl.h>
 #include <sys/resource.h>
 #include <sys/statvfs.h>
+#include <sys/utsname.h>
+#include <termios.h>
 #endif
 
 static void nap(double s)
@@ -1284,7 +1289,401 @@ int lslocks_main(int argc, char **argv)
     fclose(f);
     return 0;
 }
+
+/* ---- top, uptime, lscpu, pidof, killall: /proc again ---- */
+static int ncpu_online(void)
+{
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    return n > 0 ? (int)n : 1;
+}
+static double uptime_s(void)
+{
+    char *t = readfile("/proc/uptime", 0);
+    double v = t ? atof(t) : 0;
+    free(t);
+    return v;
+}
+static void uptime_line(char *out, size_t n)
+{
+    time_t now = time(0);
+    struct tm *tm = localtime(&now);
+    long up = (long)uptime_s(), days = up / 86400, hours = up / 3600 % 24, mins = up / 60 % 60;
+    char *l = readfile("/proc/loadavg", 0), dur[64];
+    double a = 0, b = 0, c = 0;
+    if (l)
+        sscanf(l, "%lf %lf %lf", &a, &b, &c);
+    free(l);
+    if (days)
+        snprintf(dur, sizeof dur, "%ld day%s, %2ld:%02ld", days, days == 1 ? "" : "s", hours, mins);
+    else if (hours)
+        snprintf(dur, sizeof dur, "%2ld:%02ld", hours, mins);
+    else
+        snprintf(dur, sizeof dur, "%ld min", mins);
+    snprintf(out, n, "%02d:%02d:%02d up %s,  load average: %.2f, %.2f, %.2f", tm->tm_hour, tm->tm_min, tm->tm_sec, dur, a, b, c);
+}
+int uptime_main(int argc, char **argv)
+{
+    char line[256];
+    if (argc > 1 && (!strcmp(argv[1], "-s") || !strcmp(argv[1], "--since"))) {
+        time_t t = time(0) - (time_t)uptime_s();
+        strftime(line, sizeof line, "%Y-%m-%d %H:%M:%S", localtime(&t));
+        puts(line);
+        return 0;
+    }
+    if (argc > 1 && (!strcmp(argv[1], "-p") || !strcmp(argv[1], "--pretty"))) {
+        long up = (long)uptime_s();
+        printf("up %ld days, %ld hours, %ld minutes\n", up / 86400, up / 3600 % 24, up / 60 % 60);
+        return 0;
+    }
+    uptime_line(line, sizeof line);
+    printf(" %s\n", line);
+    return 0;
+}
+
+static long long mem_kb(const char *text, const char *key)
+{
+    const char *p = text;
+    size_t n = strlen(key);
+    while (p && *p) {
+        if (!strncmp(p, key, n) && p[n] == ':')
+            return atoll(p + n + 1);
+        p = strchr(p, '\n');
+        if (p)
+            p++;
+    }
+    return 0;
+}
+typedef struct TopRow {
+    Proc p;
+    unsigned long long ticks, before;
+    double cpu;
+    unsigned uid;
+} TopRow;
+static int top_by_mem;
+static int top_cmp(const void *a, const void *b)
+{
+    const TopRow *x = a, *y = b;
+    if (top_by_mem && x->p.rss != y->p.rss)
+        return x->p.rss < y->p.rss ? 1 : -1;
+    if (x->cpu != y->cpu)
+        return x->cpu < y->cpu ? 1 : -1;
+    return x->p.pid < y->p.pid ? -1 : x->p.pid > y->p.pid;
+}
+static void cpu_times(unsigned long long *v)
+{
+    char *t = readfile("/proc/stat", 0), *p = t;
+    int i;
+    memset(v, 0, 8 * sizeof *v);
+    if (t && !strncmp(t, "cpu ", 4))
+        for (i = 0, p += 4; i < 8; i++)
+            v[i] = strtoull(p, &p, 10);
+    free(t);
+}
+static const char *user_of(unsigned uid)
+{
+    static unsigned last = (unsigned)-1;
+    static char name[32];
+    struct passwd *pw;
+    if (uid == last)
+        return name;
+    pw = getpwuid((uid_t)uid);
+    if (pw)
+        snprintf(name, sizeof name, "%s", pw->pw_name);
+    else
+        snprintf(name, sizeof name, "%u", uid);
+    last = uid;
+    return name;
+}
+/* top [-b] [-n TIMES] [-d SECONDS] [-o %MEM] [-p PID]: the processes that use the processor most, again every 2 seconds;
+   at a terminal q leaves, M sorts by memory, P by processor; -b writes plain text (for a file or a pipe), -n 1 once */
+int top_main(int argc, char **argv)
+{
+    int i, batch = !isatty(1), times = -1, raw = 0, only = 0, iter;
+    double delay = 2;
+    struct termios orig;
+    TopRow *prev = 0;
+    size_t nprev = 0;
+    unsigned long long c0[8], c1[8];
+    for (i = 1; i < argc; i++) {
+        const char *a = argv[i];
+        if (!strcmp(a, "-b"))
+            batch = 1;
+        else if (!strncmp(a, "-n", 2))
+            times = atoi(a[2] ? a + 2 : i + 1 < argc ? argv[++i] : "1");
+        else if (!strncmp(a, "-d", 2))
+            delay = atof(a[2] ? a + 2 : i + 1 < argc ? argv[++i] : "2");
+        else if (!strncmp(a, "-p", 2))
+            only = atoi(a[2] ? a + 2 : i + 1 < argc ? argv[++i] : "0");
+        else if (!strncmp(a, "-o", 2))
+            top_by_mem = strstr(a[2] ? a + 2 : i + 1 < argc ? argv[++i] : "", "MEM") != 0;
+        else if (!strcmp(a, "-bn1") || !strcmp(a, "-bn") )
+            batch = 1, times = a[3] ? atoi(a + 3) : i + 1 < argc ? atoi(argv[++i]) : 1;
+        else if (strcmp(a, "-c") && strcmp(a, "-H") && strcmp(a, "-i"))
+            die("unknown option %s (-b, -n TIMES, -d SECONDS, -o %%MEM, -p PID are here)", a);
+    }
+    if (delay < 0.1)
+        delay = 0.1;
+    if (!batch && tcgetattr(0, &orig) == 0) {
+        struct termios t = orig;
+        t.c_lflag &= ~(tcflag_t)(ICANON | ECHO);
+        t.c_cc[VMIN] = 0, t.c_cc[VTIME] = 0;
+        tcsetattr(0, TCSANOW, &t);
+        raw = 1;
+        fputs("\033[?1049h\033[?25l", stdout);
+    }
+    cpu_times(c0);
+    for (iter = 0; times < 0 || iter <= times; iter++) {
+        size_t n, np = 0, k, j;
+        int *pids = all_pids(&n), rows = 24, cols = batch ? 512 : 80, running = 0, shown;
+        TopRow *cur = xmalloc((n + 1) * sizeof *cur);
+        char head[256], *mi;
+        double dt, total;
+        struct winsize w;
+        long long mt, mf, ma, mc;
+        qsort(pids, n, sizeof *pids, cmp_int);
+        for (k = 0; k < n; k++) {
+            struct stat st;
+            char path[64];
+            if (only && pids[k] != only)
+                continue;
+            if (proc_read(pids[k], &cur[np].p) < 0)
+                continue;
+            snprintf(path, sizeof path, "/proc/%d", pids[k]);
+            cur[np].uid = stat(path, &st) == 0 ? (unsigned)st.st_uid : 0;
+            cur[np].ticks = cur[np].p.utime + cur[np].p.stime;
+            cur[np].before = cur[np].ticks;
+            cur[np].cpu = 0;
+            for (j = 0; j < nprev; j++)
+                if (prev[j].p.pid == pids[k] && prev[j].p.start == cur[np].p.start) {
+                    cur[np].before = prev[j].ticks;
+                    break;
+                }
+            if (cur[np].p.state == 'R')
+                running++;
+            np++;
+        }
+        free(pids);
+        cpu_times(c1);
+        for (total = 0, k = 0; k < 8; k++)
+            total += (double)(c1[k] - c0[k]);
+        dt = total / (double)ncpu_online();
+        for (k = 0; k < np; k++)
+            cur[k].cpu = dt > 0 ? (double)(cur[k].ticks - cur[k].before) * 100.0 / dt : 0;
+        if (iter == 0) {
+            /* (nothing to compare with yet: a short first look, not shown) */
+            struct timeval tv;
+            tv.tv_sec = 0, tv.tv_usec = 300000;
+            select(0, 0, 0, 0, &tv);
+            for (k = 0; k < nprev; k++)
+                free(prev[k].p.args);
+            free(prev);
+            prev = cur, nprev = np;
+            continue;
+        }
+        qsort(cur, np, sizeof *cur, top_cmp);
+        if (!batch && ioctl(1, TIOCGWINSZ, &w) == 0 && w.ws_row > 8)
+            rows = w.ws_row, cols = w.ws_col;
+        uptime_line(head, sizeof head);
+        mi = readfile("/proc/meminfo", 0);
+        mt = mem_kb(mi ? mi : "", "MemTotal"), mf = mem_kb(mi ? mi : "", "MemFree"), ma = mem_kb(mi ? mi : "", "MemAvailable");
+        mc = mem_kb(mi ? mi : "", "Cached") + mem_kb(mi ? mi : "", "Buffers") + mem_kb(mi ? mi : "", "SReclaimable");
+        free(mi);
+        if (!batch)
+            fputs("\033[H\033[J", stdout);
+        printf("top - %s\n", head);
+        printf("Tasks: %lu total, %d running\n", (unsigned long)np, running);
+        if (total > 0)
+            printf("%%Cpu(s): %5.1f us, %5.1f sy, %5.1f ni, %5.1f id, %5.1f wa\n", (double)(c1[0] - c0[0]) * 100 / total,
+                   (double)(c1[2] - c0[2]) * 100 / total, (double)(c1[1] - c0[1]) * 100 / total, (double)(c1[3] - c0[3]) * 100 / total,
+                   (double)(c1[4] - c0[4]) * 100 / total);
+        printf("MiB Mem : %9.1f total, %9.1f free, %9.1f used, %9.1f buff/cache, %9.1f avail\n\n", (double)mt / 1024, (double)mf / 1024,
+               (double)(mt - mf - mc) / 1024, (double)mc / 1024, (double)ma / 1024);
+        printf("%s%7s %-8s %3s %9s %9s S %5s %5s %9s COMMAND%s\n", batch ? "" : "\033[7m", "PID", "USER", "NI", "VIRT", "RES", "%CPU", "%MEM", "TIME+",
+               batch ? "" : "\033[K\033[m");
+        shown = batch ? (int)np : rows - 7;
+        for (k = 0; k < np && (int)k < shown; k++) {
+            Proc *p = &cur[k].p;
+            unsigned long long t = cur[k].ticks * 100 / (unsigned long long)clk_tck();
+            char line[640];
+            int len = snprintf(line, sizeof line, "%7d %-8.8s %3d %9llu %9llu %c %5.1f %5.1f %3llu:%02llu.%02llu %s", p->pid, user_of(cur[k].uid),
+                               p->nice, p->vsz / 1024, p->rss / 1024, p->state, cur[k].cpu, mt ? (double)p->rss * 100 / 1024 / (double)mt : 0,
+                               t / 6000, t / 100 % 60, t % 100, p->args);
+            if (len > cols)
+                line[cols] = 0;
+            puts(line);
+        }
+        fflush(stdout);
+        memcpy(c0, c1, sizeof c0);
+        for (k = 0; k < nprev; k++)
+            free(prev[k].p.args);
+        free(prev);
+        prev = cur, nprev = np;
+        if (times >= 0 && iter >= times)
+            break;
+        {
+            /* until the next look: a key may come */
+            struct pollfd pf;
+            int ms = (int)(delay * 1000), c = 0;
+            unsigned char ch;
+            pf.fd = 0, pf.events = POLLIN, pf.revents = 0;
+            if (raw) {
+                if (poll(&pf, 1, ms) > 0 && read(0, &ch, 1) == 1)
+                    c = ch;
+            } else
+                poll(0, 0, ms);
+            if (c == 'q' || c == 3)
+                break;
+            if (c == 'M')
+                top_by_mem = 1;
+            if (c == 'P')
+                top_by_mem = 0;
+            if (batch)
+                putchar('\n');
+        }
+    }
+    if (raw) {
+        fputs("\033[?25h\033[?1049l", stdout);
+        tcsetattr(0, TCSANOW, &orig);
+    }
+    return 0;
+}
+
+/* lscpu: what /proc/cpuinfo says of the processors, as lscpu lays it out */
+int lscpu_main(int argc, char **argv)
+{
+    char *t = readfile("/proc/cpuinfo", 0), *p, model[256] = "", vendor[64] = "", flags[8192] = "", mhz[32] = "", cache[64] = "";
+    int ncpu = 0, cores = 0, siblings = 0, maxphys = -1;
+    struct utsname u;
+    (void)argc;
+    (void)argv;
+    if (!t)
+        die("/proc/cpuinfo: %s", strerror(errno));
+    for (p = t; p && *p; p = strchr(p, '\n') ? strchr(p, '\n') + 1 : 0) {
+        char *colon = strchr(p, ':'), *eol = strchr(p, '\n');
+        size_t vl;
+        const char *v;
+        if (!colon || (eol && colon > eol))
+            continue;
+        v = colon + 1 + (colon[1] == ' ');
+        vl = eol ? (size_t)(eol - v) : strlen(v);
+#define TAKE(dst) snprintf(dst, sizeof dst, "%.*s", (int)vl, v)
+        if (!strncmp(p, "processor", 9))
+            ncpu++;
+        else if (!strncmp(p, "model name", 10) && !model[0])
+            TAKE(model);
+        else if (!strncmp(p, "vendor_id", 9) && !vendor[0])
+            TAKE(vendor);
+        else if ((!strncmp(p, "flags", 5) || !strncmp(p, "Features", 8)) && !flags[0])
+            TAKE(flags);
+        else if (!strncmp(p, "cpu MHz", 7) && !mhz[0])
+            TAKE(mhz);
+        else if (!strncmp(p, "cache size", 10) && !cache[0])
+            TAKE(cache);
+        else if (!strncmp(p, "cpu cores", 9))
+            cores = atoi(v);
+        else if (!strncmp(p, "siblings", 8))
+            siblings = atoi(v);
+        else if (!strncmp(p, "physical id", 11) && atoi(v) > maxphys)
+            maxphys = atoi(v);
+#undef TAKE
+    }
+    uname(&u);
+    printf("%-24s%s\n", "Architecture:", u.machine);
+    printf("%-24s%d\n", "CPU(s):", ncpu);
+    printf("%-24s%d (what this process may use)\n", "On-line for this:", ncpu_online());
+    if (vendor[0])
+        printf("%-24s%s\n", "Vendor ID:", vendor);
+    if (model[0])
+        printf("%-24s%s\n", "Model name:", model);
+    if (cores && siblings) {
+        printf("%-24s%d\n", "Thread(s) per core:", siblings / cores);
+        printf("%-24s%d\n", "Core(s) per socket:", cores);
+        printf("%-24s%d\n", "Socket(s):", maxphys + 1 > 0 ? maxphys + 1 : 1);
+    }
+    if (mhz[0])
+        printf("%-24s%s\n", "CPU MHz:", mhz);
+    if (cache[0])
+        printf("%-24s%s\n", "Cache size:", cache);
+    if (flags[0])
+        printf("%-24s%s\n", "Flags:", flags);
+    free(t);
+    return 0;
+}
+
+/* does the process bear this name: its command's name, or the last part of the program it was started as */
+static int named(const Proc *p, const char *name)
+{
+    const char *a = p->args, *sp = strchr(a, ' '), *base;
+    size_t n = sp ? (size_t)(sp - a) : strlen(a), bl;
+    if (!strcmp(p->comm, name))
+        return 1;
+    for (base = a + n; base > a && base[-1] != '/'; base--) {}
+    bl = (size_t)(a + n - base);
+    return bl == strlen(name) && !strncmp(base, name, bl);
+}
+/* pidof [-s] NAME...   killall [-SIGNAL | -s SIGNAL] [-q] [-v] NAME... */
+int pidof_main(int argc, char **argv)
+{
+    int kill_them = !strcmp(argv[0], "killall"), i, sig = SIGTERM, single = 0, quiet = 0, verbose = 0, found = 0, first = 1, st = 0;
+    size_t n, k;
+    int *pids = all_pids(&n), me = (int)getpid();
+    qsort(pids, n, sizeof *pids, cmp_int);
+    for (i = 1; i < argc; i++) {
+        const char *a = argv[i];
+        int here = 0;
+        if (a[0] == '-' && a[1]) {
+            if (!kill_them) {
+                if (!strcmp(a, "-s"))
+                    single = 1;
+                else if (strcmp(a, "-x") && strcmp(a, "-c"))
+                    die("unknown option %s", a);
+            } else if (!strcmp(a, "-q") || !strcmp(a, "--quiet"))
+                quiet = 1;
+            else if (!strcmp(a, "-v") || !strcmp(a, "--verbose"))
+                verbose = 1;
+            else if (!strcmp(a, "-l") || !strcmp(a, "--list")) {
+                puts("HUP INT QUIT KILL TERM USR1 USR2 STOP CONT");
+                return 0;
+            } else {
+                const char *sn = !strcmp(a, "-s") && i + 1 < argc ? argv[++i] : a + 1;
+                if ((sig = sig_by_name(sn)) < 0)
+                    die("%s: not a signal", sn);
+            }
+            continue;
+        }
+        for (k = n; k-- > 0;) {
+            Proc p;
+            if (pids[k] == me || proc_read(pids[k], &p) < 0)
+                continue;
+            if (named(&p, a)) {
+                here = found = 1;
+                if (kill_them) {
+                    if (kill(p.pid, sig) < 0) {
+                        warn("%s(%d): %s", a, p.pid, strerror(errno));
+                        st = 1;
+                    } else if (verbose)
+                        printf("Killed %s(%d) with signal %d\n", a, p.pid, sig);
+                } else if (!single || first) {
+                    printf(first ? "%d" : " %d", p.pid);
+                    first = 0;
+                }
+            }
+            free(p.args);
+        }
+        if (kill_them && !here && !quiet)
+            warn("%s: no process found", a);
+        if (kill_them && !here)
+            st = 1;
+    }
+    if (!kill_them && found)
+        putchar('\n');
+    return kill_them ? st : !found;
+}
 #else
+int top_main(int argc, char **argv) { (void)argc; (void)argv; return not_here("top"); }
+int uptime_main(int argc, char **argv) { (void)argc; (void)argv; return not_here("uptime"); }
+int lscpu_main(int argc, char **argv) { (void)argc; (void)argv; return not_here("lscpu"); }
+int pidof_main(int argc, char **argv) { (void)argc; (void)argv; return not_here(argv[0]); }
 int df_main(int argc, char **argv) { (void)argc; (void)argv; return not_here("df"); }
 int ps_main(int argc, char **argv) { (void)argc; (void)argv; return not_here("ps"); }
 int pgrep_main(int argc, char **argv) { (void)argc; (void)argv; return not_here("pgrep"); }

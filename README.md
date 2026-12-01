@@ -314,6 +314,17 @@ with ours on both sides, with OpenSSH's scp on the far side, and with OpenSSH's 
 for where it says, then farther away, then with one or two outer context lines left out; new and removed files, a
 patch that is in already, and hunks that fit nowhere (`FILE.rej`, status 1) are handled (`tests/box/patch.sh`).
 
+Beyond what a build needs, mbox has the tools one types in the first hour on a machine just reached (`box/more.c`,
+`box/net.c`, `box/sums.c`, `box/sys.c`), each with the options people use with the usual tool of its name: `stty`,
+`clear`, `reset`, `tput`, `tty`; `top` (`-b -n -d`, `M` / `P` / `q` at a terminal), `uptime`, `lscpu`, `pidof`, `killall`;
+`chown`, `chgrp`, `mkfifo`, `sync`, `time`, `watch`, `tree`; `hexdump`, `xxd` (with `-r`), `strings`, `file`, `base64`,
+`cksum`, `md5sum` / `sha1sum` / `sha224sum` / `sha256sum` / `sha384sum` / `sha512sum` with `-c`; `printenv`, `yes`,
+`tac`, `nl`, `paste`, `split`, `column`, `more` (which is `less`); `ip addr|link|route` and `ifconfig` (they show,
+they change nothing), `ping`, `nc`, `dmesg`, `mount` / `umount`, `getent`; `wget`, which is curl under wget's most
+used options; and `rsync`, which only says that it is not here and what `msync` does instead. `tests/tools/gnu.sh`
+runs those that GNU coreutils, util-linux and the like also have beside them (2,000 command lines, the same output
+and status); `tests/tools/pod.sh` checks the rest, the terminal ones through a pseudo-terminal.
+
 `grep` takes what GNU grep takes in daily use: `-E -F -i -v -w -x -c -l -L -q -s -n -b -H -h -o -Z -m N`, context
 (`-A -B -C`, `-N`) with `--` between groups, `-r` / `-R` with `--include`, `--exclude`, `--exclude-dir`, binary files
 (`-a`, `-I`), `--color`, the long names, options after the operands. `tests/tools/grep.sh` runs 785 command lines

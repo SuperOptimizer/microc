@@ -11,11 +11,12 @@ sub/lnk
 sub/nums
 round trip
 ../a.txt
-drwxr-x---
 -rw-------
+drwxr-x---
 sub/nums
 part:
 sub
+
 part/sub:
 nums
 tar: x/../x/f: a path with .. (not unpacked)

@@ -1,0 +1,66 @@
+# gnux.sh: as gnu.sh, for xargs, cut and other text tools: beside this machine's GNU ones, the
+# command lines people type. `c TOOL 'ARGS'` runs both in the directory t; what goes to standard error is compared only
+# as "something or nothing". Without GNU coreutils: skipped.
+B=$D/bin
+ok() { echo "ok $1"; }
+bad() { echo "FAIL $1"; }
+mkdir ref
+# (GNU's tools are gnuNAME on a machine whose NAME is another implementation)
+for t in date touch xargs cut; do
+    if [ -x /usr/bin/gnu$t ]; then ln -s /usr/bin/gnu$t ref/$t; elif [ -x /usr/bin/$t ]; then ln -s /usr/bin/$t ref/$t; fi
+done
+ref/date --version 2>/dev/null | $B/grep -q GNU || { echo "skip: gnu (no GNU coreutils on this machine)"; exit 0; }
+PATH=$B; export PATH
+unset LC_ALL; LANG=C; export LANG
+TZ=CST6CDT,M3.2.0,M11.1.0; export TZ
+mkdir t; R=$(pwd)/ref
+n=0; nbad=0
+c() {
+    tool=$1; shift
+    n=$((n + 1))
+    (cd t && eval "$tool $1") > our.out 2> our.err; os=$?
+    (cd t && eval "$R/$tool $1") > ref.out 2> ref.err; rs=$?
+    if cmp -s our.out ref.out && [ $os = $rs ] && [ "$([ -s our.err ] && echo y)" = "$([ -s ref.err ] && echo y)" ]; then
+        return 0
+    fi
+    nbad=$((nbad + 1))
+    echo "FAIL $tool $1: status $os (GNU: $rs)"
+    diff our.out ref.out | head -6; head -2 our.err ref.err
+}
+done_group() { [ $nbad = 0 ] && ok "$1-as-GNU ($n cases)" || bad "$1-as-GNU: $nbad of $n cases differ"; n=0; nbad=0; }
+# ---- xargs
+(cd t && seq 1 10 > n && printf 'a b\n c  d \n\ne "f g" h\\ i\n' > words && printf 'one\0two three\0\0four\n\0' > zero && printf 'x:y z:w\n' > colon &&
+    printf 'l1 a\nl2 b \nl3 c\nl4\n' > lines && printf "it's\n" > badq && : > empty && printf '  lead\nmid dle\n' > repl)
+for a in "< n" "-n 3 < n" "-n3 echo x < n" "-n 1 < words" "< words" "-L 1 < lines" "-L 2 < lines" "-l < lines" "-L 1 echo got < words" "-I {} echo '<{}>' < repl" \
+    "-I X echo X-X < n | head -3" "-i echo '[{}]' < repl" "-0 < zero | od -c" "-0 -n 1 < zero | od -c" "-0 -n 1 echo x < zero" "-d : < colon | od -c" "-d : -n 1 < colon | od -c" \
+    "-d '\\n' -n 1 echo '<' < words" "-d ' ' < colon | od -c" "-r < empty" "< empty" "-r echo x < empty" "echo x < empty" "-t -n 5 < n" "-t < empty" "-rt < empty" \
+    "-a n" "-a n -n 4" "-a nothing" "-E 5 < n" "-E 5 -n 2 < n" "-e5 < n" "-s 20 < n" "-s 12 echo < n" "-s 5 < n" "-x -s 20 < n" "-n 2 -x < n" "-P 1 -n 5 < n" \
+    "-n 1 sh -c 'exit 0' < n; echo \$?" "-n 1 sh -c 'exit 3' < n; echo \$?" "sh -c 'exit 255' < n; echo \$?" "-n 1 sh -c 'exit 255' x < n 2>/dev/null; echo \$?" \
+    "nosuchcommandhere < n; echo \$?" "-n 1 sh -c 'kill \$\$' < n 2>/dev/null; echo \$?" "false < n; echo \$?" "true < empty; echo \$?" "-n 0 < n" "-L 0 < n" "-Z < n" \
+    "--bogus < n" "< badq" "-0 < badq" "-d '\\n' < badq" "--null -n 1 < zero | od -c" "--max-args=4 < n" "--max-lines=2 < lines" "--replace echo 'r:{}' < repl" \
+    "--replace=@ echo 'r:@' < repl" "--delimiter=: < colon | od -c" "--no-run-if-empty < empty" "--verbose -n 6 < n" "--arg-file=n -n 5" "--max-chars=20 < n" \
+    "--eof=5 < n" "-n 2 -L 1 < lines" "-L 1 -n 2 < lines" "-I {} -n 2 echo < n | head -2" "-n 3 -I {} echo '{}' < n | head -2" "cat < n" "sh -c 'cat; echo \"got \$@\"' x < n" \
+    "-n 4 printf '%s-%s|' < n" "-0 printf '[%s]' < words | od -c" "-I {} sh -c 'echo \"{} {}\"' < repl" "echo 'a  b' < n" "-n 1 echo 'pre fix' < words" \
+    "-n 3 -t echo < n 2>&1" "-P 0 -n 1 true < n; echo \$?" "-P 3 -n 2 sh -c 'exit 1' < n; echo \$?"; do
+    c xargs "$a"
+done
+# -P runs them at the same time: four sleeps of 0.5 s take well under 2 s, and all four are heard from
+s0=$(date +%s%N); out=$(seq 1 4 | xargs -P 4 -n 1 sh -c 'sleep 0.5; echo done $1' x | sort | tr '\n' ' '); s1=$(date +%s%N)
+[ "$out" = "done 1 done 2 done 3 done 4 " ] && [ $(((s1 - s0) / 1000000)) -lt 1600 ] && ok xargs-P-at-the-same-time || bad "xargs-P-at-the-same-time: '$out' in $(((s1 - s0) / 1000000)) ms"
+s0=$(date +%s%N); seq 1 4 | xargs -P 2 -n 1 sh -c 'sleep 0.4' x; s1=$(date +%s%N); d=$(((s1 - s0) / 1000000))
+[ $d -ge 750 ] && [ $d -lt 1500 ] && ok xargs-P-two-at-a-time || bad "xargs-P-two-at-a-time: $d ms"
+done_group xargs
+# ---- cut
+(cd t && printf 'a:b:c:d\none\n:lead:\nx::z\n\nlast:line' > f && printf 'abcdefghij\n12\n\nxyz\n' > chars && printf 'a\tb\tc\n1\t2\n' > tabs && printf 'p,q\0r,s\0' > zf)
+for l in 1 2 1,3 1-2 2- -2 1,3- 3,1 2-3,1 1-2,2-3 5 1-10 "1 3"; do
+    for o in "-d: -f" "-d : -s -f" "-d: --complement -f" "-d: --output-delimiter=' | ' -f" "-d: --output-delimiter= -f" "-d : --complement --output-delimiter=+ -f"; do c cut "$o $l f"; done
+    for o in "-c" "-b" "--complement -c" "--output-delimiter=_ -c" "-b --complement --output-delimiter=: "; do c cut "$o $l chars"; done
+    c cut "-f $l tabs"; c cut "-f $l < tabs"; c cut "-z -d, -f $l zf | od -c"; c cut "--fields=$l --delimiter=: f"; c cut "-f$l -d: f chars"; c cut "-c$l f nothing chars"
+done
+for a in "f" "-f 0 f" "-f 1-0 f" "-f 3-1 f" "-f a f" "-f - f" "-f , f" "-f '' f" "-c 0 chars" "-d:: -f 1 f" "-d '' -f 1 f" "-c 1 -d : f" "-c 1 -s f" "-f 1 -c 2 f" "-f 1 -f 2 f" \
+    "--bogus f" "-Z f" "-f 1 nothing" "-f 1 -d : - < f" "-d: -f2 -- f" "-nb 1-3 chars" "-f 1,1,1 -d : f" "-d : -f 1-3,2-4 f" "--characters=2-4 chars" "--bytes=-3 chars" \
+    "-d' ' -f2 chars" "-s -f 1 chars" "-f 2 -d b chars" "-d: -f 100000000000 f" "-c 9999999999- chars"; do
+    c cut "$a"
+done
+done_group cut
+exit 0

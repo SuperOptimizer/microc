@@ -1718,8 +1718,138 @@ static int jt_range(int op, u64 hi, u64 k, u64 *r)
     return 1;
 }
 
+/* ---- who uses a value ----
+   jt_used_ok and jt_rewrite asked the whole function for the uses of one value, for every block that might be
+   threaded, and the dominators were computed again after each block threaded: in config2setopts of curl's
+   tool_operate.c (88000 blocks, 386000 instructions with what is inlined, 31690 blocks threaded) that was six
+   minutes. Now a sweep over the blocks works from one computation of the dominators and one list of uses:
+
+   - the dominators as they were when the sweep began stay true of the blocks that are left: threading B puts
+     p -> S where p -> B -> S was and takes edges away, so every path there is now was a path before (with B in
+     it), and what was on all of them still is. What has become true since is not seen: a sweep may leave what the
+     next one, with new dominators, takes (jump_thread sweeps until nothing changes).
+   - jt_uhead[x] heads the list of x's users (jt_unext): an instruction, a phi (any of its arguments) or a block
+     (its branch value). An entry is looked at again when it is read (the use may be gone), and each place that
+     writes a value into an instruction or phi adds its entry (jt_use_add), so no use is missing. */
+#define JT_U_INS 0
+#define JT_U_PHI 1
+#define JT_U_TERM 2
+static u32 *jt_uhead, jt_ucap; /* per value: its first entry + 1 */
+static u32 *jt_uwho, *jt_unext, jt_un, jt_uecap; /* per entry: user << 2 | kind, the next entry + 1 */
+static int jt_uwant; /* the list is made when the first value is asked for (most functions have no block to thread) */
+
+static void jt_use_add(u32 x, u32 who, u32 kind)
+{
+    x = ir_resolve(f, x);
+    if (!jt_uhead || !x)
+        return;
+    if (x >= jt_ucap) {
+        u32 n = x + x / 2 + 64;
+        jt_uhead = (u32 *)xrealloc(jt_uhead, (size_t)n * sizeof(u32));
+        memset(jt_uhead + jt_ucap, 0, (size_t)(n - jt_ucap) * sizeof(u32));
+        jt_ucap = n;
+    }
+    if (jt_un == jt_uecap) {
+        jt_uecap = jt_uecap + jt_uecap / 2 + 1024;
+        jt_uwho = (u32 *)xrealloc(jt_uwho, (size_t)jt_uecap * sizeof(u32));
+        jt_unext = (u32 *)xrealloc(jt_unext, (size_t)jt_uecap * sizeof(u32));
+    }
+    jt_uwho[jt_un] = who << 2 | kind;
+    jt_unext[jt_un] = jt_uhead[x];
+    jt_uhead[x] = ++jt_un;
+}
+
+static void jt_index_free(void)
+{
+    free(jt_uhead);
+    free(jt_uwho);
+    free(jt_unext);
+    jt_uhead = jt_uwho = jt_unext = 0;
+    jt_ucap = jt_un = jt_uecap = 0;
+}
+
+static void jt_index(void)
+{
+    u32 bi, v, k, n, *ops;
+    jt_index_free();
+    jt_ucap = f->nins + 64;
+    jt_uhead = (u32 *)xmalloc((size_t)jt_ucap * sizeof(u32));
+    memset(jt_uhead, 0, (size_t)jt_ucap * sizeof(u32));
+    for (bi = 1; bi < f->nblk; bi++) {
+        Block *ub = &f->blk[bi];
+        if (ub->term == TERM_NONE)
+            continue;
+        for (v = ub->phis; v; v = f->ins[v].next)
+            for (k = 0; k < f->ins[v].b; k++)
+                jt_use_add(f->xargs[f->ins[v].a + k], v, JT_U_PHI);
+        for (v = ub->first; v; v = f->ins[v].next) {
+            Ins *i = &f->ins[v];
+            IR_OPS(f, i, ops, n);
+            for (k = 0; k < n; k++)
+                jt_use_add(ops[k], v, JT_U_INS);
+            if (i->op == OP_CALL)
+                jt_use_add(i->c, v, JT_U_INS);
+        }
+        if (ub->arg)
+            jt_use_add(ub->arg, bi, JT_U_TERM);
+    }
+}
+
+static int jt_used_ok_all(u32 x, u32 B, u32 S1, u32 S2, int s1d, int s2d, u32 *nin);
+
 /* the block a use is in: a phi's argument k is used at the end of predecessor k */
 static int jt_used_ok(u32 x, u32 B, u32 S1, u32 S2, int s1d, int s2d, u32 *nin)
+{
+    u32 e, k, n, *ops;
+    if (!jt_uhead && jt_uwant)
+        jt_index();
+    if (!jt_uhead)
+        return jt_used_ok_all(x, B, S1, S2, s1d, s2d, nin);
+    for (e = x < jt_ucap ? jt_uhead[x] : 0; e; e = jt_unext[e - 1]) {
+        u32 u = jt_uwho[e - 1] >> 2, kind = jt_uwho[e - 1] & 3, bi = kind == JT_U_TERM ? u : f->ins[u].blk;
+        Block *ub = &f->blk[bi];
+        int hit = 0;
+        if (!bi || ub->term == TERM_NONE)
+            continue;
+        if (kind == JT_U_PHI) {
+            if (f->ins[u].op != OP_PHI)
+                continue;
+            for (k = 0; k < f->ins[u].b; k++)
+                if (ir_resolve(f, f->xargs[f->ins[u].a + k]) == x) {
+                    u32 at = ub->preds[k];
+                    if (at == B && (bi == S1 || bi == S2))
+                        continue; /* through B's edge into a successor's phi */
+                    if (rpo_num[at] == 0xffffffffU || at == B)
+                        return 0;
+                    if (!((s1d && dominates(S1, at)) || (s2d && dominates(S2, at))))
+                        return 0;
+                    ++*nin;
+                }
+            continue;
+        }
+        if (kind == JT_U_TERM) {
+            hit = ub->arg && ir_resolve(f, ub->arg) == x;
+        } else {
+            Ins *i = &f->ins[u];
+            if (i->op == OP_NOP || i->op == OP_PHI)
+                continue;
+            IR_OPS(f, i, ops, n);
+            for (k = 0; k < n; k++)
+                if (ir_resolve(f, ops[k]) == x)
+                    hit = 1;
+            if (i->op == OP_CALL && ir_resolve(f, i->c) == x)
+                hit = 1;
+        }
+        if (!hit || bi == B)
+            continue;
+        if (rpo_num[bi] == 0xffffffffU || !((s1d && dominates(S1, bi)) || (s2d && dominates(S2, bi))))
+            return 0;
+        ++*nin;
+    }
+    return 1;
+}
+
+static int jt_used_ok_all(u32 x, u32 B, u32 S1, u32 S2, int s1d, int s2d, u32 *nin)
 {
     u32 bi, v, k, n, *ops;
     for (bi = 1; bi < f->nblk; bi++) {
@@ -1768,6 +1898,51 @@ static int jt_used_ok(u32 x, u32 B, u32 S1, u32 S2, int s1d, int s2d, u32 *nin)
 static void jt_rewrite(u32 x, u32 S, u32 r)
 {
     u32 bi, v, k, n, *ops;
+    if (jt_uhead) {
+        u32 e;
+        /* (the entries there are now: what this adds are uses of r) */
+        for (e = x < jt_ucap ? jt_uhead[x] : 0; e; e = jt_unext[e - 1]) {
+            u32 u = jt_uwho[e - 1] >> 2, kind = jt_uwho[e - 1] & 3;
+            int hit = 0;
+            bi = kind == JT_U_TERM ? u : f->ins[u].blk;
+            if (!bi || f->blk[bi].term == TERM_NONE || rpo_num[bi] == 0xffffffffU)
+                continue;
+            if (kind == JT_U_PHI) {
+                if (f->ins[u].op != OP_PHI)
+                    continue;
+                for (k = 0; k < f->ins[u].b; k++)
+                    if (ir_resolve(f, f->xargs[f->ins[u].a + k]) == x && rpo_num[f->blk[bi].preds[k]] != 0xffffffffU &&
+                        dominates(S, f->blk[bi].preds[k])) {
+                        f->xargs[f->ins[u].a + k] = r;
+                        hit = 1;
+                    }
+            } else if (!dominates(S, bi)) {
+                continue;
+            } else if (kind == JT_U_TERM) {
+                if (f->blk[bi].arg && ir_resolve(f, f->blk[bi].arg) == x) {
+                    f->blk[bi].arg = r;
+                    hit = 1;
+                }
+            } else {
+                Ins *i = &f->ins[u];
+                if (i->op == OP_NOP || i->op == OP_PHI)
+                    continue;
+                IR_OPS(f, i, ops, n);
+                for (v = 0; v < n; v++)
+                    if (ir_resolve(f, ops[v]) == x) {
+                        ops[v] = r;
+                        hit = 1;
+                    }
+                if (i->op == OP_CALL && ir_resolve(f, i->c) == x) {
+                    i->c = r;
+                    hit = 1;
+                }
+            }
+            if (hit)
+                jt_use_add(r, u, kind);
+        }
+        return;
+    }
     for (bi = 1; bi < f->nblk; bi++) {
         Block *ub = &f->blk[bi];
         if (ub->term == TERM_NONE || rpo_num[bi] == 0xffffffffU)
@@ -1917,10 +2092,12 @@ static int jt_implied(u32 o, u32 p, u32 B, int exact, u64 *val)
     return 0;
 }
 
+static u32 jt_sweep(void);
+
 static int jump_thread(void)
 {
-    u32 B, v, k, j;
-    int changed = 0;
+    u32 n, nthr = 0, sweeps = 0;
+    int idx;
     if (opt_nojt < 0)
         opt_nojt = getenv("MCC_NOJT") != 0;
     if (opt_nojtr < 0)
@@ -1929,7 +2106,26 @@ static int jump_thread(void)
         opt_nojtdev = getenv("MCC_NOJTDEV") != 0;
     if (opt_nojt || ((opt_dev_fn || opt_cuda) && opt_nojtdev))
         return 0;
-    compute_dom();
+    idx = !getenv("MCC_NOJTINDEX"); /* (as it was: the function walked for every value, the dominators after every block) */
+    jt_uwant = idx;
+    do {
+        compute_dom();
+        n = jt_sweep();
+        nthr += n;
+        sweeps++;
+    } while (n && idx);
+    jt_uwant = 0;
+    jt_index_free();
+    if (getenv("MCC_JTLOG"))
+        fprintf(stderr, "jump_thread %s: %lu blocks, %lu instructions, %lu threaded, %lu sweeps\n", f->name ? f->name : "?",
+                (unsigned long)f->nblk, (unsigned long)f->nins, (unsigned long)nthr, (unsigned long)sweeps);
+    return nthr != 0;
+}
+
+/* One go over the blocks; the number threaded. */
+static u32 jt_sweep(void)
+{
+    u32 B, v, k, j, nthr = 0;
     for (B = 2; B < f->nblk; B++) {
         Block *bb = &f->blk[B];
         u32 S[2], np = bb->npreds, to[JT_MAXP], body[JT_MAXI], nb = 0, phis[JT_MAXI * 2], nphi = 0, cnt[2] = {0, 0};
@@ -2097,8 +2293,10 @@ static int jump_thread(void)
                     } else {
                         r = ir_raw(f, OP_PHI, f->ins[x].ty, 0, 0);
                         for (v = 0; v < np; v++)
-                            if (to[v] == j)
+                            if (to[v] == j) {
                                 ir_phi_add_arg(f, r, ir_resolve(f, f->xargs[f->ins[x].a + v]));
+                                jt_use_add(f->xargs[f->ins[x].a + v], r, JT_U_PHI);
+                            }
                         f->ins[r].blk = s;
                         f->ins[r].next = f->blk[s].phis;
                         f->blk[s].phis = r;
@@ -2119,6 +2317,7 @@ static int jump_thread(void)
                         if (f->ins[a].op == OP_PHI && f->ins[a].blk == B)
                             a = ir_resolve(f, f->xargs[f->ins[a].a + v]);
                         f->xargs[f->ins[old[t]].a + bi] = a;
+                        jt_use_add(a, old[t], JT_U_PHI);
                     }
                     first = 0;
                 } else {
@@ -2128,6 +2327,7 @@ static int jump_thread(void)
                         if (f->ins[a].op == OP_PHI && f->ins[a].blk == B)
                             a = ir_resolve(f, f->xargs[f->ins[a].a + v]);
                         ir_phi_add_arg(f, old[t], a);
+                        jt_use_add(a, old[t], JT_U_PHI);
                     }
                 }
                 for (q = 0; q < 2; q++)
@@ -2150,6 +2350,8 @@ static int jump_thread(void)
                     av[q] = a;
                 }
                 ir_phi_set_args(f, r, av, q);
+                for (t = 0; t < q; t++)
+                    jt_use_add(av[t], r, JT_U_PHI);
                 f->ins[r].blk = s;
                 f->ins[r].next = f->blk[s].phis;
                 f->blk[s].phis = r;
@@ -2171,10 +2373,11 @@ static int jump_thread(void)
         bb->term = TERM_NONE;
         bb->arg = 0;
         bb->npreds = 0;
-        changed = 1;
-        compute_dom();
+        nthr++;
+        if (!jt_uwant)
+            compute_dom();
     }
-    return changed;
+    return nthr;
 }
 
 /* Device code: one predecessor p of B that decides B's branch (jt_implied) goes straight to the successor Sd it

@@ -3333,7 +3333,7 @@ static int pure_math(const char *n)
 static void call(Expr *e)
 {
     Type *ft = e->ty, *ret;
-    u32 args[128], nargs = 0, np = 0, callee, v, loc = tok.loc, ngr = 0, nfr = 0, words;
+    u32 args[1040], nargs = 0, np = 0, callee, v, loc = tok.loc, ngr = 0, nfr = 0, words;
     int flags = 0, lx = opt_target == TARGET_LINUX, saved_stop = launch_stop, more;
     struct Launch lc = launch;
     Expr a, *pre = call_pre;
@@ -3382,7 +3382,7 @@ static void call(Expr *e)
         } else {
             break;
         }
-        if (nargs >= 124)
+        if (nargs >= 1024)
             error_at(loc, "too many arguments");
         if (!ft->oldstyle && np < ft->nparams && ft->params[np]->kind == TY_REF) {
             ref_addr(&a, ft->params[np]->base);
@@ -8626,8 +8626,8 @@ static u32 *last_npdef;
 
 static void param_list(DOp *op)
 {
-    Type *ptypes[128];
-    u32 pnames[128], n = 0;
+    Type *ptypes[1024]; /* (the standard asks for 127 parameters; generated code has more) */
+    u32 pnames[1024], n = 0;
     Token **pd = 0;
     u32 *npd = 0;
 
@@ -8670,7 +8670,7 @@ static void param_list(DOp *op)
                 op->variadic = 1;
                 break;
             }
-            if (n >= 127)
+            if (n >= 1023)
                 error_at(tok.loc, "too many parameters");
             t = declspec(&storage);
             t = declarator(t, &name);

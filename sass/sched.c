@@ -724,7 +724,7 @@ static int groups_of(const struct sass_insn *in)
     key_text(in, kb);
     a = grp_find(kb);
     b = mnem_find(kb);
-    return (a < 0 ? 0xffff : a) | (b < 0 ? 0xffff : b) << 16;
+    return (int)((unsigned)(a < 0 ? 0xffff : a) | (unsigned)(b < 0 ? 0xffff : b) << 16);
 }
 
 /* ---- the scheduler ---- */

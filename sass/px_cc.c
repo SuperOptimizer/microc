@@ -29,7 +29,7 @@ int px_compile(const struct px_module *m, const struct px_func *f, struct px_cod
 {
     static char errbuf[400];
     struct px_mfunc *o;
-    int j, n = 0, pre, *pos, *labpos, ok = 0, reach = 0, raok;
+    int j, n = 0, pre, *pos, *labpos, ok = 0, reach = 0, raok, noweb = 0;
     char line[PX_MTEXT + 80];
     memset(out, 0, sizeof *out);
     if (!f->entry) {
@@ -43,6 +43,7 @@ int px_compile(const struct px_module *m, const struct px_func *f, struct px_cod
         return 0;
     }
     px_isel_nopweb = 0;
+    px_isel_noweb = 0;
     if (!(o = px_isel(m, f, err)))
         return 0;
     raok = px_ra(o, err);
@@ -228,12 +229,19 @@ int px_compile(const struct px_module *m, const struct px_func *f, struct px_cod
             break;
         for (j = 0; j < o->ni; j++)
             l1 += !strncmp(o->i[j].text, "LDL", 3);
-        for (tr = 0; tr < (getenv("PX_TIGHTB2") && !getenv("PX_NOWIDE") && !getenv("PX_SCHEDVW") && !getenv("PX_NOSCHEDV") ? 2 : 1) && !o2; tr++) {
+        /* (and without a register for every value, cl_web, where that is what takes the registers: ufsm's
+           stride-2 backward kernel is made with 76 so and 80 with, three blocks or two, 3.47 ms or 4.22.
+           PX_NOWEBTRY) */
+        for (tr = 0; tr < (getenv("PX_TIGHTB2") && !getenv("PX_NOWIDE") && !getenv("PX_SCHEDVW") && !getenv("PX_NOSCHEDV") ? 4 : 2) && !o2; tr++) {
             const char *e2 = 0;
+            if ((tr & 1) && (getenv("PX_NOWEBTRY") || getenv("PX_NOWEB") || px_isel_safe))
+                continue;
             px_ra_maxreg = (int)lim - 2;
-            px_isel_reach = tr ? (reach ? 0 : 16) : reach;
+            px_isel_reach = tr & 2 ? (reach ? 0 : 16) : reach;
+            px_isel_noweb = tr & 1 ? !noweb : noweb;
             o2 = px_isel(m, f, &e2);
             px_isel_reach = 0;
+            px_isel_noweb = noweb;
             if (o2 && !px_ra(o2, &e2)) {
                 px_mfree(o2);
                 o2 = 0;
@@ -249,8 +257,12 @@ int px_compile(const struct px_module *m, const struct px_func *f, struct px_cod
             if (o2->ni > n1 + n1 / 16 || l2 > l1 + slack) {
                 px_mfree(o2);
                 o2 = 0;
-            } else if (tr)
-                reach = reach ? 0 : 16;
+            } else {
+                if (tr & 2)
+                    reach = reach ? 0 : 16;
+                if (tr & 1)
+                    noweb = !noweb;
+            }
         }
         if (!o2)
             break;

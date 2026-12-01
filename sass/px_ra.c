@@ -200,6 +200,10 @@ static int copy_of(const struct px_minsn *mi, int v)
 static int ur_pure(const struct px_minsn *mi)
 {
     static const char *const ok[] = {"MOV", "SEL", "LOP3", "IADD", "SHF", "IMAD", "PRMT", "LEA", "ISETP", "VIMNMX", "IABS", "POPC", "BREV", "FLO", "PLOP3", 0};
+    /* (what computes with floating point numbers gives the same in every thread from the same too: the scale
+       and the shift of each channel of ufsm's group norm are made from the parameters, 32 of them in the
+       forward kernels, and went to the frame where ptxas has them in uniform registers. PX_NOUFP) */
+    static const char *const okf[] = {"FADD", "FMUL", "FFMA", "FMNMX", "FSEL", "FSETP", "I2FP", "I2F", "F2I", "F2F", "F2FP", "FRND", "MUFU", "HADD2", "HMUL2", "HFMA2", 0};
     char m[40];
     int k, n = 0;
     const char *p = mi->text;
@@ -207,6 +211,9 @@ static int ur_pure(const struct px_minsn *mi)
         return 0;
     if (!strncmp(mi->text, "LDC", 3))
         return mi->nop == 1 && strstr(mi->text, ", c[0x0][0x") != 0;
+    /* (what is the block's: where its shared memory is) */
+    if (mi->nop == 1 && (!strcmp(mi->text, "S2R \1" "0, SR_CgaCtaId") || !strcmp(mi->text, "S2R \1" "0, SR_SWINHI")))
+        return !getenv("PX_NOULDS");
     if (strchr(mi->text, '['))
         return 0;
     while (*p && *p != ' ' && *p != '.' && n < 39)
@@ -214,6 +221,9 @@ static int ur_pure(const struct px_minsn *mi)
     m[n] = 0;
     for (k = 0; ok[k]; k++)
         if (!strcmp(m, ok[k]))
+            return 1;
+    for (k = 0; okf[k] && !getenv("PX_NOUFP"); k++)
+        if (!strcmp(m, okf[k]))
             return 1;
     return 0;
 }
@@ -259,7 +269,8 @@ static int upred_at(const struct px_mfunc *o, const unsigned char *u, int at, in
 
 static unsigned char *uniform(const struct px_mfunc *o)
 {
-    int nv = o->nv, i, k, ch;
+    int nv = o->nv, i, k, ch, chl, unb = 0;
+    int *ublk = 0, *ulv = 0, *uin = 0, *ul2b = 0, *ubs = 0;
     unsigned char *u = (unsigned char *)calloc((size_t)nv + 1, 1), *nd = (unsigned char *)calloc((size_t)nv + 1, 1);
     int *di = (int *)malloc((size_t)(nv + 1) * sizeof(int));
     for (i = 0; i < o->ni; i++)
@@ -280,20 +291,135 @@ static unsigned char *uniform(const struct px_mfunc *o)
             nd[o->pack[i].v[k]] = 2;
     }
     do {
-        ch = 0;
+        /* (a load from shared memory at an address that is the same in every thread reads the same in every
+           thread of a warp where all of them run it at once: as far as no branch has gone by whose condition
+           is not the same for all - cut. ufsm's forward kernels read each channel's scale and shift so, behind
+           the block's barrier, and ptxas has them in uniform registers. PX_NOULDS) */
+        chl = 0;
+        do {
+            ch = 0;
+            for (i = 0; i < nv; i++)
+                if (!u[i] && nd[i] == 1) {
+                    const struct px_minsn *mi = &o->i[di[i]];
+                    int ok = ur_pure(mi);
+                    for (k = 1; k < mi->nop && ok; k++)
+                        if (mi->op[k].def || (!u[mi->op[k].v] && !(o->vkind[mi->op[k].v] == PX_R_PRED && upred_at(o, u, di[i], mi->op[k].v, 0))))
+                            ok = 0;
+                    if (ok) {
+                        u[i] = 1;
+                        ch = 1;
+                    }
+                }
+        } while (ch);
+        if (getenv("PX_NOULDS"))
+            break;
+        /* (where the threads of a warp may run apart: from a branch on a condition that is not the same for
+           all of them to the BSYNC of the region it stands in - lv, the region's number, -1 with no region
+           around it: for good; 99: together. in: the innermost region open, -1 none) */
+        if (!ulv) {
+            int nb = 0, b_, t;
+            ublk = (int *)malloc((size_t)(o->ni + 1) * 4 * sizeof(int));
+            ulv = ublk + o->ni + 1, uin = ulv + o->ni + 1, ul2b = (int *)malloc((size_t)(o->nlab + 1) * sizeof(int));
+            for (i = 0; i < o->nlab; i++)
+                ul2b[i] = -1;
+            for (i = 0; i < o->ni; i++) {
+                if (i && (o->i[i].label >= 0 || o->i[i - 1].target >= 0 || !strncmp(o->i[i - 1].text, "EXIT", 4)))
+                    nb++;
+                ublk[i] = nb;
+                if (o->i[i].label >= 0 && o->i[i].label < o->nlab)
+                    ul2b[o->i[i].label] = nb;
+            }
+            unb = nb + 1;
+            ubs = (int *)malloc((size_t)(unb + 1) * sizeof(int));
+            for (i = o->ni - 1; i >= 0; i--)
+                ubs[ublk[i]] = i;
+            (void)b_, (void)t;
+        }
+        {
+            int b_, chd, *blv = (int *)malloc((size_t)(unb + 1) * 2 * sizeof(int)), *bin = blv + unb + 1;
+            for (b_ = 0; b_ < unb; b_++)
+                blv[b_] = 100, bin[b_] = -1; /* (100: not reached yet) */
+            blv[0] = 99;
+            do {
+                chd = 0;
+                for (b_ = 0; b_ < unb; b_++) {
+                    int lv = blv[b_], in = bin[b_], e = b_ + 1 < unb ? ubs[b_ + 1] : o->ni, s0, s1, x;
+                    if (lv == 100)
+                        continue;
+                    for (i = ubs[b_]; i < e; i++) {
+                        const struct px_minsn *mi = &o->i[i];
+                        ulv[i] = lv;
+                        if (!strncmp(mi->text, "BSSY.RECONVERGENT B", 19))
+                            in = atoi(mi->text + 19);
+                        else if (!strncmp(mi->text, "BSYNC.RECONVERGENT B", 20)) {
+                            int n = atoi(mi->text + 20);
+                            if (lv != 99 && lv >= n)
+                                lv = 99;
+                            in = n - 1;
+                        } else if (!strncmp(mi->text, "BRX", 3) || !strncmp(mi->text, "CALL", 4) || !strncmp(mi->text, "JMX", 3) || !strncmp(mi->text, "BREAK", 5) ||
+                                   !strncmp(mi->text, "BSSY", 4) || !strncmp(mi->text, "BSYNC", 5))
+                            lv = -1;
+                        else if (mi->guard >= 0 && mi->target >= 0 && !u[mi->guard] && !upred_at(o, u, i, mi->guard, 0) && in < lv)
+                            lv = in;
+                    }
+                    {
+                        const struct px_minsn *m_ = &o->i[e - 1];
+                        int unc = (m_->target >= 0 || !strncmp(m_->text, "EXIT", 4)) && m_->guard < 0 && !m_->fall;
+                        s0 = !unc && b_ + 1 < unb ? b_ + 1 : -1;
+                        s1 = m_->target >= 0 && m_->target < o->nlab && strncmp(m_->text, "BSSY", 4) ? ul2b[m_->target] : -1;
+                        if (m_->target >= 0 && strncmp(m_->text, "BSSY", 4) && s1 < 0)
+                            lv = -1, s0 = s0 < 0 && b_ + 1 < unb ? b_ + 1 : s0;
+                        if (!strncmp(m_->text, "BSSY", 4) && b_ + 1 < unb)
+                            s0 = b_ + 1;
+                    }
+                    for (x = 0; x < 2; x++) {
+                        int sx = x ? s1 : s0;
+                        if (sx < 0)
+                            continue;
+                        if (blv[sx] == 100)
+                            blv[sx] = lv, bin[sx] = in, chd = 1;
+                        else {
+                            if (lv < blv[sx])
+                                blv[sx] = lv, chd = 1;
+                            if (in != bin[sx] && blv[sx] != -1)
+                                blv[sx] = -1, chd = 1; /* (the regions do not nest as thought: nothing is known) */
+                        }
+                    }
+                }
+            } while (chd);
+            for (b_ = 0; b_ < unb; b_++)
+                if (blv[b_] == 100)
+                    for (i = ubs[b_]; i < (b_ + 1 < unb ? ubs[b_ + 1] : o->ni); i++)
+                        ulv[i] = -1;
+            free(blv);
+        }
+        if (getenv("PX_ULDSLOG")) {
+            int n99 = 0, nl = 0;
+            for (i = 0; i < o->ni; i++) {
+                n99 += ulv[i] == 99;
+                if (!strncmp(o->i[i].text, "LDS", 3) && nl < 12 && o->i[i].nop > 1)
+                    fprintf(stderr, "ulds:   base v%d nd %d kind %d def at %d: %.50s (guard %d nop %d)\n", o->i[i].op[1].v, nd[o->i[i].op[1].v], o->vkind[o->i[i].op[1].v], di[o->i[i].op[1].v], o->i[di[o->i[i].op[1].v]].text, o->i[di[o->i[i].op[1].v]].guard, o->i[di[o->i[i].op[1].v]].nop);
+                if (!strncmp(o->i[i].text, "LDS", 3) && nl++ < 12)
+                    fprintf(stderr, "ulds: %d: lv %d nop %d v %d nd %d kind %d base-uniform %d: %.40s\n", i, ulv[i], o->i[i].nop, o->i[i].op[0].v, nd[o->i[i].op[0].v],
+                            o->vkind[o->i[i].op[0].v], o->i[i].nop > 1 ? u[o->i[i].op[1].v] : -1, o->i[i].text);
+            }
+            fprintf(stderr, "ulds: %d of %d instructions run by all threads at once\n", n99, o->ni);
+        }
         for (i = 0; i < nv; i++)
-            if (!u[i] && nd[i] == 1) {
+            if (!u[i] && nd[i] == 1 && ulv[di[i]] == 99) {
                 const struct px_minsn *mi = &o->i[di[i]];
-                int ok = ur_pure(mi);
+                int ok = mi->guard < 0 && mi->nop >= 1 && mi->nop <= 3 && !strncmp(mi->text, "LDS", 3) && (mi->text[3] == ' ' || mi->text[3] == '.');
                 for (k = 1; k < mi->nop && ok; k++)
-                    if (mi->op[k].def || (!u[mi->op[k].v] && !(o->vkind[mi->op[k].v] == PX_R_PRED && upred_at(o, u, di[i], mi->op[k].v, 0))))
+                    if (mi->op[k].def || !u[mi->op[k].v])
                         ok = 0;
                 if (ok) {
                     u[i] = 1;
-                    ch = 1;
+                    chl = 1;
                 }
             }
-    } while (ch);
+    } while (chl);
+    (void)uin;
+    free(ublk), free(ul2b), free(ubs);
     free(nd);
     free(di);
     return u;
@@ -2275,6 +2401,14 @@ static int uf_try(const struct px_mfunc *o, struct px_minsn *u, int t, int ur)
         bi = 2, ai = 1, isel = 1;
     else if (!strcmp(mn, "LOP3.LUT") || !strcmp(mn, "LEA"))
         bi = 2, ai = 1;
+    /* (the floating point ones: a product's or a sum's second source, a fused product's second or third -
+       "FFMA.FTZ y, x, UR14, R98" is how ptxas scales a channel. PX_NOURFOLDF) */
+    else if (getenv("PX_NOURFOLDF"))
+        return 0;
+    else if (!strcmp(mn, "FMUL") || !strcmp(mn, "FMUL.FTZ") || !strcmp(mn, "FADD") || !strcmp(mn, "FADD.FTZ"))
+        bi = 2, ai = 1, comm = 1;
+    else if (!strcmp(mn, "FFMA") || !strcmp(mn, "FFMA.FTZ"))
+        bi = a == 3 ? 3 : 2, ai = 1, comm = 1;
     else
         return 0;
     if (na <= bi)
@@ -2819,7 +2953,9 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
     long top = o->frame;
     unsigned char *unif, *cheap;
     long *b0;
-    int nunif, nextur = UR_FIRST;
+    int nunif, nextur = 0;
+    unsigned char urused[80];
+    memset(urused, 0, sizeof urused);
     o->phys = 0;
     sync_points(o);
     unif = uniform(o);
@@ -2986,6 +3122,20 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
         slot = (long *)realloc(slot, (size_t)(nv0 + 1) * sizeof *slot);
         for (i = 0; i < nv0; i++)
             slot[i] = -1;
+        /* (the uniform registers go to the values read at most places: with more such values than registers -
+           ufsm's forward kernels have some 60, since what they read from shared memory behind the barrier
+           counts - the ones in the frame are then the ones loaded least. PX_NOURSORT: as they come) */
+        if (!getenv("PX_NOURSORT") && nvict > 1) {
+            int *nrd = (int *)calloc((size_t)nv0 + 1, sizeof(int)), y, t_;
+            for (i = 0; i < o->ni; i++)
+                for (k = 0; k < o->i[i].nop; k++)
+                    if (!o->i[i].op[k].def && o->i[i].op[k].v < nv0)
+                        nrd[o->i[i].op[k].v]++;
+            for (x = 1; x < nvict; x++)
+                for (y = x; y > 0 && nrd[vict[y]] > nrd[vict[y - 1]]; y--)
+                    t_ = vict[y], vict[y] = vict[y - 1], vict[y - 1] = t_;
+            free(nrd);
+        }
         for (x = 0; x < nvict; x++) {
             long sz = width(o->vkind[vict[x]]) * 4;
             /* (a parameter that finds no uniform register is read from the bank again: a load that is
@@ -2995,12 +3145,26 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
                 continue;
             }
             /* (a pair of them begins at an even one, as ptxas's all do: an odd one is no instruction) */
-            if (!getenv("PX_NOUR") && vict[x] < nunif && unif[vict[x]] && nextur + (wide(o->vkind[vict[x]]) ? (nextur & 1) + 1 : 0) <= UR_LAST) {
-                if (wide(o->vkind[vict[x]]))
-                    nextur += nextur & 1;
-                slot[vict[x]] = UR_BASE + 4 * nextur;
-                nextur += width(o->vkind[vict[x]]);
-                continue;
+            if (!getenv("PX_NOUR") && vict[x] < nunif && unif[vict[x]]) {
+                /* (UR16 to UR62 first, then UR12 to UR15 and UR0 to UR3, which nothing else here names: UR4 and
+                   UR5 are the descriptor of global memory, UR6, UR8, UR10 and UR11 instruction selection's) */
+                int wd_ = width(o->vkind[vict[x]]), r_ = -1, c_;
+                for (c_ = 0; c_ < 55 && r_ < 0; c_++) {
+                    int u_ = c_ < 47 ? UR_FIRST + c_ : c_ < 51 ? 12 + (c_ - 47) : c_ - 51;
+                    if (getenv("PX_URHIGH") && c_ >= 47)
+                        break;
+                    if (wd_ > 2 || (wd_ == 2 && ((u_ & 1) || u_ == UR_LAST || urused[u_ + 1])) || urused[u_])
+                        continue;
+                    r_ = u_;
+                }
+                if (r_ >= 0) {
+                    urused[r_] = 1;
+                    if (wd_ == 2)
+                        urused[r_ + 1] = 1;
+                    slot[vict[x]] = UR_BASE + 4 * r_;
+                    nextur++;
+                    continue;
+                }
             }
             if (!getenv("PX_NOLDCR") && vict[x] < nunif && b0[vict[x]] >= 0) {
                 slot[vict[x]] = LDC_BASE + b0[vict[x]];
@@ -3016,7 +3180,7 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
             for (x = 0; x < nvict; x++) {
                 if (slot[vict[x]] >= UR_BASE) nu_++; else { nf_++; if (vict[x] < nunif && unif[vict[x]]) nuf++; }
             }
-            fprintf(stderr, "round %d: %d victims: %d to uniform registers, %d to the frame (%d of them uniform); next UR%d\n", round, nvict, nu_, nf_, nuf, nextur);
+            fprintf(stderr, "round %d: %d victims: %d to uniform registers, %d to the frame (%d of them uniform); %d so far\n", round, nvict, nu_, nf_, nuf, nextur);
         }
         if (getenv("PX_SPILLLOG")) /* (what goes to the frame: its first writer, the writes and reads) */
             for (x = 0; x < nvict; x++) {

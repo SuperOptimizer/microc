@@ -84,6 +84,7 @@ int px_isel_reach;
 int px_isel_nopack;
 int px_isel_safe;
 int px_isel_nopweb;
+int px_isel_noweb;
 long (*px_isel_cplace)(const char *name);
 
 static void fail(struct is *s, const char *why, const struct px_stmt *st)
@@ -6469,6 +6470,155 @@ static void cl_pweb(struct px_mfunc *o)
     free(nd), free(pk), free(blk), free(first), free(lab2blk), free(ue);
 }
 
+/* What the front end and cl_unroll's copies write into one register again and again - the same %f for every
+   channel's tanh, the same constant made anew in every copy - are values that have nothing to do with each
+   other, and the one name keeps them in the order written: cl_reorder puts nothing of the second between the
+   first's instructions, cl_gvn takes only registers written once, cl_licm likewise. Each value of a 32-bit
+   register that is written whole and without a guard, and read only in the block that makes it - up to the
+   next such write, or to the block's end where the register is not alive beyond - gets a register of its own
+   (cl_pweb does the same for the predicates, where asked). PX_NOWEB; PX_WEBLOG. */
+static void cl_web(struct px_mfunc *o)
+{
+    int ni = o->ni, nv = o->nv, i, k, b, nb = 0, ch, nren = 0, nc = 0, w, ncap;
+    int *nd, *cidx, *blk, *first, *last, *lab2blk, *cur, *lastud, *tl;
+    unsigned char *bad;
+    unsigned *ue, *kill, *li, *lo;
+    if (px_isel_safe || px_isel_noweb || getenv("PX_NOWEB") || ni < 4)
+        return;
+    nd = (int *)calloc((size_t)(nv + 1) * 4, sizeof(int));
+    cidx = nd + nv + 1, cur = cidx + nv + 1, lastud = cur + nv + 1;
+    bad = (unsigned char *)calloc((size_t)nv + 1, 1);
+    for (i = 0; i < o->npack; i++) {
+        bad[o->pack[i].g] = 1;
+        for (k = 0; k < o->pack[i].n; k++)
+            bad[o->pack[i].v[k]] = 1;
+    }
+    for (i = 0; i < ni; i++) {
+        const struct px_minsn *mi = &o->i[i];
+        for (k = 0; k < mi->nop; k++) {
+            int v = mi->op[k].v;
+            if (mi->op[k].half || (mi->op[k].def && mi->op[k].def != 1))
+                bad[v] = 1;
+            if (mi->op[k].def)
+                nd[v]++;
+        }
+    }
+    for (i = 0; i < nv; i++) {
+        int kd = o->vkind[i];
+        cidx[i] = -1;
+        if (!bad[i] && nd[i] >= 2 && (kd == PX_R_B32 || kd == PX_R_F32))
+            cidx[i] = nc++;
+    }
+    if (!nc) {
+        free(nd), free(bad);
+        return;
+    }
+    w = (nc + 31) / 32;
+    blk = (int *)malloc((size_t)(ni + 1) * sizeof(int));
+    for (i = 0; i < ni; i++) {
+        if (i && (o->i[i].label >= 0 || o->i[i - 1].target >= 0 || !strcmp(o->i[i - 1].text, "EXIT")))
+            nb++;
+        blk[i] = nb;
+    }
+    nb++;
+    first = (int *)malloc((size_t)(2 * nb + 2) * sizeof(int));
+    last = first + nb + 1;
+    lab2blk = (int *)malloc((size_t)(o->nlab + 1) * sizeof(int));
+    for (i = 0; i < o->nlab; i++)
+        lab2blk[i] = -1;
+    for (i = 0; i < ni; i++) {
+        if (!i || blk[i] != blk[i - 1])
+            first[blk[i]] = i;
+        last[blk[i]] = i;
+        if (o->i[i].label >= 0 && o->i[i].label < o->nlab)
+            lab2blk[o->i[i].label] = blk[i];
+    }
+    ue = (unsigned *)calloc((size_t)nb * 4 * (size_t)w + 1, sizeof(unsigned));
+    kill = ue + (size_t)nb * w, li = kill + (size_t)nb * w, lo = li + (size_t)nb * w;
+#define WB(a, b_, c_) ((a)[(size_t)(b_) * w + ((c_) >> 5)])
+    for (b = 0; b < nb; b++)
+        for (i = first[b]; i <= last[b]; i++) {
+            const struct px_minsn *mi = &o->i[i];
+            int c;
+            /* (reads first: an instruction may read what it writes) */
+            if (mi->guard >= 0 && (c = cidx[mi->guard]) >= 0 && !(WB(kill, b, c) >> (c & 31) & 1))
+                WB(ue, b, c) |= 1u << (c & 31);
+            for (k = 0; k < mi->nop; k++)
+                if ((c = cidx[mi->op[k].v]) >= 0 && (!mi->op[k].def || mi->guard >= 0) && !(WB(kill, b, c) >> (c & 31) & 1))
+                    WB(ue, b, c) |= 1u << (c & 31);
+            for (k = 0; k < mi->nop; k++)
+                if ((c = cidx[mi->op[k].v]) >= 0 && mi->op[k].def && mi->guard < 0)
+                    WB(kill, b, c) |= 1u << (c & 31);
+        }
+    do {
+        ch = 0;
+        for (b = nb - 1; b >= 0; b--) {
+            const struct px_minsn *m_ = &o->i[last[b]];
+            int u_ = (m_->target >= 0 || !strcmp(m_->text, "EXIT")) && m_->guard < 0 && !m_->fall;
+            int s0 = !u_ && b + 1 < nb ? b + 1 : -1, s1 = m_->target >= 0 && m_->target < o->nlab ? lab2blk[m_->target] : -1;
+            int all = m_->target >= 0 && s1 < 0; /* (a branch to somewhere not known: everything is alive) */
+            for (k = 0; k < w; k++) {
+                unsigned x = all ? ~0u : (s0 >= 0 ? li[(size_t)s0 * w + k] : 0) | (s1 >= 0 ? li[(size_t)s1 * w + k] : 0);
+                unsigned y = ue[(size_t)b * w + k] | (x & ~kill[(size_t)b * w + k]);
+                if (x != lo[(size_t)b * w + k] || y != li[(size_t)b * w + k])
+                    lo[(size_t)b * w + k] = x, li[(size_t)b * w + k] = y, ch = 1;
+            }
+        }
+    } while (ch);
+    /* (at most one new register for each write) */
+    ncap = nv;
+    for (i = 0; i < nv; i++)
+        if (cidx[i] >= 0)
+            ncap += nd[i];
+    o->vkind = (unsigned char *)realloc(o->vkind, (size_t)ncap + 1);
+    tl = (int *)malloc((size_t)(nv + 1) * sizeof(int));
+    for (i = 0; i < nv; i++)
+        cur[i] = -1, lastud[i] = -1;
+    for (b = 0; b < nb; b++) {
+        int nt = 0;
+        for (i = first[b]; i <= last[b]; i++) {
+            const struct px_minsn *mi = &o->i[i];
+            for (k = 0; k < mi->nop; k++)
+                if (cidx[mi->op[k].v] >= 0 && mi->op[k].def && mi->guard < 0) {
+                    if (lastud[mi->op[k].v] < 0)
+                        tl[nt++] = mi->op[k].v;
+                    lastud[mi->op[k].v] = i;
+                }
+        }
+        for (i = first[b]; i <= last[b]; i++) {
+            struct px_minsn *mi = &o->i[i];
+            int wr = -1, v;
+            if (mi->guard >= 0 && mi->guard < nv && cur[mi->guard] >= 0)
+                mi->guard = cur[mi->guard];
+            for (k = 0; k < mi->nop; k++) {
+                v = mi->op[k].v;
+                if (v >= nv || cidx[v] < 0)
+                    continue;
+                if (mi->op[k].def && wr < 0 && mi->guard < 0)
+                    wr = k;
+                else if (cur[v] >= 0)
+                    mi->op[k].v = cur[v];
+            }
+            if (wr < 0)
+                continue;
+            v = mi->op[wr].v;
+            if (i < lastud[v] || !(WB(lo, b, cidx[v]) >> (cidx[v] & 31) & 1)) {
+                cur[v] = o->nv++;
+                o->vkind[cur[v]] = o->vkind[v];
+                mi->op[wr].v = cur[v];
+                nren++;
+            } else
+                cur[v] = -1;
+        }
+        for (k = 0; k < nt; k++)
+            cur[tl[k]] = -1, lastud[tl[k]] = -1;
+    }
+#undef WB
+    if (getenv("PX_WEBLOG"))
+        fprintf(stderr, "web: %d values have registers of their own (%d registers written more than once, %d before, %d now)\n", nren, nc, nv, o->nv);
+    free(nd), free(bad), free(blk), free(first), free(lab2blk), free(ue), free(tl);
+}
+
 #define LC_MAX 256
 #define LC_W (LC_MAX / 32)
 static void cl_ldlcse(struct px_mfunc *o)
@@ -6630,6 +6780,7 @@ static void cleanup(struct px_mfunc *o)
     cl_unroll(o);
     cl_dse(o);
     cl_ldlcse(o);
+    cl_web(o);
     cl_licm(o);
     cl_layout(o);
     cl_pweb(o);

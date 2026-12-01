@@ -64,6 +64,7 @@ extern int px_isel_nopack;
 /* (selected a second time after the registers or predicates did not suffice: nothing that keeps more alive) */
 extern int px_isel_safe;
 extern int px_isel_nopweb; /* 1: one predicate register for all conditions, as PTX has it (see cl_pweb) */
+extern int px_isel_noweb;  /* 1: the registers as selected, not one for every value (see cl_web) */
 /* How far cleanup looks ahead when it orders a straight line (0: 3, or PX_SCHEDVW). px_compile tries a kernel
    with 16 too and keeps that when it puts no more in the frame. */
 extern int px_isel_reach;

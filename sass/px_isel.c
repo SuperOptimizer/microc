@@ -561,17 +561,22 @@ static void packs(struct is *s)
 {
     const struct px_func *f = s->f;
     struct tup {
-        int r[4], n, cnt;
+        int r[4], n, cnt, ld;
     } *t = 0;
-    int nt = 0, cap = 0, i, j, k, best;
+    int nt = 0, cap = 0, i, j, k, best, ld;
     s->pkof = 0;
     if (px_isel_nopack || getenv("PX_NOPACK") || !f->nreg)
         return;
     for (i = 0; i < f->nst; i++) {
         const struct px_stmt *st = &f->st[i];
-        if (st->kind != PX_S_INSN || (strncmp(st->name, "mma", 3) && strncmp(st->name, "ldmatrix", 8)))
+        /* (a plain load of four words, "ld.shared.v4.u32 {a, b, c, d}", is looked at too: where a product takes
+           {a, b} or {c, d} as a fragment the four are the pack, as with ldmatrix below - ultra's weight-gradient
+           kernel loads its b fragments so, and each load was four copies. One that no product takes a half of
+           stays as it was. PX_NOPACKLD) */
+        ld = st->kind == PX_S_INSN && !strncmp(st->name, "ld.", 3) && strstr(st->name, ".v4.") && !getenv("PX_NOPACKLD");
+        if (st->kind != PX_S_INSN || (strncmp(st->name, "mma", 3) && strncmp(st->name, "ldmatrix", 8) && !ld))
             continue;
-        for (j = st->op0; j < st->op0 + st->nop; j++) {
+        for (j = st->op0; j < st->op0 + (ld ? 1 : st->nop); j++) {
             const struct px_opnd *q = &f->op[j];
             int ok = q->kind == PX_O_VEC && (q->n == 4 || q->n == 2) && j + q->n < st->op0 + st->nop;
             for (k = 1; ok && k <= q->n; k++) {
@@ -592,13 +597,24 @@ static void packs(struct is *s)
                 }
                 t[nt].n = q->n;
                 t[nt].cnt = 0;
+                t[nt].ld = 1;
                 for (k = 0; k < q->n; k++)
                     t[nt].r[k] = q[k + 1].reg;
                 k = nt++;
             }
             t[k].cnt++;
+            t[k].ld &= ld;
         }
     }
+    for (k = 0; k < nt; k++)
+        if (t[k].ld) { /* (named by plain loads only: of use if a product names a half of it) */
+            for (j = 0; j < nt; j++)
+                if (t[j].n == 2 && !t[j].ld && t[k].n == 4 &&
+                    ((t[k].r[0] == t[j].r[0] && t[k].r[1] == t[j].r[1]) || (t[k].r[2] == t[j].r[0] && t[k].r[3] == t[j].r[1])))
+                    break;
+            if (j == nt)
+                t[k].cnt = 0;
+        }
     if (!nt) {
         free(t);
         return;

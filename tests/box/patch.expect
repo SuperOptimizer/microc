@@ -1,0 +1,47 @@
+diff 1
+patching file w
+plain
+patching file w
+reversed
+patching file w
+Hunk #1 succeeded at 6 (offset 2 lines).
+moved
+patching file w
+Hunk #1 succeeded at 4 with fuzz 2 (offset 0 lines).
+fuzz 0
+five
+6
+seven
+patching file w
+Hunk #1 is in already (a patch applied before, or the wrong way round): left out
+Hunk #2 is in already (a patch applied before, or the wrong way round): left out
+already 0
+untouched
+patching file w
+Hunk #1 FAILED at 4.
+Hunk #2 FAILED at 17.
+2 out of 2 hunks FAILED -- saving rejects to file w.rej
+misfit 1
+w.rej
+2
+patching file x/y/f
+patching file x/made
+patching file x/gone
+multi 0
+1
+one and a half
+2
+0000000  \n   2   9  \n   t   h   i   r   t   y
+0000012
+made
+here
+755
+made
+y
+back 0
+gone
+y
+gone
+patching file w
+dry
+exit 0

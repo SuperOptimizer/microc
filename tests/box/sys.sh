@@ -23,7 +23,8 @@ flock -x -w 0.2 -E 75 lk true; echo "flock -w busy $?"
 flock -n -E 76 lk true; echo "flock -n busy $?"
 flock -s -w 5 lk true; echo "flock -w waited $?"
 (exec 9> lk2; flock -x 9; echo "fd locked $?"; flock -n -E 77 lk2 true; echo "fd held $?"; flock -u 9; flock -n lk2 true; echo "fd unlocked $?")
-nice; nice -n 5 nice; nice -n 3 sh -c 'exit 4'; echo "nice $?"
+# (relative to the niceness the test itself is run with: under "nice make" or a job scheduler it is not 0)
+b=$(nice); echo $((b - b)); echo $(($(nice -n 5 nice) - b)); nice -n 3 sh -c 'exit 4'; echo "nice $?"
 sleep 30 &
 p=$!
 sleep 0.3

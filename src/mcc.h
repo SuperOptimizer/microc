@@ -309,6 +309,10 @@ extern int pp_asm;
 void eld_add(const char *name, const u8 *d, size_t len, int whole);
 void eld_add_file(const char *path, int whole);
 void eld_link(const char *out_path, const char *entry);
+void eld_link_dyn(const char *out_path, const char *entry); /* x86-64: a program that needs shared objects, or a shared object */
+int eld_add_lib(const char *dir, const char *nm, int static_only, int whole);
+int eld_wants_dyn(void);
+void eld_dyn_option(int what, const char *arg);
 void eld_relocatable(const char *out_path);
 void eld_link_script(const char *out_path, const char *script_path, const char *entry);
 int elf_ld_main(int argc, char **argv);
@@ -356,8 +360,16 @@ enum {
     R_ABS32, R_PREL32, R_PREL64, R_JUMP26, R_CONDBR19, R_TSTBR14, R_ADR21, R_LIT19, R_ABS16, R_PREL16,
     R_TPREL_HI12, R_TPREL_LO12, /* the offset of a thread-local object from the thread pointer, in two adds */
     /* x86-64 */
-    R_X64_PC32, R_X64_PLT32, R_X64_32, R_X64_32S, R_X64_TPOFF32, R_X64_PC8
+    R_X64_PC32, R_X64_PLT32, R_X64_32, R_X64_32S, R_X64_TPOFF32, R_X64_PC8,
+    /* for shared objects: the slot holding a symbol's address; a thread-local object's offset from the thread pointer
+       in a slot, its module and offset in two slots (the argument of __tls_get_addr), the module of this object alone,
+       an offset in this object's own block */
+    R_X64_GOTPCREL, R_X64_GOTTPOFF, R_X64_TLSGD, R_X64_TLSLD, R_X64_DTPOFF32
 };
+extern int opt_vis_hidden; /* -fvisibility=hidden: what a unit defines is hidden unless it says otherwise */
+extern int opt_pic;       /* -fPIC: x86-64 code for a shared object (a global symbol's address comes from a slot) */
+extern int opt_tls_model; /* -ftls-model: 0 by the rules, or TLS_GD, TLS_LD, TLS_IE, TLS_LE */
+enum { TLS_GD = 1, TLS_LD, TLS_IE, TLS_LE };
 
 typedef struct ObjSym {
     u64 value; /* offset in section; size for SEC_COMMON */
@@ -367,7 +379,7 @@ typedef struct ObjSym {
     u8 align; /* SEC_COMMON only, log2 */
     u8 weak;
     u8 kind;  /* 0 unknown, 1 function, 2 object, 3 thread-local object */
-    u8 hidden;
+    u8 hidden; /* visibility: 0 not said, 2 hidden, 3 protected, 4 default (said: -fvisibility=hidden does not apply) */
     u8 trap; /* a function that must never be called (the error attribute) */
     u8 isdev; /* CUDA: __builtin_mcuda_device: a call gives 1 in device code and 0 in host code */
     u64 size;

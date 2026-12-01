@@ -206,13 +206,13 @@ static int unsupported(const char *a)
                                       "-fplugin", "-fsplit-stack", "-fcf-protection", "-mrecord-mcount",
                                       "-fzero-call-used-regs", "-ftrivial-auto-var-init", "-fprofile-arcs",
                                       "-ftest-coverage", "-mfentry", "-fstack-clash-protection", "-fstack-check",
-                                      "-mtp=", "-mcmodel=large", "-fpic", "-fPIC", "-fpie", "-fPIE", "-mbig-endian",
+                                      "-mtp=", "-mcmodel=large", "-mbig-endian",
                                       "-mabi=ilp32", "-fharden", "-fstrict-flex-arrays", "-ffunction-sections",
                                       "-fdata-sections", "-gdwarf", "-gsplit-dwarf", "-gz", "-fmin-function-alignment",
                                       "-falign-functions=", "-mharden", "-mindirect-branch", "-mfunction-return",
                                       "-fcoverage", 0};
     int k;
-    if (strcmp(a, "-pg") == 0 || strcmp(a, "-shared") == 0)
+    if (strcmp(a, "-pg") == 0)
         return 1;
     for (k = 0; pre[k]; k++)
         if (strncmp(a, pre[k], strlen(pre[k])) == 0)
@@ -221,6 +221,75 @@ static int unsupported(const char *a)
 }
 
 static int hosted;  /* --hosted: the POSIX flavour of the library on this machine */
+int opt_pic, opt_tls_model, opt_vis_hidden;
+/* How an x86-64 Linux program is linked against our own C library: 0 statically (the default; MCC_DYNAMIC=1 in the
+   environment makes 'd' the default), 'd' against shared objects (-dynamic), 'p' the same and loadable anywhere
+   (-pie), 's' a shared object (-shared) */
+static int link_mode, link_static, pic_said;
+
+/* one option for the linker, from -Wl,... or -Xlinker; next: the one after it, if it is an argument. 2: next was used */
+static int linker_option(const char *a, const char *next)
+{
+    static const struct { const char *name; int what; } with_arg[] = {
+        {"-soname", 'n'}, {"--soname", 'n'}, {"-h", 'n'}, {"-rpath", 'r'}, {"--rpath", 'r'}, {"-R", 'r'},
+        {"--dynamic-linker", 'i'}, {"-dynamic-linker", 'i'}, {"--version-script", 'v'}, {"--dynamic-list", 'v'}, {0, 0}};
+    int k;
+    for (k = 0; with_arg[k].name; k++) {
+        size_t n = strlen(with_arg[k].name);
+        if (strncmp(a, with_arg[k].name, n) != 0)
+            continue;
+        if (a[n] == '=') {
+            eld_dyn_option(with_arg[k].what, a + n + 1);
+            return 1;
+        }
+        if (!a[n] && next) {
+            eld_dyn_option(with_arg[k].what, next);
+            return 2;
+        }
+    }
+    if (strcmp(a, "--export-dynamic") == 0 || strcmp(a, "-E") == 0 || strcmp(a, "-export-dynamic") == 0)
+        eld_dyn_option('e', 0);
+    else if (strcmp(a, "-Bsymbolic") == 0)
+        eld_dyn_option('b', 0);
+    else if (strcmp(a, "-Bsymbolic-functions") == 0)
+        eld_dyn_option('f', 0);
+    else if (strcmp(a, "--no-dynamic-linker") == 0)
+        eld_dyn_option('I', 0);
+    else if (strcmp(a, "-shared") == 0)
+        link_mode = 's';
+    else if (strcmp(a, "-pie") == 0)
+        link_mode = 'p';
+    else if (strcmp(a, "-static") == 0 || strcmp(a, "-Bstatic") == 0)
+        link_static = 1;
+    else if ((strcmp(a, "-z") == 0 || strcmp(a, "-rpath-link") == 0 || strcmp(a, "-m") == 0) && next)
+        return 2;
+    return 1; /* the rest (--as-needed, --gc-sections, -O1, ...) changes nothing here */
+}
+
+static void linker_options(const char *list)
+{
+    /* -Wl,a,b,c */
+    char *copy = (char *)xmalloc(strlen(list) + 2), *t, *e;
+    strcpy(copy, list);
+    copy[strlen(list) + 1] = 0;
+    for (t = copy; *t; t = e) {
+        char *nx;
+        e = t + strcspn(t, ",");
+        if (*e)
+            *e++ = 0;
+        nx = e;
+        if (*nx) {
+            char *ne = nx + strcspn(nx, ",");
+            char saved = *ne;
+            *ne = 0;
+            if (linker_option(t, nx) == 2)
+                e = saved ? ne + 1 : ne;
+            else
+                *ne = saved;
+        } else
+            linker_option(t, 0);
+    }
+}
 /* opt_c99 (lex.c): -std names C99 or later: restrict is a keyword, no implicit int f() or implicit int */
 static int force_cuda; /* -x cuda */
 const char *opt_ptx_out;
@@ -469,6 +538,14 @@ static void target_macros(void)
         "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1", "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_2",
         "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4", "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_8", 0};
     int k;
+    if (pic_said && !(opt_arch == ARCH_X64 && opt_target == TARGET_LINUX && !sysroot))
+        die("unsupported option -fPIC / -fPIE (position-independent code is made for x86-64 Linux with our own C library)");
+    if (link_mode == 's' && sysroot)
+        die("unsupported option -shared (with the GNU C library the machine's compiler links)");
+    if (opt_pic) {
+        pp_define("__PIC__=2");
+        pp_define("__pic__=2");
+    }
     if (opt_fp_contract)
         pp_define("__MCC_FP_CONTRACT__"); /* a * b + c may be one rounding (-ffp-contract=fast, -ffast-math): tests/c/vec2.c */
     if (getenv("MCC_NOLDGV"))
@@ -670,9 +747,35 @@ static int cc_main(const char *argv0, int argc, char **argv)
             relocatable = 1;
         else if (sysroot && (strncmp(a, "-Wl,", 4) == 0 || strcmp(a, "-rdynamic") == 0))
             sys_obj(a); /* for the system's linker, like the objects */
-        else if (strcmp(a, "-static") == 0 || strcmp(a, "-s") == 0 || strncmp(a, "-Wl,", 4) == 0 ||
-                 strcmp(a, "-rdynamic") == 0)
-            ; /* executables are static; the options for the linker that matter are its defaults */
+        else if (strcmp(a, "-fPIC") == 0 || strcmp(a, "-fpic") == 0)
+            pic_said = opt_pic = 1;
+        else if (strcmp(a, "-fPIE") == 0 || strcmp(a, "-fpie") == 0)
+            pic_said = 1; /* (code is addressed relative to itself in any case: nothing more to do for a program) */
+        else if (strcmp(a, "-fno-pic") == 0 || strcmp(a, "-fno-PIC") == 0 || strcmp(a, "-fno-pie") == 0 || strcmp(a, "-fno-PIE") == 0)
+            opt_pic = 0;
+        else if (strncmp(a, "-fvisibility=", 13) == 0)
+            opt_vis_hidden = strcmp(a + 13, "hidden") == 0 || strcmp(a + 13, "internal") == 0;
+        else if (strncmp(a, "-ftls-model=", 12) == 0)
+            opt_tls_model = strcmp(a + 12, "global-dynamic") == 0 ? TLS_GD : strcmp(a + 12, "local-dynamic") == 0 ? TLS_LD :
+                            strcmp(a + 12, "initial-exec") == 0 ? TLS_IE : strcmp(a + 12, "local-exec") == 0 ? TLS_LE : 0;
+        else if (strcmp(a, "-shared") == 0)
+            link_mode = 's';
+        else if (strcmp(a, "-pie") == 0)
+            link_mode = 'p';
+        else if (strcmp(a, "-dynamic") == 0)
+            link_mode = link_mode ? link_mode : 'd';
+        else if (strcmp(a, "-no-pie") == 0)
+            link_mode = link_mode == 'p' ? 'd' : link_mode;
+        else if (strcmp(a, "-static") == 0)
+            link_static = 1;
+        else if (strcmp(a, "-rdynamic") == 0)
+            eld_dyn_option('e', 0);
+        else if (strncmp(a, "-Wl,", 4) == 0)
+            linker_options(a + 4);
+        else if (strcmp(a, "-Xlinker") == 0 && i + 1 < argc)
+            linker_option(argv[++i], 0);
+        else if (strcmp(a, "-s") == 0)
+            ;
         else if (strcmp(a, "-c") == 0)
             compile_only = 1;
         else if (strcmp(a, "-S") == 0) {
@@ -1290,24 +1393,34 @@ static int cc_main(const char *argv0, int argc, char **argv)
         return 0;
     }
     if (!compile_only && opt_target == TARGET_LINUX) {
-        /* libraries: -lname is libname.a in a -L directory or mcc's own; the
+        /* A dynamic link (x86-64): asked for (-dynamic, -pie, -shared), or the default by MCC_DYNAMIC=1, unless -static. */
+        int dynamic = 0;
+        if (opt_arch == ARCH_X64) {
+            const char *env = getenv("MCC_DYNAMIC");
+            if (!link_mode && !link_static && env && env[0] && env[0] != '0')
+                link_mode = 'd';
+            if (link_static && link_mode != 's')
+                link_mode = 0;
+            dynamic = link_mode != 0;
+            if (link_mode == 's')
+                eld_dyn_option('s', 0);
+            else if (link_mode == 'p')
+                eld_dyn_option('p', 0);
+            if (dynamic && getenv("MCC_INTERP"))
+                eld_dyn_option('i', getenv("MCC_INTERP"));
+        } else if (link_mode)
+            die("dynamic linking (-shared, -pie, -dynamic) is for x86-64 Linux only");
+        /* libraries: -lname is libname.a in a -L directory or mcc's own (in a dynamic link libname.so first); the
            C library has everything the usual companions (m, pthread, ...) would */
         for (k = 0; k < nlibs; k++) {
             int d, found = 0;
             for (d = 0; d <= nlibdirs + 1 && !found; d++) {
                 const char *dir = d < nlibdirs ? libdirs[d] : d == nlibdirs ? lx_lib : lx_ext_lib;
-                char *path;
-                size_t len;
-                u8 *data;
                 if (!dir)
                     continue;
-                path = (char *)xmalloc(strlen(dir) + strlen(libs[k]) + 8);
-                sprintf(path, "%s/lib%s.a", dir, libs[k]);
-                data = os_read_file(path, &len);
-                if (data) {
-                    eld_add(path, data, len, 0);
-                    found = 1;
-                }
+                if (!strcmp(libs[k], "c") && dir == lx_lib)
+                    continue; /* (added below, in its place) */
+                found = eld_add_lib(dir, libs[k], !dynamic, 0);
             }
             if (!found && strcmp(libs[k], "m") && strcmp(libs[k], "c") && strcmp(libs[k], "gcc") &&
                 strcmp(libs[k], "pthread") && strcmp(libs[k], "rt") && strcmp(libs[k], "dl") &&
@@ -1317,15 +1430,20 @@ static int cc_main(const char *argv0, int argc, char **argv)
         }
         if (!nostdlib && lx_lib) {
             char *path = (char *)xmalloc(strlen(lx_lib) + 16);
-            if (!nostartfiles) {
+            if (!nostartfiles && link_mode != 's') {
                 sprintf(path, "%s/crt1.o", lx_lib);
                 eld_add_file(path, 0);
                 path = (char *)xmalloc(strlen(lx_lib) + 16);
             }
-            sprintf(path, "%s/libc.a", lx_lib);
+            sprintf(path, dynamic ? "%s/libc.so" : "%s/libc.a", lx_lib);
+            if (dynamic && !os_exists(path))
+                die("%s is not there: the shared C library is built by mklxlibc.sh for x86-64 (make x64)", path);
             eld_add_file(path, 0);
         }
-        eld_link(out_path ? out_path : "a.out", entry);
+        if (dynamic || eld_wants_dyn())
+            eld_link_dyn(out_path ? out_path : "a.out", entry);
+        else
+            eld_link(out_path ? out_path : "a.out", entry);
         return 0;
     }
     if (!compile_only) {

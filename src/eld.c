@@ -27,7 +27,8 @@ struct Sec {
     u8 taken; /* a script has placed or discarded it */
 };
 
-enum { UNDEF, DEFINED, COMMON, ABSOLUTE };
+enum { UNDEF, DEFINED, COMMON, ABSOLUTE, SHARED /* by a shared object given to the link */ };
+typedef struct Dso Dso;
 
 struct Sym {
     const char *name;
@@ -39,6 +40,17 @@ struct Sym {
     u32 idx; /* in the symbol table of relocatable output; in the names of a shared object */
     Out *osec; /* given its value by a script inside this output section */
     u32 got; /* 1 + its place in the table of addresses, or 0 */
+    /* dynamic linking (eld_link_dyn) */
+    Dso *dso;      /* a shared object that defines or refers to it */
+    u32 dso_shndx; /* SHARED: its section there */
+    u32 plt;       /* 1 + its entry in the procedure linkage table */
+    u32 gottp, tlsgd; /* 1 + the offset in the table of thread-local slots: its offset from the thread pointer; module and offset */
+    u32 dynidx;    /* in .dynsym */
+    u32 ghash;
+    u8 strongref;  /* a relocatable object refers to it other than weakly */
+    u8 copy;       /* a shared object's data that the executable holds a copy of */
+    u8 lds;        /* defined by the linker as an address in the image */
+    u8 exported;
     Sym *next;
 };
 
@@ -52,7 +64,14 @@ struct File {
     const char *strtab;
     u32 nsyms, first_global;
     Sym **gsyms; /* by symbol table index, from first_global on */
+    u32 *lgottp, *ltlsgd; /* local symbols' thread-local slots, by symbol table index (1 + offset), or 0 */
     File *next;
+};
+
+struct Dso {
+    const char *name, *soname;
+    u32 index, name_off;
+    Dso *next;
 };
 
 struct Out {
@@ -85,6 +104,10 @@ static Sec *got_sec, *common_sec;
 static u8 *got_data;
 static u32 ngot;
 static Sym **got_syms;
+
+static Dso *dsos, **dsos_tail = &dsos; /* the shared objects given to the link */
+static u32 ndsos;
+static void load_dso(const char *name, const u8 *d, size_t len);
 
 static u32 r16(const u8 *p) { return (u32)p[0] | (u32)p[1] << 8; }
 static u32 r32(const u8 *p) { return r16(p) | r16(p + 2) << 16; }
@@ -192,10 +215,14 @@ static void load_object(const char *name, const u8 *d, size_t len)
         int weak = bind == 2;
         f->gsyms[i] = s;
         if (shndx == 0) {
+            if (!weak)
+                s->strongref = 1;
             if (s->def == UNDEF && !s->f)
                 s->weak = (u8)weak, s->f = f;
             else if (s->def == UNDEF && !weak)
                 s->weak = 0;
+            if (s->def == SHARED && !s->f)
+                s->f = f;
             continue;
         }
         if (s->def == DEFINED || s->def == ABSOLUTE) {
@@ -225,6 +252,84 @@ static void load_object(const char *name, const u8 *d, size_t len)
     }
     *files_tail = f;
     files_tail = &f->next;
+}
+
+/* A shared object given to the link: its dynamic symbols. What it defines satisfies references (SHARED) unless a
+   relocatable object defines the name too; what it refers to, the executable exports if it has it. */
+struct DsoData {
+    const u8 *d;
+    const u8 *dynsym;
+    const char *dynstr;
+    u32 ndynsym;
+};
+static struct DsoData *dso_data;
+
+static void load_dso(const char *name, const u8 *d, size_t len)
+{
+    u64 shoff = r64(d + 0x28);
+    u32 shnum = r16(d + 0x3c), i;
+    const u8 *sh = d + shoff, *dynsym = 0, *dynamic = 0;
+    const char *dynstr = 0, *soname = 0;
+    u64 ndynsym = 0, ndyn = 0;
+    Dso *o;
+    if (d[4] != 2 || r16(d + 18) != 62 || shoff == 0 || shoff + 64 * (u64)shnum > len)
+        die("%s: not a shared object for x86-64 (or one without section headers)", name);
+    if (eld_machine && eld_machine != 62)
+        die("%s: a shared object for another processor than the objects before it", name);
+    eld_machine = 62;
+    for (i = 0; i < shnum; i++) {
+        const u8 *h = sh + 64 * i;
+        if (r32(h + 4) == 11) { /* SHT_DYNSYM */
+            dynsym = d + r64(h + 24);
+            ndynsym = r64(h + 32) / 24;
+            dynstr = (const char *)d + r64(sh + 64 * r32(h + 40) + 24);
+        } else if (r32(h + 4) == 6) { /* SHT_DYNAMIC */
+            dynamic = d + r64(h + 24);
+            ndyn = r64(h + 32) / 16;
+        }
+    }
+    if (!dynsym)
+        die("%s: a shared object without dynamic symbols", name);
+    for (i = 0; dynamic && i < ndyn; i++)
+        if (r64(dynamic + 16 * i) == 14) /* DT_SONAME */
+            soname = dynstr + r64(dynamic + 16 * i + 8);
+    if (!soname) {
+        soname = strrchr(name, '/');
+        soname = soname ? soname + 1 : name;
+    }
+    for (o = dsos; o; o = o->next)
+        if (strcmp(o->soname, soname) == 0)
+            return; /* given twice */
+    o = (Dso *)xmalloc(sizeof(Dso));
+    o->name = name;
+    o->soname = soname;
+    o->next = 0;
+    *dsos_tail = o;
+    dsos_tail = &o->next;
+    dso_data = (struct DsoData *)xrealloc(dso_data, (ndsos + 1) * sizeof *dso_data);
+    dso_data[ndsos].d = d;
+    dso_data[ndsos].dynsym = dynsym;
+    dso_data[ndsos].dynstr = dynstr;
+    dso_data[ndsos].ndynsym = (u32)ndynsym;
+    o->index = ndsos++;
+    for (i = 1; i < ndynsym; i++) {
+        const u8 *e = dynsym + 24 * i;
+        u32 shndx = r16(e + 6), bind = e[4] >> 4;
+        Sym *s;
+        if (bind != 1 && bind != 2)
+            continue;
+        s = lookup(dynstr + r32(e), 1);
+        if (!s->dso)
+            s->dso = o;
+        if (shndx == 0 || s->def != UNDEF || (e[5] & 3) == 2 || (e[5] & 3) == 1)
+            continue;
+        s->def = SHARED;
+        s->dso = o;
+        s->dso_shndx = shndx;
+        s->type = e[4] & 15;
+        s->size = r64(e + 16);
+        s->value = r64(e + 8);
+    }
 }
 
 static char *dir_join(const char *archive, const char *member)
@@ -356,6 +461,10 @@ void eld_add(const char *name, const u8 *d, size_t len, int whole)
         }
         return;
     }
+    if (len >= 64 && memcmp(d, "\177ELF", 4) == 0 && r16(d + 16) == 3) {
+        load_dso(name, d, len);
+        return;
+    }
     load_object(name, d, len);
 }
 
@@ -462,6 +571,7 @@ static void define_abs(const char *name, u64 v)
     if (s && s->def == UNDEF) {
         s->def = ABSOLUTE;
         s->value = v;
+        s->lds = 1;
     }
 }
 
@@ -493,6 +603,34 @@ static int is_c_name(const char *s)
 
 /* ---- relocation ---- */
 
+static int ld_shared, ld_symbolic;
+static const char *ld_soname;
+/* Dynamic linking (x86-64; eld_link_dyn below). dyn_out says what is made: 0 a static program (eld_link), 1 an
+   executable at a fixed address that needs shared objects, 2 one that runs at any address (PIE), 3 a shared object. */
+static int dyn_out;
+static int ld_pie, ld_symbolic_functions, ld_export_dynamic, ld_static, ld_no_interp;
+static const char *ld_interp, *ld_rpath;
+static const char **ld_exports; /* from a version script or a dynamic list: the names (patterns) a shared object exports */
+static u32 ld_nexports;
+static Sym **plt_syms;
+static u32 nplt;
+/* thread-local slots: the offset of an object from the thread pointer (1), its module and offset in it (2), the
+   module alone (3) */
+typedef struct TSlot {
+    u8 kind;
+    Sym *gs;
+    File *f;
+    u32 idx, off;
+} TSlot;
+static TSlot *tslots;
+static u32 ntslots, tgot_size, tld_slot;
+static Sec *tgot_sec, *plt_sec, *gotplt_sec;
+static int dyn_ext(Sym *s);
+static int dyn_abs_kind(File *f, u32 idx, Sym *gs);
+static void tls_scan(Sec *c);
+static void tgot_make(Sec *s);
+static u32 tgot_fill(int dry);
+
 static int dyn_relative; /* absolute addresses in the image get a relocation for the loader */
 /* Thread-local storage: where the image that every thread gets a copy of starts, and how far past the
    thread pointer a thread's copy is (the pointer is at a block of 16 bytes, the copy follows, aligned). */
@@ -520,9 +658,22 @@ static void reloc(Sec *s, u8 *base)
         Sym *gs;
         u64 S = ref_addr(f, idx, &gs), P = s->out->addr + s->off + off;
         u8 *loc = base + off;
-        int undef_weak = gs && gs->def == UNDEF;
+        int undef_weak = gs && gs->def == UNDEF && !gs->plt;
+        if (gs && gs->plt && dyn_ext(gs) && s->type != 0x70000001)
+            S = plt_sec->out->addr + plt_sec->off + 16 * (u64)(gs->plt - 1); /* its entry in the procedure linkage table */
         switch (type) {
         case 0: break;
+        case 19: case 20: case 22: { /* TLSGD, TLSLD, GOTTPOFF: the slot (or pair of slots) made for the object */
+            u32 slot = type == 20 ? tld_slot : idx >= f->first_global ? (type == 22 ? gs->gottp : gs->tlsgd) :
+                       type == 22 ? (f->lgottp ? f->lgottp[idx] : 0) : (f->ltlsgd ? f->ltlsgd[idx] : 0);
+            if (!slot || !tgot_sec || !tgot_sec->out)
+                die("%s: internal: no thread-local slot", f->name);
+            w32(loc, (u32)(tgot_sec->out->addr + tgot_sec->off + (slot - 1) + (u64)a - P));
+            break;
+        }
+        case 21: w32(loc, (u32)(S + (u64)a - tls_start)); break; /* DTPOFF32: the offset in this module's block */
+        case 17: w64(loc, S + (u64)a - tls_start); break;
+        case 18: w64(loc, S + (u64)a - tls_top); break;
         /* x86-64 (its numbers are all below those of aarch64) */
         case 2: case 4: /* PC32, PLT32 */
             v = undef_weak && type == 4 ? 0 : (i64)(S + (u64)a - P); /* a call of nothing goes on to the next instruction */
@@ -553,11 +704,23 @@ static void reloc(Sec *s, u8 *base)
         case 23: /* TPOFF32: thread-local objects lie below the thread pointer */
             if (!has_tls || (gs && gs->def == DEFINED && gs->type != 6))
                 die("%s: %s is used as a thread-local object and is not one", f->name, gs ? gs->name : s->name);
+            if (dyn_out == 3 || (gs && gs->def == SHARED))
+                die("%s: %s is addressed from the thread pointer directly, which only an executable can do for its own objects (compile with -fPIC)", f->name, gs ? gs->name : s->name);
             w32(loc, (u32)(S + (u64)a - tls_top));
             break;
         case 24: w64(loc, S + (u64)a - P); break;
         case 1:
         case 257:
+            if (dyn_out && type == 1 && (s->flags & 2)) {
+                int kind = dyn_abs_kind(f, idx, gs);
+                if (kind) {
+                    buf_u64(&rela_dyn, P);
+                    buf_u64(&rela_dyn, kind == 2 ? (u64)gs->dynidx << 32 | 1 : 8); /* R_X86_64_64 with the symbol, R_X86_64_RELATIVE */
+                    buf_u64(&rela_dyn, kind == 2 ? (u64)a : S + (u64)a);
+                    if (kind == 2)
+                        break;
+                }
+            }
             if (dyn_relative && (s->flags & 2) && addr_like(f, idx)) {
                 buf_u64(&rela_dyn, P);
                 buf_u64(&rela_dyn, type == 1 ? 8 : 1027); /* R_X86_64_RELATIVE, R_AARCH64_RELATIVE */
@@ -666,8 +829,8 @@ void eld_link(const char *out_path, const char *entry)
 
     /* sections that go into the image */
     synth.name = "<linker>";
-    synth.secs = (Sec *)xmalloc(2 * sizeof(Sec));
-    memset(synth.secs, 0, 2 * sizeof(Sec));
+    synth.secs = (Sec *)xmalloc(3 * sizeof(Sec));
+    memset(synth.secs, 0, 3 * sizeof(Sec));
     got_sec = &synth.secs[0];
     common_sec = &synth.secs[1];
     for (f = files; f; f = f->next) {
@@ -687,6 +850,7 @@ void eld_link(const char *out_path, const char *entry)
             Sec *c = &f->secs[i];
             if (!c->out)
                 continue;
+            tls_scan(c);
             for (k = 0; k < c->nrela; k++) {
                 u64 info = r64(c->rela + 24 * k + 8);
                 u32 type = (u32)info, idx = (u32)(info >> 32);
@@ -714,6 +878,7 @@ void eld_link(const char *out_path, const char *entry)
         got_sec->data = got_data;
         out_for(got_sec);
     }
+    tgot_make(&synth.secs[2]);
     for (i = 0; i < NHASH; i++)
         for (s = hash[i]; s; s = s->next)
             if (s->def == COMMON) {
@@ -898,6 +1063,7 @@ void eld_link(const char *out_path, const char *entry)
     img = out.p;
     for (k = 0; k < ngot; k++)
         w64(got_data + 8 * k, sym_addr(got_syms[k]));
+    tgot_fill(0);
     for (k = 0; k < nouts; k++) {
         Out *o = outs[k];
         if (o->type == 8)
@@ -2002,8 +2168,7 @@ static Out *ldot_sec;
 static int lchanged;
 
 /* options of the link */
-static int ld_shared, ld_symbolic, ld_orphan_warn;
-static const char *ld_soname;
+static int ld_orphan_warn;
 
 /* what the linker makes for a shared object; the first two are older than scripts */
 enum { Y_GOT, Y_COMMON, Y_RELA, Y_DYNSYM, Y_DYNSTR, Y_HASH, Y_VERSYM, Y_VERDEF, Y_DYNAMIC, Y_COUNT };
@@ -3004,7 +3169,1127 @@ void eld_link_script(const char *out_path, const char *script_path, const char *
     os_write_file(out_path, out.p, out.len, 1);
 }
 
+/* ---- dynamic linking (x86-64): executables that need shared objects, and shared objects ---- */
+
+/* Is the symbol found only when the program is loaded? One that a shared object given to the link defines; and
+   in a shared object, one that is not defined here at all, or is defined and exported and so may be defined again
+   by the program or an object loaded before this one (unless -Bsymbolic says our own definition is meant). */
+static int dyn_ext(Sym *s)
+{
+    if (!dyn_out)
+        return 0;
+    if (s->def == SHARED)
+        return 1;
+    if (dyn_out != 3)
+        return 0;
+    if (s->def == UNDEF)
+        return 1;
+    if (s->def != DEFINED || s->vis || !s->exported)
+        return 0;
+    return !(ld_symbolic || (ld_symbolic_functions && s->type == 2));
+}
+
+static int dyn_addr_like(File *f, u32 idx, Sym *gs)
+{
+    u32 shndx;
+    if (gs)
+        return gs->type != 6 && (gs->def == DEFINED || (gs->def == ABSOLUTE && gs->lds) || (gs->plt && dyn_ext(gs)));
+    shndx = r16(f->symtab + 24 * idx + 6);
+    return shndx && shndx < f->nsec && f->secs[shndx].out && (f->symtab[24 * idx + 4] & 15) != 6;
+}
+
+/* What an absolute address in the image needs from the loader: nothing (0), the address the image is loaded at
+   added (1), the symbol looked up (2). */
+static int dyn_abs_kind(File *f, u32 idx, Sym *gs)
+{
+    if (gs && dyn_out == 3 && dyn_ext(gs))
+        return 2;
+    if (dyn_out >= 2 && dyn_addr_like(f, idx, gs))
+        return 1;
+    return 0;
+}
+
+static void dynrel(u64 where, u64 info, u64 addend)
+{
+    buf_u64(&rela_dyn, where);
+    buf_u64(&rela_dyn, info);
+    buf_u64(&rela_dyn, addend);
+}
+
+static void tslot_need(File *f, u32 idx, Sym *gs, int kind)
+{
+    u32 *p;
+    if (kind == 3)
+        p = &tld_slot;
+    else if (gs)
+        p = kind == 1 ? &gs->gottp : &gs->tlsgd;
+    else {
+        u32 **arr = kind == 1 ? &f->lgottp : &f->ltlsgd;
+        if (!*arr) {
+            *arr = (u32 *)xmalloc((f->nsyms + 1) * sizeof(u32));
+            memset(*arr, 0, (f->nsyms + 1) * sizeof(u32));
+        }
+        p = &(*arr)[idx];
+    }
+    if (*p)
+        return;
+    tslots = (TSlot *)xrealloc(tslots, (ntslots + 1) * sizeof(TSlot));
+    tslots[ntslots].kind = (u8)kind;
+    tslots[ntslots].gs = gs;
+    tslots[ntslots].f = f;
+    tslots[ntslots].idx = idx;
+    tslots[ntslots].off = tgot_size;
+    ntslots++;
+    *p = tgot_size + 1;
+    tgot_size += kind == 1 ? 8 : 16;
+}
+
+/* The thread-local slots a section's relocations ask for (x86-64: TLSGD, TLSLD, GOTTPOFF). */
+static void tls_scan(Sec *c)
+{
+    u32 k;
+    File *f = c->f;
+    if (machine() != 62)
+        return;
+    for (k = 0; k < c->nrela; k++) {
+        u64 info = r64(c->rela + 24 * k + 8);
+        u32 type = (u32)info, idx = (u32)(info >> 32);
+        if (type == 19 || type == 20 || type == 22)
+            tslot_need(f, idx, idx >= f->first_global ? f->gsyms[idx] : 0, type == 22 ? 1 : type == 19 ? 2 : 3);
+    }
+}
+
+static void tgot_make(Sec *s)
+{
+    tgot_sec = s;
+    if (!tgot_size)
+        return;
+    s->f = &synth;
+    s->name = ".got";
+    s->type = 1;
+    s->flags = 3;
+    s->size = tgot_size;
+    s->align = 8;
+    s->data = (u8 *)xmalloc(tgot_size);
+    memset((u8 *)s->data, 0, tgot_size);
+    out_for(s);
+}
+
+/* Fills the thread-local slots (dry: only counts the relocations the loader gets for them). In a program an
+   object of the program's own is in module 1 at a known offset from the thread pointer. */
+static u32 tgot_fill(int dry)
+{
+    u32 k, n = 0;
+    u8 *d = dry || !tgot_size ? 0 : (u8 *)tgot_sec->data;
+    u64 at = dry || !tgot_size ? 0 : tgot_sec->out->addr + tgot_sec->off;
+    for (k = 0; k < ntslots; k++) {
+        TSlot *t = &tslots[k];
+        Sym *gs = t->gs, *x;
+        int ext = gs && dyn_ext(gs);
+        u64 S = 0;
+        if (!dry && t->kind != 3)
+            S = gs ? sym_addr(gs) : ref_addr(t->f, t->idx, &x);
+        if (t->kind == 1) {
+            if (ext || dyn_out == 3) {
+                n++;
+                if (!dry)
+                    dynrel(at + t->off, ext ? (u64)gs->dynidx << 32 | 18 : 18, ext ? 0 : S - tls_start);
+            } else if (!dry)
+                w64(d + t->off, S - tls_top);
+            continue;
+        }
+        if (ext || dyn_out == 3) {
+            n++;
+            if (!dry)
+                dynrel(at + t->off, ext ? (u64)gs->dynidx << 32 | 16 : 16, 0);
+        } else if (!dry)
+            w64(d + t->off, 1);
+        if (t->kind == 2) {
+            if (ext) {
+                n++;
+                if (!dry)
+                    dynrel(at + t->off + 8, (u64)gs->dynidx << 32 | 17, 0);
+            } else if (!dry)
+                w64(d + t->off + 8, S - tls_start);
+        }
+    }
+    return n;
+}
+
+static Sym **copy_syms;
+static u32 ncopy;
+static u64 copy_size, copy_align = 1;
+static Sec *copy_sec;
+
+/* Data of a shared object that code not compiled for a shared object addresses directly: the executable gets
+   room for a copy, defines the name there (every name the object has for it), and the loader copies the
+   initial contents; the shared object finds it through its own table of addresses like everybody else. */
+static void need_copy(Sym *gs, File *f)
+{
+    struct DsoData *dd = &dso_data[gs->dso->index];
+    Dso *o = gs->dso;
+    u64 al = 8, value = gs->value;
+    u32 shndx = gs->dso_shndx, i;
+    if (!gs->size)
+        die("%s: %s is data of %s whose size is not known, so the executable cannot hold a copy of it", f->name, gs->name, o->name);
+    if (shndx < r16(dd->d + 0x3c))
+        al = r64(dd->d + r64(dd->d + 0x28) + 64 * (u64)shndx + 48);
+    if (al < 1 || (al & (al - 1)))
+        al = 8;
+    if (al > 64)
+        al = 64;
+    copy_size = align_up(copy_size, al);
+    if (al > copy_align)
+        copy_align = al;
+    for (i = 1; i < dd->ndynsym; i++) {
+        const u8 *e = dd->dynsym + 24 * i;
+        Sym *t;
+        if (r16(e + 6) != shndx || r64(e + 8) != value)
+            continue;
+        t = lookup(dd->dynstr + r32(e), 0);
+        if (!t || t->def != SHARED || t->dso != o)
+            continue;
+        t->def = DEFINED;
+        t->sec = copy_sec;
+        t->value = copy_size;
+        t->copy = (u8)(t == gs ? 1 : 2);
+        t->exported = 1;
+        t->weak = (u8)(e[4] >> 4 == 2);
+    }
+    copy_syms = (Sym **)xrealloc(copy_syms, (ncopy + 1) * sizeof(Sym *));
+    copy_syms[ncopy++] = gs;
+    copy_size += gs->size;
+}
+
+static void need_plt(Sym *gs)
+{
+    if (gs->plt)
+        return;
+    plt_syms = (Sym **)xrealloc(plt_syms, (nplt + 1) * sizeof(Sym *));
+    plt_syms[nplt] = gs;
+    gs->plt = ++nplt;
+}
+
+static void dyn_scan(Sec *c)
+{
+    u32 k;
+    File *f = c->f;
+    for (k = 0; k < c->nrela; k++) {
+        u64 info = r64(c->rela + 24 * k + 8);
+        u32 type = (u32)info, idx = (u32)(info >> 32);
+        Sym *gs = idx >= f->first_global ? f->gsyms[idx] : 0;
+        if (gs)
+            gs->used = 1;
+        if (c->type == 0x70000001)
+            continue; /* frame descriptions mean the code beside them */
+        switch (type) {
+        case 4:
+            if (gs && dyn_ext(gs) && !(gs->def == UNDEF && gs->weak && dyn_out != 3))
+                need_plt(gs);
+            break;
+        case 1: case 2: case 10: case 11: case 24:
+            if (!gs || !dyn_ext(gs) || !(c->flags & 2))
+                break;
+            if (dyn_out == 3) {
+                if (type == 1)
+                    break; /* the loader writes the address */
+                die("%s: %s is addressed directly in %s, and in a shared object it may be defined elsewhere: compile with -fPIC",
+                    f->name, gs->name, c->name);
+            }
+            if (gs->type == 6)
+                die("%s: %s is a thread-local object of %s and is used as an ordinary one", f->name, gs->name, gs->dso->name);
+            if (gs->type == 2 || gs->type == 10 || (gs->type == 0 && !gs->size)) {
+                need_plt(gs);
+                gs->exported = 1; /* its address is its entry here, for everybody */
+            } else
+                need_copy(gs, f);
+            break;
+        case 9: case 41: case 42:
+            if (!gs)
+                die("%s: an address slot for a local symbol", f->name);
+            if (!gs->got) {
+                got_syms = (Sym **)xrealloc(got_syms, (ngot + 1) * sizeof(Sym *));
+                got_syms[ngot] = gs;
+                gs->got = ++ngot;
+            }
+            break;
+        }
+    }
+    tls_scan(c);
+}
+
+/* Fills the slots that hold addresses (dry: only counts the relocations). */
+static u32 dyn_got_fill(int dry)
+{
+    u32 k, n = 0;
+    for (k = 0; k < ngot; k++) {
+        Sym *gs = got_syms[k];
+        u64 at = dry ? 0 : got_sec->out->addr + got_sec->off + 8 * (u64)k;
+        if (dyn_ext(gs)) {
+            n++;
+            if (!dry)
+                dynrel(at, (u64)gs->dynidx << 32 | 6, 0); /* R_X86_64_GLOB_DAT */
+        } else {
+            if (!dry)
+                w64(got_data + 8 * k, sym_addr(gs));
+            if (dyn_out >= 2 && dyn_addr_like(0, 0, gs)) {
+                n++;
+                if (!dry)
+                    dynrel(at, 8, sym_addr(gs));
+            }
+        }
+    }
+    return n;
+}
+
+static u32 dyn_count_abs(void)
+{
+    u32 n = 0, k, i, r;
+    for (k = 0; k < nouts; k++)
+        for (i = 0; i < outs[k]->n; i++) {
+            Sec *s = outs[k]->secs[i];
+            File *f = s->f;
+            if (!(s->flags & 2))
+                continue;
+            for (r = 0; r < s->nrela; r++) {
+                u64 info = r64(s->rela + 24 * r + 8);
+                u32 idx = (u32)(info >> 32);
+                if ((u32)info == 1 && dyn_abs_kind(f, idx, idx >= f->first_global ? f->gsyms[idx] : 0))
+                    n++;
+            }
+        }
+    return n;
+}
+
+static u32 gnu_hash_of(const char *s)
+{
+    u32 h = 5381;
+    for (; *s; s++)
+        h = h * 33 + (u8)*s;
+    return h;
+}
+
+static u32 dyn_nbuckets;
+static int cmp_dynsym(const void *a, const void *b)
+{
+    const Sym *x = *(Sym *const *)a, *y = *(Sym *const *)b;
+    u32 bx = x->ghash % dyn_nbuckets, by = y->ghash % dyn_nbuckets;
+    if (bx != by)
+        return bx < by ? -1 : 1;
+    return strcmp(x->name, y->name);
+}
+
+static int export_match(const char *name)
+{
+    u32 k;
+    if (!ld_nexports)
+        return 1;
+    for (k = 0; k < ld_nexports; k++)
+        if (glob_match(ld_exports[k], name))
+            return 1;
+    return 0;
+}
+
+enum { D_GOT, D_COMMON, D_TGOT, D_INTERP, D_GNUHASH, D_HASH, D_DYNSYM, D_DYNSTR, D_RELADYN, D_RELAPLT, D_PLT,
+       D_DYNAMIC, D_GOTPLT, D_COPY, D_COUNT };
+enum { K_RO = 1, K_EXEC, K_RELRO = 4, K_DATA = 6, K_BSS, K_NONE = 9 };
+
+static void dyn_rank(Out *o, u32 k)
+{
+    static const char *const ro[] = {".interp", ".gnu.hash", ".hash", ".dynsym", ".dynstr", ".rela.dyn", ".rela.plt", 0};
+    static const char *const ex[] = {".plt", ".init", ".text", 0};
+    static const char *const rr[] = {".preinit_array", ".init_array", ".fini_array", ".ctors", ".dtors", ".data.rel.ro",
+                                     ".dynamic", ".got", ".got.plt", 0};
+    const char *const *names = 0;
+    u32 j;
+    o->shndx = 100 + k;
+    if (!(o->flags & 2)) {
+        o->rank = K_NONE;
+        return;
+    }
+    if (o->flags & 0x400) {
+        o->rank = K_RELRO;
+        o->shndx = o->type != 8 ? 0 : 1;
+        has_tls = 1;
+        return;
+    }
+    if (o->flags & 4)
+        o->rank = K_EXEC, names = ex;
+    else if (!(o->flags & 1))
+        o->rank = K_RO, names = ro;
+    else {
+        o->rank = o->type == 8 ? K_BSS : K_DATA;
+        for (j = 0; rr[j]; j++)
+            if (strcmp(o->name, rr[j]) == 0)
+                o->rank = K_RELRO, o->shndx = 2 + j;
+        return;
+    }
+    for (j = 0; names[j]; j++)
+        if (strcmp(o->name, names[j]) == 0)
+            o->shndx = j;
+}
+
+static u32 out_index(const char *name)
+{
+    u32 k;
+    for (k = 0; k < nouts; k++)
+        if (strcmp(outs[k]->name, name) == 0)
+            return k + 1;
+    return 0;
+}
+
+static void dyn_tag(u8 **p, u64 tag, u64 val)
+{
+    w64(*p, tag);
+    w64(*p + 8, val);
+    *p += 16;
+}
+
+void eld_link_dyn(const char *out_path, const char *entry)
+{
+    File *f;
+    Archive *a;
+    Sym *s, **dsyms = 0;
+    Dso *o;
+    u32 i, k, nph = 9, ncommon = 0, ndsyms = 0, nundef = 0, nhashed, nreldyn, ndynamic, maskwords = 1, nlocal;
+    u64 base, addr, common_size = 0, tls_end = 0, tls_fsize = 0, tls_align = 1, tls_off = 0, relro_end = 0, file_end;
+    u64 seg_start[3], seg_fend[3], seg_mend[3];
+    int seg_has[3], cur = -1, changed, bad = 0, relro_done = 0, interp, pic;
+    Buf out, symtab, strtab, shstr, dynstr;
+    u32 soname_off = 0, rpath_off = 0;
+    u8 *img, *p;
+    const char *interp_path = ld_interp ? ld_interp : "/usr/lib/ld-mcc-x86_64.so.1";
+
+    dyn_out = ld_shared && !ld_pie ? 3 : ld_pie ? 2 : 1;
+    pic = dyn_out >= 2;
+    interp = dyn_out != 3 && !ld_no_interp;
+    if (machine() != 62)
+        die("dynamic linking is for x86-64 only");
+    if (dyn_out != 3) {
+        if (!entry)
+            entry = "_start";
+        s = lookup(entry, 1);
+        if (s->def == UNDEF && !s->f)
+            s->f = &synth;
+    }
+    do {
+        File *last = 0;
+        for (f = files; f; f = f->next)
+            last = f;
+        for (a = archives; a; a = a->next)
+            each_member(a, 0);
+        changed = last ? last->next != 0 : files != 0;
+    } while (changed);
+
+    synth.name = "<linker>";
+    synth.nsec = D_COUNT;
+    synth.secs = (Sec *)xmalloc(D_COUNT * sizeof(Sec));
+    memset(synth.secs, 0, D_COUNT * sizeof(Sec));
+    got_sec = &synth.secs[D_GOT];
+    common_sec = &synth.secs[D_COMMON];
+    copy_sec = &synth.secs[D_COPY];
+    plt_sec = &synth.secs[D_PLT];
+    gotplt_sec = &synth.secs[D_GOTPLT];
+    for (f = files; f; f = f->next)
+        for (i = 0; i < f->nsec; i++) {
+            Sec *c = &f->secs[i];
+            if (!(c->flags & 2) && c->type == 1 && strncmp(c->name, ".debug_", 7) == 0) {
+                out_for(c);
+                continue;
+            }
+            if (!(c->flags & 2) || (c->type != 1 && c->type != 8 && c->type != 14 && c->type != 15 && c->type != 16 &&
+                                    c->type != 7 && c->type != 0x70000001))
+                continue;
+            if (pic && !(c->flags & 5)) {
+                /* constants that hold addresses are written once, by the loader: they go with the data that is
+                   read-only after that */
+                for (k = 0; k < c->nrela; k++)
+                    if ((u32)r64(c->rela + 24 * k + 8) == 1)
+                        break;
+                if (k < c->nrela) {
+                    c->flags |= 1;
+                    if (strncmp(c->name, ".rodata", 7) == 0)
+                        c->name = ".data.rel.ro";
+                }
+            }
+            out_for(c);
+        }
+    for (i = 0; i < NHASH; i++)
+        for (s = hash[i]; s; s = s->next) {
+            if (s->def == COMMON) {
+                u64 al = s->value ? s->value : 1;
+                common_size = align_up(common_size, al);
+                s->value = common_size;
+                common_size += s->size;
+                s->def = DEFINED;
+                s->sec = common_sec;
+                ncommon++;
+            }
+            if ((s->def == DEFINED || s->def == ABSOLUTE) && (s->vis == 0 || s->vis == 3))
+                s->exported = (u8)(dyn_out == 3 ? export_match(s->name) : ld_export_dynamic || s->dso != 0);
+        }
+    if (ncommon) {
+        common_sec->f = &synth;
+        common_sec->name = ".bss";
+        common_sec->type = 8;
+        common_sec->flags = 3;
+        common_sec->size = common_size;
+        common_sec->align = 16;
+        out_for(common_sec);
+    }
+
+    /* what the relocations need: entries in the procedure linkage table, slots, copies */
+    for (f = files; f; f = f->next)
+        for (i = 0; i < f->nsec; i++)
+            if (f->secs[i].out)
+                dyn_scan(&f->secs[i]);
+    for (i = 0; i < NHASH; i++)
+        for (s = hash[i]; s; s = s->next)
+            if (s->def == UNDEF && s->f && !s->weak && dyn_out != 3) {
+                fprintf(stderr, "mcc: undefined symbol: %s (first needed by %s)\n", s->name, s->f->name);
+                bad = 1;
+            }
+    if (bad)
+        die("link failed");
+
+    /* the dynamic symbols: first the ones looked for elsewhere, then the ones others may look for here, in the
+       order of the GNU hash table's buckets */
+    for (i = 0; i < NHASH; i++)
+        for (s = hash[i]; s; s = s->next) {
+            int imp = s->used && dyn_ext(s) && !(s->def == DEFINED);
+            int exp = (s->def == DEFINED || (s->def == ABSOLUTE && !s->lds)) && s->exported;
+            if (s->def == SHARED && s->plt && s->exported)
+                imp = 0, exp = 1; /* a function whose address is its entry here */
+            if (!imp && !exp)
+                continue;
+            dsyms = (Sym **)xrealloc(dsyms, (ndsyms + 1) * sizeof(Sym *));
+            if (imp) {
+                memmove(dsyms + nundef + 1, dsyms + nundef, (ndsyms - nundef) * sizeof(Sym *));
+                dsyms[nundef++] = s;
+            } else {
+                s->ghash = gnu_hash_of(s->name);
+                dsyms[ndsyms] = s;
+            }
+            ndsyms++;
+        }
+    nhashed = ndsyms - nundef;
+    dyn_nbuckets = nhashed / 2 + 1;
+    while (maskwords * 32 < nhashed)
+        maskwords *= 2;
+    qsort(dsyms + nundef, nhashed, sizeof(Sym *), cmp_dynsym);
+    memset(&dynstr, 0, sizeof dynstr);
+    buf_u8(&dynstr, 0);
+    for (k = 0; k < ndsyms; k++) {
+        dsyms[k]->dynidx = k + 1;
+        dsyms[k]->idx = (u32)dynstr.len;
+        buf_put(&dynstr, dsyms[k]->name, strlen(dsyms[k]->name) + 1);
+    }
+    for (o = dsos; o; o = o->next) {
+        o->name_off = (u32)dynstr.len;
+        buf_put(&dynstr, o->soname, strlen(o->soname) + 1);
+    }
+    if (ld_soname && dyn_out == 3) {
+        soname_off = (u32)dynstr.len;
+        buf_put(&dynstr, ld_soname, strlen(ld_soname) + 1);
+    }
+    if (ld_rpath) {
+        rpath_off = (u32)dynstr.len;
+        buf_put(&dynstr, ld_rpath, strlen(ld_rpath) + 1);
+    }
+
+    /* the sections the linker makes */
+    tgot_make(&synth.secs[D_TGOT]);
+    if (ngot) {
+        synth_sec(D_GOT, ".got", 1, 3, 8 * (u64)ngot, 8, 8);
+        got_data = (u8 *)got_sec->data;
+        out_for(got_sec);
+    }
+    if (copy_size) {
+        synth_sec(D_COPY, ".bss", 8, 3, copy_size, copy_align, 0);
+        out_for(copy_sec);
+    }
+    nreldyn = dyn_count_abs() + dyn_got_fill(1) + tgot_fill(1) + ncopy;
+    if (interp) {
+        synth_sec(D_INTERP, ".interp", 1, 2, strlen(interp_path) + 1, 1, 0);
+        strcpy((char *)synth.secs[D_INTERP].data, interp_path);
+    }
+    synth_sec(D_GNUHASH, ".gnu.hash", 0x6ffffff6, 2, 16 + 8 * (u64)maskwords + 4 * (u64)dyn_nbuckets + 4 * (u64)nhashed, 8, 0);
+    synth_sec(D_HASH, ".hash", 5, 2, 4 * (u64)(2 + dyn_nbuckets + ndsyms + 1), 4, 4);
+    synth_sec(D_DYNSYM, ".dynsym", 11, 2, 24 * (u64)(ndsyms + 1), 8, 24);
+    synth_sec(D_DYNSTR, ".dynstr", 3, 2, dynstr.len, 1, 0);
+    memcpy((u8 *)synth.secs[D_DYNSTR].data, dynstr.p, dynstr.len);
+    if (nreldyn)
+        synth_sec(D_RELADYN, ".rela.dyn", 4, 2, 24 * (u64)nreldyn, 8, 24);
+    if (nplt) {
+        synth_sec(D_RELAPLT, ".rela.plt", 4, 2, 24 * (u64)nplt, 8, 24);
+        synth_sec(D_PLT, ".plt", 1, 6, 16 * (u64)nplt, 16, 16);
+        synth_sec(D_GOTPLT, ".got.plt", 1, 3, 8 * (u64)(nplt + 3), 8, 8);
+    }
+    ndynamic = ndsos + 32;
+    synth_sec(D_DYNAMIC, ".dynamic", 6, 3, 16 * (u64)ndynamic, 8, 16);
+    for (i = D_INTERP; i <= D_GOTPLT; i++)
+        if (synth.secs[i].name)
+            out_for(&synth.secs[i]);
+
+    /* order: what is only read (with the headers), code, data that is read-only once the loader has relocated it
+       (the thread-local image first), data, zeroed data */
+    for (k = 0; k < nouts; k++)
+        dyn_rank(outs[k], k);
+    qsort(outs, nouts, sizeof(Out *), cmp_out);
+    for (k = 0; k < nouts; k++) {
+        Out *t = outs[k];
+        if (!(t->flags & 0x400))
+            continue;
+        for (i = 0; i < t->n; i++)
+            if (t->secs[i]->align > tls_align)
+                tls_align = t->secs[i]->align;
+    }
+    base = dyn_out == 1 ? BASE : 0;
+    addr = base + 64 + 56 * nph;
+    file_end = addr - base;
+    for (k = 0; k < 3; k++)
+        seg_start[k] = seg_fend[k] = seg_mend[k] = 0, seg_has[k] = 0;
+    seg_start[0] = base;
+    seg_fend[0] = seg_mend[0] = addr;
+    seg_has[0] = 1;
+    cur = 0;
+    for (k = 0; k < nouts; k++) {
+        Out *t = outs[k];
+        u64 size = 0;
+        int seg = t->rank == K_RO ? 0 : t->rank == K_EXEC ? 1 : 2;
+        for (i = 0; i < t->n; i++) {
+            Sec *c = t->secs[i];
+            if (c->align > t->align)
+                t->align = c->align;
+        }
+        if ((t->flags & 0x400) && !tls_end)
+            t->align = tls_align;
+        for (i = 0; i < t->n; i++) {
+            Sec *c = t->secs[i];
+            size = align_up(size, c->align);
+            c->off = size;
+            size += c->size;
+        }
+        t->size = size;
+        if (t->rank == K_NONE) {
+            t->addr = 0;
+            continue;
+        }
+        if (seg != cur) {
+            addr = align_up(addr, 4096);
+            cur = seg;
+            seg_start[seg] = seg_fend[seg] = seg_mend[seg] = addr;
+            seg_has[seg] = 1;
+        }
+        if (t->rank >= K_DATA && !relro_done) {
+            relro_done = 1;
+            if (addr != seg_start[2])
+                addr = align_up(addr, 4096);
+            relro_end = addr;
+        }
+        if ((t->flags & 0x400) && t->type == 8) {
+            /* the zeroed part of the thread-local image takes no room: only the threads' copies have it */
+            u64 at = align_up(tls_end ? tls_end : addr, t->align);
+            t->addr = at;
+            t->off = addr - base;
+            if (!tls_end) {
+                tls_start = at;
+                tls_off = at - base;
+            }
+            tls_end = at + size;
+            continue;
+        }
+        addr = align_up(addr, t->align);
+        t->addr = addr;
+        t->off = addr - base;
+        if (t->flags & 0x400) {
+            tls_start = addr;
+            tls_off = addr - base;
+            tls_fsize = size;
+            tls_end = addr + size;
+        }
+        addr += size;
+        seg_mend[seg] = addr;
+        if (t->type != 8)
+            seg_fend[seg] = addr, file_end = addr - base;
+    }
+    if (!relro_done && seg_has[2]) {
+        addr = align_up(addr, 4096);
+        relro_end = seg_mend[2] = addr;
+    }
+    tls_bias = align_up(16, tls_align);
+    tls_top = tls_start + align_up(tls_end - tls_start, tls_align);
+
+    bounds(".init_array", "__init_array_start", "__init_array_end");
+    bounds(".fini_array", "__fini_array_start", "__fini_array_end");
+    bounds(".preinit_array", "__preinit_array_start", "__preinit_array_end");
+    {
+        Out *bss = find_out(".bss");
+        define_abs("__bss_start", bss ? bss->addr : addr);
+        define_abs("_edata", seg_fend[2] ? seg_fend[2] : addr);
+        define_abs("edata", seg_fend[2] ? seg_fend[2] : addr);
+        define_abs("_end", addr);
+        define_abs("end", addr);
+        define_abs("_etext", seg_mend[1] ? seg_mend[1] : seg_mend[0]);
+        define_abs("etext", seg_mend[1] ? seg_mend[1] : seg_mend[0]);
+        define_abs("__ehdr_start", base);
+        define_abs("__executable_start", base);
+        define_abs("__dso_handle", base);
+        define_abs("_DYNAMIC", synth_addr(D_DYNAMIC));
+        define_abs("_GLOBAL_OFFSET_TABLE_", nplt ? synth_addr(D_GOTPLT) : synth_addr(D_DYNAMIC));
+    }
+    for (k = 0; k < nouts; k++)
+        if (is_c_name(outs[k]->name)) {
+            char *n1 = (char *)xmalloc(strlen(outs[k]->name) + 9), *n2 = (char *)xmalloc(strlen(outs[k]->name) + 8);
+            sprintf(n1, "__start_%s", outs[k]->name);
+            sprintf(n2, "__stop_%s", outs[k]->name);
+            define_abs(n1, outs[k]->addr);
+            define_abs(n2, outs[k]->addr + outs[k]->size);
+        }
+    for (k = 0; k < nouts; k++)
+        outs[k]->shndx = k + 1;
+
+    /* the image */
+    memset(&out, 0, sizeof out);
+    buf_zero(&out, (size_t)file_end);
+    img = out.p;
+    memset(&rela_dyn, 0, sizeof rela_dyn);
+    dyn_got_fill(0);
+    tgot_fill(0);
+    for (k = 0; k < ncopy; k++)
+        dynrel(sym_addr(copy_syms[k]), (u64)copy_syms[k]->dynidx << 32 | 5, 0); /* R_X86_64_COPY */
+    /* the procedure linkage table: each entry jumps through its slot, which the loader fills before the program runs */
+    for (k = 0; k < nplt; k++) {
+        u8 *e = (u8 *)plt_sec->data + 16 * k;
+        u64 slot = synth_addr(D_GOTPLT) + 8 * (u64)(k + 3), at = synth_addr(D_PLT) + 16 * (u64)k;
+        u8 *r = (u8 *)synth.secs[D_RELAPLT].data + 24 * k;
+        memset(e, 0xcc, 16);
+        e[0] = 0xff;
+        e[1] = 0x25;
+        w32(e + 2, (u32)(slot - (at + 6)));
+        w64(r, slot);
+        w64(r + 8, (u64)plt_syms[k]->dynidx << 32 | 7); /* R_X86_64_JUMP_SLOT */
+    }
+    if (nplt)
+        w64((u8 *)gotplt_sec->data, synth_addr(D_DYNAMIC));
+    /* .dynsym and the two hash tables */
+    {
+        u8 *d = (u8 *)synth.secs[D_DYNSYM].data, *g = (u8 *)synth.secs[D_GNUHASH].data, *h = (u8 *)synth.secs[D_HASH].data;
+        u8 *bloom = g + 16, *buckets = bloom + 8 * maskwords, *chain = buckets + 4 * dyn_nbuckets;
+        u8 *hb = h + 8, *hc = hb + 4 * dyn_nbuckets;
+        w32(g, dyn_nbuckets);
+        w32(g + 4, nundef + 1);
+        w32(g + 8, maskwords);
+        w32(g + 12, 14);
+        w32(h, dyn_nbuckets);
+        w32(h + 4, ndsyms + 1);
+        for (k = 0; k < ndsyms; k++) {
+            u8 *e = d + 24 * (k + 1);
+            u32 shndx, hv;
+            u64 value;
+            s = dsyms[k];
+            if (s->def == SHARED || s->def == UNDEF) {
+                shndx = 0;
+                value = s->plt && s->exported ? synth_addr(D_PLT) + 16 * (u64)(s->plt - 1) : 0;
+            } else {
+                shndx = s->def == DEFINED && s->sec && s->sec->out ? s->sec->out->shndx : 0xfff1;
+                value = sym_addr(s) - (s->type == 6 ? tls_start : 0);
+            }
+            w32(e, s->idx);
+            e[4] = (u8)((s->def == SHARED || s->def == UNDEF ? !s->strongref : s->weak) ? 2 << 4 : 1 << 4) | s->type;
+            e[5] = s->vis;
+            e[6] = (u8)shndx;
+            e[7] = (u8)(shndx >> 8);
+            w64(e + 8, value);
+            w64(e + 16, s->size);
+            hv = elf_hash(s->name) % dyn_nbuckets;
+            w32(hc + 4 * (k + 1), r32(hb + 4 * hv));
+            w32(hb + 4 * hv, k + 1);
+            if (k >= nundef) {
+                u32 gh = s->ghash, b = gh % dyn_nbuckets, word = (gh / 64) % maskwords;
+                u64 bits = r64(bloom + 8 * word) | (u64)1 << (gh % 64) | (u64)1 << ((gh >> 14) % 64);
+                w64(bloom + 8 * word, bits);
+                if (!r32(buckets + 4 * b))
+                    w32(buckets + 4 * b, k + 1);
+                w32(chain + 4 * (k - nundef), (gh & ~(u32)1) | (k + 1 == ndsyms || dsyms[k + 1]->ghash % dyn_nbuckets != b));
+            }
+        }
+    }
+    /* .dynamic */
+    {
+        Out *ia = find_out(".init_array"), *fa = find_out(".fini_array"), *pa = find_out(".preinit_array");
+        u32 flags = 8 | (ld_symbolic ? 2 : 0), stls = 0;
+        p = (u8 *)synth.secs[D_DYNAMIC].data;
+        for (k = 0; k < ntslots; k++)
+            if (tslots[k].kind == 1 && dyn_out == 3)
+                stls = 0x10; /* DF_STATIC_TLS: its thread-local objects must lie at fixed offsets from the thread pointer */
+        for (o = dsos; o; o = o->next)
+            dyn_tag(&p, 1, o->name_off);
+        if (soname_off)
+            dyn_tag(&p, 14, soname_off);
+        if (rpath_off)
+            dyn_tag(&p, 29, rpath_off);
+        dyn_tag(&p, 4, synth_addr(D_HASH));
+        dyn_tag(&p, 0x6ffffef5, synth_addr(D_GNUHASH));
+        dyn_tag(&p, 5, synth_addr(D_DYNSTR));
+        dyn_tag(&p, 6, synth_addr(D_DYNSYM));
+        dyn_tag(&p, 10, dynstr.len);
+        dyn_tag(&p, 11, 24);
+        if (nreldyn) {
+            dyn_tag(&p, 7, synth_addr(D_RELADYN));
+            dyn_tag(&p, 8, 24 * (u64)nreldyn);
+            dyn_tag(&p, 9, 24);
+        }
+        if (nplt) {
+            dyn_tag(&p, 3, synth_addr(D_GOTPLT));
+            dyn_tag(&p, 23, synth_addr(D_RELAPLT));
+            dyn_tag(&p, 2, 24 * (u64)nplt);
+            dyn_tag(&p, 20, 7);
+        }
+        if (ia && ia->size) {
+            dyn_tag(&p, 25, ia->addr);
+            dyn_tag(&p, 27, ia->size);
+        }
+        if (fa && fa->size) {
+            dyn_tag(&p, 26, fa->addr);
+            dyn_tag(&p, 28, fa->size);
+        }
+        if (pa && pa->size && dyn_out != 3) {
+            dyn_tag(&p, 32, pa->addr);
+            dyn_tag(&p, 33, pa->size);
+        }
+        if (dyn_out != 3)
+            dyn_tag(&p, 21, 0); /* DT_DEBUG: the loader's list of objects, for a debugger */
+        dyn_tag(&p, 30, flags | stls);
+        dyn_tag(&p, 0x6ffffffb, 1 | (dyn_out == 2 ? 0x8000000 : 0)); /* DT_FLAGS_1: NOW, PIE */
+    }
+    for (k = 0; k < nouts; k++) {
+        Out *t = outs[k];
+        if (t->type == 8)
+            continue;
+        if (t->rank == K_NONE) {
+            buf_zero(&out, (size_t)(align_up(out.len, t->align) - out.len));
+            t->off = out.len;
+            buf_zero(&out, (size_t)t->size);
+            img = out.p;
+        }
+        for (i = 0; i < t->n; i++) {
+            Sec *c = t->secs[i];
+            if (c->type != 8 && c->size && c->data)
+                memcpy(img + t->off + c->off, c->data, (size_t)c->size);
+        }
+        for (i = 0; i < t->n; i++)
+            if (t->secs[i]->nrela)
+                reloc(t->secs[i], img + t->off + t->secs[i]->off);
+    }
+    if (rela_dyn.len > 24 * (size_t)nreldyn)
+        die("internal: %lu relocations for the loader where %lu were counted", (unsigned long)(rela_dyn.len / 24), (unsigned long)nreldyn);
+    if (nreldyn)
+        memcpy(img + synth.secs[D_RELADYN].out->off + synth.secs[D_RELADYN].off, rela_dyn.p, rela_dyn.len);
+
+    /* symbol table: file by file the local names, then the global ones */
+    memset(&symtab, 0, sizeof symtab);
+    memset(&strtab, 0, sizeof strtab);
+    memset(&shstr, 0, sizeof shstr);
+    buf_zero(&symtab, 24);
+    buf_u8(&strtab, 0);
+    for (f = files; f; f = f->next)
+        for (i = 1; i < f->first_global; i++) {
+            const u8 *se = f->symtab + 24 * i;
+            const char *nm = f->strtab + r32(se);
+            u32 shndx = r16(se + 6);
+            Sym *gs;
+            if ((se[4] & 15) >= 3 || !*nm || nm[0] == '$' || (nm[0] == '.' && nm[1] == 'L') || shndx == 0 ||
+                (shndx < 0xff00 && !f->secs[shndx].out))
+                continue;
+            put_sym(&symtab, &strtab, nm, se[4], 0, shndx >= 0xff00 ? 0xfff1 : f->secs[shndx].out->shndx,
+                    ref_addr(f, i, &gs), r64(se + 16));
+        }
+    nlocal = (u32)(symtab.len / 24);
+    for (i = 0; i < NHASH; i++)
+        for (s = hash[i]; s; s = s->next) {
+            u32 shndx = s->def == DEFINED && s->sec && s->sec->out ? s->sec->out->shndx : s->def == UNDEF || s->def == SHARED ? 0 : 0xfff1;
+            if ((s->def == SHARED || s->def == UNDEF) && !s->used)
+                continue;
+            put_sym(&symtab, &strtab, s->name, (u32)((s->weak ? 2 : 1) << 4 | s->type), s->lds ? 2 : s->vis, shndx,
+                    sym_addr(s) - (s->type == 6 && s->def == DEFINED ? tls_start : 0), s->size);
+        }
+
+    /* section headers */
+    {
+        u64 symoff, stroff, shstroff, shoff;
+        u32 *names = (u32 *)xmalloc((nouts + 4) * sizeof(u32)), n_sym, n_str, n_shstr;
+        u32 i_dynsym = out_index(".dynsym"), i_dynstr = out_index(".dynstr");
+        u8 *h;
+        Sym *e;
+        buf_u8(&shstr, 0);
+        for (k = 0; k < nouts; k++) {
+            names[k] = (u32)shstr.len;
+            buf_put(&shstr, outs[k]->name, strlen(outs[k]->name) + 1);
+        }
+        n_sym = (u32)shstr.len;
+        buf_put(&shstr, ".symtab", 8);
+        n_str = (u32)shstr.len;
+        buf_put(&shstr, ".strtab", 8);
+        n_shstr = (u32)shstr.len;
+        buf_put(&shstr, ".shstrtab", 10);
+        buf_zero(&out, (size_t)(align_up(out.len, 8) - out.len));
+        symoff = out.len;
+        buf_put(&out, symtab.p, symtab.len);
+        stroff = out.len;
+        buf_put(&out, strtab.p, strtab.len);
+        shstroff = out.len;
+        buf_put(&out, shstr.p, shstr.len);
+        buf_zero(&out, (size_t)(align_up(out.len, 8) - out.len));
+        shoff = out.len;
+        buf_zero(&out, 64 * (nouts + 4));
+        img = out.p;
+        for (k = 0; k < nouts; k++) {
+            Out *t = outs[k];
+            h = img + shoff + 64 * (k + 1);
+            w32(h, names[k]);
+            w32(h + 4, t->type);
+            w64(h + 8, t->flags);
+            w64(h + 16, t->addr);
+            w64(h + 24, t->off);
+            w64(h + 32, t->size);
+            w64(h + 48, t->align);
+            w64(h + 56, t->type == 14 || t->type == 15 || t->type == 16 ? 8 : t->entsize);
+            if (t->type == 11 || t->type == 6)
+                w32(h + 40, i_dynstr);
+            else if (t->type == 5 || t->type == 0x6ffffff6 || t->type == 4)
+                w32(h + 40, i_dynsym);
+            if (t->type == 11)
+                w32(h + 44, 1);
+        }
+        h = img + shoff + 64 * (nouts + 1);
+        w32(h, n_sym);
+        w32(h + 4, 2);
+        w64(h + 24, symoff);
+        w64(h + 32, symtab.len);
+        w32(h + 40, nouts + 2);
+        w32(h + 44, nlocal);
+        w64(h + 48, 8);
+        w64(h + 56, 24);
+        h += 64;
+        w32(h, n_str);
+        w32(h + 4, 3);
+        w64(h + 24, stroff);
+        w64(h + 32, strtab.len);
+        w64(h + 48, 1);
+        h += 64;
+        w32(h, n_shstr);
+        w32(h + 4, 3);
+        w64(h + 24, shstroff);
+        w64(h + 32, shstr.len);
+        w64(h + 48, 1);
+
+        e = entry ? lookup(entry, 0) : 0;
+        if (entry && dyn_out == 3 && (!e || e->def == UNDEF))
+            die("the entry %s is not defined", entry);
+        memcpy(img, "\177ELF\2\1\1", 7);
+        img[16] = (u8)(dyn_out == 1 ? 2 : 3); /* ET_EXEC, ET_DYN */
+        img[18] = 62;
+        w32(img + 20, 1);
+        w64(img + 24, e ? sym_addr(e) : 0);
+        w64(img + 32, 64);
+        w64(img + 40, shoff);
+        img[52] = 64;
+        img[54] = 56;
+        img[56] = (u8)nph;
+        img[58] = 64;
+        img[60] = (u8)(nouts + 4);
+        img[61] = (u8)((nouts + 4) >> 8);
+        img[62] = (u8)(nouts + 3);
+        img[63] = (u8)((nouts + 3) >> 8);
+        free(names);
+    }
+    /* program headers; the ones that are not there stay PT_NULL */
+    p = img + 64;
+    if (interp) {
+        Sec *is = &synth.secs[D_INTERP];
+        w32(p, 6); /* PT_PHDR */
+        w32(p + 4, 4);
+        w64(p + 8, 64);
+        w64(p + 16, base + 64);
+        w64(p + 24, base + 64);
+        w64(p + 32, 56 * (u64)nph);
+        w64(p + 40, 56 * (u64)nph);
+        w64(p + 48, 8);
+        p += 56;
+        w32(p, 3); /* PT_INTERP */
+        w32(p + 4, 4);
+        w64(p + 8, is->out->off + is->off);
+        w64(p + 16, is->out->addr + is->off);
+        w64(p + 24, is->out->addr + is->off);
+        w64(p + 32, is->size);
+        w64(p + 40, is->size);
+        w64(p + 48, 1);
+        p += 56;
+    }
+    for (k = 0; k < 3; k++) {
+        if (!seg_has[k])
+            continue;
+        w32(p, 1);
+        w32(p + 4, k == 0 ? 4 : k == 1 ? 5 : 6);
+        w64(p + 8, seg_start[k] - base);
+        w64(p + 16, seg_start[k]);
+        w64(p + 24, seg_start[k]);
+        w64(p + 32, seg_fend[k] - seg_start[k]);
+        w64(p + 40, seg_mend[k] - seg_start[k]);
+        w64(p + 48, 4096);
+        p += 56;
+    }
+    {
+        Sec *ds = &synth.secs[D_DYNAMIC];
+        w32(p, 2); /* PT_DYNAMIC */
+        w32(p + 4, 6);
+        w64(p + 8, ds->out->off + ds->off);
+        w64(p + 16, ds->out->addr + ds->off);
+        w64(p + 24, ds->out->addr + ds->off);
+        w64(p + 32, ds->size);
+        w64(p + 40, ds->size);
+        w64(p + 48, 8);
+        p += 56;
+    }
+    if (has_tls) {
+        w32(p, 7); /* PT_TLS */
+        w32(p + 4, 4);
+        w64(p + 8, tls_off);
+        w64(p + 16, tls_start);
+        w64(p + 24, tls_start);
+        w64(p + 32, tls_fsize);
+        w64(p + 40, tls_end - tls_start);
+        w64(p + 48, tls_align);
+        p += 56;
+    }
+    if (seg_has[2] && relro_end > seg_start[2]) {
+        u64 fend = seg_fend[2] < relro_end ? seg_fend[2] : relro_end;
+        w32(p, 0x6474e552); /* PT_GNU_RELRO */
+        w32(p + 4, 4);
+        w64(p + 8, seg_start[2] - base);
+        w64(p + 16, seg_start[2]);
+        w64(p + 24, seg_start[2]);
+        w64(p + 32, fend - seg_start[2]);
+        w64(p + 40, relro_end - seg_start[2]);
+        w64(p + 48, 1);
+        p += 56;
+    }
+    w32(p, 0x6474e551); /* PT_GNU_STACK */
+    w32(p + 4, 6);
+    w64(p + 48, 16);
+    os_write_file(out_path, out.p, out.len, dyn_out != 3);
+    buf_free(&out);
+    buf_free(&symtab);
+    buf_free(&strtab);
+    buf_free(&shstr);
+    buf_free(&dynstr);
+}
+
 /* ---- the ld command ---- */
+
+static void ld_add_rpath(const char *dir)
+{
+    if (ld_rpath) {
+        char *both = (char *)xmalloc(strlen(ld_rpath) + strlen(dir) + 2);
+        sprintf(both, "%s:%s", ld_rpath, dir);
+        ld_rpath = both;
+    } else
+        ld_rpath = dir;
+}
+
+/* The names a shared object exports, from a version script or a dynamic list: every name (or pattern) that is not
+   in a "local:" part. Versions themselves are not made: a name has one meaning. */
+static void ld_export_file(const char *path)
+{
+    size_t len;
+    u8 *text = os_read_file(path, &len);
+    char *t, *e;
+    int local = 0, any = 0;
+    if (!text)
+        die("cannot read %s", path);
+    text = (u8 *)xrealloc(text, len + 1);
+    text[len] = 0;
+    for (t = (char *)text; *t;) {
+        while (*t == ' ' || *t == '\t' || *t == '\n' || *t == '\r' || *t == ';' || *t == '{' || *t == '}')
+            t++;
+        if (*t == '#') {
+            while (*t && *t != '\n')
+                t++;
+            continue;
+        }
+        if (t[0] == '/' && t[1] == '*') {
+            t = strstr(t + 2, "*/");
+            if (!t)
+                break;
+            t += 2;
+            continue;
+        }
+        if (!*t)
+            break;
+        e = t + strcspn(t, " \t\n\r;{}");
+        if (e > t && e[-1] == ':') {
+            local = strncmp(t, "local", 5) == 0;
+        } else if (!local && e[strspn(e, " \t\n\r")] != '{') {
+            char *name = (char *)xmalloc((size_t)(e - t) + 1);
+            memcpy(name, t, (size_t)(e - t));
+            name[e - t] = 0;
+            if (name[0] == '"' && e - t >= 2) {
+                name[e - t - 1] = 0;
+                name++;
+            }
+            if (strcmp(name, "extern") != 0 && strcmp(name, "global") != 0) {
+                ld_exports = (const char **)xrealloc((void *)ld_exports, (ld_nexports + 1) * sizeof(char *));
+                ld_exports[ld_nexports++] = name;
+                any = 1;
+            }
+        }
+        t = e;
+    }
+    (void)any;
+}
+
+/* -lNAME in one directory: the shared object unless the link is static, else the archive. */
+int eld_add_lib(const char *dir, const char *nm, int static_only, int whole)
+{
+    char *path = (char *)xmalloc(strlen(dir) + strlen(nm) + 12);
+    size_t len;
+    u8 *data = 0;
+    if (!static_only) {
+        sprintf(path, "%s/lib%s.so", dir, nm);
+        data = os_read_file(path, &len);
+    }
+    if (!data) {
+        sprintf(path, "%s/lib%s.a", dir, nm);
+        data = os_read_file(path, &len);
+    }
+    if (!data)
+        return 0;
+    eld_add(path, data, len, whole);
+    return 1;
+}
+
+/* Is the link a dynamic one: a shared object was given or asked for, or a program that can be loaded anywhere? */
+int eld_wants_dyn(void)
+{
+    return (ld_shared || ld_pie || dsos != 0) && machine() == 62;
+}
+
+void eld_dyn_option(int what, const char *arg)
+{
+    switch (what) {
+    case 's': ld_shared = 1, ld_pie = 0; break;
+    case 'p': ld_shared = 1, ld_pie = 1; break;
+    case 'e': ld_export_dynamic = 1; break;
+    case 'b': ld_symbolic = 1; break;
+    case 'f': ld_symbolic_functions = 1; break;
+    case 'n': ld_soname = arg; break;
+    case 'r': ld_add_rpath(arg); break;
+    case 'i': ld_interp = arg; break;
+    case 'I': ld_no_interp = 1; break;
+    case 'v': ld_export_file(arg); break;
+    }
+}
 
 int elf_ld_main(int argc, char **argv)
 {
@@ -3012,9 +4297,9 @@ int elf_ld_main(int argc, char **argv)
     int i, whole = 0, relocatable_out = 0, ninputs = 0, version = 0, nlibdirs = 0;
     static const char *const ignored[] = {
         "-EL", "--no-undefined", "-X", "-n", "-N", "--start-group", "--end-group", "-(", "-)", "-nostdlib",
-        "--strip-debug", "-S", "-s", "--gc-sections", "--no-gc-sections", "-static", "--fatal-warnings",
-        "--warn-common", "--sort-common", "-d", "--no-dynamic-linker", "--discard-locals", "--discard-none",
-        "-Bstatic", "--no-warn-mismatch", 0};
+        "--strip-debug", "-S", "-s", "--gc-sections", "--no-gc-sections", "--fatal-warnings",
+        "--warn-common", "--sort-common", "-d", "--discard-locals", "--discard-none",
+        "--no-warn-mismatch", 0};
     static const char *const ignored_prefix[] = {"-m", "--build-id", "--hash-style", "--sort-section", "-O", "-Map=",
                                                  "-z", "--orphan-handling=place", 0};
     for (i = 0; i < argc; i++) {
@@ -3038,8 +4323,38 @@ int elf_ld_main(int argc, char **argv)
             script_path = a + 9;
         else if (strcmp(a, "-r") == 0 || strcmp(a, "--relocatable") == 0)
             relocatable_out = 1;
-        else if (strcmp(a, "-shared") == 0 || strcmp(a, "--shared") == 0 || strcmp(a, "-pie") == 0)
+        else if (strcmp(a, "-shared") == 0 || strcmp(a, "--shared") == 0 || strcmp(a, "-pie") == 0 || strcmp(a, "--pie") == 0) {
             ld_shared = 1;
+            ld_pie = a[1] == 'p' || a[2] == 'p';
+        } else if (strcmp(a, "-no-pie") == 0 || strcmp(a, "--no-pie") == 0)
+            ld_shared = ld_pie = 0;
+        else if (strcmp(a, "-static") == 0 || strcmp(a, "-Bstatic") == 0)
+            ld_static = 1;
+        else if (strcmp(a, "-Bdynamic") == 0)
+            ld_static = 0;
+        else if (strcmp(a, "-Bsymbolic-functions") == 0)
+            ld_symbolic_functions = 1;
+        else if (strcmp(a, "--export-dynamic") == 0 || strcmp(a, "-E") == 0 || strcmp(a, "-export-dynamic") == 0)
+            ld_export_dynamic = 1;
+        else if (strcmp(a, "--no-export-dynamic") == 0 || strcmp(a, "--as-needed") == 0 || strcmp(a, "--no-as-needed") == 0 ||
+                 strcmp(a, "--enable-new-dtags") == 0 || strcmp(a, "--no-undefined") == 0 || strcmp(a, "--allow-shlib-undefined") == 0)
+            ;
+        else if (strcmp(a, "--no-dynamic-linker") == 0)
+            ld_no_interp = 1;
+        else if (strncmp(a, "--dynamic-linker=", 17) == 0)
+            ld_interp = a + 17;
+        else if ((strcmp(a, "--dynamic-linker") == 0 || strcmp(a, "-dynamic-linker") == 0 || strcmp(a, "-I") == 0) && i + 1 < argc)
+            ld_interp = argv[++i];
+        else if (strncmp(a, "-rpath=", 7) == 0 || strncmp(a, "--rpath=", 8) == 0)
+            ld_add_rpath(strchr(a, '=') + 1);
+        else if ((strcmp(a, "-rpath") == 0 || strcmp(a, "--rpath") == 0 || strcmp(a, "-R") == 0) && i + 1 < argc)
+            ld_add_rpath(argv[++i]);
+        else if (strncmp(a, "--version-script=", 17) == 0 || strncmp(a, "--dynamic-list=", 15) == 0)
+            ld_export_file(strchr(a, '=') + 1);
+        else if ((strcmp(a, "--version-script") == 0 || strcmp(a, "--dynamic-list") == 0) && i + 1 < argc)
+            ld_export_file(argv[++i]);
+        else if ((strcmp(a, "-rpath-link") == 0 || strcmp(a, "--rpath-link") == 0) && i + 1 < argc)
+            i++;
         else if (strcmp(a, "-Bsymbolic") == 0)
             ld_symbolic = 1;
         else if (strcmp(a, "--no-apply-dynamic-relocs") == 0)
@@ -3071,17 +4386,8 @@ int elf_ld_main(int argc, char **argv)
         else if (a[1] == 'l') {
             const char *nm = a[2] ? a + 2 : i + 1 < argc ? argv[++i] : "";
             int d, found = 0;
-            for (d = 0; d < nlibdirs && !found; d++) {
-                char *path = (char *)xmalloc(strlen(libdirs[d]) + strlen(nm) + 8);
-                size_t len;
-                u8 *data;
-                sprintf(path, "%s/lib%s.a", libdirs[d], nm);
-                data = os_read_file(path, &len);
-                if (data) {
-                    eld_add(path, data, len, whole);
-                    found = 1;
-                }
-            }
+            for (d = 0; d < nlibdirs && !found; d++)
+                found = eld_add_lib(libdirs[d], nm, ld_static, whole);
             if (!found)
                 die("ld: cannot find -l%s", nm);
             ninputs++;
@@ -3104,6 +4410,8 @@ int elf_ld_main(int argc, char **argv)
         eld_relocatable(out);
     else if (script_path)
         eld_link_script(out, script_path, entry);
+    else if (eld_wants_dyn())
+        eld_link_dyn(out, entry);
     else
         eld_link(out, entry);
     return 0;

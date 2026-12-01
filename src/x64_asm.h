@@ -2,7 +2,7 @@
    expression parser, the operand splitter and the fixup list of the assembler. */
 
 enum { XO_NONE, XO_REG, XO_XMM, XO_SEG, XO_IMM, XO_MEM };
-enum { XR_NONE, XR_PLT, XR_TPOFF };
+enum { XR_NONE, XR_PLT, XR_TPOFF, XR_GOTPCREL, XR_GOTTPOFF, XR_TLSGD, XR_TLSLD, XR_DTPOFF };
 
 typedef struct XOp {
     u8 kind, size, reg, hi, star, seg;
@@ -45,6 +45,11 @@ static int x64_settle(Fix *fx, Val v, u8 *at)
         return 1;
     case FX_X32: obj_add_reloc(go, (int)fx->sec, fx->off, R_X64_32, v.add - 1, v.k); return 1;
     case FX_XTPOFF: obj_add_reloc(go, (int)fx->sec, fx->off, R_X64_TPOFF32, v.add - 1, v.k); return 1;
+    case FX_XDTPOFF: obj_add_reloc(go, (int)fx->sec, fx->off, R_X64_DTPOFF32, v.add - 1, v.k); return 1;
+    case FX_XGOTPCREL: obj_add_reloc(go, (int)fx->sec, fx->off, R_X64_GOTPCREL, v.add - 1, v.k); return 1;
+    case FX_XGOTTPOFF: obj_add_reloc(go, (int)fx->sec, fx->off, R_X64_GOTTPOFF, v.add - 1, v.k); return 1;
+    case FX_XTLSGD: obj_add_reloc(go, (int)fx->sec, fx->off, R_X64_TLSGD, v.add - 1, v.k); return 1;
+    case FX_XTLSLD: obj_add_reloc(go, (int)fx->sec, fx->off, R_X64_TLSLD, v.add - 1, v.k); return 1;
     default: obj_add_reloc(go, (int)fx->sec, fx->off, R_X64_32S, v.add - 1, v.k); return 1;
     }
 }
@@ -220,6 +225,16 @@ static void x_operand(char *s, XOp *o)
                 o->rel = XR_PLT;
             else if (n == 5 && (memcmp(t, "tpoff", 5) == 0 || memcmp(t, "TPOFF", 5) == 0))
                 o->rel = XR_TPOFF;
+            else if (n == 6 && (memcmp(t, "dtpoff", 6) == 0 || memcmp(t, "DTPOFF", 6) == 0))
+                o->rel = XR_DTPOFF;
+            else if (n == 8 && (memcmp(t, "GOTPCREL", 8) == 0 || memcmp(t, "gotpcrel", 8) == 0))
+                o->rel = XR_GOTPCREL;
+            else if (n == 8 && (memcmp(t, "GOTTPOFF", 8) == 0 || memcmp(t, "gottpoff", 8) == 0))
+                o->rel = XR_GOTTPOFF;
+            else if (n == 5 && (memcmp(t, "TLSGD", 5) == 0 || memcmp(t, "tlsgd", 5) == 0))
+                o->rel = XR_TLSGD;
+            else if (n == 5 && (memcmp(t, "TLSLD", 5) == 0 || memcmp(t, "tlsld", 5) == 0))
+                o->rel = XR_TLSLD;
             else
                 err("this relocation is not supported: @", t);
         }
@@ -295,7 +310,7 @@ static void xval(Val v, int bytes, int kind)
 
 static void x_modrm(int reg, const XOp *rm)
 {
-    int mod, b, kind = rm->rel == XR_TPOFF ? FX_XTPOFF : FX_X32S;
+    int mod, b, kind = rm->rel == XR_TPOFF ? FX_XTPOFF : rm->rel == XR_DTPOFF ? FX_XDTPOFF : FX_X32S;
     reg = (reg & 7) << 3;
     if (rm->kind != XO_MEM) {
         xbyte((u32)(0xc0 | reg | (rm->reg & 7)));
@@ -305,7 +320,8 @@ static void x_modrm(int reg, const XOp *rm)
         xbyte((u32)(reg | 5));
         if (x_isconst(rm))
             err("a %rip-relative address needs a symbol", 0);
-        xval(rm->v, 4, rm->rel == XR_PLT ? FX_XPLT32 : FX_XPC32);
+        xval(rm->v, 4, rm->rel == XR_PLT ? FX_XPLT32 : rm->rel == XR_GOTPCREL ? FX_XGOTPCREL : rm->rel == XR_GOTTPOFF ? FX_XGOTTPOFF :
+             rm->rel == XR_TLSGD ? FX_XTLSGD : rm->rel == XR_TLSLD ? FX_XTLSLD : FX_XPC32);
         return;
     }
     if (!rm->hasbase) {
@@ -385,7 +401,8 @@ static void x_flush(void)
     buf_put(B(), xb, (size_t)xn);
     for (k = 0; k < nxfx; k++) {
         Val v = xfx[k].v;
-        if (xfx[k].kind == FX_XPC32 || xfx[k].kind == FX_XPLT32 || xfx[k].kind == FX_XPC8)
+        if (xfx[k].kind == FX_XPC32 || xfx[k].kind == FX_XPLT32 || xfx[k].kind == FX_XPC8 || xfx[k].kind == FX_XGOTPCREL ||
+            xfx[k].kind == FX_XGOTTPOFF || xfx[k].kind == FX_XTLSGD || xfx[k].kind == FX_XTLSLD)
             v.k -= xn - xfx[k].at;
         x_addfix(xfx[k].kind, v, start + (u32)xfx[k].at);
     }

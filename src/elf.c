@@ -39,6 +39,11 @@ static u32 rel_type(Obj *o, u32 sec, const ObjReloc *r)
         case R_X64_PC8: return 15;
         case R_X64_TPOFF32: return 23;
         case R_PREL64: return 24;
+        case R_X64_GOTPCREL: return 9;
+        case R_X64_TLSGD: return 19;
+        case R_X64_TLSLD: return 20;
+        case R_X64_DTPOFF32: return 21;
+        case R_X64_GOTTPOFF: return 22;
         }
         die("internal: relocation type %u has no x86-64 ELF form", r->type);
     }
@@ -107,7 +112,8 @@ void elf_write_obj(Buf *out, Obj *o)
 {
             u32 ty = o->rel[i][k].type;
             /* 2: named by a thread-local relocation, so a thread-local symbol even if not defined here */
-            if (ty == R_X64_TPOFF32 || ty == R_TPREL_HI12 || ty == R_TPREL_LO12)
+            if (ty == R_X64_TPOFF32 || ty == R_TPREL_HI12 || ty == R_TPREL_LO12 || ty == R_X64_GOTTPOFF ||
+                ty == R_X64_TLSGD || ty == R_X64_DTPOFF32)
                 used[o->rel[i][k].sym] = 2;
             else if (!used[o->rel[i][k].sym])
                 used[o->rel[i][k].sym] = 1;
@@ -200,7 +206,7 @@ void elf_write_obj(Buf *out, Obj *o)
                     sprintf(anon, ".Lmcc.ir.%u", k);
                 buf_u32(&sym, str_add(&str, s->name ? intern_str(s->name) : anon));
                 buf_u8(&sym, (u32)(bind << 4 | type));
-                buf_u8(&sym, s->hidden ? 2 : 0);
+                buf_u8(&sym, s->hidden == 4 ? 0 : s->hidden ? s->hidden : opt_vis_hidden && defined && global ? 2 : 0);
                 u16le(&sym, ndx);
                 buf_u64(&sym, s->sec == SEC_COMMON ? (u64)1 << s->align : defined ? s->value : 0);
                 buf_u64(&sym, s->sec == SEC_COMMON ? s->value : s->size);
@@ -219,7 +225,9 @@ void elf_write_obj(Buf *out, Obj *o)
             u32 si = symidx[r->sym];
             i64 addend = r->addend;
             /* (in an object with IR every relocation names its symbol: the optimiser moves the functions) */
-            if (!si || (!o->sec[SEC_IR].len && !s->global && !s->weak && s->sec < 0xfff0)) {
+            /* (a relocation that asks for a slot of the symbol's keeps the symbol: its addend is not part of what the slot holds) */
+            if (!si || (!o->sec[SEC_IR].len && !s->global && !s->weak && s->sec < 0xfff0 &&
+                        !(r->type == R_X64_GOTTPOFF || r->type == R_X64_TLSGD || r->type == R_X64_GOTPCREL))) {
                 /* a local: the section's symbol and where in it */
                 u32 j, n = 1;
                 if (s->sec >= 0xfff0)
@@ -427,6 +435,11 @@ static int x64_rel_kind(u32 t)
     case 15: return R_X64_PC8;
     case 23: return R_X64_TPOFF32;
     case 24: return R_PREL64;
+    case 9: return R_X64_GOTPCREL;
+    case 19: return R_X64_TLSGD;
+    case 20: return R_X64_TLSLD;
+    case 21: return R_X64_DTPOFF32;
+    case 22: return R_X64_GOTTPOFF;
     }
     return -1;
 }
@@ -523,7 +536,7 @@ Obj *elf_read_obj(const char *name, const u8 *d, size_t len, int full)
         sy = obj_add_sym(o, nm && strtab[nm] ? intern_cstr((const char *)strtab + nm) : 0, (int)sec, sec == SEC_COMMON ? size : value,
                          bind == 1 || bind == 2);
         o->syms[sy].weak = bind == 2;
-        o->syms[sy].hidden = (e[5] & 3) == 2;
+        o->syms[sy].hidden = (u8)((e[5] & 3) >= 2 ? e[5] & 3 : 0);
         o->syms[sy].kind = type == 2 ? 1 : type == 1 ? 2 : type == 6 ? 3 : 0;
         o->syms[sy].size = sec == SEC_COMMON ? 0 : size;
         if (sec == SEC_COMMON) {

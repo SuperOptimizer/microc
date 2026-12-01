@@ -29,6 +29,9 @@
 #define AT_CTOR 131072     /* called before main */
 #define AT_AVX 262144      /* x86-64: target("avx2" ...): the function may use AVX */
 #define AT_AVX512 524288   /* x86-64: target("avx512f" ...): and 64-byte vectors in zmm registers */
+#define AT_HIDDEN 1048576    /* visibility("hidden"): the symbol is this program's or shared object's own */
+#define AT_PROTECTED 2097152 /* visibility("protected"): seen from outside, but our own references mean ours */
+#define AT_VISDEFAULT 4194304 /* visibility("default"), said */
 
 enum { SK_VAR, SK_TYPEDEF, SK_ENUM, SK_TEMPLATE };
 
@@ -786,6 +789,8 @@ static u32 sym_obj(Sym *s)
         O->syms[s->objsym].global = (u8)!s->is_static;
         if (s->aflags & AT_WEAK)
             O->syms[s->objsym].weak = 1;
+        if (s->aflags & (AT_HIDDEN | AT_PROTECTED | AT_VISDEFAULT))
+            O->syms[s->objsym].hidden = (u8)(s->aflags & AT_HIDDEN ? 2 : s->aflags & AT_PROTECTED ? 3 : 4);
         if (s->aflags & AT_ERROR)
             O->syms[s->objsym].trap = 1;
         if (s->is_tls) /* (also when only declared: an -flto object names it from its IR, with no TLS relocation to say so) */
@@ -981,6 +986,13 @@ static void attributes(Attr *a)
                 continue;
             } else if (strcmp(name, "alias") == 0) {
                 a->alias = attr_string();
+                continue;
+            } else if (strcmp(name, "visibility") == 0) {
+                u32 visn = attr_string();
+                const char *vis = visn ? intern_str(visn) : 0;
+                a->flags &= ~(u32)(AT_HIDDEN | AT_PROTECTED | AT_VISDEFAULT);
+                a->flags |= !vis ? 0 : strcmp(vis, "hidden") == 0 || strcmp(vis, "internal") == 0 ? AT_HIDDEN :
+                            strcmp(vis, "protected") == 0 ? AT_PROTECTED : AT_VISDEFAULT;
                 continue;
             } else if (strcmp(name, "mode") == 0) {
                 const char *m;
@@ -9686,6 +9698,8 @@ static void sym_attrs(Sym *s, const Attr *a, int is_inline, int storage)
         O->syms[s->objsym].trap = 1;
     if ((s->aflags & AT_WEAK) && !s->local && s->objsym != NOSYM)
         O->syms[s->objsym].weak = 1; /* the symbol was made by an earlier use */
+    if ((s->aflags & (AT_HIDDEN | AT_PROTECTED | AT_VISDEFAULT)) && !s->local && s->objsym != NOSYM)
+        O->syms[s->objsym].hidden = (u8)(s->aflags & AT_HIDDEN ? 2 : s->aflags & AT_PROTECTED ? 3 : 4);
     if (opt_cuda && (s->aflags & AT_CONSTANT) && s->objsym != NOSYM && s->kind == SK_VAR && s->ty && s->ty->kind != TY_FUNC)
         ptx_constant(s->objsym); /* (made by an earlier use) */
 }

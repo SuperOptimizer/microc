@@ -165,7 +165,8 @@ static u32 *layout;    /* layout index -> IR block */
 static u32 nlayout;
 static u32 outargs;     /* bytes of outgoing stack arguments */
 static u32 named_stack; /* bytes of incoming named stack arguments */
-static u32 sym_memcpy, sym_memset;
+static u32 sym_memcpy, sym_memset, sym_tlsga;
+static int via_got(u32 sym);
 static Obj *sym_obj_owner;
 static u32 fconst_sym(u64 bits, u32 size);
 static int has_calls, uses_args, uses_fp, uses_alloca;
@@ -313,6 +314,7 @@ static void materialise(u32 v, u32 d)
         m = emit(X_LEA, 1, d, NOREG, NOREG);
         m->sym = i->a;
         m->imm = (i32)i->b;
+        m->cc = (u8)via_got(i->a);
         break;
     case OP_SLOT:
         m = emit(X_SLOTADDR, 1, d, NOREG, NOREG);
@@ -368,6 +370,20 @@ static u32 const_sym(const u8 *p, u32 n)
     return k;
 }
 
+
+/* -fPIC: is the address of the symbol read from its slot in the table of addresses? Every named symbol that other
+   objects can see, since the program or an object loaded earlier may define the name too and then theirs is meant
+   (and the executable may hold a copy of our data); a static or hidden one is this object's own. */
+static int via_got(u32 sym)
+{
+    ObjSym *s;
+    if (!opt_pic || sym >= obj->nsyms)
+        return 0;
+    s = &obj->syms[sym];
+    if (s->hidden == 2 || s->hidden == 3 || (opt_vis_hidden && s->hidden != 4 && s->sec < 0xfff0))
+        return 0;
+    return s->name && (s->global || s->weak || s->sec >= 0xfff0);
+}
 
 /* The register holding IR value v. */
 static u32 reg_of(u32 v)
@@ -456,7 +472,7 @@ static void addr_of(u32 v, Addr *a)
         a->flags = XF_SLOT;
         a->sym = i->a;
         a->off = (i32)i->b;
-    } else if (i->op == OP_ADDR && cache_blk[v] != cur_blk) {
+    } else if (i->op == OP_ADDR && cache_blk[v] != cur_blk && !via_got(i->a)) {
         a->flags = XF_SYM;
         a->sym = i->a;
         a->off = (i32)i->b;
@@ -467,7 +483,7 @@ static void addr_of(u32 v, Addr *a)
             a->flags = XF_SLOT;
             a->sym = b->a;
             a->off += (i32)b->b;
-        } else if (b->op == OP_ADDR && fits32(a->off + (i32)b->b)) {
+        } else if (b->op == OP_ADDR && fits32(a->off + (i32)b->b) && !via_got(b->a)) {
             a->flags = XF_SYM;
             a->sym = b->a;
             a->off += (i32)b->b;
@@ -715,7 +731,7 @@ static u32 runtime_sym(const char *name, u32 *cache)
 {
     if (sym_obj_owner != obj) {
         sym_obj_owner = obj;
-        sym_memcpy = sym_memset = NOSLOT;
+        sym_memcpy = sym_memset = sym_tlsga = NOSLOT;
     }
     if (*cache == NOSLOT)
         *cache = obj_add_sym(obj, intern_cstr(name), SEC_UNDEF, 0, 1);
@@ -2459,9 +2475,32 @@ static void sel_ins(u32 v)
     case OP_TLS:
         if (f->ins[i->a].op != OP_ADDR)
             die("internal: thread-local address of no symbol");
-        m = emit(X_TLS, 1, d, NOREG, NOREG);
-        m->sym = f->ins[i->a].a;
-        m->imm = (i32)f->ins[i->a].b;
+        {
+            /* how the object is found: from the thread pointer at an offset the linker knows (an executable's own),
+               at an offset read from a slot (an object loaded with the program), or by asking __tls_get_addr with the
+               module and the offset in it (any object) */
+            u32 sym = f->ins[i->a].a;
+            ObjSym *os = &obj->syms[sym];
+            int own = os->sec < 0xfff0 || os->hidden == 2 || os->hidden == 3 || !(os->global || os->weak || os->sec >= 0xfff0);
+            int model = opt_tls_model ? opt_tls_model : opt_pic ? TLS_GD : TLS_IE;
+            if (!opt_pic && own && model != TLS_LE)
+                model = TLS_LE;
+            if (model == TLS_GD || model == TLS_LD) {
+                m = emit(X_TLS, 1, NOREG, NOREG, NOREG);
+                m->sym = sym;
+                m->imm = (i32)f->ins[i->a].b;
+                m->cc = 2;
+                m->flags = MF_CALL;
+                has_calls = 1;
+                runtime_sym("__tls_get_addr", &sym_tlsga);
+                emit(X_MOV, 1, d, RAX, NOREG);
+                return;
+            }
+            m = emit(X_TLS, 1, d, NOREG, NOREG);
+            m->sym = sym;
+            m->imm = (i32)f->ins[i->a].b;
+            m->cc = (u8)(model == TLS_IE);
+        }
         return;
     case OP_FRAMEADDR:
         m = emit(X_FRAMEADDR, 1, d, NOREG, NOREG);
@@ -3950,6 +3989,7 @@ typedef struct EA {
     u32 sym;       /* NOSLOT, or the symbol this is relative to (and no registers) */
     int force32;   /* a 32-bit displacement whatever its value */
     int fs;        /* in the thread's segment */
+    int rel;       /* with sym: the relocation, when not R_X64_PC32 (the symbol's slot: R_X64_GOTPCREL, R_X64_GOTTPOFF) */
 } EA;
 
 static void b1(u32 v)
@@ -4281,7 +4321,7 @@ static void mem_tail(u32 reg, const EA *ea, u32 immbytes)
     u32 r = (reg & 7) << 3, mod;
     if (ea->sym != NOSLOT) {
         b1(r | 5);
-        obj_add_reloc(obj, arm64_text_sec, (u32)text->len, R_X64_PC32, ea->sym, ea->disp - 4 - (i64)immbytes);
+        obj_add_reloc(obj, arm64_text_sec, (u32)text->len, ea->rel ? ea->rel : R_X64_PC32, ea->sym, ea->disp - 4 - (i64)immbytes);
         b4(0);
         return;
     }
@@ -4327,6 +4367,7 @@ static void ea_base(EA *ea, u32 base, i64 disp)
     ea->disp = disp;
     ea->sym = NOSLOT;
     ea->force32 = ea->fs = 0;
+    ea->rel = 0;
 }
 
 static void ea_frame(EA *ea, i64 disp)
@@ -5428,6 +5469,19 @@ static void encode(MIns *i)
         return;
     case X_LEA:
         dr = dst(i->d, SCR0);
+        if (i->cc) {
+            /* mov sym@GOTPCREL(%rip), dr: the address is in the symbol's slot */
+            ea_base(&ea, NOREG, 0);
+            ea.sym = i->sym;
+            ea.rel = R_X64_GOTPCREL;
+            op_mem(0x8b, 1, dr, &ea, 0);
+            if (i->imm) {
+                ea_base(&ea, dr, i->imm);
+                op_mem(0x8d, 1, dr, &ea, 0);
+            }
+            fin(i->d, dr);
+            return;
+        }
         ea_base(&ea, NOREG, i->imm);
         ea.sym = i->sym;
         op_mem(0x8d, 1, dr, &ea, 0);
@@ -6003,6 +6057,45 @@ static void encode(MIns *i)
         fin(i->d, dr);
         return;
     case X_TLS:
+        if (i->cc == 2) {
+            /* lea sym@tlsgd(%rip), %rdi; call __tls_get_addr@PLT, with the prefixes the ABI gives the pair */
+            if (uses_ymm)
+                vzeroupper();
+            b1(0x66);
+            b1(0x48);
+            b1(0x8d);
+            b1(0x3d);
+            obj_add_reloc(obj, arm64_text_sec, (u32)text->len, R_X64_TLSGD, i->sym, -4);
+            b4(0);
+            b1(0x66);
+            b1(0x66);
+            b1(0x48);
+            b1(0xe8);
+            obj_add_reloc(obj, arm64_text_sec, (u32)text->len, R_X64_PLT32, sym_tlsga, -4);
+            b4(0);
+            if (i->imm) {
+                ea_base(&ea, RAX, i->imm);
+                op_mem(0x8d, 1, RAX, &ea, 0);
+            }
+            return;
+        }
+        if (i->cc == 1) {
+            /* mov %fs:0, dr; add sym@gottpoff(%rip), dr: the offset from the thread pointer is in a slot */
+            dr = dst(i->d, SCR0);
+            ea_base(&ea, NOREG, 0);
+            ea.fs = 1;
+            op_mem(0x8b, 1, dr, &ea, 0);
+            ea_base(&ea, NOREG, 0);
+            ea.sym = i->sym;
+            ea.rel = R_X64_GOTTPOFF;
+            op_mem(0x03, 1, dr, &ea, 0);
+            if (i->imm) {
+                ea_base(&ea, dr, i->imm);
+                op_mem(0x8d, 1, dr, &ea, 0);
+            }
+            fin(i->d, dr);
+            return;
+        }
         /* the thread pointer is at fs:0; the thread's copy of the object lies a fixed way below it */
         dr = dst(i->d, SCR0);
         ea_base(&ea, NOREG, 0);

@@ -13,7 +13,7 @@ typedef struct Val {
 } Val;
 
 enum { FX_D1, FX_D2, FX_D4, FX_D8, FX_B26, FX_BR19, FX_TB14, FX_ADR, FX_ADRP, FX_LO12, FX_LIT19,
-       FX_XPC32, FX_XPLT32, FX_XPC8, FX_X32, FX_X32S, FX_XTPOFF /* x86-64: see x64_asm.h */ };
+       FX_XPC32, FX_XPLT32, FX_XPC8, FX_X32, FX_X32S, FX_XTPOFF, FX_XGOTPCREL, FX_XGOTTPOFF, FX_XTLSGD, FX_XTLSLD, FX_XDTPOFF /* x86-64: see x64_asm.h */ };
 
 typedef struct Fix {
     Val v;
@@ -2462,7 +2462,7 @@ static void directive(const char *d)
             if (d[1] == 'w')
                 go->syms[s].weak = 1;
             else if (d[1] == 'h')
-                go->syms[s].hidden = 1;
+                go->syms[s].hidden = 2;
             else
                 go->syms[s].global = 1;
         } while (accept_ch(','));

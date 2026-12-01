@@ -384,10 +384,57 @@ static void fini_static(void)
         (*--f)();
 }
 
+#if defined(__x86_64__) && !defined(__MCC_LIBC_SO__)
+/* A static program linked to be loaded anywhere (-static-pie) has a dynamic section and no loader: it applies its own
+   relocations, which are all of the kind "add the load address", before anything reads a pointer from its data. Where
+   it was loaded: its program headers say where the dynamic section was to be. In an ordinary static program there is no _DYNAMIC. */
+extern unsigned long _DYNAMIC[] __attribute__((weak, visibility("hidden")));
+static void relocate_self(long *sp)
+{
+    unsigned long *aux, *d, phdr = 0, phnum = 0, k, base = 0, rela = 0, relasz = 0;
+    int have = 0;
+    if (!_DYNAMIC)
+        return;
+    for (aux = (unsigned long *)sp + 1 + sp[0] + 1; *aux; aux++)
+        ;
+    for (aux++; aux[0]; aux += 2) {
+        if (aux[0] == 3)
+            phdr = aux[1];
+        if (aux[0] == 5)
+            phnum = aux[1];
+    }
+    for (k = 0; k < phnum; k++) {
+        const unsigned long *ph = (const unsigned long *)(phdr + k * 56);
+        if ((unsigned)ph[0] == 2) { /* PT_DYNAMIC */
+            base = (unsigned long)_DYNAMIC - ph[2];
+            have = 1;
+        }
+    }
+    if (!have || !base)
+        return;
+    for (d = _DYNAMIC; d[0]; d += 2) {
+        if (d[0] == 7)
+            rela = d[1];
+        if (d[0] == 8)
+            relasz = d[1];
+    }
+    for (k = 0; k + 24 <= relasz; k += 24) {
+        unsigned long *r = (unsigned long *)(base + rela + k);
+        if ((unsigned)r[1] == 8) /* R_X86_64_RELATIVE */
+            *(unsigned long *)(base + r[0]) = base + r[2];
+    }
+}
+#endif
+
 void __libc_start(long *sp)
 {
-    int argc = (int)sp[0];
-    char **argv = (char **)(sp + 1);
+    int argc;
+    char **argv;
+#if defined(__x86_64__) && !defined(__MCC_LIBC_SO__)
+    relocate_self(sp);
+#endif
+    argc = (int)sp[0];
+    argv = (char **)(sp + 1);
     environ = argv + argc + 1;
     if (!__libc_dynamic)
         tls_start(environ);

@@ -3675,7 +3675,7 @@ void eld_link_dyn(const char *out_path, const char *entry)
                 dyn_scan(&f->secs[i]);
     for (i = 0; i < NHASH; i++)
         for (s = hash[i]; s; s = s->next)
-            if (s->def == UNDEF && s->f && !s->weak && dyn_out != 3) {
+            if (s->def == UNDEF && s->f && !s->weak && !s->lds && dyn_out != 3) {
                 fprintf(stderr, "mcc: undefined symbol: %s (first needed by %s)\n", s->name, s->f->name);
                 bad = 1;
             }
@@ -4136,8 +4136,7 @@ void eld_link_dyn(const char *out_path, const char *entry)
     }
     /* program headers; the ones that are not there stay PT_NULL */
     p = img + 64;
-    if (interp) {
-        Sec *is = &synth.secs[D_INTERP];
+    if (dyn_out != 3) { /* (a program: also one without an interpreter, which finds its load address by this) */
         w32(p, 6); /* PT_PHDR */
         w32(p + 4, 4);
         w64(p + 8, 64);
@@ -4147,6 +4146,9 @@ void eld_link_dyn(const char *out_path, const char *entry)
         w64(p + 40, 56 * (u64)nph);
         w64(p + 48, 8);
         p += 56;
+    }
+    if (interp) {
+        Sec *is = &synth.secs[D_INTERP];
         w32(p, 3); /* PT_INTERP */
         w32(p + 4, 4);
         w64(p + 8, is->out->off + is->off);
@@ -4316,6 +4318,7 @@ void eld_dyn_option(int what, const char *arg)
     case 'n': ld_soname = arg; break;
     case 'r': ld_add_rpath(arg); break;
     case 'i': ld_interp = arg; break;
+    case 'J': if (!ld_interp) ld_interp = arg; break; /* (the environment's: an option comes first) */
     case 'I': ld_no_interp = 1; break;
     case 'v': ld_export_file(arg); break;
     }

@@ -7,11 +7,12 @@
 #   dynamic   shared objects (-fPIC -shared) and an executable at a fixed address, not position-independent
 #   pie       the same with the executable loadable anywhere (-pie)
 #   picpie    and compiled -fPIC as well
+#   staticpie -static-pie: one static executable that is loadable anywhere
 #   gcc       the machine's gcc and GNU C library, as an oracle for the expectations: only if there is a gcc, never
 #             needed, and nothing of it is linked into or run with what mcc builds (ORACLE=0 leaves it out;
 #             UPDATE=1 writes the .expect files from it)
 # Then, by mcc alone: the loader run as a command, search paths, errors, a static program that loads a shared
-# object, the C and thread tests (tests/c, tests/thr) linked dynamically, and mcc itself linked dynamically
+# object, the C and thread tests (tests/c, tests/thr) linked dynamically and as -static-pie, and mcc itself linked dynamically
 # building mcc (SELF=0 leaves the last two out: they take the longest).
 # On a machine with NVIDIA's driver (a libcuda.so.1 where the loader looks): that library and libnvidia-ml.so.1, which
 # are built for the GNU C library, loaded by dlopen from a static, a dynamic and a -fPIC -pie program (tests/dyn/gpu.c);
@@ -102,6 +103,15 @@ $MCC -o $W/data $S/data.c 2>> $W/err
 $MCC -fPIC -o $W/tls_static $S/tls_lib.c $S/tlsmain.c -lpthread 2>> $W/err
 for t in basic weak data; do run $t; done
 is "static, objects compiled -fPIC, thread-local" "$($W/tls_static)" "ok 4"
+# -static-pie: static and loadable anywhere; it has no interpreter and relocates itself
+WORLD=staticpie; W=$HERE/$T/staticpie; mkdir -p $W
+$MCC -static-pie -o $W/basic $S/basic.c $S/basic_lib.c 2>> $W/err
+$MCC -static-pie -o $W/weak $S/weak.c $S/weak_lib.c 2>> $W/err
+$MCC -fPIC -static-pie -o $W/data $S/data.c 2>> $W/err
+for t in basic weak data; do run $t; done
+is "-static-pie: a position-independent executable without an interpreter" "$(od -An -tx1 -j16 -N1 $W/data | tr -d ' ') $(grep -c ld-mcc $W/data)" "03 0"
+$MCC -fPIC -static-pie -o $W/tls_static $S/tls_lib.c $S/tlsmain.c -lpthread 2>> $W/err
+is "-static-pie, thread-local" "$($W/tls_static)" "ok 4"
 
 # ---- by mcc alone ----
 W=$HERE/$T/dynamic; P=$HERE/$T/pie
@@ -144,6 +154,8 @@ int main(int argc, char **argv)
 XEOF
 $MCC -o $T/away/sdl $T/away/sdl.c
 is "a static program's dlopen" "$($T/away/sdl $W/libweak.so)" 99
+$MCC -static-pie -o $T/away/sdlpie $T/away/sdl.c
+is "a -static-pie program's dlopen" "$($T/away/sdlpie $W/libweak.so)" 99
 # options of the driver
 $MCC -dynamic -o $T/away/hello_d $S/data.c; $MCC -o $T/away/hello_s $S/data.c; MCC_DYNAMIC=1 $MCC -o $T/away/hello_e $S/data.c
 MCC_DYNAMIC=1 $MCC -static -o $T/away/hello_es $S/data.c
@@ -155,7 +167,8 @@ is "a dynamic executable is the smaller" "$([ $(wc -c < $T/away/hello_d) -lt $((
 if [ -f /usr/lib/x86_64-linux-gnu/libcuda.so.1 ] || [ -f /usr/lib64/libcuda.so.1 ] || [ -n "$GPU" ]; then
     G=$HERE/$T/gpu; mkdir -p $G
     $MCC -o $G/static $S/gpu.c; $MCC -dynamic -o $G/dynamic $S/gpu.c; $MCC -fPIC -pie -o $G/pie $S/gpu.c
-    for k in static dynamic pie; do
+    $MCC -static-pie -o $G/static-pie $S/gpu.c
+    for k in static dynamic pie static-pie; do
         is "libcuda.so.1 and libnvidia-ml.so.1 loaded by a $k program" "$(timeout 60 $G/$k nvml 2>&1 | tr '\n' ' ')" "libcuda loaded libnvidia-ml loaded "
         if [ -n "$GPU" ]; then
             is "cuInit and the devices from a $k program" "$(timeout 60 $G/$k init 2>&1 | grep -c -e '^cuInit: 0$' -e '^device 0: ')" 2
@@ -167,7 +180,7 @@ fi
 
 if [ "$SELF" != 0 ]; then
     # the C library's tests, dynamically linked, in two of the worlds
-    for flags in "-dynamic" "-fPIC -pie"; do
+    for flags in "-dynamic" "-fPIC -pie" "-static-pie"; do
         for suite in c thr; do
             r=$(SUITE=$suite X64_SSH=local CFLAGS="$flags" sh tests/x64.sh $D 2>&1 | tail -1)
             case $r in *" 0 failed") ok ;; *) bad "tests/$suite with $flags: $r" ;; esac
@@ -180,6 +193,7 @@ if [ "$SELF" != 0 ]; then
     $MCC -o $X/s/mcc src/*.c && $MCC -dynamic -o $X/d/mcc src/*.c
     ln -s $D/linux-x64 $X/s/linux-x64; ln -s $D/linux-x64 $X/d/linux-x64
     $X/s/mcc -o $X/o/by_static src/*.c; $X/d/mcc -o $X/o/by_dynamic src/*.c
+    is "the static mcc builds itself to its own bytes" "$(cmp -s $X/o/by_static $X/s/mcc && echo same)" same
     is "mcc linked dynamically builds the same mcc" "$(cmp -s $X/o/by_static $X/o/by_dynamic && echo same)" same
     $X/d/mcc -dynamic -o $X/o/dyn2 src/*.c
     is "and the same dynamically linked mcc as it is itself" "$(cmp -s $X/o/dyn2 $X/d/mcc && echo same)" same

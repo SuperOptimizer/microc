@@ -771,6 +771,8 @@ static int cc_main(const char *argv0, int argc, char **argv)
             link_mode = link_mode == 'p' ? 'd' : link_mode;
         else if (strcmp(a, "-static") == 0)
             link_static = 1;
+        else if (strcmp(a, "-static-pie") == 0)
+            link_mode = 'p', link_static = 2; /* loadable anywhere, with nothing to load: it relocates itself */
         else if (strcmp(a, "-rdynamic") == 0)
             eld_dyn_option('e', 0);
         else if (strncmp(a, "-Wl,", 4) == 0)
@@ -1397,20 +1399,23 @@ static int cc_main(const char *argv0, int argc, char **argv)
     }
     if (!compile_only && opt_target == TARGET_LINUX) {
         /* A dynamic link (x86-64): asked for (-dynamic, -pie, -shared), or the default by MCC_DYNAMIC=1, unless -static. */
-        int dynamic = 0;
+        int dynamic = 0, static_pie = 0;
         if (opt_arch == ARCH_X64) {
             const char *env = getenv("MCC_DYNAMIC");
             if (!link_mode && !link_static && env && env[0] && env[0] != '0')
                 link_mode = 'd';
-            if (link_static && link_mode != 's')
+            static_pie = link_static == 2 && link_mode == 'p';
+            if (link_static && link_mode != 's' && !static_pie)
                 link_mode = 0;
             dynamic = link_mode != 0;
+            if (static_pie)
+                eld_dyn_option('I', 0);
             if (link_mode == 's')
                 eld_dyn_option('s', 0);
             else if (link_mode == 'p')
                 eld_dyn_option('p', 0);
-            if (dynamic && getenv("MCC_INTERP"))
-                eld_dyn_option('i', getenv("MCC_INTERP"));
+            if (dynamic && !static_pie && getenv("MCC_INTERP"))
+                eld_dyn_option('J', getenv("MCC_INTERP"));
         } else if (link_mode)
             die("dynamic linking (-shared, -pie, -dynamic) is for x86-64 Linux only");
         /* libraries: -lname is libname.a in a -L directory or mcc's own (in a dynamic link libname.so first); the
@@ -1423,7 +1428,7 @@ static int cc_main(const char *argv0, int argc, char **argv)
                     continue;
                 if (!strcmp(libs[k], "c") && dir == lx_lib)
                     continue; /* (added below, in its place) */
-                found = eld_add_lib(dir, libs[k], !dynamic, 0);
+                found = eld_add_lib(dir, libs[k], !dynamic || static_pie, 0);
             }
             if (!found && strcmp(libs[k], "m") && strcmp(libs[k], "c") && strcmp(libs[k], "gcc") &&
                 strcmp(libs[k], "pthread") && strcmp(libs[k], "rt") && strcmp(libs[k], "dl") &&
@@ -1438,8 +1443,8 @@ static int cc_main(const char *argv0, int argc, char **argv)
                 eld_add_file(path, 0);
                 path = (char *)xmalloc(strlen(lx_lib) + 16);
             }
-            sprintf(path, dynamic ? "%s/libc.so" : "%s/libc.a", lx_lib);
-            if (dynamic && !os_exists(path))
+            sprintf(path, dynamic && !static_pie ? "%s/libc.so" : "%s/libc.a", lx_lib);
+            if (dynamic && !static_pie && !os_exists(path))
                 die("%s is not there: the shared C library is built by mklxlibc.sh for x86-64 (make x64)", path);
             eld_add_file(path, 0);
         }

@@ -2805,6 +2805,16 @@ static u32 x64_piece(u32 addr, u64 size, u32 k, int sse)
     return size - 8 * k >= 8 ? ir_load(F, IT_F64, M_F64, addr) : ir_load(F, IT_F32, M_F32, addr);
 }
 
+/* x86-64: the alignment a value of type t has among the arguments on the stack: its type's, but a vector of 16
+   bytes or more is at a multiple of 16 whatever its type says (the psABI goes by the vector; a type like
+   <immintrin.h>'s __m128_u, the vector with aligned(1), was put and looked for 8 bytes off after an odd word:
+   gcc.dg/torture/pr35771-1.c) */
+static u32 x64_stack_align(Type *t)
+{
+    u32 al = type_align(t);
+    return VK(t) == 1 && type_size(t) >= 16 && al < 16 ? 16 : al;
+}
+
 /* The size bytes at addr as an argument that is copied to the stack. */
 static u32 x64_byval(u32 addr, u64 size, u32 align)
 {
@@ -2857,7 +2867,7 @@ static u32 x64_arg(Expr *a, u32 *args, u32 nargs, u32 *ngr, u32 *nfr)
         *ngr += gr;
         *nfr += fr;
     } else {
-        args[nargs++] = x64_byval(a->v, size, type_align(a->ty));
+        args[nargs++] = x64_byval(a->v, size, x64_stack_align(a->ty));
     }
     return nargs;
 }
@@ -2929,7 +2939,7 @@ static void x64_param(Sym *p, Type *pt)
             if (k)
                 F->param_ty[F->nparams - 1] = 0x40;
             else
-                F->param_ty[F->nparams - 1] |= 0x80 | (type_align(pt) > 8 ? 0x20 : 0);
+                F->param_ty[F->nparams - 1] |= 0x80 | (x64_stack_align(pt) > 8 ? 0x20 : 0);
             if (type_is_record(pt) && ptr_word(pt, 8 * (u64)k) && F->ins[v].op == OP_PARAM)
                 F->ins[v].mem = PARAM_GLOBAL;
             ir_store(F, M_64, ir_slot_addr(F, p->slot, 8 * k), v);
@@ -2938,7 +2948,7 @@ static void x64_param(Sym *p, Type *pt)
     }
     /* on the stack: the parameter is the block itself */
     v = ir_add_param(F, IT_I64);
-    F->param_ty[F->nparams - 1] |= 0x80 | (type_align(pt) > 8 ? 0x20 : 0);
+    F->param_ty[F->nparams - 1] |= 0x80 | (x64_stack_align(pt) > 8 ? 0x20 : 0);
     /* (opt.c, roots_apart: the block is this function's own copy, which no other pointer reaches: the same as a
        restrict pointer to it. ufsm warp_w4_ref: the fields of its "sym sy" are read once, not again after each store
        of a byte) */
@@ -3043,7 +3053,7 @@ static void x64_va_arg(Expr *e, Expr *ap, Type *t)
     }
     if (F->cur) {
         a = ir_load(F, IT_I64, M_64, stk_at);
-        if (type_align(t) > 8)
+        if (x64_stack_align(t) > 8)
             {
                 u32 sq41_ = ir_const(F, IT_I64, (u64)-16);
                 u32 sq42_ = ir_ins(F, OP_ADD, IT_I64, a, ir_const(F, IT_I64, 15));

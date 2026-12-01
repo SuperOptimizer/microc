@@ -45,8 +45,8 @@ compile() {
     if [ -n "$altstd" ]; then
         a=$altstd; altstd=
         (compile1 "$@" >/dev/null) && { altstd=$a; return 0; }
-        lv_=$1; o_=$2; shift 2
-        compile1 "$lv_" "$o_" "$@" "$a"; r=$?; altstd=$a; return $r
+        (compile1 "$@" "$a" >/dev/null) && { altstd=$a; return 0; }
+        compile1 "$@"; r=$?; altstd=$a; return $r # (what the first standard said is the reason given)
     fi
     compile1 "$@"
 }

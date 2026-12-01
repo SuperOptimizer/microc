@@ -1,0 +1,11 @@
+# tcc-pp: the tests that do not pass at -O0 and at -O3 (x86-64 Linux, static, mcc's own C library), tests/torture.sh
+# name, category, what happens at which level, why; tab separated. The categories (tests/torture/classify.awk):
+# a mcc bug; b missing standard C; c missing GNU extension; d C library gap; e undefined or implementation-defined
+# behaviour, another target or GCC's own workings; f diagnostics only
+tests/pp/02.c	e	OUTDIFF@O0	the exact spacing and line markers of tcc's preprocessor output
+tests/pp/05.c	e	OUTDIFF@O0	the exact spacing and line markers of tcc's preprocessor output
+tests/pp/12.S	e	OUTDIFF@O0	the exact spacing and line markers of tcc's preprocessor output
+tests/pp/15.c	e	OUTDIFF@O0	the exact spacing and line markers of tcc's preprocessor output
+tests/pp/16.c	e	OUTDIFF@O0	the exact spacing and line markers of tcc's preprocessor output
+tests/pp/21.c	e	OUTDIFF@O0	the exact spacing and line markers of tcc's preprocessor output
+tests/pp/23.S	e	OUTDIFF@O0	the exact spacing and line markers of tcc's preprocessor output

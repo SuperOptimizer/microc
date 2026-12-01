@@ -1,0 +1,100 @@
+# gcc-execute: the tests that do not pass at -O0 and at -O3 (x86-64 Linux, static, mcc's own C library), tests/torture.sh
+# name, category, what happens at which level, why; tab separated. The categories (tests/torture/classify.awk):
+# a mcc bug; b missing standard C; c missing GNU extension; d C library gap; e undefined or implementation-defined
+# behaviour, another target or GCC's own workings; f diagnostics only
+gcc.c-torture/execute/20000822-1.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/execute/20010122-1.c	c	CFAIL@O0,CFAIL@O3	gcc.c-torture/execute/20010122-1.c:49:10: error: only the current frame can be asked for
+gcc.c-torture/execute/20010209-1.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/execute/20010605-1.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/execute/20020411-1.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_conjf
+gcc.c-torture/execute/20020412-1.c	c	RFAIL@O0,RFAIL@O3	a variable length array as a member of a structure; alignment of a function by attribute
+gcc.c-torture/execute/20020720-1.c	e	CFAIL@O3	expects a call to be optimised away: mcc: undefined symbol: link_error (first needed by gcc.c-torture/execute/20020720-1.c)
+gcc.c-torture/execute/20021127-1.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol llabs in gcc.c-torture/execute/20021127-1.c and linux-x64/lib/libc.a(posix.o)
+gcc.c-torture/execute/20030216-1.c	e	CFAIL@O3	expects a call to be optimised away: mcc: undefined symbol: link_error (first needed by gcc.c-torture/execute/20030216-1.c)
+gcc.c-torture/execute/20030323-1.c	c	CFAIL@O0,CFAIL@O3	gcc.c-torture/execute/20030323-1.c:8:18: error: only the current frame can be asked for
+gcc.c-torture/execute/20030501-1.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/execute/20031003-1.c	e	RFAIL@O0,RFAIL@O3	a float converted to an int that cannot hold it: undefined
+gcc.c-torture/execute/20040423-1.c	c	RFAIL@O0,RFAIL@O3	a variable length array as a member of a structure; alignment of a function by attribute
+gcc.c-torture/execute/20040520-1.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/execute/20041114-1.c	e	CFAIL@O3	expects a call to be optimised away: mcc: undefined symbol: link_failure (first needed by gcc.c-torture/execute/20041114-1.c)
+gcc.c-torture/execute/20041124-1.c	c	CFAIL@O0,CFAIL@O3	_Complex of an integer type
+gcc.c-torture/execute/20041201-1.c	c	CFAIL@O0,CFAIL@O3	_Complex of an integer type
+gcc.c-torture/execute/20041218-2.c	c	RFAIL@O0,RFAIL@O3	a variable length array as a member of a structure; alignment of a function by attribute
+gcc.c-torture/execute/20050121-1.c	c	CFAIL@O0,CFAIL@O3	_Complex of an integer type
+gcc.c-torture/execute/20050316-1.c	c	CFAIL@O0,CFAIL@O3	GNU vectors (conversions, comparisons, vector with scalar, subscripts): gcc.c-torture/execute/20050316-1.c:15:22: error: invalid cast
+gcc.c-torture/execute/20050316-2.c	c	CFAIL@O0,CFAIL@O3	GNU vectors (conversions, comparisons, vector with scalar, subscripts): gcc.c-torture/execute/20050316-2.c:17:10: error: invalid cast
+gcc.c-torture/execute/20050316-3.c	c	CFAIL@O0,CFAIL@O3	GNU vectors (conversions, comparisons, vector with scalar, subscripts): gcc.c-torture/execute/20050316-3.c:12:25: error: invalid cast
+gcc.c-torture/execute/20050607-1.c	c	CFAIL@O0,CFAIL@O3	GNU vectors (conversions, comparisons, vector with scalar, subscripts): gcc.c-torture/execute/20050607-1.c:12:13: error: invalid cast
+gcc.c-torture/execute/20061220-1.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/execute/20070614-1.c	c	CFAIL@O0,CFAIL@O3	_Complex of an integer type
+gcc.c-torture/execute/20070919-1.c	c	RFAIL@O0,RFAIL@O3	a variable length array as a member of a structure; alignment of a function by attribute
+gcc.c-torture/execute/20090219-1.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/execute/20090711-1.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol div in gcc.c-torture/execute/20090711-1.c and linux-x64/lib/libc.a(stdlib.o)
+gcc.c-torture/execute/20230630-2.c	c	RFAIL@O0,RFAIL@O3	attribute scalar_storage_order
+gcc.c-torture/execute/20230630-4.c	c	RFAIL@O0,RFAIL@O3	attribute scalar_storage_order
+gcc.c-torture/execute/920415-1.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/execute/920428-2.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/execute/920501-7.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/execute/920612-2.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/execute/920721-4.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/execute/921017-1.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/execute/921215-1.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/execute/931002-1.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/execute/960512-1.c	c	CFAIL@O0,CFAIL@O3	GNU vectors (conversions, comparisons, vector with scalar, subscripts): gcc.c-torture/execute/960512-1.c:21:5: error: scalar value required
+gcc.c-torture/execute/960909-1.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol ffs in gcc.c-torture/execute/960909-1.c and linux-x64/lib/libc.a(posix.o)
+gcc.c-torture/execute/990208-1.c	e	RFAIL@O3	expects what GCC's optimiser does with label addresses and __builtin_constant_p
+gcc.c-torture/execute/990413-2.c	c	CFAIL@O0,CFAIL@O3	inline assembly: gcc.c-torture/execute/990413-2.c:19:9: error: unsupported asm output operand
+gcc.c-torture/execute/991014-1.c	e	RFAIL@O0,RFAIL@O3	an object larger than half the address space
+gcc.c-torture/execute/align-3.c	c	RFAIL@O0,RFAIL@O3	a variable length array as a member of a structure; alignment of a function by attribute
+gcc.c-torture/execute/bcp-1.c	e	RFAIL@O3	expects what GCC's optimiser does with label addresses and __builtin_constant_p
+gcc.c-torture/execute/bitfld-3.c	e	RFAIL@O0,RFAIL@O3	GCC does the arithmetic of a bit-field wider than int in the field's own width
+gcc.c-torture/execute/bitfld-5.c	e	RFAIL@O0,RFAIL@O3	GCC does the arithmetic of a bit-field wider than int in the field's own width
+gcc.c-torture/execute/built-in-setjmp.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_longjmp
+gcc.c-torture/execute/builtin-types-compatible-p.c	a	RFAIL@O0,RFAIL@O3	two enumerated types are compatible: an enumeration is its integer type in mcc
+gcc.c-torture/execute/comp-goto-2.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/execute/compare-3.c	e	CFAIL@O3	expects a call to be optimised away: mcc: undefined symbol: link_error0 (first needed by gcc.c-torture/execute/compare-3.c)
+gcc.c-torture/execute/complex-2.c	c	CFAIL@O0,CFAIL@O3	complex: gcc.c-torture/execute/complex-2.c:11:25: error: initializer is not a constant
+gcc.c-torture/execute/complex-5.c	c	CFAIL@O0,CFAIL@O3	complex: gcc.c-torture/execute/complex-5.c:10:24: error: initializer is not a constant
+gcc.c-torture/execute/complex-6.c	c	CFAIL@O0,CFAIL@O3	complex: gcc.c-torture/execute/complex-6.c:39:1: error: invalid operand to unary '~'
+gcc.c-torture/execute/complex-7.c	c	CFAIL@O0,CFAIL@O3	complex: gcc.c-torture/execute/complex-7.c:5:30: error: initializer is not a constant
+gcc.c-torture/execute/eeprof-1.c	c	RFAIL@O0,RFAIL@O3	-finstrument-functions
+gcc.c-torture/execute/fprintf-chk-1.c	e	RFAIL@O3	expects the call of the checking function to stay a call when optimising
+gcc.c-torture/execute/nest-align-1.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/execute/nest-stdar-1.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/execute/nestfunc-1.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/execute/nestfunc-2.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/execute/nestfunc-3.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/execute/nestfunc-5.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/execute/nestfunc-6.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/execute/nestfunc-7.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/execute/pr103405.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/execute/pr104604.c	c	CFAIL@O0,CFAIL@O3	_Complex of an integer type
+gcc.c-torture/execute/pr109040.c	c	CFAIL@O0,CFAIL@O3	GNU vectors (conversions, comparisons, vector with scalar, subscripts): gcc.c-torture/execute/pr109040.c:10:34: error: incompatible initializer
+gcc.c-torture/execute/pr110817-1.c	c	CFAIL@O0,CFAIL@O3	GNU vectors (conversions, comparisons, vector with scalar, subscripts): gcc.c-torture/execute/pr110817-1.c:9:23: error: incompatible initializer
+gcc.c-torture/execute/pr110817-2.c	c	CFAIL@O0,CFAIL@O3	GNU vectors (conversions, comparisons, vector with scalar, subscripts): gcc.c-torture/execute/pr110817-2.c:11:27: error: incompatible initializer
+gcc.c-torture/execute/pr110817-3.c	c	CFAIL@O0,CFAIL@O3	GNU vectors (conversions, comparisons, vector with scalar, subscripts): gcc.c-torture/execute/pr110817-3.c:9:27: error: incompatible initializer
+gcc.c-torture/execute/pr22061-3.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/execute/pr22061-4.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/execute/pr24135.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/execute/pr32244-1.c	e	RFAIL@O0,RFAIL@O3	GCC does the arithmetic of a bit-field wider than int in the field's own width
+gcc.c-torture/execute/pr34971.c	e	RFAIL@O0,RFAIL@O3	GCC does the arithmetic of a bit-field wider than int in the field's own width
+gcc.c-torture/execute/pr38151.c	c	CFAIL@O0,CFAIL@O3	_Complex of an integer type
+gcc.c-torture/execute/pr41935.c	c	CFAIL@O0,CFAIL@O3	gcc.c-torture/execute/pr41935.c:9:27: error: member has an incomplete type
+gcc.c-torture/execute/pr47237.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_apply
+gcc.c-torture/execute/pr49218.c	c	CFAIL@O0,CFAIL@O3	gcc.c-torture/execute/pr49218.c:11:10: error: invalid conversion to a 128-bit integer
+gcc.c-torture/execute/pr51447.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/execute/pr56837.c	c	CFAIL@O0,CFAIL@O3	_Complex of an integer type
+gcc.c-torture/execute/pr60003.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_longjmp
+gcc.c-torture/execute/pr64242.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_longjmp
+gcc.c-torture/execute/pr71494.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/execute/pr82210.c	c	RFAIL@O0,RFAIL@O3	a variable length array as a member of a structure; alignment of a function by attribute
+gcc.c-torture/execute/pr84169.c	c	CFAIL@O0,CFAIL@O3	gcc.c-torture/execute/pr84169.c:14:3: error: unsupported operands of an overflow builtin
+gcc.c-torture/execute/pr84521.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_longjmp
+gcc.c-torture/execute/pr85331.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_shuffle
+gcc.c-torture/execute/pr94591.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_shuffle
+gcc.c-torture/execute/printf-chk-1.c	e	RFAIL@O3	expects the call of the checking function to stay a call when optimising
+gcc.c-torture/execute/shiftopt-1.c	e	CFAIL@O3	expects a call to be optimised away: mcc: undefined symbol: link_error (first needed by gcc.c-torture/execute/shiftopt-1.c)
+gcc.c-torture/execute/simd-4.c	c	CFAIL@O0,CFAIL@O3	GNU vectors (conversions, comparisons, vector with scalar, subscripts): gcc.c-torture/execute/simd-4.c:12:10: error: invalid cast
+gcc.c-torture/execute/va-arg-pack-1.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_va_arg_pack
+gcc.c-torture/execute/vfprintf-chk-1.c	e	RFAIL@O3	expects the call of the checking function to stay a call when optimising
+gcc.c-torture/execute/vprintf-chk-1.c	e	RFAIL@O3	expects the call of the checking function to stay a call when optimising

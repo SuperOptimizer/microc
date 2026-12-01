@@ -1,0 +1,9 @@
+# 8cc: the tests that do not pass at -O0 and at -O3 (x86-64 Linux, static, mcc's own C library), tests/torture.sh
+# name, category, what happens at which level, why; tab separated. The categories (tests/torture/classify.awk):
+# a mcc bug; b missing standard C; c missing GNU extension; d C library gap; e undefined or implementation-defined
+# behaviour, another target or GCC's own workings; f diagnostics only
+test/float.c	e	RFAIL@O0,RFAIL@O3	8cc's own values (long double of 80 bits, #line inside a macro call)
+test/import.c	c	CFAIL@O0,CFAIL@O3	test/import.c:6:2: error: invalid preprocessing directive #import
+test/initializer.c	c	CFAIL@O0,CFAIL@O3	test/initializer.c:35:17: error: expected expression before '{'
+test/line.c	e	RFAIL@O0,RFAIL@O3	8cc's own values (long double of 80 bits, #line inside a macro call)
+test/macro.c	c	CFAIL@O0,CFAIL@O3	test/macro.c:27:5: error: '__BASE_FILE__' undeclared

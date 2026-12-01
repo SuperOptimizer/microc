@@ -1,0 +1,13 @@
+# llvm-bench: the tests that do not pass at -O0 and at -O3 (x86-64 Linux, static, mcc's own C library), tests/torture.sh
+# name, category, what happens at which level, why; tab separated. The categories (tests/torture/classify.awk):
+# a mcc bug; b missing standard C; c missing GNU extension; d C library gap; e undefined or implementation-defined
+# behaviour, another target or GCC's own workings; f diagnostics only
+Benchmarks/BenchmarkGame/Large/fasta.c	d	CFAIL@O0,CFAIL@O3	Benchmarks/BenchmarkGame/Large/fasta.c:11:2: error: cannot find include file 'err.h'
+Benchmarks/BenchmarkGame/puzzle.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol rand in Benchmarks/BenchmarkGame/puzzle.c and linux-x64/lib/libc.a(stdlib.o)
+Benchmarks/CoyoteBench/huffbench.c	d	CFAIL@O0,CFAIL@O3	Benchmarks/CoyoteBench/huffbench.c:35:2: error: cannot find include file 'memory.h'
+Benchmarks/McGill/misr.c	e	CFAIL@O0,CFAIL@O3	pre-C99 code under a C99+ -std, or a type mcc does not have: Benchmarks/McGill/misr.c:126:9: warning: implicit declaration of function 'seed48' as int seed48()
+Benchmarks/Misc/aarch64-init-cpu-features.c	e	CFAIL@O0,CFAIL@O3	for another target
+Benchmarks/Misc/mandel-2.c	c	CFAIL@O0,CFAIL@O3	_Complex of an integer type
+Benchmarks/Misc/oourafft.c	d	CFAIL@O0,CFAIL@O3	Benchmarks/Misc/oourafft.c:2:2: error: cannot find include file 'memory.h'
+Benchmarks/Polybench/linear-algebra/kernels/doitgen/doitgen.c	e	CFAIL@O0,CFAIL@O3	the test's own source does not compile with the flags its build gives
+Benchmarks/Polybench/stencils/heat-3d/heat-3d.c	e	CFAIL@O0,CFAIL@O3	the test's own source does not compile with the flags its build gives

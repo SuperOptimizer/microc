@@ -57,7 +57,7 @@ compile1() {
     rc=$?
     cstat=0
     [ $rc = 0 ] && return 0
-    msg=$(grep -v '^ *$' "$out/cc.$lv.log" | grep -m1 -i 'error\|mcc:\|undefined\|:' | sed "s|$T_ROOT/||g;s|$out/||g" | cut -c1-200 | tr '\t' ' ')
+    msg=$(grep -v '^ *$' "$out/cc.$lv.log" | grep -m1 -i 'error\|mcc:\|undefined\|:' | sed "s|$T_ROOT/||g;s|$out/||g;s|${MCC%/*}/||g" | cut -c1-200 | tr '\t' ' ')
     [ -n "$msg" ] || msg=$(head -1 "$out/cc.$lv.log" | cut -c1-200 | tr '\t' ' ')
     if [ $rc = 124 ] || [ $rc = 137 ]; then cstat=CTIMEOUT
     elif [ $rc -ge 128 ]; then cstat=CCRASH; msg="signal $((rc - 128)) $msg"

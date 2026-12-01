@@ -1,0 +1,311 @@
+# gcc-dg-torture: the tests that do not pass at -O0 and at -O3 (x86-64 Linux, static, mcc's own C library), tests/torture.sh
+# name, category, what happens at which level, why; tab separated. The categories (tests/torture/classify.awk):
+# a mcc bug; b missing standard C; c missing GNU extension; d C library gap; e undefined or implementation-defined
+# behaviour, another target or GCC's own workings; f diagnostics only
+gcc.dg/torture/20110718-1.c	e	RFAIL@O0,RFAIL@O3	GCC does the arithmetic of a bit-field wider than int in the field's own width
+gcc.dg/torture/20191011-1.c	c	CFAIL@O0,CFAIL@O3	gcc.dg/torture/20191011-1.c:10:28: error: expected ')' before '('
+gcc.dg/torture/arm-fp16-compile-assign.c	e	CFAIL@O0,CFAIL@O3	for another target
+gcc.dg/torture/arm-fp16-compile-convert.c	e	CFAIL@O0,CFAIL@O3	for another target
+gcc.dg/torture/arm-fp16-int-convert-ieee.c	e	CFAIL@O0,CFAIL@O3	for another target
+gcc.dg/torture/arm-fp16-ops-1.c	e	CFAIL@O0,CFAIL@O3	for another target
+gcc.dg/torture/arm-fp16-ops-2.c	e	CFAIL@O0,CFAIL@O3	for another target
+gcc.dg/torture/asm-subreg-1.c	c	CFAIL@O0,CFAIL@O3	inline assembly: gcc.dg/torture/asm-subreg-1.c:13:11: error: asm operand is not a constant
+gcc.dg/torture/bfloat16-basic.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/bfloat16-builtin-issignaling-1.c	e	CFAIL@O0,CFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/bfloat16-builtin.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/bfloat16-complex.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/bitint-1.c	b	CFAIL@O0,CFAIL@O3	_BitInt (C23)
+gcc.dg/torture/bitint-11.c	b	CFAIL@O0,CFAIL@O3	_BitInt (C23)
+gcc.dg/torture/bitint-2.c	b	CFAIL@O0,CFAIL@O3	_BitInt (C23)
+gcc.dg/torture/bitint-28.c	b	CFAIL@O0,CFAIL@O3	_BitInt (C23)
+gcc.dg/torture/bitint-30.c	b	CFAIL@O0,CFAIL@O3	_BitInt (C23)
+gcc.dg/torture/bitint-49.c	b	CFAIL@O0,CFAIL@O3	_BitInt (C23)
+gcc.dg/torture/bitint-50.c	b	CFAIL@O0,CFAIL@O3	_BitInt (C23)
+gcc.dg/torture/bitint-52.c	b	CFAIL@O0,CFAIL@O3	_BitInt (C23)
+gcc.dg/torture/bitint-54.c	b	CFAIL@O0,CFAIL@O3	_BitInt (C23)
+gcc.dg/torture/bitint-58.c	b	CFAIL@O0,CFAIL@O3	_BitInt (C23)
+gcc.dg/torture/bitint-64.c	b	CFAIL@O0,CFAIL@O3	_BitInt (C23)
+gcc.dg/torture/bitint-72.c	b	CFAIL@O0,CFAIL@O3	_BitInt (C23)
+gcc.dg/torture/bitint-73.c	b	CFAIL@O0,CFAIL@O3	_BitInt (C23)
+gcc.dg/torture/builtin-attr-1.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_drem
+gcc.dg/torture/builtin-complex-1.c	c	CFAIL@O0,CFAIL@O3	complex: gcc.dg/torture/builtin-complex-1.c:95:3: error: initializer is not a constant
+gcc.dg/torture/builtin-convert-1.c	c	CFAIL@O3	builtin __builtin_lceill
+gcc.dg/torture/builtin-convert-2.c	c	CFAIL@O3	builtin __builtin_lceil
+gcc.dg/torture/builtin-convert-3.c	c	CFAIL@O3	builtin mcc: undefined symbol: __builtin_llfloorl (first needed by gcc.dg/torture/builtin-convert-3.c)
+gcc.dg/torture/builtin-cproj-1.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_cprojf
+gcc.dg/torture/builtin-cproj-2.c	c	CFAIL@O3	builtin __builtin_cprojf
+gcc.dg/torture/builtin-ctype-1.c	e	CFAIL@O3	expects a call to be optimised away: mcc: undefined symbol: link_failure_isalnum (first needed by gcc.dg/torture/builtin-ctype-1.c)
+gcc.dg/torture/builtin-ctype-2.c	e	CFAIL@O3	expects a call to be optimised away: mcc: undefined symbol: link_failure_isdigit_cst_true (first needed by gcc.dg/torture/builtin-ctype-2.c)
+gcc.dg/torture/builtin-explog-1.c	e	CFAIL@O0,CFAIL@O3	expects a call to be optimised away: mcc: undefined symbol: link_failure_expXexp (first needed by gcc.dg/torture/builtin-explog-1.c)
+gcc.dg/torture/builtin-fp-int-inexact-c23.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol floorl in gcc.dg/torture/builtin-fp-int-inexact-c23.c and linux-x64/lib/libc.a(math99_x64.o)
+gcc.dg/torture/builtin-fp-int-inexact.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol floorl in gcc.dg/torture/builtin-fp-int-inexact.c and linux-x64/lib/libc.a(math99_x64.o)
+gcc.dg/torture/builtin-frexp-1.c	e	CFAIL@O0,CFAIL@O3	expects a call to be optimised away: mcc: undefined symbol: link_error (first needed by gcc.dg/torture/builtin-frexp-1.c)
+gcc.dg/torture/builtin-integral-1.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_lceil
+gcc.dg/torture/builtin-iseqsig-1.c	e	RFAIL@O0,RFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/builtin-iseqsig-2.c	e	RFAIL@O0,RFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/builtin-iseqsig-3.c	e	RFAIL@O0,RFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/builtin-isinf_sign-1.c	e	CFAIL@O0,CFAIL@O3	expects a call to be optimised away: mcc: undefined symbol: link_error (first needed by gcc.dg/torture/builtin-isinf_sign-1.c)
+gcc.dg/torture/builtin-issignaling-1.c	e	RFAIL@O0,RFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/builtin-ldexp-1.c	e	CFAIL@O0,CFAIL@O3	expects a call to be optimised away: mcc: undefined symbol: link_error (first needed by gcc.dg/torture/builtin-ldexp-1.c)
+gcc.dg/torture/builtin-logb-1.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_significandf
+gcc.dg/torture/builtin-math-1.c	e	CFAIL@O0,CFAIL@O3	expects a call to be optimised away: mcc: undefined symbol: link_error (first needed by gcc.dg/torture/builtin-math-1.c)
+gcc.dg/torture/builtin-math-2.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_y0f
+gcc.dg/torture/builtin-math-3.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_pow10f
+gcc.dg/torture/builtin-math-4.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_j0f
+gcc.dg/torture/builtin-math-5.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_csqrtf
+gcc.dg/torture/builtin-math-6.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_cacosf
+gcc.dg/torture/builtin-math-7.c	c	CFAIL@O0,CFAIL@O3	gcc.dg/torture/builtin-math-7.c:65:3: error: initializer is not a constant
+gcc.dg/torture/builtin-math-8.c	e	CFAIL@O0,CFAIL@O3	expects a call to be optimised away: mcc: undefined symbol: link_error (first needed by gcc.dg/torture/builtin-math-8.c)
+gcc.dg/torture/builtin-minmax-1.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_lceilf
+gcc.dg/torture/builtin-modf-1.c	e	CFAIL@O0,CFAIL@O3	expects a call to be optimised away: mcc: undefined symbol: link_error (first needed by gcc.dg/torture/builtin-modf-1.c)
+gcc.dg/torture/builtin-nonneg-1.c	c	CFAIL@O0,CFAIL@O3	builtin mcc: undefined symbol: __builtin_llfloorl (first needed by gcc.dg/torture/builtin-nonneg-1.c)
+gcc.dg/torture/builtin-noret-1.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol _exit in gcc.dg/torture/builtin-noret-1.c and linux-x64/lib/libc.a(lxsys.o)
+gcc.dg/torture/builtin-noret-2.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol _exit in gcc.dg/torture/builtin-noret-2.c and linux-x64/lib/libc.a(lxsys.o)
+gcc.dg/torture/builtin-power-1.c	e	CFAIL@O0,CFAIL@O3	expects a call to be optimised away: mcc: undefined symbol: link_failure_pow_x_pow (first needed by gcc.dg/torture/builtin-power-1.c)
+gcc.dg/torture/builtin-round-roundeven.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_roundeven
+gcc.dg/torture/builtin-rounding-1.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_lfloor
+gcc.dg/torture/builtin-sin-mpfr-1.c	e	CFAIL@O0,CFAIL@O3	expects a call to be optimised away: mcc: undefined symbol: link_error (first needed by gcc.dg/torture/builtin-sin-mpfr-1.c)
+gcc.dg/torture/builtin-sqrt-cmp-1.c	e	CFAIL@O0,CFAIL@O3	expects a call to be optimised away: mcc: undefined symbol: link_error (first needed by gcc.dg/torture/builtin-sqrt-cmp-1.c)
+gcc.dg/torture/builtin-symmetric-1.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_ccosf
+gcc.dg/torture/builtin-wctype-1.c	e	CFAIL@O3	expects a call to be optimised away: mcc: undefined symbol: link_failure_iswalpha (first needed by gcc.dg/torture/builtin-wctype-1.c)
+gcc.dg/torture/float128-basic.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float128-builtin-issignaling-1.c	e	CFAIL@O0,CFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/float128-builtin.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float128-complex.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float128-exact-underflow.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float128-extendxf-underflow.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float128-floath.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float128-ieee-nan.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float128-mul-underflow.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float128-nan-floath.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float128-tg-2.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float128-tg-3.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float128-tg.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float128-truncdf-underflow.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float128-truncsf-underflow.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float128x-basic.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float128x-builtin-issignaling-1.c	e	CFAIL@O0,CFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/float128x-builtin.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float128x-complex.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float128x-floath.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float128x-nan-floath.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float128x-nan.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float128x-tg-2.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float128x-tg-3.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float128x-tg.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float16-basic.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float16-builtin-issignaling-1.c	e	CFAIL@O0,CFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/float16-builtin.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float16-complex.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float16-floath.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float16-nan-floath.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float16-nan.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float16-tg-2.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float16-tg-3.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float16-tg.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float32-basic.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float32-builtin-issignaling-1.c	e	CFAIL@O0,CFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/float32-builtin.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float32-complex.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float32-floath.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float32-nan-floath.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float32-nan.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float32-tg-2.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float32-tg-3.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float32-tg.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float32x-basic.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float32x-builtin-issignaling-1.c	e	CFAIL@O0,CFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/float32x-builtin.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float32x-complex.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float32x-floath.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float32x-nan-floath.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float32x-nan.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float32x-tg-2.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float32x-tg-3.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float32x-tg.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float64-basic.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float64-builtin-issignaling-1.c	e	CFAIL@O0,CFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/float64-builtin.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float64-complex.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float64-floath.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float64-nan-floath.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float64-nan.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float64-tg-2.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float64-tg-3.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float64-tg.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float64x-basic.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float64x-builtin-issignaling-1.c	e	CFAIL@O0,CFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/float64x-builtin.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float64x-complex.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float64x-floath.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float64x-nan-floath.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float64x-nan.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float64x-tg-2.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float64x-tg-3.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/float64x-tg.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/floatn-convert.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
+gcc.dg/torture/fp-double-convert-float-1.c	e	RFAIL@O0,RFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/fp-int-convert-2.c	e	CFAIL@O0,CFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/fp-int-convert-double.c	e	CFAIL@O0,CFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/fp-int-convert-float.c	e	CFAIL@O0,CFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/fp-int-convert-float128-ieee-timode.c	e	CFAIL@O0,CFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/fp-int-convert-float128-ieee.c	e	CFAIL@O0,CFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/fp-int-convert-float128.c	e	CFAIL@O0,CFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/fp-int-convert-float128x-timode.c	e	CFAIL@O0,CFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/fp-int-convert-float128x.c	e	CFAIL@O0,CFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/fp-int-convert-float16-timode.c	e	CFAIL@O0,CFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/fp-int-convert-float16.c	e	CFAIL@O0,CFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/fp-int-convert-float32-timode.c	e	CFAIL@O0,CFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/fp-int-convert-float32.c	e	CFAIL@O0,CFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/fp-int-convert-float32x-timode.c	e	CFAIL@O0,CFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/fp-int-convert-float32x.c	e	CFAIL@O0,CFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/fp-int-convert-float64-timode.c	e	CFAIL@O0,CFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/fp-int-convert-float64.c	e	CFAIL@O0,CFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/fp-int-convert-float64x-timode.c	e	CFAIL@O0,CFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/fp-int-convert-float64x.c	e	CFAIL@O0,CFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/fp-int-convert-float80-timode.c	e	CFAIL@O0,CFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/fp-int-convert-float80.c	e	CFAIL@O0,CFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/fp-int-convert-long-double.c	e	CFAIL@O0,CFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/fp-int-convert-timode-1.c	e	CFAIL@O0,CFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/fp-int-convert-timode-2.c	e	CFAIL@O0,CFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/fp-int-convert-timode-3.c	e	CFAIL@O0,CFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/fp-int-convert-timode-4.c	e	CFAIL@O0,CFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/fp-int-convert-timode.c	e	CFAIL@O0,CFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/fp-uint64-convert-double-1.c	e	RFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/fp-uint64-convert-double-2.c	e	RFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/hardbool-5a.c	c	RFAIL@O0,RFAIL@O3	attribute hardbool
+gcc.dg/torture/hardbool-i-5a.c	c	RFAIL@O0,RFAIL@O3	attribute hardbool
+gcc.dg/torture/hardbool-i.c	c	RFAIL@O0,RFAIL@O3	attribute hardbool
+gcc.dg/torture/hardbool-ll-5a.c	c	RFAIL@O0,RFAIL@O3	attribute hardbool
+gcc.dg/torture/hardbool-ll.c	c	RFAIL@O0,RFAIL@O3	attribute hardbool
+gcc.dg/torture/hardbool-s-5a.c	c	RFAIL@O0,RFAIL@O3	attribute hardbool
+gcc.dg/torture/hardbool-s.c	c	RFAIL@O0,RFAIL@O3	attribute hardbool
+gcc.dg/torture/hardbool-ul-5a.c	c	RFAIL@O0,RFAIL@O3	attribute hardbool
+gcc.dg/torture/hardbool-ul.c	c	RFAIL@O0,RFAIL@O3	attribute hardbool
+gcc.dg/torture/hardbool-us-5a.c	c	RFAIL@O0,RFAIL@O3	attribute hardbool
+gcc.dg/torture/hardbool-us.c	c	RFAIL@O0,RFAIL@O3	attribute hardbool
+gcc.dg/torture/hardbool.c	c	RFAIL@O0,RFAIL@O3	attribute hardbool
+gcc.dg/torture/inf-compare-1-float.c	e	RFAIL@O0,RFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/inf-compare-1.c	e	RFAIL@O0,RFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/inf-compare-2-float.c	e	RFAIL@O0,RFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/inf-compare-2.c	e	RFAIL@O0,RFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/inf-compare-3-float.c	e	RFAIL@O0,RFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/inf-compare-3.c	e	RFAIL@O0,RFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/inf-compare-4-float.c	e	RFAIL@O0,RFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/inf-compare-4.c	e	RFAIL@O0,RFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/inline-2.c	e	CFAIL@O0	expects a call to be optimised away: mcc: undefined symbol: foo2 (first needed by gcc.dg/torture/inline-2.c)
+gcc.dg/torture/inline-mem-move-1.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_bcopy
+gcc.dg/torture/mips-clobber-at.c	e	CFAIL@O0,CFAIL@O3	for another target
+gcc.dg/torture/mips-hilo-2.c	e	CFAIL@O0,CFAIL@O3	for another target
+gcc.dg/torture/nested-fn-1.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.dg/torture/no-callee-saved-run-1a.c	e	CFAIL@O0,CFAIL@O3	expects a call to be optimised away: mcc: undefined symbol: bar0 (first needed by gcc.dg/torture/no-callee-saved-run-1a.c)
+gcc.dg/torture/pr100329.c	c	CFAIL@O0,CFAIL@O3	asm goto
+gcc.dg/torture/pr100398.c	c	CFAIL@O0,CFAIL@O3	asm goto
+gcc.dg/torture/pr100519.c	c	CFAIL@O0,CFAIL@O3	asm goto
+gcc.dg/torture/pr100778.c	e	CFAIL@O0,CFAIL@O3	pre-C99 code under a C99+ -std, or a type mcc does not have: gcc.dg/torture/pr100778.c:24:3: error: call to undeclared function 'feenableexcept'; ISO C99 and later do not support implicit function declarations
+gcc.dg/torture/pr103181.c	c	CFAIL@O0,CFAIL@O3	GNU vectors (conversions, comparisons, vector with scalar, subscripts): gcc.dg/torture/pr103181.c:13:33: error: invalid cast
+gcc.dg/torture/pr104402.c	c	CFAIL@O0,CFAIL@O3	_Complex of an integer type
+gcc.dg/torture/pr106971.c	c	CFAIL@O0,CFAIL@O3	GNU vectors (conversions, comparisons, vector with scalar, subscripts): gcc.dg/torture/pr106971.c:10:20: error: scalar value required
+gcc.dg/torture/pr110228.c	c	CFAIL@O0,CFAIL@O3	mcc: gcc.dg/torture/pr110228.c:23: error: bad operand reference in inline assembly
+gcc.dg/torture/pr110422.c	c	CFAIL@O0,CFAIL@O3	asm goto
+gcc.dg/torture/pr112487.c	e	CFAIL@O0,CFAIL@O3	pre-C99 code under a C99+ -std, or a type mcc does not have: gcc.dg/torture/pr112487.c:13:32: warning: implicit declaration of function 'f2' as int f2()
+gcc.dg/torture/pr113126.c	c	CFAIL@O0,CFAIL@O3	GNU vectors (conversions, comparisons, vector with scalar, subscripts): gcc.dg/torture/pr113126.c:14:13: error: incompatible types in assignment
+gcc.dg/torture/pr116454-1.c	c	CFAIL@O0,CFAIL@O3	complex: gcc.dg/torture/pr116454-1.c:13:8: error: invalid integer constant '1j'
+gcc.dg/torture/pr116454-2.c	c	CFAIL@O0,CFAIL@O3	complex: gcc.dg/torture/pr116454-2.c:8:12: error: invalid integer constant '1j'
+gcc.dg/torture/pr116480-1.c	c	CFAIL@O0,CFAIL@O3	gcc.dg/torture/pr116480-1.c:6:10: error: the operand must be an integer of at most 64 bits
+gcc.dg/torture/pr116480-2.c	e	CFAIL@O0,CFAIL@O3	pre-C99 code under a C99+ -std, or a type mcc does not have: gcc.dg/torture/pr116480-2.c:4:22: error: type specifier missing, defaults to 'int'; ISO C99 and later do not support implicit int
+gcc.dg/torture/pr117138.c	c	CFAIL@O0,CFAIL@O3	_Complex of an integer type
+gcc.dg/torture/pr117363-1.c	c	CFAIL@O0,CFAIL@O3	gcc.dg/torture/pr117363-1.c:12:1: error: expected ';' before 'test2'
+gcc.dg/torture/pr117417.c	c	CFAIL@O0,CFAIL@O3	_Complex of an integer type
+gcc.dg/torture/pr117476-2.c	c	CFAIL@O0,CFAIL@O3	gcc.dg/torture/pr117476-2.c:11:8: error: unsupported operands of an overflow builtin
+gcc.dg/torture/pr117492-1.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_stdc_rotate_left
+gcc.dg/torture/pr117859-2.c	c	CFAIL@O0,CFAIL@O3	gcc.dg/torture/pr117859-2.c:6:29: error: expected ')' before '('
+gcc.dg/torture/pr118171.c	c	CFAIL@O0,CFAIL@O3	_Complex of an integer type
+gcc.dg/torture/pr118184.c	e	CFAIL@O0,CFAIL@O3	pre-C99 code under a C99+ -std, or a type mcc does not have: gcc.dg/torture/pr118184.c:5:3: error: type specifier missing, defaults to 'int'; ISO C99 and later do not support implicit int
+gcc.dg/torture/pr120369-1.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_cabs
+gcc.dg/torture/pr16104-1.c	c	CFAIL@O0,CFAIL@O3	GNU vectors (conversions, comparisons, vector with scalar, subscripts): gcc.dg/torture/pr16104-1.c:16:22: error: invalid cast
+gcc.dg/torture/pr18582-1.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_ia32_loaddqu
+gcc.dg/torture/pr19683-1.c	c	CFAIL@O0,CFAIL@O3	inline assembly: gcc.dg/torture/pr19683-1.c:29: error: assembler: syntax error at #
+gcc.dg/torture/pr20314-2.c	c	CFAIL@O0,CFAIL@O3	inline assembly: gcc.dg/torture/pr20314-2.c:28:11: error: asm operand is not a constant
+gcc.dg/torture/pr25967-1.c	c	RFAIL@O0,RFAIL@O3	attribute interrupt (x86 interrupt handlers)
+gcc.dg/torture/pr25967-2.c	c	RFAIL@O0,RFAIL@O3	attribute interrupt (x86 interrupt handlers)
+gcc.dg/torture/pr26898-1.c	e	CFAIL@O0	expects a call to be optimised away: mcc: undefined symbol: link_error (first needed by gcc.dg/torture/pr26898-1.c)
+gcc.dg/torture/pr27302-2.c	e	CFAIL@O0,CFAIL@O3	expects a call to be optimised away: mcc: undefined symbol: link_error (first needed by gcc.dg/torture/pr27302-2.c)
+gcc.dg/torture/pr27302.c	e	CFAIL@O0,CFAIL@O3	expects a call to be optimised away: mcc: undefined symbol: link_error (first needed by gcc.dg/torture/pr27302.c)
+gcc.dg/torture/pr40470-1.c	c	CFAIL@O0,CFAIL@O3	gcc.dg/torture/pr40470-1.c:13:23: error: 'NULL' undeclared
+gcc.dg/torture/pr40470-2.c	c	CFAIL@O0,CFAIL@O3	gcc.dg/torture/pr40470-2.c:15:23: error: 'NULL' undeclared
+gcc.dg/torture/pr40470-3.c	c	CFAIL@O0,CFAIL@O3	gcc.dg/torture/pr40470-3.c:13:23: error: 'NULL' undeclared
+gcc.dg/torture/pr40470-4.c	c	CFAIL@O0,CFAIL@O3	gcc.dg/torture/pr40470-4.c:15:23: error: 'NULL' undeclared
+gcc.dg/torture/pr41993.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_return
+gcc.dg/torture/pr46068.c	c	CFAIL@O0,CFAIL@O3	asm goto
+gcc.dg/torture/pr48044.c	c	CFAIL@O0,CFAIL@O3	mcc: alias of 'b', which is not declared
+gcc.dg/torture/pr50444.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_ia32_pxor128
+gcc.dg/torture/pr52451.c	e	RFAIL@O0,RFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/pr53589.c	c	CFAIL@O0,CFAIL@O3	asm goto
+gcc.dg/torture/pr54127.c	c	CFAIL@O0,CFAIL@O3	asm goto
+gcc.dg/torture/pr57147-2.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_longjmp
+gcc.dg/torture/pr58670.c	c	CFAIL@O0,CFAIL@O3	asm goto
+gcc.dg/torture/pr59330.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol free in gcc.dg/torture/pr59330.c and linux-x64/lib/libc.a(stdlib.o)
+gcc.dg/torture/pr61772.c	c	CFAIL@O0,CFAIL@O3	asm goto
+gcc.dg/torture/pr67609.c	c	CFAIL@O0,CFAIL@O3	GNU vectors (conversions, comparisons, vector with scalar, subscripts): gcc.dg/torture/pr67609.c:18:21: error: incompatible types in assignment
+gcc.dg/torture/pr67619.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_unwind_init
+gcc.dg/torture/pr67794.c	c	CFAIL@O0,CFAIL@O3	inline assembly: gcc.dg/torture/pr67794.c:7:11: error: asm operand is not a constant
+gcc.dg/torture/pr68037-1.c	c	RFAIL@O0,RFAIL@O3	attribute interrupt (x86 interrupt handlers)
+gcc.dg/torture/pr68037-2.c	c	RFAIL@O0,RFAIL@O3	attribute interrupt (x86 interrupt handlers)
+gcc.dg/torture/pr68037-3.c	c	RFAIL@O0,RFAIL@O3	attribute interrupt (x86 interrupt handlers)
+gcc.dg/torture/pr68264.c	e	RFAIL@O0,RFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/pr68661-1a.c	e	CFAIL@O0,CFAIL@O3	expects a call to be optimised away: mcc: undefined symbol: bar0 (first needed by gcc.dg/torture/pr68661-1a.c)
+gcc.dg/torture/pr70123.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_va_arg_pack
+gcc.dg/torture/pr70310.c	c	CFAIL@O0,CFAIL@O3	GNU vectors (conversions, comparisons, vector with scalar, subscripts): gcc.dg/torture/pr70310.c:8:42: error: incompatible initializer
+gcc.dg/torture/pr70370.c	c	CFAIL@O0,CFAIL@O3	inline assembly: gcc.dg/torture/pr70370.c:6:11: error: unsupported asm output operand
+gcc.dg/torture/pr71020.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_significand
+gcc.dg/torture/pr71606.c	c	CFAIL@O0,CFAIL@O3	_Complex of an integer type
+gcc.dg/torture/pr79244.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_setjmp
+gcc.dg/torture/pr79536.c	c	CFAIL@O0,CFAIL@O3	complex: gcc.dg/torture/pr79536.c:7:22: error: invalid integer constant '1i'
+gcc.dg/torture/pr79908.c	c	CFAIL@O0,CFAIL@O3	_Complex of an integer type
+gcc.dg/torture/pr80122.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_va_arg_pack_len
+gcc.dg/torture/pr80359.c	c	CFAIL@O0,CFAIL@O3	_Complex of an integer type
+gcc.dg/torture/pr8081.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.dg/torture/pr84682-2.c	c	CFAIL@O0,CFAIL@O3	inline assembly: gcc.dg/torture/pr84682-2.c:10:6: error: unsupported asm input operand
+gcc.dg/torture/pr86389.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.dg/torture/pr86438.c	c	CFAIL@O0,CFAIL@O3	gcc.dg/torture/pr86438.c:25:11: error: unsupported operands of an overflow builtin
+gcc.dg/torture/pr86505.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_va_arg_pack_len
+gcc.dg/torture/pr89595.c	c	CFAIL@O0,CFAIL@O3	gcc.dg/torture/pr89595.c:5:23: error: expected ')' before '('
+gcc.dg/torture/pr91323.c	e	RFAIL@O0,RFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/pr92088-1.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.dg/torture/pr92088-2.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.dg/torture/pr92690.c	e	CFAIL@O0,CFAIL@O3	pre-C99 code under a C99+ -std, or a type mcc does not have: gcc.dg/torture/pr92690.c:27:3: error: call to undeclared function 'feenableexcept'; ISO C99 and later do not support implicit function declarations
+gcc.dg/torture/pr93133.c	e	RFAIL@O0,RFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
+gcc.dg/torture/pr93170.c	c	CFAIL@O0,CFAIL@O3	gcc.dg/torture/pr93170.c:23:16: error: invalid operands to a 128-bit operation
+gcc.dg/torture/pr93586.c	c	CFAIL@O0,CFAIL@O3	gcc.dg/torture/pr93586.c:4:19: error: expected ';' before 'foo'
+gcc.dg/torture/pr94439.c	c	CFAIL@O0,CFAIL@O3	gcc.dg/torture/pr94439.c:54:3: error: initializer is not a constant
+gcc.dg/torture/pr94482.c	c	CFAIL@O0,CFAIL@O3	GNU vectors (conversions, comparisons, vector with scalar, subscripts): gcc.dg/torture/pr94482.c:17:8: error: subscripted value is not an array or pointer
+gcc.dg/torture/pr94988.c	e	RFAIL@O3	a store through a short * into the pointer itself: against the aliasing rules
+gcc.dg/torture/pr98219-1.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: gcc.dg/torture/pr98219-1.c:5:2: error: cannot find include file 'x86gprintrin.h'
+gcc.dg/torture/pr98219-2.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: gcc.dg/torture/pr98219-2.c:5:2: error: cannot find include file 'x86gprintrin.h'
+gcc.dg/torture/ssa-fre-5.c	c	CFAIL@O0,CFAIL@O3	gcc.dg/torture/ssa-fre-5.c:8:28: error: expected ')' before '('
+gcc.dg/torture/ssa-fre-6.c	c	CFAIL@O0,CFAIL@O3	gcc.dg/torture/ssa-fre-6.c:8:28: error: expected ')' before '('
+gcc.dg/torture/ssa-fre-7.c	c	CFAIL@O0,CFAIL@O3	gcc.dg/torture/ssa-fre-7.c:8:28: error: expected ')' before '('
+gcc.dg/torture/vector-shuffle1.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_shuffle
+gcc.dg/torture/vshuf-v16hi.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_shuffle
+gcc.dg/torture/vshuf-v16qi.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_shuffle
+gcc.dg/torture/vshuf-v16sf.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_shuffle
+gcc.dg/torture/vshuf-v16si.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_shuffle
+gcc.dg/torture/vshuf-v2df.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_shuffle
+gcc.dg/torture/vshuf-v2di.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_shuffle
+gcc.dg/torture/vshuf-v2sf.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_shuffle
+gcc.dg/torture/vshuf-v2si.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_shuffle
+gcc.dg/torture/vshuf-v32hi.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_shuffle
+gcc.dg/torture/vshuf-v32qi.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_shuffle
+gcc.dg/torture/vshuf-v4df.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_shuffle
+gcc.dg/torture/vshuf-v4di.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_shuffle
+gcc.dg/torture/vshuf-v4hi.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_shuffle
+gcc.dg/torture/vshuf-v4sf.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_shuffle
+gcc.dg/torture/vshuf-v4si.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_shuffle
+gcc.dg/torture/vshuf-v64qi.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_shuffle
+gcc.dg/torture/vshuf-v8df.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_shuffle
+gcc.dg/torture/vshuf-v8di.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_shuffle
+gcc.dg/torture/vshuf-v8hi.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_shuffle
+gcc.dg/torture/vshuf-v8qi.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_shuffle
+gcc.dg/torture/vshuf-v8sf.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_shuffle
+gcc.dg/torture/vshuf-v8si.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_shuffle

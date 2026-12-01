@@ -1,0 +1,32 @@
+# tcc-tests2: the tests that do not pass at -O0 and at -O3 (x86-64 Linux, static, mcc's own C library), tests/torture.sh
+# name, category, what happens at which level, why; tab separated. The categories (tests/torture/classify.awk):
+# a mcc bug; b missing standard C; c missing GNU extension; d C library gap; e undefined or implementation-defined
+# behaviour, another target or GCC's own workings; f diagnostics only
+tests/tests2/03_struct.c	c	OUTDIFF@O0,OUTDIFF@O3	attribute cleanup
+tests/tests2/100_c99array-decls.c	c	CFAIL@O0,CFAIL@O3	tests/tests2/100_c99array-decls.c:38:53: error: integer constant expression required
+tests/tests2/101_cleanup.c	c	OUTDIFF@O0,OUTDIFF@O3	attribute cleanup
+tests/tests2/102_alignas.c	e	OUTDIFF@O0,OUTDIFF@O3	tcc's own output, diagnostics or features (bounds checking, backtraces, its record layouts and messages)
+tests/tests2/104_inline.c	d	CFAIL@O0,CFAIL@O3	mcc: undefined symbol: check_exports (first needed by tests/tests2/104_inline.c)
+tests/tests2/117_builtins.c	e	OUTDIFF@O0,OUTDIFF@O3	tcc's own output, diagnostics or features (bounds checking, backtraces, its record layouts and messages)
+tests/tests2/120_alias.c	e	CFAIL@O0,CFAIL@O3	tcc's own output, diagnostics or features (bounds checking, backtraces, its record layouts and messages)
+tests/tests2/127_asm_goto.c	e	CFAIL@O0,CFAIL@O3	tcc's own output, diagnostics or features (bounds checking, backtraces, its record layouts and messages)
+tests/tests2/133_old_func.c	c	CFAIL@O0,CFAIL@O3	GNU89 extern inline with a later definition, or a nested redefinition: tests/tests2/133_old_func.c:19:1: error: redefinition of 'p'
+tests/tests2/138_arm64_encoding.c	c	CFAIL@O0,CFAIL@O3	inline assembly: tests/tests2/138_arm64_encoding.c:138: error: assembler: unknown instruction mrs
+tests/tests2/139_arm64_errors.c	d	CFAIL@O0,CFAIL@O3	mcc: undefined symbol: main (first needed by linux-x64/lib/libc.a(lxsys.o))
+tests/tests2/140_arm64_extasm.c	c	CFAIL@O0,CFAIL@O3	inline assembly: tests/tests2/140_arm64_extasm.c:29: error: assembler: expected an expression at #42
+tests/tests2/141_riscv_asm.c	c	OUTDIFF@O0,OUTDIFF@O3	inline assembly: tests/tests2/141_riscv_asm.expect
+tests/tests2/145_winarm64_interlocked.c	d	CFAIL@O0,CFAIL@O3	tests/tests2/145_winarm64_interlocked.c:2:2: error: cannot find include file 'windows.h'
+tests/tests2/146_tls_extern.c	d	CFAIL@O0,CFAIL@O3	mcc: undefined symbol: extern_tls_float (first needed by tests/tests2/146_tls_extern.c)
+tests/tests2/148_linker_symbols.c	d	CFAIL@O0,CFAIL@O3	mcc: undefined symbol: main (first needed by linux-x64/lib/libc.a(lxsys.o))
+tests/tests2/149_parameter_qualifier_errors.c	e	OUTDIFF@O0,OUTDIFF@O3	tcc's own output, diagnostics or features (bounds checking, backtraces, its record layouts and messages)
+tests/tests2/149_parameter_qualifiers.c	e	CFAIL@O0,CFAIL@O3	tcc's own output, diagnostics or features (bounds checking, backtraces, its record layouts and messages)
+tests/tests2/150_return_qualifiers.c	e	CFAIL@O0,CFAIL@O3	tcc's own output, diagnostics or features (bounds checking, backtraces, its record layouts and messages)
+tests/tests2/151_atomic_header.c	c	CFAIL@O0,CFAIL@O3	tests/tests2/151_atomic_header.c:26:43: error: 'atomic_signal_fence' undeclared
+tests/tests2/156_typeof_unqual.c	e	CFAIL@O0,CFAIL@O3	pre-C99 code under a C99+ -std, or a type mcc does not have: tests/tests2/156_typeof_unqual.c:6:45: warning: type specifier missing, defaults to 'int' (implicit int)
+tests/tests2/158_const_member_assignment.c	d	CFAIL@O0,CFAIL@O3	mcc: undefined symbol: main (first needed by linux-x64/lib/libc.a(lxsys.o))
+tests/tests2/18_include.c	c	OUTDIFF@O0,OUTDIFF@O3	__has_include_next
+tests/tests2/33_ternary_op.c	c	CFAIL@O0,CFAIL@O3	GNU vectors (conversions, comparisons, vector with scalar, subscripts): tests/tests2/33_ternary_op.c:26:18: error: incompatible operands to '?:'
+tests/tests2/46_grep.c	e	OUTDIFF@O0,OUTDIFF@O3	tcc's own output, diagnostics or features (bounds checking, backtraces, its record layouts and messages)
+tests/tests2/70_floating_point_literals.c	e	OUTDIFF@O0,OUTDIFF@O3	tcc's own output, diagnostics or features (bounds checking, backtraces, its record layouts and messages)
+tests/tests2/95_bitfields.c	e	OUTDIFF@O0,OUTDIFF@O3	tcc's own output, diagnostics or features (bounds checking, backtraces, its record layouts and messages)
+tests/tests2/95_bitfields_ms.c	e	OUTDIFF@O0,OUTDIFF@O3	tcc's own output, diagnostics or features (bounds checking, backtraces, its record layouts and messages)

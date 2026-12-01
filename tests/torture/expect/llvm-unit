@@ -1,0 +1,123 @@
+# llvm-unit: the tests that do not pass at -O0 and at -O3 (x86-64 Linux, static, mcc's own C library), tests/torture.sh
+# name, category, what happens at which level, why; tab separated. The categories (tests/torture/classify.awk):
+# a mcc bug; b missing standard C; c missing GNU extension; d C library gap; e undefined or implementation-defined
+# behaviour, another target or GCC's own workings; f diagnostics only
+UnitTests/Float/classify.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_issubnormal
+UnitTests/Integer/SSAtest.c	e	OUTDIFF@O0,OUTDIFF@O3	attribute bitwidth of the old llvm-gcc (no compiler has it today)
+UnitTests/Integer/arith.c	e	OUTDIFF@O0,OUTDIFF@O3	attribute bitwidth of the old llvm-gcc (no compiler has it today)
+UnitTests/Integer/array.c	e	OUTDIFF@O0,OUTDIFF@O3	attribute bitwidth of the old llvm-gcc (no compiler has it today)
+UnitTests/Integer/big_bit_concat.c	e	CFAIL@O0,CFAIL@O3	builtins of the old llvm-gcc
+UnitTests/Integer/big_part_set.c	e	CFAIL@O0,CFAIL@O3	builtins of the old llvm-gcc
+UnitTests/Integer/bigint.c	e	CFAIL@O0,CFAIL@O3	builtins of the old llvm-gcc
+UnitTests/Integer/bit_concat.c	e	CFAIL@O0,CFAIL@O3	builtins of the old llvm-gcc
+UnitTests/Integer/bit_select.c	e	CFAIL@O0,CFAIL@O3	builtins of the old llvm-gcc
+UnitTests/Integer/bit_set.c	e	CFAIL@O0,CFAIL@O3	builtins of the old llvm-gcc
+UnitTests/Integer/bitbit.c	e	OUTDIFF@O0,OUTDIFF@O3	attribute bitwidth of the old llvm-gcc (no compiler has it today)
+UnitTests/Integer/bitlogic.c	e	OUTDIFF@O0,OUTDIFF@O3	attribute bitwidth of the old llvm-gcc (no compiler has it today)
+UnitTests/Integer/convert.c	e	OUTDIFF@O0,OUTDIFF@O3	attribute bitwidth of the old llvm-gcc (no compiler has it today)
+UnitTests/Integer/extern-inline-redef.c	e	CFAIL@O0,CFAIL@O3	attribute bitwidth of the old llvm-gcc (no compiler has it today)
+UnitTests/Integer/field.c	e	OUTDIFF@O0,OUTDIFF@O3	attribute bitwidth of the old llvm-gcc (no compiler has it today)
+UnitTests/Integer/folding.c	e	OUTDIFF@O0,OUTDIFF@O3	attribute bitwidth of the old llvm-gcc (no compiler has it today)
+UnitTests/Integer/general-test.c	e	OUTDIFF@O0,OUTDIFF@O3	attribute bitwidth of the old llvm-gcc (no compiler has it today)
+UnitTests/Integer/global.c	e	OUTDIFF@O0,OUTDIFF@O3	attribute bitwidth of the old llvm-gcc (no compiler has it today)
+UnitTests/Integer/integer_all_onesp.c	e	CFAIL@O0,CFAIL@O3	builtins of the old llvm-gcc
+UnitTests/Integer/list.c	e	OUTDIFF@O0,OUTDIFF@O3	attribute bitwidth of the old llvm-gcc (no compiler has it today)
+UnitTests/Integer/local-union.c	e	OUTDIFF@O0,OUTDIFF@O3	attribute bitwidth of the old llvm-gcc (no compiler has it today)
+UnitTests/Integer/multiple_assign.c	e	CFAIL@O0,CFAIL@O3	builtins of the old llvm-gcc
+UnitTests/Integer/negConst.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_bit_part_select
+UnitTests/Integer/offset.c	e	OUTDIFF@O0,OUTDIFF@O3	attribute bitwidth of the old llvm-gcc (no compiler has it today)
+UnitTests/Integer/part_select.c	e	CFAIL@O0,CFAIL@O3	builtins of the old llvm-gcc
+UnitTests/Integer/part_select2.c	e	CFAIL@O0,CFAIL@O3	builtins of the old llvm-gcc
+UnitTests/Integer/part_set.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_bit_part_set
+UnitTests/Integer/reduce_xor.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_bit_xor_reduce
+UnitTests/Integer/reductions.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_bit_or_reduce
+UnitTests/Integer/sign.c	e	OUTDIFF@O0,OUTDIFF@O3	attribute bitwidth of the old llvm-gcc (no compiler has it today)
+UnitTests/Integer/sign2.c	e	OUTDIFF@O0,OUTDIFF@O3	attribute bitwidth of the old llvm-gcc (no compiler has it today)
+UnitTests/Integer/structInit.c	e	CFAIL@O0,CFAIL@O3	attribute bitwidth of the old llvm-gcc (no compiler has it today)
+UnitTests/Integer/switch.c	e	OUTDIFF@O0,OUTDIFF@O3	attribute bitwidth of the old llvm-gcc (no compiler has it today)
+UnitTests/Integer/test4.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_bit_concat
+UnitTests/Integer/test_part_set.c	e	CFAIL@O0,CFAIL@O3	builtins of the old llvm-gcc
+UnitTests/Integer/trunc.c	e	OUTDIFF@O0,OUTDIFF@O3	attribute bitwidth of the old llvm-gcc (no compiler has it today)
+UnitTests/Integer/union-init.c	e	OUTDIFF@O0,OUTDIFF@O3	attribute bitwidth of the old llvm-gcc (no compiler has it today)
+UnitTests/Integer/union-struct.c	e	OUTDIFF@O0,OUTDIFF@O3	attribute bitwidth of the old llvm-gcc (no compiler has it today)
+UnitTests/Integer/union2.c	e	OUTDIFF@O0,OUTDIFF@O3	attribute bitwidth of the old llvm-gcc (no compiler has it today)
+UnitTests/Vector/AVX512BW/load_store.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512BW/load_store.c:61:13: warning: implicit declaration of function '_mm512_mask_loadu_ps' as int _mm512_mask_loadu_ps()
+UnitTests/Vector/AVX512BWVL/mask_set_bw.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512BWVL/mask_set_bw.c:84:16: warning: implicit declaration of function '_mm_movepi8_mask' as int _mm_movepi8_mask()
+UnitTests/Vector/AVX512BWVL/mov_xyz_int.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512BWVL/mov_xyz_int.c:182:1: warning: implicit declaration of function '_mm512_mask_loadu_epi8' as int _mm512_mask_loadu_epi8()
+UnitTests/Vector/AVX512BWVL/permutes.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512BWVL/permutes.c:96:14: warning: implicit declaration of function '_mm512_shuffle_epi8' as int _mm512_shuffle_epi8()
+UnitTests/Vector/AVX512BWVL/psadbw.c	e	CFAIL@O0,CFAIL@O3	pre-C99 code under a C99+ -std, or a type mcc does not have: UnitTests/Vector/AVX512BWVL/psadbw.c:165:17: warning: implicit declaration of function 'abs' as int abs() (include <stdlib.h>)
+UnitTests/Vector/AVX512BWVL/ptestm.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512BWVL/ptestm.c:75:3: warning: implicit declaration of function '_mm_test_epi8_mask' as int _mm_test_epi8_mask()
+UnitTests/Vector/AVX512BWVL/sets.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512BWVL/sets.c:57:18: warning: implicit declaration of function '_mm_mask_set1_epi8' as int _mm_mask_set1_epi8()
+UnitTests/Vector/AVX512BWVL/shuffles.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512BWVL/shuffles.c:106:14: warning: implicit declaration of function '_mm512_mask_shuffle_epi32' as int _mm512_mask_shuffle_epi32()
+UnitTests/Vector/AVX512BWVL/unpack_msasm.c	c	CFAIL@O0,CFAIL@O3	inline assembly: UnitTests/Vector/AVX512BWVL/unpack_msasm.c:196:3: error: expected '(' before '{'
+UnitTests/Vector/AVX512BWVL/vpmovdown_xmm.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512BWVL/vpmovdown_xmm.c:121:17: warning: implicit declaration of function '_mm_cvtepi16_epi8' as int _mm_cvtepi16_epi8()
+UnitTests/Vector/AVX512DQ/casts.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512DQ/casts.c:43:8: warning: implicit declaration of function '_mm512_setzero' as int _mm512_setzero()
+UnitTests/Vector/AVX512DQVL/mask_set_dq.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512DQVL/mask_set_dq.c:84:16: warning: implicit declaration of function '_mm_movepi32_mask' as int _mm_movepi32_mask()
+UnitTests/Vector/AVX512F/abs.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512F/abs.c:29:13: warning: implicit declaration of function '_mm512_abs_ps' as int _mm512_abs_ps()
+UnitTests/Vector/AVX512F/alignr.c	d	CFAIL@O0,CFAIL@O3	UnitTests/Vector/AVX512F/alignr.c:8:2: error: cannot find include file 'memory.h'
+UnitTests/Vector/AVX512F/broadcast.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512F/broadcast.c:47:13: warning: implicit declaration of function '_mm512_broadcast_f32x4' as int _mm512_broadcast_f32x4()
+UnitTests/Vector/AVX512F/compress.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512F/compress.c:63:14: warning: implicit declaration of function '_mm512_mask_compress_epi32' as int _mm512_mask_compress_epi32()
+UnitTests/Vector/AVX512F/convert.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512F/convert.c:119:18: warning: implicit declaration of function '_mm512_cvt_roundph_ps' as int _mm512_cvt_roundph_ps()
+UnitTests/Vector/AVX512F/expand_compress.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512F/expand_compress.c:228:3: warning: implicit declaration of function '_mm512_mask_expand_epi32' as int _mm512_mask_expand_epi32()
+UnitTests/Vector/AVX512F/extract.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512F/extract.c:179:3: warning: implicit declaration of function '_mm512_extractf32x4_ps' as int _mm512_extractf32x4_ps()
+UnitTests/Vector/AVX512F/fma.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512F/fma.c:521:8: warning: implicit declaration of function '_mm512_mask_fmadd_ps' as int _mm512_mask_fmadd_ps()
+UnitTests/Vector/AVX512F/fma_addsub.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512F/fma_addsub.c:251:8: warning: implicit declaration of function '_mm512_fmaddsub_ps' as int _mm512_fmaddsub_ps()
+UnitTests/Vector/AVX512F/getmant.c	c	CFAIL@O0,CFAIL@O3	UnitTests/Vector/AVX512F/getmant.c:39:24: error: '_MM_MANT_SIGN_zero' undeclared
+UnitTests/Vector/AVX512F/i32gather_64_m512.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512F/i32gather_64_m512.c:49:9: warning: implicit declaration of function '_mm512_mask_i32gather_epi64' as int _mm512_mask_i32gather_epi64()
+UnitTests/Vector/AVX512F/i32scatter_64_m512.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512F/i32scatter_64_m512.c:53:9: warning: implicit declaration of function '_mm512_set_epi64' as int _mm512_set_epi64()
+UnitTests/Vector/AVX512F/i64gather_32_m512.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512F/i64gather_32_m512.c:50:9: warning: implicit declaration of function '_mm512_mask_i64gather_epi32' as int _mm512_mask_i64gather_epi32()
+UnitTests/Vector/AVX512F/i64scatter_32_m512.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512F/i64scatter_32_m512.c:53:5: warning: implicit declaration of function '_mm512_mask_i64scatter_epi32' as int _mm512_mask_i64scatter_epi32()
+UnitTests/Vector/AVX512F/imul.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512F/imul.c:50:14: warning: implicit declaration of function '_mm512_mask_mul_epi32' as int _mm512_mask_mul_epi32()
+UnitTests/Vector/AVX512F/inline_asm.c	c	CFAIL@O0,CFAIL@O3	inline assembly: UnitTests/Vector/AVX512F/inline_asm.c:19:9: error: expected '(' before '{'
+UnitTests/Vector/AVX512F/insert.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512F/insert.c:189:3: warning: implicit declaration of function '_mm512_maskz_insertf32x4' as int _mm512_maskz_insertf32x4()
+UnitTests/Vector/AVX512F/load_store_xyz.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512F/load_store_xyz.c:95:18: warning: implicit declaration of function '_mm512_mask_load_pd' as int _mm512_mask_load_pd()
+UnitTests/Vector/AVX512F/m512_op_pd.c	d	CFAIL@O0,CFAIL@O3	UnitTests/Vector/AVX512F/m512_op_pd.c:2:2: error: cannot find include file 'memory.h'
+UnitTests/Vector/AVX512F/m512_op_ps.c	d	CFAIL@O0,CFAIL@O3	UnitTests/Vector/AVX512F/m512_op_ps.c:2:2: error: cannot find include file 'memory.h'
+UnitTests/Vector/AVX512F/mask_mov.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512F/mask_mov.c:82:8: warning: implicit declaration of function '_mm512_mask_mov_epi32' as int _mm512_mask_mov_epi32()
+UnitTests/Vector/AVX512F/maskz.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512F/maskz.c:83:1: warning: implicit declaration of function '_mm512_mask_sub_ps' as int _mm512_mask_sub_ps()
+UnitTests/Vector/AVX512F/math.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512F/math.c:54:14: warning: implicit declaration of function '_mm512_rcp14_pd' as int _mm512_rcp14_pd()
+UnitTests/Vector/AVX512F/minmax_int64.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512F/minmax_int64.c:35:14: warning: implicit declaration of function '_mm512_max_epi64' as int _mm512_max_epi64()
+UnitTests/Vector/AVX512F/minmax_shift.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512F/minmax_shift.c:81:14: warning: implicit declaration of function '_mm512_abs_epi32' as int _mm512_abs_epi32()
+UnitTests/Vector/AVX512F/mm_cvt_rounds.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512F/mm_cvt_rounds.c:83:3: warning: implicit declaration of function '_mm_set_ss' as int _mm_set_ss()
+UnitTests/Vector/AVX512F/mm_op_sd.c	d	CFAIL@O0,CFAIL@O3	UnitTests/Vector/AVX512F/mm_op_sd.c:2:2: error: cannot find include file 'memory.h'
+UnitTests/Vector/AVX512F/mm_op_ss.c	d	CFAIL@O0,CFAIL@O3	UnitTests/Vector/AVX512F/mm_op_ss.c:2:2: error: cannot find include file 'memory.h'
+UnitTests/Vector/AVX512F/movedup.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512F/movedup.c:137:8: warning: implicit declaration of function '_mm512_movedup_pd' as int _mm512_movedup_pd()
+UnitTests/Vector/AVX512F/op2_xyz_int.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512F/op2_xyz_int.c:203:1: warning: implicit declaration of function '_mm512_mask_and_epi32' as int _mm512_mask_and_epi32()
+UnitTests/Vector/AVX512F/rcp_rsqrt_14_m512.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512F/rcp_rsqrt_14_m512.c:65:1: warning: implicit declaration of function '_mm512_set_pd' as int _mm512_set_pd()
+UnitTests/Vector/AVX512F/rcp_rsqrt_14_scalar.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512F/rcp_rsqrt_14_scalar.c:82:1: warning: implicit declaration of function '_mm_rsqrt14_sd' as int _mm_rsqrt14_sd()
+UnitTests/Vector/AVX512F/reduce.c	d	CFAIL@O0,CFAIL@O3	UnitTests/Vector/AVX512F/reduce.c:3:2: error: cannot find include file 'memory.h'
+UnitTests/Vector/AVX512F/reduce_add_mul_m512.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512F/reduce_add_mul_m512.c:55:1: warning: implicit declaration of function '_mm512_reduce_add_pd' as int _mm512_reduce_add_pd()
+UnitTests/Vector/AVX512F/reduce_int64.c	d	CFAIL@O0,CFAIL@O3	UnitTests/Vector/AVX512F/reduce_int64.c:3:2: error: cannot find include file 'memory.h'
+UnitTests/Vector/AVX512F/roundscale_m512.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512F/roundscale_m512.c:14:18: warning: implicit declaration of function '_mm512_set_pd' as int _mm512_set_pd()
+UnitTests/Vector/AVX512F/roundscale_scalar.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512F/roundscale_scalar.c:22:26: warning: implicit declaration of function '_mm_roundscale_sd' as int _mm_roundscale_sd()
+UnitTests/Vector/AVX512F/scalef.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512F/scalef.c:21:26: warning: implicit declaration of function '_mm_scalef_sd' as int _mm_scalef_sd()
+UnitTests/Vector/AVX512F/shift.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512F/shift.c:112:8: warning: implicit declaration of function '_mm512_sllv_epi32' as int _mm512_sllv_epi32()
+UnitTests/Vector/AVX512F/shiftrot.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512F/shiftrot.c:330:14: warning: implicit declaration of function '_mm512_sllv_epi32' as int _mm512_sllv_epi32()
+UnitTests/Vector/AVX512F/sqrt_scalar.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512F/sqrt_scalar.c:23:7: warning: implicit declaration of function '_mm_mask_sqrt_sd' as int _mm_mask_sqrt_sd()
+UnitTests/Vector/AVX512F/store.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512F/store.c:78:3: warning: implicit declaration of function '_mm512_mask_store_ps' as int _mm512_mask_store_ps()
+UnitTests/Vector/AVX512F/swizzle.c	d	CFAIL@O0,CFAIL@O3	UnitTests/Vector/AVX512F/swizzle.c:11:2: error: cannot find include file 'memory.h'
+UnitTests/Vector/AVX512F/t_getexp.c	d	CFAIL@O0,CFAIL@O3	UnitTests/Vector/AVX512F/t_getexp.c:17:2: error: cannot find include file 'memory.h'
+UnitTests/Vector/AVX512F/t_movzext.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512F/t_movzext.c:59:13: warning: implicit declaration of function '_mm512_zextps128_ps512' as int _mm512_zextps128_ps512()
+UnitTests/Vector/AVX512F/undefined_m512.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512F/undefined_m512.c:13:15: warning: implicit declaration of function '_mm512_undefined' as int _mm512_undefined()
+UnitTests/Vector/AVX512F/unpack_shuffle.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512F/unpack_shuffle.c:173:13: warning: implicit declaration of function '_mm512_unpacklo_ps' as int _mm512_unpacklo_ps()
+UnitTests/Vector/AVX512F/vpmovdown.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512F/vpmovdown.c:63:17: warning: implicit declaration of function '_mm512_cvtepi32_epi8' as int _mm512_cvtepi32_epi8()
+UnitTests/Vector/AVX512F/xor.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512F/xor.c:69:8: warning: implicit declaration of function '_mm512_mask_xor_epi32' as int _mm512_mask_xor_epi32()
+UnitTests/Vector/AVX512F/xor_or_m512_epi32.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512F/xor_or_m512_epi32.c:37:27: warning: implicit declaration of function '_mm512_set_epi32' as int _mm512_set_epi32()
+UnitTests/Vector/AVX512F/xor_or_m512_epi64.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512F/xor_or_m512_epi64.c:17:27: warning: implicit declaration of function '_mm512_set_epi64' as int _mm512_set_epi64()
+UnitTests/Vector/AVX512VL/i32gather_32.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512VL/i32gather_32.c:53:9: warning: implicit declaration of function '_mm_mmask_i32gather_epi32' as int _mm_mmask_i32gather_epi32()
+UnitTests/Vector/AVX512VL/i32gather_64.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512VL/i32gather_64.c:56:9: warning: implicit declaration of function '_mm_mmask_i32gather_epi64' as int _mm_mmask_i32gather_epi64()
+UnitTests/Vector/AVX512VL/i32scatter_32.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512VL/i32scatter_32.c:61:5: warning: implicit declaration of function '_mm_mask_i32scatter_epi32' as int _mm_mask_i32scatter_epi32()
+UnitTests/Vector/AVX512VL/i32scatter_64.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512VL/i32scatter_64.c:64:5: warning: implicit declaration of function '_mm_mask_i32scatter_epi64' as int _mm_mask_i32scatter_epi64()
+UnitTests/Vector/AVX512VL/i64gather_32.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512VL/i64gather_32.c:53:9: warning: implicit declaration of function '_mm_mmask_i64gather_epi32' as int _mm_mmask_i64gather_epi32()
+UnitTests/Vector/AVX512VL/i64gather_64.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512VL/i64gather_64.c:53:9: warning: implicit declaration of function '_mm_mmask_i64gather_epi64' as int _mm_mmask_i64gather_epi64()
+UnitTests/Vector/AVX512VL/i64scatter_32.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512VL/i64scatter_32.c:64:5: warning: implicit declaration of function '_mm_mask_i64scatter_epi32' as int _mm_mask_i64scatter_epi32()
+UnitTests/Vector/AVX512VL/i64scatter_64.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/AVX512VL/i64scatter_64.c:61:5: warning: implicit declaration of function '_mm_mask_i64scatter_epi64' as int _mm_mask_i64scatter_epi64()
+UnitTests/Vector/SSE/sse.expandfft.c	e	OUTDIFF@O0,OUTDIFF@O3	floating-point results differ in the last digits (compared exactly)
+UnitTests/Vector/SSE/sse.isamax.c	d	CFAIL@O0,CFAIL@O3	an x86 intrinsic that the headers do not have: UnitTests/Vector/SSE/sse.isamax.c:50:13: warning: implicit declaration of function '_mm_set_ps1' as int _mm_set_ps1()
+UnitTests/Vector/SSE/sse.stepfft.c	e	OUTDIFF@O0,OUTDIFF@O3	floating-point results differ in the last digits (compared exactly)
+UnitTests/Vector/build2.c	e	RTIMEOUT@O0,RTIMEOUT@O3	runs longer than the runner's 10 s of CPU (as with gcc)
+UnitTests/conditional-gnu-ext.c	c	CFAIL@O0,CFAIL@O3	_Complex of an integer type
+UnitTests/ms_struct-bitfield-init-1.c	c	CFAIL@O0,CFAIL@O3	attribute ms_struct (Microsoft record layout)
+UnitTests/ms_struct-bitfield-init.c	c	OUTDIFF@O0,OUTDIFF@O3	attribute ms_struct (Microsoft record layout)
+UnitTests/ms_struct-bitfield.c	c	OUTDIFF@O0,OUTDIFF@O3	attribute ms_struct (Microsoft record layout)
+UnitTests/ms_struct_pack_layout.c	c	OUTDIFF@O0,OUTDIFF@O3	attribute ms_struct (Microsoft record layout)

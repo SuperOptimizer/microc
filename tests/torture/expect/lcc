@@ -1,0 +1,8 @@
+# lcc: the tests that do not pass at -O0 and at -O3 (x86-64 Linux, static, mcc's own C library), tests/torture.sh
+# name, category, what happens at which level, why; tab separated. The categories (tests/torture/classify.awk):
+# a mcc bug; b missing standard C; c missing GNU extension; d C library gap; e undefined or implementation-defined
+# behaviour, another target or GCC's own workings; f diagnostics only
+tst/cq.c	e	OUTDIFF@O0,OUTDIFF@O3	lcc's reference output is that of a 32-bit x86
+tst/limits.c	e	OUTDIFF@O0,OUTDIFF@O3	lcc's reference output is that of a 32-bit x86
+tst/paranoia.c	e	CFAIL@O0,CFAIL@O3	pre-C99 code under a C99+ -std, or a type mcc does not have: tst/paranoia.c:339:2: warning: implicit declaration of function 'abort' as int abort() (include <stdlib.h>)
+tst/wf1.c	e	CFAIL@O0,CFAIL@O3	pre-C99 code under a C99+ -std, or a type mcc does not have: tst/wf1.c:19:9: warning: implicit declaration of function 'getword' as int getword()

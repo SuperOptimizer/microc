@@ -1,0 +1,115 @@
+# gcc-compile: the tests that do not pass at -O0 and at -O3 (x86-64 Linux, static, mcc's own C library), tests/torture.sh
+# name, category, what happens at which level, why; tab separated. The categories (tests/torture/classify.awk):
+# a mcc bug; b missing standard C; c missing GNU extension; d C library gap; e undefined or implementation-defined
+# behaviour, another target or GCC's own workings; f diagnostics only
+gcc.c-torture/compile/20000120-2.c	c	CFAIL@O0,CFAIL@O3	GNU89 extern inline with a later definition, or a nested redefinition: gcc.c-torture/compile/20000120-2.c:17:1: error: redefinition of 'odd'
+gcc.c-torture/compile/20000804-1.c	c	CFAIL@O0,CFAIL@O3	_Complex of an integer type
+gcc.c-torture/compile/20000922-1.c	c	CFAIL@O3	inline assembly: gcc.c-torture/compile/20000922-1.c:8:9: error: asm operand is not a constant
+gcc.c-torture/compile/20001222-1.c	c	CFAIL@O0,CFAIL@O3	gcc.c-torture/compile/20001222-1.c:5:10: error: invalid operand to unary '~'
+gcc.c-torture/compile/20010226-1.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/compile/20010313-1.c	c	CFAIL@O0,CFAIL@O3	gcc.c-torture/compile/20010313-1.c:5:50: error: expected ')' before 'int'
+gcc.c-torture/compile/20010510-1.c	c	CFAIL@O0,CFAIL@O3	gcc.c-torture/compile/20010510-1.c:2:2: error: invalid preprocessing directive #ident
+gcc.c-torture/compile/20010605-1.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/compile/20010903-2.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/compile/20011023-1.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/compile/20011029-1.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_setjmp
+gcc.c-torture/compile/20020309-1.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/compile/20021120-1.c	c	CFAIL@O0,CFAIL@O3	GNU89 extern inline with a later definition, or a nested redefinition: gcc.c-torture/compile/20021120-1.c:11:26: error: redefinition of 'bar'
+gcc.c-torture/compile/20021120-2.c	c	CFAIL@O0,CFAIL@O3	GNU89 extern inline with a later definition, or a nested redefinition: gcc.c-torture/compile/20021120-2.c:11:19: error: redefinition of 'bar'
+gcc.c-torture/compile/20021204-1.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/compile/20030418-1.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/compile/20030716-1.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/compile/20030903-1.c	c	CFAIL@O0,CFAIL@O3	_Complex of an integer type
+gcc.c-torture/compile/20031011-1.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/compile/20040310-1.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/compile/20040317-3.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/compile/20040323-1.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/compile/20050119-1.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/compile/20050122-2.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/compile/20050215-1.c	c	CFAIL@O0,CFAIL@O3	GNU89 extern inline with a later definition, or a nested redefinition: gcc.c-torture/compile/20050215-1.c:5:16: error: redefinition of 'f2'
+gcc.c-torture/compile/20050215-2.c	c	CFAIL@O0,CFAIL@O3	GNU89 extern inline with a later definition, or a nested redefinition: gcc.c-torture/compile/20050215-2.c:8:16: error: redefinition of 'f2'
+gcc.c-torture/compile/20050215-3.c	c	CFAIL@O0,CFAIL@O3	GNU89 extern inline with a later definition, or a nested redefinition: gcc.c-torture/compile/20050215-3.c:9:16: error: redefinition of 'f2'
+gcc.c-torture/compile/20071117-1.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_stack_save
+gcc.c-torture/compile/920415-1.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/compile/920520-1.c	c	CFAIL@O0,CFAIL@O3	inline assembly: gcc.c-torture/compile/920520-1.c:5:8: error: unsupported asm input operand
+gcc.c-torture/compile/920521-1.c	c	CFAIL@O0,CFAIL@O3	inline assembly: gcc.c-torture/compile/920521-1.c:4: error: assembler: unknown instruction f
+gcc.c-torture/compile/930506-2.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/compile/950919-1.c	c	CFAIL@O0,CFAIL@O3	gcc.c-torture/compile/950919-1.c:2:10: error: invalid token in #if
+gcc.c-torture/compile/951116-1.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/compile/asmgoto-1.c	c	CFAIL@O0,CFAIL@O3	asm goto
+gcc.c-torture/compile/asmgoto-2.c	c	CFAIL@O0,CFAIL@O3	asm goto
+gcc.c-torture/compile/asmgoto-3.c	c	CFAIL@O0,CFAIL@O3	asm goto
+gcc.c-torture/compile/asmgoto-4.c	c	CFAIL@O0,CFAIL@O3	asm goto
+gcc.c-torture/compile/asmgoto-5.c	c	CFAIL@O0,CFAIL@O3	asm goto
+gcc.c-torture/compile/asmgoto-6.c	c	CFAIL@O0,CFAIL@O3	asm goto
+gcc.c-torture/compile/bcopy-1.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_bcopy
+gcc.c-torture/compile/complex-1.c	c	CFAIL@O0,CFAIL@O3	_Complex of an integer type
+gcc.c-torture/compile/complex-5.c	c	CFAIL@O0,CFAIL@O3	_Complex of an integer type
+gcc.c-torture/compile/complex-6.c	c	CFAIL@O0,CFAIL@O3	_Complex of an integer type
+gcc.c-torture/compile/dce-inline-asm-1.c	c	CFAIL@O0,CFAIL@O3	inline assembly: gcc.c-torture/compile/dce-inline-asm-1.c:11:7: error: unsupported asm output operand
+gcc.c-torture/compile/dce-inline-asm-2.c	c	CFAIL@O0,CFAIL@O3	inline assembly: gcc.c-torture/compile/dce-inline-asm-2.c:12:7: error: unsupported asm output operand
+gcc.c-torture/compile/dll.c	e	CFAIL@O0,CFAIL@O3	pre-C99 code under a C99+ -std, or a type mcc does not have: gcc.c-torture/compile/dll.c:3:1: error: type specifier missing, defaults to 'int'; ISO C99 and later do not support implicit int
+gcc.c-torture/compile/limits-caselabels.c	a	CCRASH@O0,CCRASH@O3	signal 11 
+gcc.c-torture/compile/limits-exprparen.c	a	CCRASH@O0,CCRASH@O3	signal 11 
+gcc.c-torture/compile/limits-fndefn.c	c	CFAIL@O0,CFAIL@O3	gcc.c-torture/compile/limits-fndefn.c:23:13: error: too many parameters
+gcc.c-torture/compile/limits-structnest.c	a	CCRASH@O0,CCRASH@O3	signal 11 
+gcc.c-torture/compile/nested-1.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/compile/nested-2.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/compile/nested-3.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/compile/pr100316.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin___clear_cache
+gcc.c-torture/compile/pr106751.c	c	CFAIL@O0,CFAIL@O3	asm goto
+gcc.c-torture/compile/pr107997.c	c	CFAIL@O0,CFAIL@O3	asm goto
+gcc.c-torture/compile/pr108237.c	c	CFAIL@O0,CFAIL@O3	GNU vectors (conversions, comparisons, vector with scalar, subscripts): gcc.c-torture/compile/pr108237.c:12:32: error: invalid cast
+gcc.c-torture/compile/pr108596.c	c	CFAIL@O0,CFAIL@O3	asm goto
+gcc.c-torture/compile/pr108892.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_memcmp_eq
+gcc.c-torture/compile/pr110266.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_cexpi
+gcc.c-torture/compile/pr111699-1.c	c	CFAIL@O0,CFAIL@O3	GNU vectors (conversions, comparisons, vector with scalar, subscripts): gcc.c-torture/compile/pr111699-1.c:6:9: error: invalid cast
+gcc.c-torture/compile/pr115143-2.c	c	CFAIL@O0,CFAIL@O3	gcc.c-torture/compile/pr115143-2.c:8:33: error: expected ')' before '('
+gcc.c-torture/compile/pr115143-3.c	c	CFAIL@O0,CFAIL@O3	gcc.c-torture/compile/pr115143-3.c:8:33: error: expected ')' before '('
+gcc.c-torture/compile/pr21728.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/compile/pr27528.c	c	CFAIL@O3	inline assembly: gcc.c-torture/compile/pr27528.c:11:7: error: asm operand is not a constant
+gcc.c-torture/compile/pr27889.c	c	CFAIL@O0,CFAIL@O3	_Complex of an integer type
+gcc.c-torture/compile/pr30132.c	c	CFAIL@O0,CFAIL@O3	GNU vectors (conversions, comparisons, vector with scalar, subscripts): gcc.c-torture/compile/pr30132.c:3:17: error: incompatible operands to '?:'
+gcc.c-torture/compile/pr30311.c	c	CFAIL@O0,CFAIL@O3	inline assembly: gcc.c-torture/compile/pr30311.c:6:11: error: unsupported asm output operand
+gcc.c-torture/compile/pr30433.c	c	CFAIL@O0,CFAIL@O3	gcc.c-torture/compile/pr30433.c:1:9: error: initializer is not a constant
+gcc.c-torture/compile/pr34885.c	d	CFAIL@O0,CFAIL@O3	gcc.c-torture/compile/pr34885.c:11:1: error: conflicting types for 'sendto'
+gcc.c-torture/compile/pr34966.c	c	CFAIL@O0,CFAIL@O3	inline assembly: gcc.c-torture/compile/pr34966.c:8:9: error: unsupported asm output operand
+gcc.c-torture/compile/pr35006.c	c	CFAIL@O0,CFAIL@O3	gcc.c-torture/compile/pr35006.c:15:3: error: conflicting types for 'cl_print'
+gcc.c-torture/compile/pr35318.c	c	CFAIL@O0,CFAIL@O3	inline assembly: gcc.c-torture/compile/pr35318.c:8:11: error: unsupported asm output operand
+gcc.c-torture/compile/pr35431.c	c	CFAIL@O0,CFAIL@O3	_Complex of an integer type
+gcc.c-torture/compile/pr37669.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_va_arg_pack
+gcc.c-torture/compile/pr38789.c	c	CFAIL@O0,CFAIL@O3	inline assembly: gcc.c-torture/compile/pr38789.c:10:9: error: asm operand is not a constant
+gcc.c-torture/compile/pr41987.c	c	CFAIL@O0,CFAIL@O3	_Complex of an integer type
+gcc.c-torture/compile/pr42196-1.c	c	CFAIL@O0,CFAIL@O3	_Complex of an integer type
+gcc.c-torture/compile/pr42196-2.c	c	CFAIL@O0,CFAIL@O3	_Complex of an integer type
+gcc.c-torture/compile/pr42196-3.c	c	CFAIL@O0,CFAIL@O3	_Complex of an integer type
+gcc.c-torture/compile/pr44197.c	c	CFAIL@O0,CFAIL@O3	mcc: alias of '__GI___C_ctype_b', which is not declared
+gcc.c-torture/compile/pr46866.c	c	CFAIL@O0,CFAIL@O3	gcc.c-torture/compile/pr46866.c:8:25: error: conflicting types for 'destroy'
+gcc.c-torture/compile/pr48517.c	c	CFAIL@O0,CFAIL@O3	gcc.c-torture/compile/pr48517.c:10:41: error: invalid initializer
+gcc.c-torture/compile/pr51767.c	c	CFAIL@O0,CFAIL@O3	asm goto
+gcc.c-torture/compile/pr52750.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_shuffle
+gcc.c-torture/compile/pr53410-2.c	c	CFAIL@O0,CFAIL@O3	GNU vectors (conversions, comparisons, vector with scalar, subscripts): gcc.c-torture/compile/pr53410-2.c:63:51: error: incompatible types in assignment
+gcc.c-torture/compile/pr54428.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_cpow
+gcc.c-torture/compile/pr54713-1.c	c	CFAIL@O0,CFAIL@O3	GNU vectors (conversions, comparisons, vector with scalar, subscripts): gcc.c-torture/compile/pr54713-1.c:70:41: error: incompatible types in assignment
+gcc.c-torture/compile/pr54713-2.c	c	CFAIL@O0,CFAIL@O3	GNU vectors (conversions, comparisons, vector with scalar, subscripts): gcc.c-torture/compile/pr54713-1.c:70:41: error: incompatible types in assignment
+gcc.c-torture/compile/pr54713-3.c	c	CFAIL@O0,CFAIL@O3	GNU vectors (conversions, comparisons, vector with scalar, subscripts): gcc.c-torture/compile/pr54713-1.c:70:41: error: incompatible types in assignment
+gcc.c-torture/compile/pr55921.c	c	CFAIL@O0,CFAIL@O3	inline assembly: gcc.c-torture/compile/pr55921.c:19:9: error: unsupported asm output operand
+gcc.c-torture/compile/pr63282.c	c	CFAIL@O0,CFAIL@O3	asm goto
+gcc.c-torture/compile/pr72802.c	e	CFAIL@O0,CFAIL@O3	pre-C99 code under a C99+ -std, or a type mcc does not have: gcc.c-torture/compile/pr72802.c:2:1: warning: type specifier missing, defaults to 'int' (implicit int)
+gcc.c-torture/compile/pr81262.c	c	CFAIL@O0,CFAIL@O3	asm goto
+gcc.c-torture/compile/pr82337.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_setjmp
+gcc.c-torture/compile/pr82564.c	c	CFAIL@O0,CFAIL@O3	nested function
+gcc.c-torture/compile/pr83222.c	c	CFAIL@O0,CFAIL@O3	gcc.c-torture/compile/pr83222.c:4:18: error: initializer is not a constant
+gcc.c-torture/compile/pr86122.c	c	CFAIL@O0,CFAIL@O3	_Complex of an integer type
+gcc.c-torture/compile/pr86123.c	c	CFAIL@O0,CFAIL@O3	_Complex of an integer type
+gcc.c-torture/compile/pr89280.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_setjmp
+gcc.c-torture/compile/pr93335.c	c	CFAIL@O0,CFAIL@O3	gcc.c-torture/compile/pr93335.c:7:10: error: unsupported operands of an overflow builtin
+gcc.c-torture/compile/pr98087.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_clear_padding
+gcc.c-torture/compile/pr98096.c	c	CFAIL@O0,CFAIL@O3	asm goto
+gcc.c-torture/compile/pr99324.c	c	CFAIL@O0,CFAIL@O3	gcc.c-torture/compile/pr99324.c:12:5: error: expected ';' before 'int'
+gcc.c-torture/compile/pr99787-1.c	c	CFAIL@O0,CFAIL@O3	_Complex of an integer type
+gcc.c-torture/compile/simd-1.c	c	CFAIL@O0,CFAIL@O3	GNU vectors (conversions, comparisons, vector with scalar, subscripts): gcc.c-torture/compile/simd-1.c:6:9: error: invalid cast
+gcc.c-torture/compile/simd-5.c	c	CFAIL@O0,CFAIL@O3	GNU vectors (conversions, comparisons, vector with scalar, subscripts): gcc.c-torture/compile/simd-5.c:11:39: error: invalid cast
+gcc.c-torture/compile/sizeof-macros-1.c	c	CFAIL@O0,CFAIL@O3	gcc.c-torture/compile/sizeof-macros-1.c:11:61: error: array size is negative
+gcc.c-torture/compile/vector-dup-1.c	c	CFAIL@O0,CFAIL@O3	inline assembly: gcc.c-torture/compile/vector-dup-1.c:13:6: error: unsupported asm output operand
+gcc.c-torture/compile/vector-shift-1.c	c	CFAIL@O0,CFAIL@O3	GNU vectors (conversions, comparisons, vector with scalar, subscripts): gcc.c-torture/compile/vector-shift-1.c:6:13: error: incompatible types in assignment

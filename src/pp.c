@@ -69,7 +69,10 @@ int pp_asm; /* assembly is being preprocessed: quotes need not balance, '#' need
 static Buf predef;
 static u32 pp_unit; /* the number of the translation unit being read, from 1 */
 static u32 id_define, id_undef, id_include, id_ifdef, id_ifndef, id_elif, id_endif, id_line, id_error, id_pragma,
-    id_defined, id_once;
+    id_defined, id_once, id_push_macro, id_pop_macro;
+/* #pragma push_macro("NAME"): the definitions put aside, the last one first for pop_macro */
+static struct MacroSave { u32 name; Macro *m; } *msave;
+static u32 nmsave, msave_cap;
 #define ID_IF (KW_IF + 1)
 #define ID_ELSE (KW_ELSE + 1)
 
@@ -1242,9 +1245,39 @@ static void directive(u32 loc)
         fprintf(stderr, "warning: #warning%.*s\n", (int)(e - s), s);
         skip_line();
     } else if (d.v == id_pragma) {
-        if (dir_tok(&t) && t.kind == T_IDENT && t.v == id_once)
+        if (!dir_tok(&t))
+            t.kind = T_EOF;
+        if (t.kind == T_IDENT && t.v == id_once)
             cur->file->once = pp_unit;
-        else if (opt_cuda && t.kind == T_IDENT && t.v == id_unroll) {
+        else if (t.kind == T_IDENT && (t.v == id_push_macro || t.v == id_pop_macro)) {
+            /* GNU and Microsoft: the macro's definition (or its having none) is put aside, and taken back by pop_macro */
+            Token p, s;
+            if (dir_tok(&p) && p.kind == T_LPAREN && dir_tok(&s) && s.kind == T_STR && !(s.flags & TF_WIDE)) {
+                Buf b;
+                u32 name, k;
+                memset(&b, 0, sizeof b);
+                lex_string(&s, &b);
+                name = intern((const char *)b.p, b.len);
+                buf_free(&b);
+                if (t.v == id_push_macro) {
+                    if (nmsave == msave_cap) {
+                        msave_cap = msave_cap ? msave_cap * 2 : 16;
+                        msave = (struct MacroSave *)xrealloc(msave, msave_cap * sizeof *msave);
+                    }
+                    msave[nmsave].name = name;
+                    msave[nmsave++].m = macro_get(name);
+                } else {
+                    for (k = nmsave; k-- > 0;)
+                        if (msave[k].name == name) {
+                            if (msave[k].m || macro_get(name))
+                                macro_set(name, msave[k].m);
+                            memmove(msave + k, msave + k + 1, (nmsave - k - 1) * sizeof *msave);
+                            nmsave--;
+                            break;
+                        }
+                }
+            }
+        } else if (opt_cuda && t.kind == T_IDENT && t.v == id_unroll) {
             /* "#pragma unroll [n]" reaches the parser as the identifier __mcc_unroll, then the rest of the line */
             pragma_mark = 1;
             return;
@@ -1400,8 +1433,11 @@ void pp_init(void)
     id_pragma = intern_cstr("pragma");
     id_defined = intern_cstr("defined");
     id_once = intern_cstr("once");
+    id_push_macro = intern_cstr("push_macro");
+    id_pop_macro = intern_cstr("pop_macro");
     id_unroll = intern_cstr("unroll");
     id_mcc_unroll = intern_cstr("__mcc_unroll");
+    nmsave = 0;
     pp_unit++; /* #pragma once holds for one translation unit, and the files are kept across units */
     id_va_args = intern_cstr("__VA_ARGS__");
     id_include_next = intern_cstr("include_next");

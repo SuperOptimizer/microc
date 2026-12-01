@@ -5068,7 +5068,11 @@ static int builtin(Expr *e)
             dead_close();
             F->cur = saved;
         }
-        if (F->ins[a.v].op == OP_CONST || F->ins[a.v].op == OP_FCONST || !type_is_scalar(a.ty)) {
+        for (c = 0; c < n && t[c].kind == T_STR; c++)
+            ;
+        if (n && c == n) {
+            set_int(e, ty_int, 1); /* a string literal: its address is a constant, as gcc has it */
+        } else if (F->ins[a.v].op == OP_CONST || F->ins[a.v].op == OP_FCONST || !type_is_scalar(a.ty)) {
             c = type_is_scalar(a.ty);
             set_int(e, ty_int, c);
         } else if (F == const_func || !F->cur || !pure_tree(a.v, 0)) {

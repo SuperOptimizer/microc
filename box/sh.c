@@ -2492,11 +2492,28 @@ static int b_kill(int argc, char **argv)
             sig = trap_names[k].sig; /* (by name: the numbers differ between Linux and macOS) */
         }
     }
-    for (; i < argc; i++)
-        if (kill(atoi(argv[i]), sig) < 0) {
+    if (i < argc && !strcmp(argv[i], "--"))
+        i++;
+    if (i >= argc) {
+        sh_err("kill: usage: kill [-s SIGNAL | -SIGNAL] PID...");
+        return 2;
+    }
+    for (; i < argc; i++) {
+        char *e;
+        long pid = strtol(argv[i], &e, 10);
+        /* (a word that is no number must not become process 0, which is this shell's whole group) */
+        if (argv[i][0] == '%' && (!strcmp(argv[i], "%%") || !strcmp(argv[i], "%+") || !argv[i][1]) && bgpid)
+            pid = bgpid; /* the last command started with & (there are no other job numbers in this shell: $! names them) */
+        else if (*e || e == argv[i]) {
+            sh_err("kill: %s: not a process id%s", argv[i], argv[i][0] == '%' ? " (this shell numbers no jobs: $! is the last one started with &)" : "");
+            st = 1;
+            continue;
+        }
+        if (kill((pid_t)pid, sig) < 0) {
             sh_err("kill: %s: %s", argv[i], strerror(errno));
             st = 1;
         }
+    }
     return st;
 }
 

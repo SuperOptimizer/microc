@@ -797,7 +797,12 @@ in a build tree, or by a compiler installed as `~/.local/mcc/mcc` (which has `li
 link beside it: nothing in a system directory, no root), runs on that machine as long as that directory is there; it
 is not a program to copy elsewhere, which is why such a compiler links statically unless asked. A program built
 outside the root file system for it gets the fixed name when it is put there (`mcc elf interp`; `mkhostfs.sh` does
-it). Run as a command it loads a program:
+it): the linker leaves 256 bytes for the name, so the file is then byte for byte what a link with the fixed name gives,
+and the image does not depend on the directory it was built in. `make desk-install DEST=DIR` (`mkdesk.sh MCC DIR`, a
+new directory) installs such a compiler: `DIR/mcc` statically linked, `DIR/linux-x64` with `libc.a`, `libc.so` and
+the loader link, `DIR/cuda`, `DIR/VERSION`; it checks that what it links is static by default, that `-dynamic` works,
+and that both programs run. (The root file system's own `/usr/mcc` is dynamically linked and names the fixed loader:
+it is not a compiler to copy out to another machine.) Run as a command it loads a program:
 `ld-mcc-x86_64.so.1 [--library-path DIRS] [--preload OBJECTS] [--list] PROGRAM [ARGS]`. A shared object is looked for
 in `LD_LIBRARY_PATH`, the `DT_RUNPATH` / `DT_RPATH` of the object that needs it (`-Wl,-rpath,DIR`; `$ORIGIN`),
 then `/usr/lib` and the usual system directories. `LD_PRELOAD` and `LD_LIBRARY_PATH` are not read by set-id programs.
@@ -839,7 +844,12 @@ lazy binding; `DT_TEXTREL`; `ifunc`s made by mcc (the loader applies other compi
 `LD_AUDIT`, `LD_DEBUG` (`MCC_DLDEBUG=1` says what is loaded where), `dlmopen` name spaces, `dlinfo`; any target but
 x86-64 Linux. `libc.so` binds its own calls to itself (`-Bsymbolic-functions`): a program's `malloc` is used by the
 program and other objects, not by the library's own callers of it. An object built for the GNU C library is never
-unloaded. Link-time optimisation and dynamic linking do not combine.
+unloaded. Link-time optimisation and dynamic linking do not combine. Known limits, not yet done: the library
+relocates itself twice at the start of a program (118 thousand instructions; once would do if its thread-local
+objects had their final place from the beginning); the room an object loaded by `dlopen` took in every thread's
+fixed thread-local area is not given back by `dlclose` (the surplus, 2 KB, can run out after many loads of
+initial-exec objects); that `LD_LIBRARY_PATH` and `LD_PRELOAD` are ignored by set-id programs is written and read
+through, not tested (it takes a set-id binary, so root).
 
 **What it costs and saves.** A program loses the 0.13 to 0.3 MB of C library it had in it; `libc.so` is 0.45 MB
 once. hello: 142 KB static, 10 KB dynamic. In the root file system, KB static (`STATIC=1`) / dynamic: mcc 2,533 / 2,409;

@@ -3740,7 +3740,9 @@ void eld_link_dyn(const char *out_path, const char *entry)
     }
     nreldyn = dyn_count_abs() + dyn_got_fill(1) + tgot_fill(1) + ncopy;
     if (interp) {
-        synth_sec(D_INTERP, ".interp", 1, 2, strlen(interp_path) + 1, 1, 0);
+        /* (room for 256 bytes whatever the name's length: the layout then does not depend on where the loader is, and a
+           program built in one place can be given the loader of another, mcc elf interp, with the same bytes as if linked there) */
+        synth_sec(D_INTERP, ".interp", 1, 2, strlen(interp_path) + 1 > 256 ? strlen(interp_path) + 1 : 256, 1, 0);
         strcpy((char *)synth.secs[D_INTERP].data, interp_path);
     }
     synth_sec(D_GNUHASH, ".gnu.hash", 0x6ffffff6, 2, 16 + 8 * (u64)maskwords + 4 * (u64)dyn_nbuckets + 4 * (u64)nhashed, 8, 0);

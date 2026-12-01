@@ -161,6 +161,15 @@ $MCC -dynamic -o $T/away/hello_d $S/data.c; $MCC -o $T/away/hello_s $S/data.c; M
 MCC_DYNAMIC=1 $MCC -static -o $T/away/hello_es $S/data.c
 is "MCC_DYNAMIC=1 links dynamically" "$(cmp -s $T/away/hello_d $T/away/hello_e && echo same)" same
 is "-static overrides it" "$(cmp -s $T/away/hello_s $T/away/hello_es && echo same)" same
+# the interpreter's name: the loader beside the compiler's libc.so unless said; set afterwards (mcc elf interp), the file
+# is what a link with that name gives, wherever it was first linked
+(unset MCC_INTERP; $MCC -dynamic -o $T/away/i_tree $S/data.c)
+is "the interpreter is the loader beside the compiler's libc.so" "$($D/mcc elf interp $T/away/i_tree)" "$LIB/ld-mcc-x86_64.so.1"
+$MCC -dynamic -Wl,--dynamic-linker=/usr/lib/ld-mcc-x86_64.so.1 -o $T/away/i_fixed $S/data.c
+MCC_INTERP=/a/much/longer/place/than/the/other/one/and/then/some/more/of/it/ld.so $MCC -dynamic -o $T/away/i_long $S/data.c
+$D/mcc elf interp $T/away/i_tree /usr/lib/ld-mcc-x86_64.so.1; $D/mcc elf interp $T/away/i_long /usr/lib/ld-mcc-x86_64.so.1
+is "mcc elf interp gives the bytes of a link with that name" "$(cmp -s $T/away/i_tree $T/away/i_fixed && cmp -s $T/away/i_long $T/away/i_fixed && echo same)" same
+is "mcc elf interp on a static program" "$($D/mcc elf interp $T/away/hello_s; echo $?)" 1
 is "a dynamic executable is the smaller" "$([ $(wc -c < $T/away/hello_d) -lt $(($(wc -c < $T/away/hello_s) / 4)) ] && echo yes)" yes
 
 # NVIDIA's driver library from all three kinds of program
@@ -197,6 +206,16 @@ if [ "$SELF" != 0 ]; then
     is "mcc linked dynamically builds the same mcc" "$(cmp -s $X/o/by_static $X/o/by_dynamic && echo same)" same
     $X/d/mcc -dynamic -o $X/o/dyn2 src/*.c
     is "and the same dynamically linked mcc as it is itself" "$(cmp -s $X/o/dyn2 $X/d/mcc && echo same)" same
+    # the toolchain installed into a directory of its own (mkdesk.sh, make desk-install): static unless asked, on a machine
+    # without the loader at its fixed place; -dynamic names the installed loader; it is moved nowhere
+    if sh mkdesk.sh $D/mcc $X/desk > $X/desk.log 2>&1; then ok; else bad "mkdesk.sh: $(tail -1 $X/desk.log)"; fi
+    (unset MCC_INTERP; $X/desk/mcc -o $X/o/desk_s $S/data.c; $X/desk/mcc -dynamic -o $X/o/desk_d $S/data.c; $X/desk/mcc -fPIC -shared -o $X/o/desk.so $S/basic_lib.c)
+    if [ ! -e /usr/lib/ld-mcc-x86_64.so.1 ]; then
+        is "the installed compiler links statically when nothing is said" "$($X/desk/mcc elf interp $X/o/desk_s; echo $?)" 1
+        is "and -dynamic names its own loader" "$($X/desk/mcc elf interp $X/o/desk_d)" "$X/desk/linux-x64/lib/ld-mcc-x86_64.so.1"
+    fi
+    is "its programs run" "$($X/o/desk_s 2>/dev/null | tail -1) $($X/o/desk_d 2>/dev/null | tail -1) $([ -s $X/o/desk.so ] && echo so)" "name ok name ok so"
+    is "it has its revision" "$([ -s $X/desk/VERSION ] && echo yes)" yes
 fi
 echo "$pass passed, $fail failed"
 [ "$fail" = 0 ]

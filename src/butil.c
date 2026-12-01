@@ -669,8 +669,8 @@ int elf_objdump_main(int argc, char **argv)
 
 /* ---- interp FILE [PATH]: the interpreter (loader) a dynamically linked program names; with PATH it is set, in place ----
    A program linked in a build tree names that tree's loader, so that it runs where it was built; installed into a root
-   file system it must name the loader's place there (mkhostfs.sh). The new name goes into the room of the old one, which
-   must be at least as long. A file that is no ELF program with an interpreter is left alone: status 1, nothing said. */
+   file system it must name the loader's place there (mkhostfs.sh). The new name goes into the room of the old one (the
+   linker leaves 256 bytes, zero behind the name), so the result is what a link with that name would have written. A file that is no ELF program with an interpreter is left alone: status 1, nothing said. */
 int elf_interp_main(int argc, char **argv)
 {
     size_t len, n;

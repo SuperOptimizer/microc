@@ -249,4 +249,6 @@ c stat "-f -c '%T %s %S %l' . /proc /dev/shm"; c stat "-f / | cut -c1-20 | head 
 c stat "--printf='%n\\t%s\\n' n five"; c stat "--printf='%s' n | od -c"; c stat "-c '%m' /proc/self /dev/null ."; c stat "-c %w n | wc -c"; c stat "--bogus n"; c stat "-x n"
 c stat "-c '%x' n | wc -w"; c stat "-c '%z' n | wc -w"; c stat "-c '%X %Z' n | wc -w"; c stat "pipe | sed -n 2p"; c stat "-Lc %F ln"; c stat "-tL ln | wc -w"
 done_group stat
+
+
 exit 0

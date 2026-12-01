@@ -1128,7 +1128,12 @@ static int birth_of(const char *name, int deref, struct timespec *t)
     long long sec;
     unsigned mask, nsec;
     memset(b, 0, sizeof b);
-    if (syscall(332, AT_FDCWD, name, deref ? 0 : AT_SYMLINK_NOFOLLOW, 0x800, b) != 0)
+#ifdef __x86_64__
+#define BOX_SYS_STATX 332
+#else
+#define BOX_SYS_STATX 291
+#endif
+    if (syscall(BOX_SYS_STATX, AT_FDCWD, name, deref ? 0 : AT_SYMLINK_NOFOLLOW, 0x800, b) != 0)
         return 0;
     memcpy(&mask, b, 4);
     if (!(mask & 0x800))

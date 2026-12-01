@@ -60,77 +60,7 @@ static int isdir(const char *path)
     return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
-static int rm_path(const char *path, int rec, int force)
-{
-    struct stat st;
-    int r = 0;
-    if (lstat(path, &st) < 0) {
-        if (force && (errno == ENOENT || errno == ENOTDIR))
-            return 0;
-        warn("%s: %s", path, strerror(errno));
-        return 1;
-    }
-    if (S_ISDIR(st.st_mode)) {
-        DIR *d;
-        struct dirent *de;
-        char **names = 0;
-        int n = 0, i;
-        if (!rec) {
-            warn("%s: is a directory", path);
-            return 1;
-        }
-        d = opendir(path);
-        if (d) {
-            while ((de = readdir(d)) != 0) {
-                if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, ".."))
-                    continue;
-                names = xrealloc(names, (size_t)(n + 1) * sizeof *names);
-                names[n++] = joinpath(path, de->d_name);
-            }
-            closedir(d);
-        }
-        for (i = 0; i < n; i++) {
-            r |= rm_path(names[i], rec, force);
-            free(names[i]);
-        }
-        free(names);
-        if (rmdir(path) < 0) {
-            warn("%s: %s", path, strerror(errno));
-            return 1;
-        }
-        return r;
-    }
-    if (unlink(path) < 0) {
-        if (force && errno == ENOENT)
-            return 0;
-        warn("%s: %s", path, strerror(errno));
-        return 1;
-    }
-    return 0;
-}
 
-int rm_main(int argc, char **argv)
-{
-    int i, rec = 0, force = 0, st = 0;
-    for (i = 1; i < argc && argv[i][0] == '-' && argv[i][1]; i++) {
-        const char *p;
-        if (!strcmp(argv[i], "--")) {
-            i++;
-            break;
-        }
-        for (p = argv[i] + 1; *p; p++) {
-            if (*p == 'r' || *p == 'R')
-                rec = 1;
-            else if (*p == 'f')
-                force = 1;
-        }
-    }
-    if (i >= argc && !force)
-        die("missing operand");
-    for (; i < argc; i++)
-        st |= rm_path(argv[i], rec, force);
-    return st;
-}
 
 static int mkdir_p(char *path, int mode)
 {
@@ -155,48 +85,7 @@ static int mkdir_p(char *path, int mode)
     return 0;
 }
 
-int mkdir_main(int argc, char **argv)
-{
-    int i, parents = 0, mode = 0777, st = 0;
-    for (i = 1; i < argc && argv[i][0] == '-'; i++) {
-        if (!strcmp(argv[i], "--")) {
-            i++;
-            break;
-        }
-        if (strchr(argv[i], 'p'))
-            parents = 1;
-        if (strchr(argv[i], 'm')) {
-            const char *m = strchr(argv[i], 'm') + 1;
-            if (!*m && i + 1 < argc)
-                m = argv[++i];
-            mode = (int)strtol(m, 0, 8);
-        }
-    }
-    if (i >= argc)
-        die("missing operand");
-    for (; i < argc; i++) {
-        int r = parents ? mkdir_p(argv[i], mode) : mkdir(argv[i], (mode_t)mode);
-        if (r < 0) {
-            warn("%s: %s", argv[i], strerror(errno));
-            st = 1;
-        }
-    }
-    return st;
-}
 
-int rmdir_main(int argc, char **argv)
-{
-    int i, st = 0;
-    for (i = 1; i < argc; i++) {
-        if (argv[i][0] == '-')
-            continue;
-        if (rmdir(argv[i]) < 0) {
-            warn("%s: %s", argv[i], strerror(errno));
-            st = 1;
-        }
-    }
-    return st;
-}
 
 #define CP_REC 1
 #define CP_LINKS 2 /* copy symbolic links as links */
@@ -284,109 +173,8 @@ static int cp_path(const char *from, const char *to, int flags)
     return r;
 }
 
-int cp_main(int argc, char **argv)
-{
-    int i, flags = 0, st = 0;
-    const char *dest;
-    for (i = 1; i < argc && argv[i][0] == '-' && argv[i][1]; i++) {
-        const char *p;
-        if (!strcmp(argv[i], "--")) {
-            i++;
-            break;
-        }
-        for (p = argv[i] + 1; *p; p++) {
-            if (*p == 'r' || *p == 'R')
-                flags |= CP_REC | CP_LINKS; /* (links in a tree are copied as links unless -L follows) */
-            else if (*p == 'L')
-                flags &= ~CP_LINKS;
-            else if (*p == 'a')
-                flags |= CP_REC | CP_LINKS | CP_KEEP;
-            else if (*p == 'd' || *p == 'P')
-                flags |= CP_LINKS;
-            else if (*p == 'p')
-                flags |= CP_KEEP;
-        }
-    }
-    if (argc - i < 2)
-        die("missing operand");
-    dest = argv[argc - 1];
-    if (argc - i > 2 && !isdir(dest))
-        die("%s: not a directory", dest);
-    for (; i < argc - 1; i++) {
-        if (isdir(dest)) {
-            char *to = joinpath(dest, base_of(argv[i]));
-            st |= cp_path(argv[i], to, flags);
-            free(to);
-        } else
-            st |= cp_path(argv[i], dest, flags);
-    }
-    return st;
-}
 
-int mv_main(int argc, char **argv)
-{
-    int i, st = 0;
-    const char *dest;
-    for (i = 1; i < argc && argv[i][0] == '-' && argv[i][1]; i++)
-        if (!strcmp(argv[i], "--")) {
-            i++;
-            break;
-        }
-    if (argc - i < 2)
-        die("missing operand");
-    dest = argv[argc - 1];
-    if (argc - i > 2 && !isdir(dest))
-        die("%s: not a directory", dest);
-    for (; i < argc - 1; i++) {
-        char *to = isdir(dest) ? joinpath(dest, base_of(argv[i])) : xstrdup(dest);
-        if (rename(argv[i], to) < 0) {
-            if (errno == EXDEV) {
-                if (cp_path(argv[i], to, CP_REC | CP_LINKS | CP_KEEP) || rm_path(argv[i], 1, 1))
-                    st = 1;
-            } else {
-                warn("%s: %s", argv[i], strerror(errno));
-                st = 1;
-            }
-        }
-        free(to);
-    }
-    return st;
-}
 
-int ln_main(int argc, char **argv)
-{
-    int i, sym = 0, force = 0, nofollow = 0, st = 0;
-    const char *dest;
-    for (i = 1; i < argc && argv[i][0] == '-' && argv[i][1]; i++) {
-        const char *p;
-        for (p = argv[i] + 1; *p; p++) {
-            if (*p == 's')
-                sym = 1;
-            else if (*p == 'f')
-                force = 1;
-            else if (*p == 'n' || *p == 'T' || *p == 'h')
-                nofollow = 1;
-        }
-    }
-    if (argc - i < 1)
-        die("missing operand");
-    dest = argc - i == 1 ? "." : argv[argc - 1];
-    if (argc - i == 1)
-        argc++;
-    for (; i < argc - 1; i++) {
-        struct stat ls;
-        int todir = isdir(dest) && !(nofollow && lstat(dest, &ls) == 0 && S_ISLNK(ls.st_mode));
-        char *to = todir ? joinpath(dest, base_of(argv[i])) : xstrdup(dest);
-        if (force)
-            unlink(to);
-        if ((sym ? symlink(argv[i], to) : link(argv[i], to)) < 0) {
-            warn("%s: %s", to, strerror(errno));
-            st = 1;
-        }
-        free(to);
-    }
-    return st;
-}
 
 /* touch [-acmh] [-r FILE | -d WHEN | -t [[CC]YY]MMDDhhmm[.ss]] FILE...: the times of files, now or as given; a file
    that is not there is made (not with -c). -a / -m: only the time of access / of change. -h: a link itself. */
@@ -515,46 +303,7 @@ int touch_main(int argc, char **argv)
     return st;
 }
 
-static int parse_mode(const char *s, int old, int dir)
-{
-    int mode = old;
-    if (isdigit((unsigned char)*s))
-        return (int)strtol(s, 0, 8);
-    while (*s) {
-        int who = 0, op, bits = 0;
-        for (; *s && strchr("ugoa", *s); s++)
-            who |= *s == 'u' ? 04700 : *s == 'g' ? 02070 : *s == 'o' ? 01007 : 07777;
-        if (!who)
-            who = 07777 & ~022;
-        op = *s;
-        if (!op || !strchr("+-=", op))
-            return -1;
-        for (s++; *s && *s != ','; s++) {
-            switch (*s) {
-            case 'r': bits |= 0444; break;
-            case 'w': bits |= 0222; break;
-            case 'x': bits |= 0111; break;
-            case 'X':
-                if (dir || (old & 0111))
-                    bits |= 0111;
-                break;
-            case 's': bits |= 06000; break;
-            case 't': bits |= 01000; break;
-            default: return -1;
-            }
-        }
-        bits &= who;
-        if (op == '+')
-            mode |= bits;
-        else if (op == '-')
-            mode &= ~bits;
-        else
-            mode = (mode & ~(who & 0777)) | bits;
-        if (*s == ',')
-            s++;
-    }
-    return mode;
-}
+int box_parse_mode(const char *s, int old, int dir); /* fops.c */
 
 /* install [-c] [-p] [-s] [-D] [-m MODE] [-o OWNER] [-g GROUP] FILE... DEST | -t DIR FILE... | -d DIR...: copy files into
    place with a mode (0755 unless said), or make directories with their parents. -s, -o and -g are taken and do nothing. */
@@ -580,7 +329,7 @@ int install_main(int argc, char **argv)
                 if (!v)
                     die("-%c: missing argument", *p);
                 if (*p == 'm')
-                    mode = parse_mode(v, 0, 0);
+                    mode = box_parse_mode(v, 0, 0);
                 else if (*p == 't')
                     tdir = v;
                 break;
@@ -638,115 +387,13 @@ int install_main(int argc, char **argv)
     return st;
 }
 
-static int chmod_path(const char *path, const char *spec, int rec)
-{
-    struct stat st;
-    int mode, r = 0;
-    if (stat(path, &st) < 0) {
-        warn("%s: %s", path, strerror(errno));
-        return 1;
-    }
-    mode = parse_mode(spec, (int)(st.st_mode & 07777), S_ISDIR(st.st_mode));
-    if (mode < 0)
-        die("bad mode %s", spec);
-    if (chmod(path, (mode_t)mode) < 0) {
-        warn("%s: %s", path, strerror(errno));
-        r = 1;
-    }
-    if (rec && S_ISDIR(st.st_mode)) {
-        DIR *d = opendir(path);
-        struct dirent *de;
-        while (d && (de = readdir(d)) != 0) {
-            char *p;
-            if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, ".."))
-                continue;
-            p = joinpath(path, de->d_name);
-            r |= chmod_path(p, spec, rec);
-            free(p);
-        }
-        if (d)
-            closedir(d);
-    }
-    return r;
-}
-
-int chmod_main(int argc, char **argv)
-{
-    int i = 1, rec = 0, st = 0;
-    const char *spec;
-    while (i < argc && (!strcmp(argv[i], "-R") || !strcmp(argv[i], "-f")))
-        if (!strcmp(argv[i++], "-R"))
-            rec = 1;
-    if (argc - i < 2)
-        die("missing operand");
-    spec = argv[i++];
-    for (; i < argc; i++)
-        st |= chmod_path(argv[i], spec, rec);
-    return st;
-}
-
-static int cmpname(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 
 
 
-static char *real_path(const char *path)
-{
-    char buf[4096], *r = realpath(path, buf);
-    return r ? xstrdup(r) : 0;
-}
 
 
-int mktemp_main(int argc, char **argv)
-{
-    int i, dir = 0, dry = 0, tflag = 0, fd;
-    const char *tmpl = 0, *base = 0;
-    char *path;
-    for (i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "-d"))
-            dir = 1;
-        else if (!strcmp(argv[i], "-u"))
-            dry = 1;
-        else if (!strcmp(argv[i], "-t"))
-            tflag = 1;
-        else if (!strcmp(argv[i], "-q"))
-            ;
-        else if (!strcmp(argv[i], "-p") && i + 1 < argc)
-            base = argv[++i];
-        else if (!strncmp(argv[i], "--tmpdir", 8)) {
-            tflag = 1;
-            if (argv[i][8] == '=')
-                base = argv[i] + 9;
-        } else
-            tmpl = argv[i];
-    }
-    if (!tmpl) {
-        tmpl = "tmp.XXXXXXXXXX";
-        tflag = 1;
-    }
-    if ((tflag || base) && !strchr(tmpl, '/')) {
-        if (!base)
-            base = getenv("TMPDIR");
-        if (!base || !*base)
-            base = "/tmp";
-        path = joinpath(base, tmpl);
-    } else
-        path = xstrdup(tmpl);
-    if (dir) {
-        if (!mkdtemp(path))
-            die("%s: %s", path, strerror(errno));
-        if (dry)
-            rmdir(path);
-    } else {
-        fd = mkstemp(path);
-        if (fd < 0)
-            die("%s: %s", path, strerror(errno));
-        close(fd);
-        if (dry)
-            unlink(path);
-    }
-    puts(path);
-    return 0;
-}
+
+
 
 /* all of n bytes unless the file ends; -1 for an error */
 static long cmp_read(int fd, char *buf, size_t n)

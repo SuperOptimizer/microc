@@ -205,16 +205,20 @@ MXCSR itself (ultra does, first thing in `main`).
 arithmetic* only. A value that is merely carried - assigned, selected by `?:`, loaded, stored, passed, returned,
 or read as bits - is never changed and never "undefined", NaN and infinity included. (gcc mostly behaves this way;
 clang does not: it may drop an infinity that flows through `?:`.) So under `-ffinite-math-only` the compiler may
-decide `x != x` is false, `x - x` is 0, and `!(a > b)` is `a <= b`, but a NaN stored in an array is still there to
-be found by its bits. Every transformation in the compiler asks the function's own bits (`Func.fp`: `FP_REASSOC`,
+decide `x - x` is 0 and `!(a > b)` is `a <= b`, but a NaN stored in an array is still there to be found. One kind
+of comparison is exempt as well: a value against itself, or against an infinite constant, is a classification
+test, and no option lets the compiler decide it (`FP_FINITE` in `src/ir.h`). Every transformation in the compiler asks the function's own bits (`Func.fp`: `FP_REASSOC`,
 `FP_CONTRACT`, `FP_RECIP`, `FP_NSZ`, `FP_FINITE`, `FP_RN`; `src/ir.h`), never the options, and functions whose
 bits differ are not put in line in one another.
 
-**Classification is by bits.** `isnan`, `isinf`, `isfinite`, `fpclassify`, `signbit`, `isunordered` and
-`isless` ... `islessgreater` of `<math.h>`, and the library's `__isnan` ... `copysign`, test the representation
-(magnitude against infinity's, as integers); on x86-64 they are put in line as such. They tell the truth to a
-caller built with `-ffinite-math-only`. Code of our own does the same: never `x != x`, `x - x == 0`, a negated
-comparison to catch NaN, or `-x` to make a negative zero.
+**Classification tells the truth.** `isnan`, `isinf`, `isfinite`, `fpclassify`, `signbit`, `isunordered` and
+`isless` ... `islessgreater` of `<math.h>` answer correctly for a caller built with `-ffinite-math-only`. The
+library's `__isnan` ... `copysign` test the representation (magnitude against infinity's, as integers). In line,
+`isnan`, `isinf` and `isfinite` are the exempt comparisons above (`x != x`, `x == ±inf`, `-inf < x < inf` with the
+infinities made from their bits): the same answers, and a form the vectoriser has (a loop counting NaNs is 19 times
+faster than with the integer form, which has no vector bit cast yet). Code of our own uses these names or the
+bits, never a hand-written `x != x`, `x - x == 0`, a negated comparison to catch NaN, or `-x` to make a negative
+zero: those are only safe here, not under gcc or clang.
 
 **Strict regions.** A function whose results depend on IEEE arithmetic - a compensated sum, rounding by adding
 2^52, an error-free product, a formula that defines a file format - says so, and is compiled that way under any

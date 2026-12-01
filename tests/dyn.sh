@@ -13,6 +13,10 @@
 # Then, by mcc alone: the loader run as a command, search paths, errors, a static program that loads a shared
 # object, the C and thread tests (tests/c, tests/thr) linked dynamically, and mcc itself linked dynamically
 # building mcc (SELF=0 leaves the last two out: they take the longest).
+# On a machine with NVIDIA's driver (a libcuda.so.1 where the loader looks): that library and libnvidia-ml.so.1, which
+# are built for the GNU C library, loaded by dlopen from a static, a dynamic and a -fPIC -pie program (tests/dyn/gpu.c);
+# no device is touched. GPU=1: cuInit, the devices' names, NVML's count, and a context on the first device with a megabyte
+# of its memory set and read back (a few hundred megabytes of device memory for a second, per program).
 D=$1
 S=tests/dyn
 T=build/dyntest
@@ -146,6 +150,20 @@ MCC_DYNAMIC=1 $MCC -static -o $T/away/hello_es $S/data.c
 is "MCC_DYNAMIC=1 links dynamically" "$(cmp -s $T/away/hello_d $T/away/hello_e && echo same)" same
 is "-static overrides it" "$(cmp -s $T/away/hello_s $T/away/hello_es && echo same)" same
 is "a dynamic executable is the smaller" "$([ $(wc -c < $T/away/hello_d) -lt $(($(wc -c < $T/away/hello_s) / 4)) ] && echo yes)" yes
+
+# NVIDIA's driver library from all three kinds of program
+if [ -f /usr/lib/x86_64-linux-gnu/libcuda.so.1 ] || [ -f /usr/lib64/libcuda.so.1 ] || [ -n "$GPU" ]; then
+    G=$HERE/$T/gpu; mkdir -p $G
+    $MCC -o $G/static $S/gpu.c; $MCC -dynamic -o $G/dynamic $S/gpu.c; $MCC -fPIC -pie -o $G/pie $S/gpu.c
+    for k in static dynamic pie; do
+        is "libcuda.so.1 and libnvidia-ml.so.1 loaded by a $k program" "$(timeout 60 $G/$k nvml 2>&1 | tr '\n' ' ')" "libcuda loaded libnvidia-ml loaded "
+        if [ -n "$GPU" ]; then
+            is "cuInit and the devices from a $k program" "$(timeout 60 $G/$k init 2>&1 | grep -c -e '^cuInit: 0$' -e '^device 0: ')" 2
+            is "a context and device memory from a $k program" "$(timeout 60 $G/$k ctx 2>&1 | grep -c -e '^cuCtxCreate: 0$' -e '^device memory: 0, 1048576 bytes as set$' -e '^cuCtxDestroy: 0$')" 3
+            is "NVML from a $k program" "$(timeout 60 $G/$k nvml run 2>&1 | grep -c -e '^nvmlInit: 0$' -e '^nvml devices: [1-9]')" 2
+        fi
+    done
+fi
 
 if [ "$SELF" != 0 ]; then
     # the C library's tests, dynamically linked, in two of the worlds

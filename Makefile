@@ -52,7 +52,7 @@ test-x64: x64
 	@sh tests/x64abi.sh build/stage$(STAGE)
 # Dynamic linking for x86-64 Linux (on an x86-64 Linux machine): our linker, libc.so and loader (tests/dyn.sh)
 test-dyn: x64
-	@SELF=$(SELF) ORACLE=$(ORACLE) sh tests/dyn.sh build/stage$(STAGE)
+	@SELF=$(SELF) ORACLE=$(ORACLE) GPU=$(GPU) sh tests/dyn.sh build/stage$(STAGE)
 SELF =
 ORACLE =
 # The third-party libraries (see ulibs) for x86-64 Linux, and their tests on the x86-64 machine

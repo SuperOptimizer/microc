@@ -1085,29 +1085,32 @@ static void *found_addr(struct Found *f)
     return f->addr;
 }
 
-void *dlsym(void *handle, const char *name)
+/* dlsym for the caller that returns to ra */
+static void *sym_for(void *handle, const char *name, u8 *ra)
 {
     Lib *l = (Lib *)handle, *o;
     struct Found f;
     Sym *s;
     void *p = 0;
-    int i, have = 0;
+    int i, have = 0, native;
     pthread_mutex_lock(&dl_lock);
+    /* who asks: an object built for the GNU C library means that library's names when it asks for "the program's" or
+       "the next" (NVIDIA's driver finds eventfd so), whatever kind the program is */
+    for (o = libs; o; o = o->l_next)
+        if (ra >= o->lo && ra < o->lo + o->span)
+            break;
+    native = dl_dynamic && !(o && o->foreign);
     if (handle == RTLD_NEXT) {
         /* the objects after the one that asks */
-        u8 *ra = (u8 *)__builtin_return_address(0);
-        for (o = libs; o; o = o->l_next)
-            if (ra >= o->lo && ra < o->lo + o->span)
-                break;
         for (o = o ? o->l_next : libs; o && !have; o = o->l_next)
             if (o->global && (s = lib_sym(o, name, 0)) != 0) {
                 found(&f, o, s);
                 have = 1;
             }
-        if (!have && !dl_dynamic)
+        if (!have && !native)
             have = foreign_find(0, name, 0, &f);
     } else if (handle == RTLD_DEFAULT || l->is_app) {
-        have = dl_dynamic ? native_find(0, name, 0, 0, &f) : foreign_find(0, name, 0, &f);
+        have = native ? native_find(0, name, 0, 0, &f) : foreign_find(0, name, 0, &f);
     } else if (l->libc) {
         have = foreign_find(0, name, 0, &f);
     } else if (l->foreign) {
@@ -1140,10 +1143,15 @@ void *dlsym(void *handle, const char *name)
     return p;
 }
 
+void *dlsym(void *handle, const char *name)
+{
+    return sym_for(handle, name, (u8 *)__builtin_return_address(0));
+}
+
 void *dlvsym(void *handle, const char *name, const char *version)
 {
     (void)version;
-    return dlsym(handle, name);
+    return sym_for(handle, name, (u8 *)__builtin_return_address(0));
 }
 
 void *dlmopen(long ns, const char *path, int flags)

@@ -1619,11 +1619,21 @@ static void rvalue(Expr *e)
         return;
     }
     e->v = load_val(t, e->v);
+    e->ty = unqual(t);
     if (e->bitwidth) {
+        int w = e->bitwidth;
         e->v = bit_extract(t, e->v, e->bitoff, e->bitwidth);
         e->bitwidth = 0;
+        /* the integer promotions: a bit-field all of whose values an int can hold is an int in arithmetic, whatever
+           it was declared as ("x.u3 - 2" is negative for unsigned u3 : 3, and so for unsigned long long ull3 : 3);
+           wider ones keep their type */
+        if (!opt_cxx && t->kind >= TY_INT && t->kind != TY_BOOL && type_is_int(t) && !type_is_128(t) &&
+            (w < 32 || (w == 32 && !type_is_unsigned(t))) && e->ty != ty_int) {
+            if (type_ir(e->ty) == IT_I64)
+                e->v = ir_ins(F, OP_TRUNC, IT_I32, e->v, 0);
+            e->ty = ty_int;
+        }
     }
-    e->ty = unqual(t);
 }
 
 static Type *unqual(Type *t)
@@ -7743,11 +7753,11 @@ body:
 
 static Type *enum_spec(void)
 {
-    i64 val = 0;
+    i64 val = 0, lo = 0, hi = 0;
     Attr at;
     Tag *tag = 0;
     Type *base = ty_int;
-    int scoped = 0;
+    int scoped = 0, fixed = 0, fresh = 1;
     memset(&at, 0, sizeof at);
     next();
     attributes(&at);
@@ -7759,6 +7769,8 @@ static Type *enum_spec(void)
         tag = find_tag(tok.v);
         if (!tag || (opt_cxx && tag->level != level))
             tag = bind_tag(tok.v, ty_int);
+        else
+            fresh = 0; /* named before ("enum e;", GNU): it has been taken for an int since, and stays one */
         next();
     }
     if (opt_cxx && accept(T_COLON)) {
@@ -7767,11 +7779,14 @@ static Type *enum_spec(void)
             error_at(tok.loc, "the type under an enumeration must be an integer type");
         if (tag)
             tag->ty = base;
+        fixed = 1;
     } else if (tag) {
         base = tag->ty;
     }
     if (!accept(T_LBRACE))
         return base;
+    if (!opt_cxx)
+        base = ty_int; /* (the enumerators are ints; the type itself is settled below) */
     while (tok.kind != T_RBRACE) {
         Sym *s;
         if (tok.kind != T_IDENT)
@@ -7783,6 +7798,10 @@ static Type *enum_spec(void)
             val = const_int_expr();
         if (base == ty_int && val != (i64)(i32)val)
             s->ty = val == (i64)(u32)val ? ty_uint : ty_long; /* GNU: a constant too big for int */
+        if (val < lo)
+            lo = val;
+        if (val > hi)
+            hi = val;
         s->val = val++;
         if (!scoped)
             bind(s);
@@ -7793,6 +7812,15 @@ static Type *enum_spec(void)
     }
     expect(T_RBRACE);
     attributes(&at);
+    if (!opt_cxx && !fixed && fresh) {
+        /* C leaves the type under an enumeration to the implementation, and this is the choice of gcc and clang that
+           programs are written against: unsigned int if no enumerator is negative, else int; 64 bits if 32 do not
+           hold them all. So "enum tree_code code : 8" holds 0 to 255 (c-testsuite 00218: 149 was read back as -107). */
+        base = lo < 0 ? (lo == (i64)(i32)lo && hi == (i64)(i32)hi ? ty_int : ty_long)
+                      : hi == (i64)(u32)hi ? ty_uint : ty_ulong;
+        if (tag)
+            tag->ty = base;
+    }
     return base;
 }
 

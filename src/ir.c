@@ -1503,10 +1503,13 @@ u32 ir_ins(Func *f, int op, int ty, u32 a, u32 b)
     return v;
 }
 
+u8 ir_mem_flags;
+
 u32 ir_load(Func *f, int ty, int mem, u32 addr)
 {
     u32 v = ir_raw(f, OP_LOAD, ty, addr, 0);
     f->ins[v].mem = (u8)mem;
+    f->ins[v].flags = ir_mem_flags;
     if (f->cur)
         ir_append(f, f->cur, v);
     return v;
@@ -1526,6 +1529,7 @@ void ir_store(Func *f, int mem, u32 addr, u32 val)
     }
     v = ir_raw(f, OP_STORE, IT_VOID, addr, val);
     f->ins[v].mem = (u8)mem;
+    f->ins[v].flags = ir_mem_flags;
     if (f->cur)
         ir_append(f, f->cur, v);
 }

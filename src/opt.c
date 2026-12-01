@@ -438,13 +438,21 @@ static int call_spares(u32 addr)
     return !al_deep && root_private(r);
 }
 
+/* the kind of a load or store as may_alias and the table of known memory take it: with M_PUN if it is through a union */
+#define AMEM(i) ((i)->mem | ((i)->flags & IF_PUN ? M_PUN : 0))
+
 /* May an access of kind ma at address a overlap one of kind mb at b? */
 static int may_alias(u32 a, int ma, u32 b, int mb)
 {
     Ins *ia = &f->ins[a], *ib = &f->ins[b];
     int fa = ia->op == OP_SLOT || ia->op == OP_ADDR, fb = ib->op == OP_SLOT || ib->op == OP_ADDR;
-    u32 sa = mem_size(ma), sb = mem_size(mb);
+    int pun = (ma | mb) & M_PUN; /* one of them is through a union or a may_alias type */
+    u32 sa, sb;
     i64 oa, ob;
+    ma &= ~M_PUN;
+    mb &= ~M_PUN;
+    sa = mem_size(ma);
+    sb = mem_size(mb);
     if (a == b)
         return 1;
     if (fa && fb) {
@@ -460,7 +468,7 @@ static int may_alias(u32 a, int ma, u32 b, int mb)
         return 0;
     /* unrelated addresses: the language says objects are accessed through
        their own type (or as characters) */
-    if (opt_strict_aliasing && mem_class(ma) != mem_class(mb) && mem_class(ma) && mem_class(mb))
+    if (opt_strict_aliasing && !pun && mem_class(ma) != mem_class(mb) && mem_class(ma) && mem_class(mb))
         return 0;
     return 1;
 }
@@ -686,7 +694,7 @@ static void mem_enter_loop(u32 b, u32 k)
             Ins *i = &f->ins[v];
             switch (i->op) {
             case OP_STORE:
-                mem_kill_used(ir_resolve(f, i->a), i->mem, 0, used); /* (gvn has not been here yet: the operand may be a copy) */
+                mem_kill_used(ir_resolve(f, i->a), AMEM(i), 0, used); /* (gvn has not been here yet: the operand may be a copy) */
                 break;
             case OP_CALL:
                 if (opt_dev_fn && ptx_nowrite_call(f, v) && !getenv("MCC_NODEVPURE"))
@@ -757,7 +765,7 @@ static void mem_enter(u32 b, u32 k)
             }
             e.from_store |= o->from_store;
         }
-        if (p < bb->npreds || (differ && e.from_store && e.mem < M_32))
+        if (p < bb->npreds || (differ && e.from_store && (e.mem & ~M_PUN) < M_32))
             continue;
         if (differ) {
             e.join = b;
@@ -985,7 +993,7 @@ static void gvn(void)
                     MemEntry *e = &mem_tab[j];
                     if (e->addr != i->a)
                         continue;
-                    if (e->mem != i->mem)
+                    if ((e->mem & ~M_PUN) != i->mem)
                         break;
                     if (e->join) {
                         u32 phi = mem_phi(e, i->ty);
@@ -1002,11 +1010,11 @@ static void gvn(void)
                     break;
                 }
                 if (v)
-                    mem_add(i->a, i->mem, v, 0);
+                    mem_add(i->a, AMEM(i), v, 0);
                 continue;
             case OP_STORE:
-                mem_kill(i->a, i->mem);
-                mem_add(i->a, i->mem, i->b, 1);
+                mem_kill(i->a, AMEM(i));
+                mem_add(i->a, AMEM(i), i->b, 1);
                 continue;
             case OP_CALL:
                 if (i->flags & IF_PURE) {
@@ -3918,7 +3926,7 @@ static int licm(void)
                         clobbers_all = 1;
                     } else {
                         store_addr[nstores] = i->a;
-                        store_mem[nstores++] = i->mem;
+                        store_mem[nstores++] = (u8)AMEM(i);
                     }
                 }
             }
@@ -3968,7 +3976,7 @@ static int licm(void)
                             ok = defined_outside(a, mark, h) || (a < dl_n && dl_inv[a]);
                         }
                         dl_inv[v] = (u8)ok;
-                    } else if (i->op == OP_LOAD && always && !(i->flags & ~(IF_NC | IF_ALIGN))) {
+                    } else if (i->op == OP_LOAD && always && !(i->flags & ~(IF_NC | IF_ALIGN | IF_PUN))) {
                         a = ir_resolve(f, i->a);
                         if (defined_outside(a, mark, h) || (a < dl_n && dl_inv[a])) {
                             if (ncand == lim)
@@ -4068,7 +4076,7 @@ static int licm(void)
                     if (ok && has_call && !call_spares(i->a))
                         ok = 0;
                     for (p = 0; ok && p < nstores; p++)
-                        if (store_mem[p] == LICM_WHOLE ? !roots_apart(store_addr[p], i->a) : may_alias(store_addr[p], store_mem[p], i->a, i->mem))
+                        if (store_mem[p] == LICM_WHOLE ? !roots_apart(store_addr[p], i->a) : may_alias(store_addr[p], store_mem[p], i->a, AMEM(i)))
                             ok = 0;
                 } else {
                     ok = 0;

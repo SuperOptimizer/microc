@@ -799,14 +799,14 @@ static int select_loads(Func *f)
         for (phis = 1; phis >= 0; phis--)
             for (v = phis ? bb->phis : bb->first; v; v = f->ins[v].next) {
                 Ins *i = &f->ins[v];
-                int rd = i->op == OP_LOAD && !i->flags;
+                int rd = i->op == OP_LOAD && !(i->flags & ~IF_PUN);
                 IR_OPS(f, i, ops, n);
                 if (i->op == OP_CALL && f->ins[i->c].op == OP_SLOT)
                     sw[f->ins[i->c].a] = 1;
                 for (k = 0; k < n; k++) {
                     u32 o = ops[k];
                     if (f->ins[o].op == OP_SLOT) {
-                        if (!((rd && k == 0) || (i->op == OP_STORE && k == 0 && b == 1 && !i->flags) ||
+                        if (!((rd && k == 0) || (i->op == OP_STORE && k == 0 && b == 1 && !(i->flags & ~IF_PUN)) ||
                               (i->op == OP_MEMCPY && k == 1) || (drv[v] && (phis || k))))
                             sw[f->ins[o].a] = 1;
                     } else if (drv[o]) {
@@ -838,7 +838,7 @@ static int select_loads(Func *f)
             if (op == OP_STORE || op == OP_CALL || op == OP_MEMCPY || op == OP_MEMZERO || op == OP_VSTORE || op == OP_BYVAL ||
                 op == OP_VASTART)
                 clean = 0;
-            if (f->ins[v].op != OP_LOAD || f->ins[v].flags)
+            if (f->ins[v].op != OP_LOAD || (f->ins[v].flags & ~IF_PUN))
                 continue;
             a = f->ins[v].a;
             if (v >= nins0 || a >= nins0)
@@ -942,7 +942,7 @@ static int index_slots(Func *f)
         for (phis = 1; phis >= 0; phis--)
             for (v = phis ? bb->phis : bb->first; v; v = f->ins[v].next) {
                 Ins *i = &f->ins[v];
-                int acc = !phis && (i->op == OP_LOAD || i->op == OP_STORE) && !i->flags;
+                int acc = !phis && (i->op == OP_LOAD || i->op == OP_STORE) && !(i->flags & ~IF_PUN);
                 IR_OPS(f, i, ops, n);
                 if (i->op == OP_CALL) {
                     if (f->ins[i->c].op == OP_SLOT)

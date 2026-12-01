@@ -16,6 +16,8 @@ enum {
 #define Q_CONST 1
 #define Q_VOLATILE 2
 #define Q_ATOMIC 4 /* reads and writes of the object are atomic operations */
+#define Q_PUN 8 /* not a qualifier of the language: the object is a member of a union, or its type has __attribute__((may_alias)):
+                   its reads and writes may be of memory that is read and written as another type too (IF_PUN) */
 
 typedef struct Type Type;
 

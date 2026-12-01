@@ -2247,7 +2247,7 @@ static u32 s_vec(u32 x, u32 civ)
         }
     } else if (i->op == OP_LOAD) {
         u32 sz = (u32)mem_size(i->mem), n1 = snld, ea;
-        if (i->flags || sz != slanesz || (sz < 4 && i->mem != M_8U && i->mem != M_16U) || !s_addr(i->a, sz))
+        if ((i->flags & ~IF_PUN) || sz != slanesz || (sz < 4 && i->mem != M_8U && i->mem != M_16U) || !s_addr(i->a, sz))
             return 0;
         if (sdry)
             goto done;

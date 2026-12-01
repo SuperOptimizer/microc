@@ -28,6 +28,7 @@
 #define AT_GUARD 65536    /* C++: a lock guard type */
 #define AT_CTOR 131072     /* called before main */
 #define AT_AVX 262144      /* x86-64: target("avx2" ...): the function may use AVX */
+#define AT_MAY_ALIAS 1048576 /* may_alias: objects of the type may be read and written as other types too (Q_PUN) */
 #define AT_AVX512 524288   /* x86-64: target("avx512f" ...): and 64-byte vectors in zmm registers */
 #define AT_DTOR 8388608      /* called when the program ends (or its shared object is unloaded) */
 #define AT_HIDDEN 1048576    /* visibility("hidden"): the symbol is this program's or shared object's own */
@@ -903,6 +904,8 @@ static void attributes(Attr *a)
                 a->flags |= AT_GNU_INLINE;
             else if (strcmp(name, "transparent_union") == 0)
                 a->flags |= AT_TRANSPARENT;
+            else if (strcmp(name, "may_alias") == 0)
+                a->flags |= AT_MAY_ALIAS;
             else if (strcmp(name, "naked") == 0)
                 a->flags |= AT_NAKED;
             else if (strcmp(name, "error") == 0)
@@ -989,6 +992,24 @@ static void attributes(Attr *a)
                     if (strstr(t, "avx512"))
                         a->flags |= AT_AVX512;
                 }
+                continue;
+            } else if (strcmp(name, "optimize") == 0 && tok.kind == T_LPAREN) {
+                /* optimize("-fno-strict-aliasing", ...): the one option acted on; the function's reads and writes are
+                   then all of memory that may be read and written as another type (IF_PUN) */
+                next();
+                while (tok.kind != T_RPAREN && tok.kind != T_EOF) {
+                    if (tok.kind == T_STR) {
+                        Buf sb;
+                        memset(&sb, 0, sizeof sb);
+                        lex_string(&tok, &sb);
+                        buf_u8(&sb, 0);
+                        if (strstr((const char *)sb.p, "no-strict-aliasing"))
+                            a->flags |= AT_MAY_ALIAS;
+                        buf_free(&sb);
+                    }
+                    next();
+                }
+                expect(T_RPAREN);
                 continue;
             } else if (strcmp(name, "alias") == 0) {
                 a->alias = attr_string();
@@ -2201,13 +2222,51 @@ static u32 rt_call(const char *name, Type *ret, Type *pt, u32 arg)
 }
 
 /* A _Float16 lives in memory as its 16 bits and in registers as a float. */
+/* t as the type of (a part of) a member of a union, or of a may_alias type: its scalars are Q_PUN */
+static Type *type_pun(Type *t)
+{
+    if (t->kind == TY_ARRAY) {
+        Type *b = type_pun(t->base), *a;
+        if (b == t->base)
+            return t;
+        a = (Type *)arena_alloc(&A, sizeof(Type));
+        *a = *t;
+        a->base = b;
+        a->ptr_to = 0;
+        return a;
+    }
+    return type_qual(t, Q_PUN);
+}
+
+/* 1: the member of record t called name is, or is inside, a member of a union; -1: there is none */
+static int member_puns(Type *t, u32 name)
+{
+    Field *f;
+    int u = t->kind == TY_UNION, r;
+    for (f = t->canon->fields; f; f = f->next) {
+        if (f->name == name)
+            return u;
+        if (!f->name && type_is_record(f->ty) && (r = member_puns(f->ty, name)) >= 0)
+            return r | u;
+    }
+    return -1;
+}
+
+/* host code: the loads and stores of a Q_PUN type say so (IF_PUN) */
+static int cur_fn_pun; /* the function being read has __attribute__((optimize("-fno-strict-aliasing"))) */
+#define PUN_ON(t) (ir_mem_flags = (u8)((((t)->quals & Q_PUN) || cur_fn_pun) && !cur_fn_dev ? IF_PUN : 0))
+
 static u32 load_val(Type *t, u32 addr)
 {
+    u32 v;
     if (t->kind == TY_FLOAT16)
         return h2f(ir_load(F, IT_I32, M_16U, addr));
     if (t->kind == TY_BF16)
         return rt_call("__mcc_bf2f", ty_float, ty_uint, ir_load(F, IT_I32, M_16U, addr));
-    return ir_load(F, type_ir(t), type_mem(t), addr);
+    PUN_ON(t);
+    v = ir_load(F, type_ir(t), type_mem(t), addr);
+    ir_mem_flags = 0;
+    return v;
 }
 
 static void store_val(Type *t, u32 addr, u32 v)
@@ -2216,7 +2275,9 @@ static void store_val(Type *t, u32 addr, u32 v)
         v = f2h(v);
     else if (t->kind == TY_BF16)
         v = rt_call("__mcc_f2bf", ty_uint, ty_float, v);
+    PUN_ON(t);
     ir_store(F, type_mem(t), addr, v);
+    ir_mem_flags = 0;
 }
 
 typedef struct VecType {
@@ -3112,7 +3173,7 @@ static int conv_cost(Expr *a, Type *pt)
             if (type_compatible(pt, at))
                 return 0;
             if (type_compatible(unqual(pt->base), unqual(at->base)))
-                return (at->base->quals & ~pt->base->quals) ? -1 : 1;
+                return (at->base->quals & ~pt->base->quals & ~Q_PUN) ? -1 : 1;
             if (pt->base->kind == TY_VOID)
                 return 2;
             if (at->base->kind == TY_VOID)
@@ -3603,8 +3664,10 @@ static void member(Expr *e, int arrow)
         error_at(tok.loc, "no member named '%s'", intern_str(tok.v));
     next();
     t = f->ty;
-    if (e->ty->quals & ~Q_ATOMIC)
-        t = type_qual(t, e->ty->quals & ~Q_ATOMIC);
+    if (e->ty->quals & ~(Q_ATOMIC | Q_PUN))
+        t = type_qual(t, e->ty->quals & ~(Q_ATOMIC | Q_PUN));
+    if ((e->ty->quals & Q_PUN) || member_puns(e->ty, f->name) > 0)
+        t = type_pun(t); /* what is read and written through a union may be read and written as another type too */
     e->v = ir_ins(F, OP_ADD, IT_I64, e->v, ir_const(F, IT_I64, off));
     e->ty = t;
     e->lval = 1;
@@ -6189,7 +6252,7 @@ static int cxx_primary(Expr *e)
             expect(T_COMMA);
             b = type_name();
             expect(T_RPAREN);
-            set_int(e, ty_bool, a->quals == b->quals && type_compatible(unqual(a), unqual(b)));
+            set_int(e, ty_bool, !((a->quals ^ b->quals) & ~Q_PUN) && type_compatible(unqual(a), unqual(b)));
             e->konst = 1;
             return 1;
         }
@@ -8015,6 +8078,8 @@ done:
     }
     if (at.mode || at.align || at.vecsize)
         ty = attr_type(ty, &at);
+    if (at.flags & AT_MAY_ALIAS)
+        ty = type_pun(ty);
     ds_attr = at;
     ds_inline = is_inline;
     ds_tls = tls;
@@ -9961,6 +10026,8 @@ static int declaration(int file_scope)
             if (s && s->level == level && s->kind == SK_TYPEDEF && type_compatible(s->ty, ty)) {
                 /* harmless repetition */
             } else {
+                if ((at.flags & AT_MAY_ALIAS) && ty->kind != TY_PTR && ty->kind != TY_FUNC)
+                    ty = type_pun(ty);
                 s = new_sym(name, SK_TYPEDEF, ty);
                 bind(s);
                 if ((at.flags & AT_TRANSPARENT) && type_is_record(ty))
@@ -11917,6 +11984,7 @@ static void func_def(Sym *s, Type *ty, u32 loc)
     cur_fn_dev = opt_cuda && (s->aflags & (AT_GLOBAL | AT_DEVICE)) != 0;
     cur_fn_avx = (s->aflags & AT_AVX) != 0;
     cur_fn_avx512 = (s->aflags & AT_AVX512) != 0;
+    cur_fn_pun = (s->aflags & AT_MAY_ALIAS) != 0;
     F->avx = (u8)(opt_avx || cur_fn_avx);
     F->fp = (u8)ir_fp_mode();
     cur_fn_kernel = cur_fn_dev && (s->aflags & AT_GLOBAL) != 0;
@@ -12145,6 +12213,7 @@ static void func_def(Sym *s, Type *ty, u32 loc)
         cur_fn_dev = 0;
         cur_fn_avx = 0;
         cur_fn_avx512 = 0;
+        cur_fn_pun = 0;
         opt_dev_parse = 0;
         if (lf->dev == 1) {
             F = const_func; /* its PTX is written at the end of the unit */

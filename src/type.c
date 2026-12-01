@@ -367,7 +367,7 @@ int type_compatible(Type *a, Type *b)
     switch (a->kind) {
     case TY_PTR:
     case TY_REF:
-        return a->base->quals == b->base->quals && type_compatible(a->base, b->base);
+        return !((a->base->quals ^ b->base->quals) & ~Q_PUN) && type_compatible(a->base, b->base);
     case TY_TPARAM:
         return a->len == b->len;
     case TY_ARRAY:

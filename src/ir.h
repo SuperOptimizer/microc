@@ -96,6 +96,10 @@ enum { VM_SQRT, VM_FLOOR, VM_CEIL, VM_TRUNC, VM_RINT, VM_NEARBYINT };
                        there before, zero-extended. */
 enum { ATOM_LOAD, ATOM_STORE, ATOM_XCHG, ATOM_ADD, ATOM_SUB, ATOM_AND, ATOM_OR, ATOM_XOR, ATOM_NAND, ATOM_CAS,
        ATOM_FENCE };
+#define IF_PUN 0x20 /* OP_LOAD, OP_STORE, host code: through a member of a union or a may_alias type: what it reads or writes may be read
+                       and written as another type too, so nothing follows from the kinds of two accesses being different (opt.c
+                       may_alias; M_PUN is the same said in a MemEntry's kind) */
+#define M_PUN 0x80
 #define IF_NC 0x40 /* OP_LOAD, device code: of global memory the kernel only reads (__ldg: ld.global.nc) */
 #define IF_ALIGN 0x07 /* OP_LOAD, OP_STORE, device code: log2 of the alignment its address has by the type of the object it is part of
                          (a struct copy of a float4 / uint4 / __half2 through a pointer: opt_split); 0: none. ptx.c vec_find */
@@ -238,6 +242,7 @@ void ir_remove(Func *f, u32 v);
 u32 ir_ins(Func *f, int op, int ty, u32 a, u32 b); /* fold, else create and append to f->cur */
 u32 ir_load(Func *f, int ty, int mem, u32 addr);
 void ir_store(Func *f, int mem, u32 addr, u32 val);
+extern u8 ir_mem_flags; /* flags for the loads and stores made while it is set (IF_PUN) */
 u32 ir_call(Func *f, int ty, u32 callee, const u32 *args, u32 nargs, u32 nfixed, int flags);
 u32 ir_phi(Func *f, u32 blk, int ty); /* arguments filled in later */
 u32 ir_xi(Func *f, int ty, u32 id, const u32 *args, u32 nargs); /* OP_XI, appended to f->cur */

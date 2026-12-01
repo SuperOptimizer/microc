@@ -87,6 +87,7 @@ int chroot(const char *path);
 int access(const char *path, int mode);
 int faccessat(int dir, const char *path, int mode, int flags);
 int link(const char *from, const char *to);
+int linkat(int fd, const char *from, int td, const char *to, int flags);
 int symlink(const char *target, const char *path);
 ssize_t readlink(const char *path, char *buf, size_t n);
 int chown(const char *path, uid_t uid, gid_t gid);

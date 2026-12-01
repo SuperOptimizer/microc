@@ -517,6 +517,7 @@ int unlinkat(int dir, const char *path, int flags) { return (int)S3(35, dir, pat
 int unlink(const char *path) { return unlinkat(AT_FDCWD, path, 0); }
 int rmdir(const char *path) { return unlinkat(AT_FDCWD, path, AT_REMOVEDIR); }
 int link(const char *from, const char *to) { return (int)S5(37, AT_FDCWD, from, AT_FDCWD, to, 0); }
+int linkat(int fd, const char *from, int td, const char *to, int flags) { return (int)S5(37, fd, from, td, to, flags); }
 int symlink(const char *target, const char *path) { return (int)S3(36, target, AT_FDCWD, path); }
 ssize_t readlink(const char *path, char *buf, size_t n) { return S4(78, AT_FDCWD, path, buf, n); }
 int renameat(int fd, const char *from, int td, const char *to) { return (int)S4(38, fd, from, td, to); }

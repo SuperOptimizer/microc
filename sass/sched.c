@@ -867,18 +867,79 @@ static int late_writer_cf(const struct sp_func *f, int j, const struct sass_ru *
             if (lw_writes(&rus[i], me)) return 1;
             nm = sass_classes[in->cls].name;
             if (!strncmp(nm, "EXIT", 4) || !strncmp(nm, "RET", 3)) {
-                if (in->pg == 7 && !in->pg_not) break;
                 continue;
             }
             if (!strncmp(nm, "BRA", 3)) {
                 int t = f->v[i].tgt >= 0 && f->v[i].tgt < f->nextid && lw_ixof ? lw_ixof[f->v[i].tgt] : -1;
                 if (t < 0 || ns >= 127) return 1;
                 st[ns][0] = t, st[ns++][1] = rem - 1;
-                if (in->pg == 7 && !in->pg_not) break;
                 continue;
             }
             if (!strncmp(nm, "BRX", 3) || !strncmp(nm, "JMX", 3) || !strncmp(nm, "JMP", 3) || !strncmp(nm, "CALL", 4) || !strncmp(nm, "BREAK", 5)) return 1;
             if (rus[i].flags & (SASS_RU_UNSURE | SASS_RU_CALL | SASS_RU_RET)) return 1;
+        }
+    }
+    return 0;
+}
+
+/* (A load or MUFU holds a read barrier only if, on some way from it, an instruction writes
+   one of its operands before one has waited for its result - what reads or writes the result register waits
+   for the write barrier, and so does control flow that closes everything (BSYNC, a branch backwards): the
+   load is done then and reads nothing any more. 64 instructions are looked at on each way (SASS_SCHED_RCF2=n:
+   n); a way that is longer counts as a writer. SASS_SCHED_NORCF2: as late_writer says below. An instruction count alone does not do: with only writers within 16
+   instructions counted ufsm's kernels fault, a load reads its operands until it is done.) */
+static int late_writer_res(const struct sp_func *f, int j, const struct sass_ru *rus, const unsigned char *ctls, int lim)
+{
+    const struct sass_ru *me = &rus[j];
+    int st[128][2], ns = 0, seen[512][2], nseen = 0, x, u, k, v, m;
+    if (!me->nd) return 1;
+    st[ns][0] = j + 1, st[ns++][1] = lim;
+    while (ns) {
+        int i = st[--ns][0], rem = st[ns][1];
+        for (;; i++, rem--) {
+            const struct sass_insn *in;
+            const struct sass_ru *ru;
+            const char *nm;
+            int waits = 0;
+            if (i >= f->n) break;
+            if (rem <= 0) return 1;
+            for (x = 0; x < nseen && !(seen[x][0] == i && seen[x][1] >= rem); x++)
+                ;
+            if (x < nseen) break;
+            if (nseen == 512) return 1;
+            seen[nseen][0] = i, seen[nseen++][1] = rem;
+            in = &f->v[i].in;
+            if (in->cls < 0) return 1;
+            ru = &rus[i];
+            nm = sass_classes[in->cls].name;
+            if (ru->flags & (SASS_RU_UNSURE | SASS_RU_CALL | SASS_RU_RET)) return 1;
+            for (u = 0; u < ru->nu && !waits; u++)
+                for (k = 0; k < ru->use[u].w && !waits; k++)
+                    for (v = 0; v < me->nd; v++)
+                        for (m = 0; m < me->def[v].w; m++)
+                            if (slot_of(&ru->use[u], k) == slot_of(&me->def[v], m)) waits = 1;
+            for (u = 0; u < ru->nd && !waits; u++)
+                for (k = 0; k < ru->def[u].w && !waits; k++)
+                    for (v = 0; v < me->nd; v++)
+                        for (m = 0; m < me->def[v].w; m++)
+                            if (slot_of(&ru->def[u], k) == slot_of(&me->def[v], m)) waits = 1;
+            if (waits) break;
+            if (lw_writes(ru, me)) return 1;
+            if (!strncmp(nm, "EXIT", 4)) {
+                continue;
+            }
+            if (!strncmp(nm, "BRA", 3)) {
+                int t = f->v[i].tgt >= 0 && f->v[i].tgt < f->nextid && lw_ixof ? lw_ixof[f->v[i].tgt] : -1;
+                if (t < 0 || ns >= 127) return 1;
+                if (t <= i) { /* (backwards: it waits for all that is held) */
+                        continue;
+                }
+                st[ns][0] = t, st[ns++][1] = rem - 1;
+                continue;
+            }
+            if (!strncmp(nm, "BSYNC", 5) && !getenv("SASS_SCHED_BSYNCOPEN")) break;
+            if (!strncmp(nm, "BSSY", 4) || !strncmp(nm, "NOP", 3)) continue;
+            if (ctls[i]) return 1;
         }
     }
     return 0;
@@ -889,6 +950,11 @@ static int late_writer(const struct sp_func *f, int j, const struct sass_ru *rus
     const struct sass_ru *me = &rus[j];
     int i, u, k, v, m;
     if (!me->nu) return 0;
+    if (!getenv("SASS_SCHED_NORCF2") && f->v[j].in.cls >= 0 &&
+        (!strncmp(sass_classes[f->v[j].in.cls].name, "LD", 2) || !strncmp(sass_classes[f->v[j].in.cls].name, "MUFU", 4)) &&
+        (!getenv("SASS_SCHED_RCFK") || listed(getenv("SASS_SCHED_RCFK"), sass_classes[f->v[j].in.cls].name)) &&
+        (!getenv("SASS_SCHED_RCFR") || (j >= atoi(getenv("SASS_SCHED_RCFR")) && j < atoi(strchr(getenv("SASS_SCHED_RCFR"), ':') + 1) && (!getenv("SASS_SCHED_RCFN") || f->n == atoi(getenv("SASS_SCHED_RCFN"))))))
+        return late_writer_res(f, j, rus, ctls, getenv("SASS_SCHED_RCF2") && atoi(getenv("SASS_SCHED_RCF2")) > 0 ? atoi(getenv("SASS_SCHED_RCF2")) : 64);
     if (getenv("SASS_SCHED_RCF") && atoi(getenv("SASS_SCHED_RCF")) > 0 && (!getenv("SASS_SCHED_RCFK") || listed(getenv("SASS_SCHED_RCFK"), sass_classes[f->v[j].in.cls].name)))
         return late_writer_cf(f, j, rus, atoi(getenv("SASS_SCHED_RCF")));
     for (i = j + 1; i < f->n; i++) {
@@ -1255,7 +1321,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
             if (isb && only && !listed(only, sass_classes[in->cls].name)) isb = 0;
         }
         if (ctl && !nobar && in->cls >= 0 && key >= 0 && !keep[j] && j >= rlo && j < rhi && (ss_tab_keys[key].bar & 4) && ss_tab_keys[key].smin &&
-            !(ru.flags & (SASS_RU_UNSURE | SASS_RU_CALL | SASS_RU_RET | SASS_RU_EXIT))) {
+            !(ru.flags & (getenv("SASS_SCHED_CTLF") ? SASS_RU_UNSURE : SASS_RU_UNSURE | SASS_RU_CALL | SASS_RU_RET | SASS_RU_EXIT))) {
             const char *nm = sass_classes[in->cls].name;
             if (!strcmp(ctlstall, "1") || listed(ctlstall, nm)) cstall = ss_tab_keys[key].smin;
             if (cstall && !nocarry && (!strncmp(nm, "BRA_947", 7) || !strncmp(nm, "BRA_1547", 8)) && f->v[j].tgt >= 0 && f->v[j].tgt < f->nextid &&

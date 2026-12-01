@@ -309,6 +309,11 @@ with ours on both sides, with OpenSSH's scp on the far side, and with OpenSSH's 
 for where it says, then farther away, then with one or two outer context lines left out; new and removed files, a
 patch that is in already, and hunks that fit nowhere (`FILE.rej`, status 1) are handled (`tests/box/patch.sh`).
 
+`grep` takes what GNU grep takes in daily use: `-E -F -i -v -w -x -c -l -L -q -s -n -b -H -h -o -Z -m N`, context
+(`-A -B -C`, `-N`) with `--` between groups, `-r` / `-R` with `--include`, `--exclude`, `--exclude-dir`, binary files
+(`-a`, `-I`), `--color`, the long names, options after the operands. `tests/tools/grep.sh` runs 785 command lines
+through it and through this machine's GNU grep and wants the same output and status.
+
 `less` is a pager of our own (`box/less.c`; `view` is `vi` read only): the input is read as far as the screen needs,
 so the head of a long pipe shows at once; `-F` (what fits one screen is printed and that is all), `-R` (colour
 sequences go through), `-X`, `-S`, `-N`, `-i` / `-I`, `+G`, `+N`, `+/PATTERN`, the options in `LESS` (git's `FRX`),

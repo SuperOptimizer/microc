@@ -114,6 +114,10 @@ void *malloc(size_t n)
         return (char *)h + HDR;
     }
     c = size_class(n);
+    /* (blocks are carved as multiples of 16 and go back to the class of what was carved: the class of 24 bytes is
+       that of 32. Looked up as its own it was always empty, its blocks went to the list of 32 when freed, and a
+       program that allocated and freed 17 to 24 bytes over and over took new memory every time) */
+    c = size_class((class_size(c) + 15) & ~(size_t)15);
 #ifdef __MCC_THREADS
     if (cache[c]) {
         Free *f = cache[c];

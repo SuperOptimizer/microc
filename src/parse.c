@@ -126,7 +126,7 @@ typedef struct Switch {
     struct Switch *outer;
 } Switch;
 
-#define MAX_SCOPES 256
+#define MAX_SCOPES 8192 /* (blocks, and each if of an "else if" chain) */
 
 static Token tok, ptok;
 static int has_ptok;
@@ -11544,7 +11544,23 @@ static void grab_to(int end)
     }
 }
 
+static void statement1(void);
+
+/* C99: an if, a switch, a while and a do statement are blocks (as a for statement is): a tag or an enumeration
+   constant declared in the condition, "if (sizeof(struct s { int a; }))", ends with the statement. */
 static void statement(void)
+{
+    int k = tok.kind;
+    if (opt_c99 && !opt_cxx && (k == KW(KW_IF) || k == KW(KW_SWITCH) || k == KW(KW_WHILE) || k == KW(KW_DO))) {
+        push_scope();
+        statement1();
+        pop_scope();
+    } else {
+        statement1();
+    }
+}
+
+static void statement1(void)
 {
     u32 saved_break = break_blk, saved_cont = cont_blk, saved_bl = break_level, saved_cl = cont_level;
     u32 loc = tok.loc;

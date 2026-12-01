@@ -314,6 +314,12 @@ patch that is in already, and hunks that fit nowhere (`FILE.rej`, status 1) are 
 (`-a`, `-I`), `--color`, the long names, options after the operands. `tests/tools/grep.sh` runs 785 command lines
 through it and through this machine's GNU grep and wants the same output and status.
 
+`date -d` and `touch -d` read a date as people write it (`2026-12-01 14:30`, ISO 8601 with a zone, `Dec 1 2026`,
+`@SECONDS`, `yesterday`, `2 days ago`, `next month`); `date` has `-I`, `-R`, `--rfc-3339`, `-r FILE`, `%N`, `%:z`;
+`touch` has `-t`, `-r`, `-a`, `-m`, `-h`, `-c`. `cmp` (`-s -l -b -n -i`) and `diff` compare blocks: files of any
+size that are the same, or that differ when only that is asked (`cmp -s`, `diff -q`, `diff -r` over equal trees),
+are never loaded. `tests/tools/gnu.sh` runs these beside GNU coreutils and diffutils (some 500 command lines).
+
 `less` is a pager of our own (`box/less.c`; `view` is `vi` read only): the input is read as far as the screen needs,
 so the head of a long pipe shows at once; `-F` (what fits one screen is printed and that is all), `-R` (colour
 sequences go through), `-X`, `-S`, `-N`, `-i` / `-I`, `+G`, `+N`, `+/PATTERN`, the options in `LESS` (git's `FRX`),

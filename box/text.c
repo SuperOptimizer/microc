@@ -446,46 +446,354 @@ int which_main(int argc, char **argv)
     return st;
 }
 
+/* A date as people write it (date -d, touch -d): @SECONDS; 2026-12-01, 2026-12-01 14:30[:05[.25]], with T between and
+   Z, UTC or +HH[:]MM after; 20261201; 12/01/2026; 14:30, 2:30pm, noon, midnight; "Dec 1 2026", "1 Dec 2026 14:30",
+   "Tue, 01 Dec 2026 14:30:05 +0000" (the names of days are passed over); now, today, yesterday, tomorrow; and steps:
+   "2 days ago", "+3 hours", "-1 week", "next month", "last year", any of these together. 0 when it is none of that. */
+static int date_unit(const char *w)
+{
+    static const char *const names[] = {"sec", "second", "min", "minute", "hour", "hr", "day", "week", "fortnight", "month", "year", 0};
+    static const int units[] = {1, 1, 2, 2, 3, 3, 4, 5, 6, 7, 8};
+    int i;
+    size_t n = strlen(w);
+    if (n > 1 && w[n - 1] == 's')
+        n--;
+    for (i = 0; names[i]; i++)
+        if (strlen(names[i]) == n && !strncmp(names[i], w, n))
+            return units[i];
+    return 0;
+}
+int box_getdate(const char *s, time_t now, time_t *out, long *nsec)
+{
+    static const char *const months[] = {"january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
+                                         "november", "december"};
+    static const char *const days[] = {"sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"};
+    struct tm tm;
+    time_t t;
+    int have_date = 0, have_time = 0, have_zone = 0, y = -1, mo = -1, d = -1, hh = 0, mm = 0, ss = 0, i;
+    long zone = 0, rel_sec = 0, rel_day = 0, rel_mon = 0, rel_year = 0, pending = 0;
+    int have_pending = 0; /* a number whose meaning the next word gives */
+    int neg = 0;
+    const char *p = s;
+    *nsec = 0;
+    if (*p == '@') {
+        char *e;
+        long long v = strtoll(p + 1, &e, 10);
+        if (e == p + 1 || (*e && *e != '.'))
+            return 0;
+        *out = (time_t)v;
+        return 1;
+    }
+    tm = *localtime(&now);
+    if (!p[strspn(p, " \t")])
+        have_date = 1; /* (nothing written: today as it began, as GNU date has it) */
+    for (;;) {
+        while (*p == ' ' || *p == '\t' || *p == ',')
+            p++;
+        if (!*p)
+            break;
+        if ((*p == '+' || *p == '-') && p[1] == ' ') { /* "+ 2 days" */
+            const char *r = p + 1;
+            while (*r == ' ')
+                r++;
+            if (!isdigit((unsigned char)*r))
+                return 0;
+            neg = *p == '-';
+            p = r;
+        }
+        if (isdigit((unsigned char)*p) || ((*p == '+' || *p == '-') && isdigit((unsigned char)p[1]))) {
+            int sign = *p == '-' || neg ? -1 : 1, signed_ = *p == '+' || *p == '-', nd;
+            const char *q = p + (*p == '+' || *p == '-');
+            if (neg)
+                signed_ = 2, neg = 0; /* (2: a sign that stood apart) */
+            long n = 0;
+            for (nd = 0; isdigit((unsigned char)q[nd]); nd++)
+                n = n * 10 + (q[nd] - '0');
+            q += nd;
+            if (have_pending) { /* the number before this one: a day after its month, or a year */
+                if (have_pending == 1 && mo >= 0 && d < 0 && pending >= 1 && pending <= 31)
+                    d = (int)pending;
+                else if (y < 0 && pending >= 1000 && pending < 10000)
+                    y = (int)pending, have_date = 1;
+                else
+                    return 0;
+                have_pending = 0;
+            }
+            if (!signed_ && nd == 4 && *q == '-' && isdigit((unsigned char)q[1])) { /* 2026-12-01 */
+                char *e;
+                y = (int)n;
+                mo = (int)strtol(q + 1, &e, 10) - 1;
+                if (*e != '-')
+                    return 0;
+                d = (int)strtol(e + 1, &e, 10);
+                have_date = 1;
+                p = e;
+                if ((*p == 'T' || *p == 't') && isdigit((unsigned char)p[1]))
+                    p++;
+                continue;
+            }
+            if (!signed_ && *q == '/' && isdigit((unsigned char)q[1])) { /* 12/01/2026 */
+                char *e;
+                mo = (int)n - 1;
+                d = (int)strtol(q + 1, &e, 10);
+                if (*e == '/')
+                    y = (int)strtol(e + 1, &e, 10);
+                have_date = 1;
+                p = e;
+                continue;
+            }
+            if (!signed_ && *q == ':' && isdigit((unsigned char)q[1])) { /* 14:30[:05[.25]] */
+                char *e;
+                hh = (int)n;
+                mm = (int)strtol(q + 1, &e, 10);
+                ss = 0;
+                if (*e == ':' && isdigit((unsigned char)e[1]))
+                    ss = (int)strtol(e + 1, &e, 10);
+                if ((*e == '.' || *e == ',') && isdigit((unsigned char)e[1])) {
+                    long f = 0, scale = 100000000;
+                    for (e++; isdigit((unsigned char)*e); e++, scale /= 10)
+                        f += (*e - '0') * scale;
+                    *nsec = f;
+                }
+                have_time = 1;
+                p = e;
+                if ((*p == '+' || *p == '-') && isdigit((unsigned char)p[1])) { /* +01:00 right behind */
+                    long zh = strtol(p + 1, &e, 10), zm = 0;
+                    if (*e == ':')
+                        zm = strtol(e + 1, &e, 10);
+                    else if (zh > 99)
+                        zm = zh % 100, zh /= 100;
+                    zone = (*p == '-' ? -1 : 1) * (zh * 3600 + zm * 60);
+                    have_zone = 1;
+                    p = e;
+                }
+                continue;
+            }
+            if (!signed_ && nd == 4 && have_date && y >= 0 && !have_time && n / 100 < 24 && n % 100 < 60) { /* 20261201 0930 */
+                const char *r = q;
+                while (*r == ' ')
+                    r++;
+                if (!isalpha((unsigned char)*r)) {
+                    hh = (int)(n / 100), mm = (int)(n % 100), ss = 0;
+                    have_time = 1;
+                    p = q;
+                    continue;
+                }
+            }
+            if (!signed_ && nd == 8 && !have_date) { /* 20261201 */
+                y = (int)(n / 10000), mo = (int)(n / 100 % 100) - 1, d = (int)(n % 100);
+                have_date = 1;
+                p = q;
+                continue;
+            }
+            if (signed_ == 1 && have_time && nd == 4) {
+                const char *r = q;
+                while (*r == ' ')
+                    r++;
+                if (!isalpha((unsigned char)*r)) { /* 14:30 +0100 */
+                    zone = sign * (n / 100 * 3600 + n % 100 * 60);
+                    have_zone = 1;
+                    p = q;
+                    continue;
+                }
+            }
+            pending = sign * n;
+            have_pending = 1 + (nd == 4 && !signed_);
+            p = q;
+            continue;
+        }
+        if (isalpha((unsigned char)*p)) {
+            char w[32];
+            size_t n = 0;
+            int u;
+            while (isalpha((unsigned char)*p) || *p == '.') {
+                if (n < sizeof w - 1 && *p != '.')
+                    w[n++] = (char)tolower((unsigned char)*p);
+                p++;
+            }
+            w[n] = 0;
+            if ((u = date_unit(w)) != 0) {
+                long v = have_pending ? pending : 1;
+                have_pending = 0;
+                switch (u) {
+                case 1: rel_sec += v; break;
+                case 2: rel_sec += v * 60; break;
+                case 3: rel_sec += v * 3600; break;
+                case 4: rel_day += v; break;
+                case 5: rel_day += v * 7; break;
+                case 6: rel_day += v * 14; break;
+                case 7: rel_mon += v; break;
+                default: rel_year += v; break;
+                }
+                continue;
+            }
+            for (i = 0; i < 12; i++)
+                if (n >= 3 && !strncmp(months[i], w, n))
+                    break;
+            if (i < 12) {
+                mo = i;
+                have_date = 1;
+                if (have_pending) /* 1 Dec */
+                    d = (int)pending, have_pending = 0;
+                continue;
+            }
+            if (have_pending) {
+                if (!strcmp(w, "am") || !strcmp(w, "pm")) { /* 2pm */
+                    hh = (int)pending % 12 + (w[0] == 'p' ? 12 : 0), mm = ss = 0;
+                    have_time = 1, have_pending = 0;
+                    continue;
+                }
+                return 0;
+            }
+            if (!strcmp(w, "am") || !strcmp(w, "pm")) {
+                if (!have_time)
+                    return 0;
+                hh = hh % 12 + (w[0] == 'p' ? 12 : 0);
+            } else if (!strcmp(w, "z") || !strcmp(w, "utc") || !strcmp(w, "gmt") || !strcmp(w, "ut"))
+                zone = 0, have_zone = 1;
+            else if (!strcmp(w, "now") || !strcmp(w, "today") || !strcmp(w, "at") || !strcmp(w, "on") || !strcmp(w, "this")) {
+            } else if (!strcmp(w, "yesterday"))
+                rel_day--;
+            else if (!strcmp(w, "tomorrow"))
+                rel_day++;
+            else if (!strcmp(w, "next"))
+                pending = 1, have_pending = 1;
+            else if (!strcmp(w, "last"))
+                pending = -1, have_pending = 1;
+            else if (!strcmp(w, "ago"))
+                rel_sec = -rel_sec, rel_day = -rel_day, rel_mon = -rel_mon, rel_year = -rel_year;
+            else if (!strcmp(w, "noon"))
+                hh = 12, mm = ss = 0, have_time = 1;
+            else if (!strcmp(w, "midnight"))
+                hh = mm = ss = 0, have_time = 1;
+            else {
+                for (i = 0; i < 7; i++)
+                    if (n >= 3 && !strncmp(days[i], w, n))
+                        break;
+                /* (the day's name says nothing the date does not; the zone's name, when it is this place's, neither) */
+                if (i == 7) {
+                    /* a zone by its letters: the ones everybody writes */
+                    static const struct { const char *n; int min; } zones[] = {
+                        {"est", -300}, {"edt", -240}, {"cst", -360}, {"cdt", -300}, {"mst", -420}, {"mdt", -360}, {"pst", -480}, {"pdt", -420},
+                        {"akst", -540}, {"akdt", -480}, {"hst", -600}, {"wet", 0}, {"west", 60}, {"bst", 60}, {"cet", 60}, {"cest", 120},
+                        {"eet", 120}, {"eest", 180}, {"msk", 180}, {"jst", 540}, {"kst", 540}, {"aest", 600}, {"aedt", 660}, {"nzst", 720},
+                        {"nzdt", 780}, {0, 0}};
+                    for (i = 0; zones[i].n && strcmp(zones[i].n, w); i++) {}
+                    if (!zones[i].n)
+                        return 0;
+                    zone = zones[i].min * 60L, have_zone = 1;
+                }
+            }
+            continue;
+        }
+        return 0;
+    }
+    if (have_pending) {
+        if (have_pending == 1 && mo >= 0 && d < 0 && pending >= 1 && pending <= 31)
+            d = (int)pending;
+        else if (y < 0 && pending >= 1000 && pending < 10000)
+            y = (int)pending, have_date = 1;
+        else
+            return 0;
+    }
+    if (have_date) {
+        if (y >= 0)
+            tm.tm_year = y - 1900;
+        if (mo >= 0)
+            tm.tm_mon = mo;
+        if (d >= 0)
+            tm.tm_mday = d;
+        else if (mo >= 0 && y < 0)
+            tm.tm_mday = 1;
+        if (!have_time)
+            tm.tm_hour = tm.tm_min = tm.tm_sec = 0;
+        if (mo < -1 || mo > 11 || (d >= 0 && (d < 1 || d > 31)))
+            return 0;
+    }
+    if (have_time) {
+        if (hh > 24 || mm > 59 || ss > 61)
+            return 0;
+        tm.tm_hour = hh, tm.tm_min = mm, tm.tm_sec = ss;
+    }
+    tm.tm_year += (int)rel_year;
+    tm.tm_mon += (int)rel_mon;
+    tm.tm_mday += (int)rel_day;
+    tm.tm_isdst = -1;
+    t = have_zone ? timegm(&tm) - zone : mktime(&tm);
+    *out = t + rel_sec;
+    return 1;
+}
+
+/* date [-u] [-d WHEN | -r FILE] [-I[date|hours|minutes|seconds|ns]] [-R] [--rfc-3339=date|seconds|ns] [+FORMAT]:
+   the time now, or the one written (box_getdate) or a file's; strftime's FORMAT with GNU's %s and %N. */
 int date_main(int argc, char **argv)
 {
     struct timeval tv;
     time_t t;
     const char *fmt = "%a %b %e %H:%M:%S %Z %Y", *e;
     char buf[512];
-    int i, utc = 0;
+    int i, utc = 0, other = 0;
+    long nsec;
     struct tm *tm;
     gettimeofday(&tv, 0);
     t = (time_t)tv.tv_sec; /* (one reading for %s and %N) */
+    nsec = (long)tv.tv_usec * 1000;
     e = getenv("SOURCE_DATE_EPOCH");
     if (e && *e)
-        t = (time_t)atol(e);
+        t = (time_t)atol(e), nsec = 0;
+    for (i = 1; i < argc; i++) {
+        const char *a = argv[i];
+        if (!strcmp(a, "-u") || !strcmp(a, "--utc") || !strcmp(a, "--universal")) {
+            utc = 1;
+            setenv("TZ", "UTC0", 1);
+            tzset();
+        }
+    }
     for (i = 1; i < argc; i++) {
         const char *a = argv[i];
         if (a[0] == '+')
             fmt = a + 1;
-        else if (!strcmp(a, "-u") || !strcmp(a, "--utc"))
-            utc = 1;
-        else if (!strcmp(a, "-R"))
-            fmt = "%a, %d %b %Y %H:%M:%S +0000";
-        else if (!strncmp(a, "-d", 2) || !strncmp(a, "--date=", 7) || !strncmp(a, "-r", 2)) {
-            const char *v = a[1] == '-' ? a + 7 : optarg_of(argc, argv, &i, 2);
+        else if (!strcmp(a, "-u") || !strcmp(a, "--utc") || !strcmp(a, "--universal")) {
+        } else if (!strcmp(a, "-R") || !strcmp(a, "--rfc-email") || !strcmp(a, "--rfc-2822"))
+            fmt = "%a, %d %b %Y %H:%M:%S %z";
+        else if (!strncmp(a, "-I", 2) || !strncmp(a, "--iso-8601", 10)) {
+            const char *v = a[1] == '-' ? (a[10] == '=' ? a + 11 : "") : a + 2;
+            fmt = !strncmp(v, "ns", 2) ? "%Y-%m-%dT%H:%M:%S,%N%:z" : *v == 's' ? "%Y-%m-%dT%H:%M:%S%:z" : *v == 'm' ? "%Y-%m-%dT%H:%M%:z" :
+                  *v == 'h' ? "%Y-%m-%dT%H%:z" : "%Y-%m-%d";
+        } else if (!strncmp(a, "--rfc-3339=", 11)) {
+            const char *v = a + 11;
+            fmt = !strncmp(v, "ns", 2) ? "%Y-%m-%d %H:%M:%S.%N%:z" : *v == 's' ? "%Y-%m-%d %H:%M:%S%:z" : "%Y-%m-%d";
+        } else if (!strncmp(a, "-d", 2) || !strncmp(a, "--date", 6) || !strncmp(a, "-r", 2) || !strncmp(a, "--reference", 11)) {
+            const char *v = a[1] != '-' ? (a[2] ? a + 2 : i + 1 < argc ? argv[++i] : 0) : strchr(a, '=') ? strchr(a, '=') + 1 : i + 1 < argc ? argv[++i] : 0;
+            int isref = a[1] == 'r' || a[2] == 'r';
             struct stat st;
-            if (*v == '@')
-                t = (time_t)atol(v + 1);
-            else if (a[1] == 'r' && stat(v, &st) == 0)
-                t = st.st_mtime;
-            else if (a[1] == 'r' && isdigit((unsigned char)*v))
-                t = (time_t)atol(v);
+            other = 1;
+            if (!v) {
+                warn("option %s needs an argument", a);
+                return 1;
+            }
+            if (isref && stat(v, &st) == 0)
+                t = st.st_mtime, nsec = st.st_mtim.tv_nsec;
+            else if (isref) {
+                warn("%s: %s", v, strerror(errno));
+                return 1;
+            } else if (!box_getdate(v, t, &t, &nsec)) {
+                warn("invalid date '%s'", v);
+                return 1;
+            }
+        } else {
+            warn(a[0] != '-' || !strcmp(a, "-s") || !strncmp(a, "--set", 5) ? "the clock is not set from here (a format begins with +)"
+                                                                           : "unknown option %s", a);
+            return 1;
         }
     }
+    (void)other;
     tm = utc ? gmtime(&t) : localtime(&t);
     {
-        /* %s (seconds since 1970) and %N / %3N .. %9N (nanoseconds, the first digits) are GNU's, not strftime's: expanded here
-           (ufsm's run_suite test stamps with date +%s.%N; mbox printed an empty line, 11-29) */
+        /* %s (seconds since 1970), %N / %3N .. %9N (nanoseconds, the first digits) and %:z (+01:00) are GNU's, not strftime's:
+           expanded here (ufsm's run_suite test stamps with date +%s.%N; mbox printed an empty line, 11-29) */
         Buf f2 = {0};
         const char *p;
-        if (t != (time_t)tv.tv_sec)
-            tv.tv_usec = 0; /* (another time than now: no fraction) */
         for (p = fmt; *p; p++) {
             char nb[32];
             int dig = 9;
@@ -496,10 +804,17 @@ int date_main(int argc, char **argv)
                 snprintf(nb, sizeof nb, "%lld", (long long)t);
                 bputs(&f2, nb);
                 p++;
+            } else if (p[0] == '%' && p[1] == ':' && p[2] == 'z') {
+                char z[16];
+                if (!strftime(z, sizeof z, "%z", tm) || strlen(z) != 5)
+                    strcpy(z, "+0000");
+                snprintf(nb, sizeof nb, "%.3s:%s", z, z + 3);
+                bputs(&f2, nb);
+                p += 2;
             } else if (p[0] == '%' && (p[1] == 'N' || (p[1] >= '1' && p[1] <= '9' && p[2] == 'N'))) {
                 if (p[1] != 'N')
                     dig = p[1] - '0', p++;
-                snprintf(nb, sizeof nb, "%06ld000", (long)tv.tv_usec);
+                snprintf(nb, sizeof nb, "%09ld", nsec);
                 bput(&f2, nb, (size_t)dig);
                 p++;
             } else

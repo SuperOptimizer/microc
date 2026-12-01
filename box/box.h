@@ -52,6 +52,8 @@ int run_applet(applet_fn fn, int argc, char **argv);
 char *path_search(const char *name, const char *path);
 void box_exec(char **argv, char **env); /* does not return */
 int box_spawn(char **argv);
+int box_same_files(const char *a, const char *b); /* the same bytes: 1, 0; -1: cannot be read */
+int box_getdate(const char *s, time_t now, time_t *out, long *nsec); /* a date as written: 1, or 0 */
 void box_huff_lengths(const unsigned *freq, int n, int limit, unsigned char *len); /* code lengths */
 
 int sh_main(int argc, char **argv);

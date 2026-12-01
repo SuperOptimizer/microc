@@ -438,6 +438,27 @@ size_t strftime(char *s, size_t max, const char *fmt, const struct tm *tm)
             case 'F': sprintf(tmp, "%d-%02d-%02d", tm->tm_year + 1900, tm->tm_mon + 1, tm->tm_mday); break;
             case 'T': sprintf(tmp, "%02d:%02d:%02d", tm->tm_hour, tm->tm_min, tm->tm_sec); break;
             case 'R': sprintf(tmp, "%02d:%02d", tm->tm_hour, tm->tm_min); break;
+            case 'r': sprintf(tmp, "%02d:%02d:%02d %s", (tm->tm_hour + 11) % 12 + 1, tm->tm_min, tm->tm_sec, tm->tm_hour < 12 ? "AM" : "PM"); break;
+            case 'G': case 'g': case 'V': {
+                /* ISO 8601: weeks begin on Monday, and week 1 is the one with the year's first Thursday */
+                int y = tm->tm_year + 1900, wd = (tm->tm_wday + 6) % 7, w = (tm->tm_yday - wd + 10) / 7;
+                if (w < 1) {
+                    int py = y - 1, leap = (py % 4 == 0 && py % 100 != 0) || py % 400 == 0;
+                    y = py;
+                    w = (tm->tm_yday + 365 + leap - wd + 10) / 7;
+                } else if (w == 53) {
+                    int leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+                    if (tm->tm_yday - wd + 3 >= 365 + leap)
+                        w = 1, y++;
+                }
+                if (*fmt == 'V')
+                    sprintf(tmp, "%02d", w);
+                else if (*fmt == 'g')
+                    sprintf(tmp, "%02d", y % 100);
+                else
+                    sprintf(tmp, "%d", y);
+                break;
+            }
             case 'C': sprintf(tmp, "%02d", (tm->tm_year + 1900) / 100); break;
             case 'u': sprintf(tmp, "%d", tm->tm_wday ? tm->tm_wday : 7); break;
             case 'k': sprintf(tmp, "%2d", tm->tm_hour); break;

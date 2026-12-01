@@ -693,11 +693,35 @@ static int diff_text_main(int argc, char **argv)
             i++;
         } else if (!strcmp(p, "-uN") || !strcmp(p, "-Nu") || !strcmp(p, "-Naur") || !strcmp(p, "-ur"))
             unified = newfile = 1;
-        else if (strcmp(p, "-a") && strcmp(p, "-p") && strcmp(p, "-b") && strcmp(p, "-w") && strcmp(p, "-s"))
+        else if (strcmp(p, "-a") && strcmp(p, "-p") && strcmp(p, "-b") && strcmp(p, "-w") && strcmp(p, "-s") && strcmp(p, "--text") && strcmp(p, "--report-identical-files"))
             die("bad option %s", p);
     }
     if (argc - i != 2)
         die("need two files");
+    if (strcmp(argv[i], "-") && strcmp(argv[i + 1], "-")) {
+        /* before anything is loaded: files that are the same bytes (most of diff -r, files of any size), and those
+           that differ when that is all that is asked, or that are not text */
+        int same = box_same_files(argv[i], argv[i + 1]), fd, k, bin = 0, text = 0;
+        for (k = 1; k < i; k++)
+            if (!strcmp(argv[k], "-a") || !strcmp(argv[k], "--text"))
+                text = 1;
+            else if (same == 1 && (!strcmp(argv[k], "-s") || !strcmp(argv[k], "--report-identical-files")))
+                printf("Files %s and %s are identical\n", argv[i], argv[i + 1]);
+        if (same == 1)
+            return 0;
+        for (k = 0; k < 2 && same == 0 && !text; k++)
+            if ((fd = open(argv[i + k], O_RDONLY)) >= 0) {
+                char head[32768];
+                long r = read(fd, head, sizeof head);
+                if (r > 0 && memchr(head, 0, (size_t)r))
+                    bin = 1;
+                close(fd);
+            }
+        if (same == 0 && (brief || bin)) {
+            printf("%s %s and %s differ\n", bin && !brief ? "Binary files" : "Files", argv[i], argv[i + 1]);
+            return 1;
+        }
+    }
     load(argv[i], &a, newfile);
     load(argv[i + 1], &b, newfile);
     for (pre = 0; pre < a.n && pre < b.n && !strcmp(a.v[pre], b.v[pre]); pre++)

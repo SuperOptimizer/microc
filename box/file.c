@@ -415,44 +415,127 @@ int ln_main(int argc, char **argv)
     return st;
 }
 
+/* touch [-acmh] [-r FILE | -d WHEN | -t [[CC]YY]MMDDhhmm[.ss]] FILE...: the times of files, now or as given; a file
+   that is not there is made (not with -c). -a / -m: only the time of access / of change. -h: a link itself. */
 int touch_main(int argc, char **argv)
 {
-    int i, st = 0, create = 1, fd;
-    const char *ref = 0;
-    struct timeval tv[2], *times = 0;
-    struct stat rs;
-    for (i = 1; i < argc && argv[i][0] == '-' && argv[i][1]; i++) {
-        if (strchr(argv[i], 'c'))
-            create = 0;
-        if (!strcmp(argv[i], "-r") && i + 1 < argc)
-            ref = argv[++i];
-        else if ((!strcmp(argv[i], "-d") || !strcmp(argv[i], "-t")) && i + 1 < argc)
-            i++;
+    int i, st = 0, create = 1, fd, aonly = 0, monly = 0, nofollow = 0, given = 0, only_ops = 0, nops = 0;
+    struct timespec ts[2];
+    char **ops = xmalloc((size_t)(argc + 1) * sizeof *ops);
+    ts[0].tv_sec = ts[1].tv_sec = 0;
+    ts[0].tv_nsec = ts[1].tv_nsec = UTIME_NOW;
+    for (i = 1; i < argc; i++) {
+        const char *a = argv[i], *p, *v = 0;
+        int kind = 0;
+        if (only_ops || a[0] != '-' || !a[1]) {
+            ops[nops++] = argv[i];
+            continue;
+        }
+        if (!strcmp(a, "--")) {
+            only_ops = 1;
+            continue;
+        }
+        if (a[1] == '-') {
+            const char *eq = strchr(a, '=');
+            if (!strcmp(a, "--no-create"))
+                create = 0;
+            else if (!strcmp(a, "--no-dereference"))
+                nofollow = 1;
+            else if (!strncmp(a, "--reference", 11) || !strncmp(a, "--date", 6)) {
+                kind = a[2] == 'r' ? 'r' : 'd';
+                v = eq ? eq + 1 : i + 1 < argc ? argv[++i] : 0;
+            } else if (!strncmp(a, "--time=", 7)) {
+                if (a[7] == 'a' || a[7] == 'u')
+                    aonly = 1;
+                else
+                    monly = 1;
+            } else
+                die("unknown option %s", a);
+        } else
+            for (p = a + 1; *p && !kind; p++) {
+                switch (*p) {
+                case 'c': create = 0; break;
+                case 'a': aonly = 1; break;
+                case 'm': monly = 1; break;
+                case 'h': nofollow = 1; break;
+                case 'f': break;
+                case 'r': case 'd': case 't':
+                    kind = *p;
+                    v = p[1] ? p + 1 : i + 1 < argc ? argv[++i] : 0;
+                    break;
+                default: die("unknown option -%c", *p);
+                }
+            }
+        if (!kind)
+            continue;
+        if (!v)
+            die("option -%c needs an argument", kind);
+        given = 1;
+        if (kind == 'r') {
+            struct stat rs;
+            if ((nofollow ? lstat(v, &rs) : stat(v, &rs)) < 0)
+                die("%s: %s", v, strerror(errno));
+            ts[0] = rs.st_atim;
+            ts[1] = rs.st_mtim;
+        } else if (kind == 'd') {
+            time_t t;
+            long ns;
+            if (!box_getdate(v, time(0), &t, &ns))
+                die("invalid date '%s'", v);
+            ts[0].tv_sec = ts[1].tv_sec = t;
+            ts[0].tv_nsec = ts[1].tv_nsec = ns;
+        } else {
+            /* [[CC]YY]MMDDhhmm[.ss] */
+            const char *dot = strchr(v, '.');
+            size_t n = dot ? (size_t)(dot - v) : strlen(v), k;
+            time_t now = time(0), t;
+            struct tm tm = *localtime(&now);
+            int f[6], nf = 0;
+            for (k = 0; k < n; k++)
+                if (!isdigit((unsigned char)v[k]))
+                    die("invalid date format '%s'", v);
+            if ((n != 8 && n != 10 && n != 12) || (dot && (strlen(dot) != 3 || !isdigit((unsigned char)dot[1]) || !isdigit((unsigned char)dot[2]))))
+                die("invalid date format '%s'", v);
+            for (k = 0; k < n; k += 2)
+                f[nf++] = (v[k] - '0') * 10 + (v[k + 1] - '0');
+            if (n == 12)
+                tm.tm_year = f[0] * 100 + f[1] - 1900;
+            else if (n == 10)
+                tm.tm_year = f[0] < 69 ? f[0] + 100 : f[0];
+            tm.tm_mon = f[nf - 4] - 1, tm.tm_mday = f[nf - 3], tm.tm_hour = f[nf - 2], tm.tm_min = f[nf - 1];
+            tm.tm_sec = dot ? atoi(dot + 1) : 0;
+            tm.tm_isdst = -1;
+            if (tm.tm_mon < 0 || tm.tm_mon > 11 || tm.tm_mday < 1 || tm.tm_mday > 31 || tm.tm_hour > 23 || tm.tm_min > 59 || tm.tm_sec > 61 ||
+                (t = mktime(&tm)) == (time_t)-1)
+                die("invalid date format '%s'", v);
+            ts[0].tv_sec = ts[1].tv_sec = t;
+            ts[0].tv_nsec = ts[1].tv_nsec = 0;
+        }
     }
-    if (ref) {
-        if (stat(ref, &rs) < 0)
-            die("%s: %s", ref, strerror(errno));
-        tv[0].tv_sec = rs.st_atime;
-        tv[1].tv_sec = rs.st_mtime;
-        tv[0].tv_usec = tv[1].tv_usec = 0;
-        times = tv;
-    }
-    for (; i < argc; i++) {
-        if (access(argv[i], F_OK) < 0) {
-            if (!create)
-                continue;
-            fd = open(argv[i], O_WRONLY | O_CREAT, 0666);
-            if (fd < 0) {
-                warn("%s: %s", argv[i], strerror(errno));
-                st = 1;
+    (void)given;
+    if (aonly && !monly)
+        ts[1].tv_nsec = UTIME_OMIT;
+    if (monly && !aonly)
+        ts[0].tv_nsec = UTIME_OMIT;
+    if (!nops)
+        die("usage: touch [-acmh] [-r FILE | -d WHEN | -t STAMP] FILE...");
+    for (i = 0; i < nops; i++) {
+        if (create && !nofollow) {
+            fd = open(ops[i], O_WRONLY | O_CREAT | O_NONBLOCK | O_NOCTTY, 0666);
+            if (fd >= 0) {
+                if (futimens(fd, ts) < 0) {
+                    warn("%s: %s", ops[i], strerror(errno));
+                    st = 1;
+                }
+                close(fd);
                 continue;
             }
-            close(fd);
-            if (!times)
-                continue;
+            /* (a directory, a file that cannot be opened for writing: by its name) */
         }
-        if (utimes(argv[i], times) < 0) {
-            warn("%s: %s", argv[i], strerror(errno));
+        if (utimensat(AT_FDCWD, ops[i], ts, nofollow ? AT_SYMLINK_NOFOLLOW : 0) < 0) {
+            if (errno == ENOENT && !create)
+                continue;
+            warn("%s: %s", ops[i], strerror(errno));
             st = 1;
         }
     }
@@ -814,40 +897,235 @@ int mktemp_main(int argc, char **argv)
     return 0;
 }
 
+/* all of n bytes unless the file ends; -1 for an error */
+static long cmp_read(int fd, char *buf, size_t n)
+{
+    size_t got = 0;
+    while (got < n) {
+        long r = read(fd, buf + got, n - got);
+        if (r < 0 && errno == EINTR)
+            continue;
+        if (r < 0)
+            return -1;
+        if (r == 0)
+            break;
+        got += (size_t)r;
+    }
+    return (long)got;
+}
+/* Are two files the same bytes: 1, 0, or -1 when one cannot be read. Blocks are compared; files of different sizes are
+   not read. (cmp -s, diff before it loads anything, diff -q) */
+int box_same_files(const char *a, const char *b)
+{
+    int fa = open(a, O_RDONLY), fb = fa < 0 ? -1 : open(b, O_RDONLY), same = 1;
+    struct stat sa, sb;
+    static char *ba, *bb;
+    if (fb < 0) {
+        if (fa >= 0)
+            close(fa);
+        return -1;
+    }
+    if (fstat(fa, &sa) == 0 && fstat(fb, &sb) == 0) {
+        if (sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino)
+            goto done;
+        if (S_ISREG(sa.st_mode) && S_ISREG(sb.st_mode) && sa.st_size != sb.st_size) {
+            same = 0;
+            goto done;
+        }
+    }
+    if (!ba)
+        ba = xmalloc(1 << 18), bb = xmalloc(1 << 18);
+    for (;;) {
+        long na = cmp_read(fa, ba, 1 << 18), nb = cmp_read(fb, bb, 1 << 18);
+        if (na < 0 || nb < 0) {
+            same = -1;
+            break;
+        }
+        if (na != nb || memcmp(ba, bb, (size_t)na)) {
+            same = 0;
+            break;
+        }
+        if (na < (1 << 18))
+            break;
+    }
+done:
+    close(fa);
+    close(fb);
+    return same;
+}
+
+/* a byte as cat -v shows it (cmp -b) */
+static const char *cmp_show(int ch, int which)
+{
+    static char b[2][8];
+    char *p = b[which];
+    unsigned c = (unsigned char)ch;
+    if (c >= 128)
+        *p++ = 'M', *p++ = '-', c -= 128;
+    if (c < 32)
+        *p++ = '^', c += 64;
+    else if (c == 127)
+        *p++ = '^', c = '?';
+    *p++ = (char)c;
+    *p = 0;
+    return b[which];
+}
+
+/* cmp [-s] [-l] [-b] [-n LIMIT] [-i SKIP[:SKIP2]] FILE1 [FILE2 [SKIP1 [SKIP2]]]: where two files first differ (status 1), or
+   with -l every byte that does; -s says nothing. Compared a block at a time. */
 int cmp_main(int argc, char **argv)
 {
-    int i = 1, silent = 0, c1, c2;
-    long byte = 1, line = 1;
-    FILE *a, *b;
-    for (; i < argc && argv[i][0] == '-' && argv[i][1]; i++)
-        if (strchr(argv[i], 's'))
+    int i, silent = 0, list = 0, bytes = 0, nops = 0, fd[2], k, differ = 0, width = 1;
+    long long limit = -1, skip[2], byte = 0, line = 1;
+    const char *ops[4], *name[2];
+    char *buf[2];
+    struct stat st[2];
+    skip[0] = skip[1] = 0;
+    for (i = 1; i < argc; i++) {
+        const char *a = argv[i], *p, *v;
+        if (a[0] != '-' || !a[1] || nops >= 4) {
+            if (nops < 4)
+                ops[nops++] = a;
+            continue;
+        }
+        if (!strcmp(a, "--silent") || !strcmp(a, "--quiet"))
             silent = 1;
-    if (argc - i < 1)
-        die("missing operand");
-    a = !strcmp(argv[i], "-") ? stdin : fopen(argv[i], "r");
-    b = i + 1 >= argc || !strcmp(argv[i + 1], "-") ? stdin : fopen(argv[i + 1], "r");
-    if (!a || !b) {
-        if (!silent)
-            warn("%s: %s", a ? argv[i + 1] : argv[i], strerror(errno));
-        return 2;
+        else if (!strcmp(a, "--verbose"))
+            list = 1;
+        else if (!strncmp(a, "--bytes=", 8))
+            limit = atoll(a + 8);
+        else if (!strcmp(a, "--print-bytes"))
+            bytes = 1;
+        else if (!strncmp(a, "--ignore-initial=", 17)) {
+            skip[0] = skip[1] = atoll(a + 17);
+            if (strchr(a + 17, ':'))
+                skip[1] = atoll(strchr(a + 17, ':') + 1);
+        } else if (a[1] == '-')
+            die("unknown option %s", a);
+        else
+            for (p = a + 1; *p; p++) {
+                if (*p == 's')
+                    silent = 1;
+                else if (*p == 'l')
+                    list = 1;
+                else if (*p == 'b')
+                    bytes = 1;
+                else if (*p == 'n' || *p == 'i') {
+                    v = p[1] ? p + 1 : i + 1 < argc ? argv[++i] : 0;
+                    if (!v)
+                        die("option -%c needs an argument", *p);
+                    if (*p == 'n')
+                        limit = atoll(v);
+                    else {
+                        skip[0] = skip[1] = atoll(v);
+                        if (strchr(v, ':'))
+                            skip[1] = atoll(strchr(v, ':') + 1);
+                    }
+                    break;
+                } else
+                    die("unknown option -%c", *p);
+            }
     }
-    for (;; byte++) {
-        c1 = getc(a);
-        c2 = getc(b);
-        if (c1 != c2) {
-            if (silent)
-                return 1;
-            if (c1 == EOF || c2 == EOF)
-                warn("EOF on %s", c1 == EOF ? argv[i] : argv[i + 1]);
-            else
-                printf("%s %s differ: char %ld, line %ld\n", argv[i], i + 1 < argc ? argv[i + 1] : "-", byte, line);
+    if (nops < 1)
+        die("usage: cmp [-s] [-l] [-n LIMIT] [-i SKIP] FILE1 [FILE2]");
+    name[0] = ops[0];
+    name[1] = nops > 1 ? ops[1] : "-";
+    for (k = 2; k < nops; k++) {
+        if (!isdigit((unsigned char)ops[k][0]) || ops[k][strspn(ops[k], "0123456789")])
+            die("invalid --ignore-initial value '%s'", ops[k]);
+        skip[k - 2] = atoll(ops[k]);
+    }
+    for (k = 0; k < 2; k++) {
+        fd[k] = strcmp(name[k], "-") ? open(name[k], O_RDONLY) : 0;
+        if (fd[k] < 0 || fstat(fd[k], &st[k]) < 0) {
+            if (!silent)
+                warn("%s: %s", name[k], strerror(errno));
+            return 2;
+        }
+        if (S_ISDIR(st[k].st_mode)) {
+            warn("%s: Is a directory", name[k]);
+            return 2;
+        }
+        buf[k] = xmalloc(1 << 18);
+        if (skip[k] > 0 && lseek(fd[k], (off_t)skip[k], SEEK_CUR) < 0) {
+            long long left = skip[k];
+            while (left > 0) {
+                long r = cmp_read(fd[k], buf[k], left > (1 << 18) ? (size_t)(1 << 18) : (size_t)left);
+                if (r <= 0)
+                    break;
+                left -= r;
+            }
+        }
+    }
+    if (silent && limit < 0 && S_ISREG(st[0].st_mode) && S_ISREG(st[1].st_mode) && st[0].st_size - skip[0] != st[1].st_size - skip[1])
+        return 1; /* (not the same length: not read) */
+    if (list) {
+        long long big = st[0].st_size > st[1].st_size ? st[0].st_size : st[1].st_size;
+        for (width = 1; big >= 10; big /= 10)
+            width++;
+    }
+    for (;;) {
+        size_t want = 1 << 18, n, j;
+        long na, nb;
+        if (limit >= 0 && (long long)want > limit - byte)
+            want = (size_t)(limit - byte);
+        if (!want)
+            break;
+        na = cmp_read(fd[0], buf[0], want);
+        nb = cmp_read(fd[1], buf[1], want);
+        if (na < 0 || nb < 0) {
+            if (!silent)
+                warn("%s: %s", name[na < 0 ? 0 : 1], strerror(errno));
+            return 2;
+        }
+        n = (size_t)(na < nb ? na : nb);
+        if (memcmp(buf[0], buf[1], n)) {
+            for (j = 0; j < n; j++) {
+                if (buf[0][j] == buf[1][j]) {
+                    if (buf[0][j] == '\n')
+                        line++;
+                    continue;
+                }
+                if (silent)
+                    return 1;
+                if (!list) {
+                    if (bytes)
+                        printf("%s %s differ: byte %lld, line %lld is %3o %s %3o %s\n", name[0], name[1], byte + (long long)j + 1, line,
+                               (unsigned char)buf[0][j], cmp_show(buf[0][j], 0), (unsigned char)buf[1][j], cmp_show(buf[1][j], 1));
+                    else
+                        printf("%s %s differ: char %lld, line %lld\n", name[0], name[1], byte + (long long)j + 1, line);
+                    return 1;
+                }
+                if (bytes)
+                    printf("%*lld %3o %-4s %3o %s\n", width, byte + (long long)j + 1, (unsigned char)buf[0][j], cmp_show(buf[0][j], 0),
+                           (unsigned char)buf[1][j], cmp_show(buf[1][j], 1));
+                else
+                    printf("%*lld %3o %3o\n", width, byte + (long long)j + 1, (unsigned char)buf[0][j], (unsigned char)buf[1][j]);
+                differ = 1;
+            }
+        } else if (!silent && !list) {
+            const char *p = buf[0], *e = buf[0] + n;
+            while (p < e && (p = memchr(p, '\n', (size_t)(e - p))) != 0)
+                line++, p++;
+        }
+        byte += (long long)n;
+        if (na != nb) {
+            if (!silent) {
+                fflush(stdout);
+                if (byte == 0)
+                    fprintf(stderr, "cmp: EOF on %s which is empty\n", name[na < nb ? 0 : 1]);
+                else if (list)
+                    fprintf(stderr, "cmp: EOF on %s after byte %lld\n", name[na < nb ? 0 : 1], byte);
+                else
+                    fprintf(stderr, "cmp: EOF on %s after byte %lld, in line %lld\n", name[na < nb ? 0 : 1], byte,
+                            line - (byte > 0 && buf[na < nb ? 0 : 1][n - 1] == '\n' ? 1 : 0) + 0);
+            }
             return 1;
         }
-        if (c1 == EOF)
-            return 0;
-        if (c1 == '\n')
-            line++;
+        if ((size_t)na < want)
+            break;
     }
+    return differ;
 }
 
 int tee_main(int argc, char **argv)

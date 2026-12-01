@@ -543,7 +543,16 @@ static int dx_dirs(const char *a, const char *b)
             char *pa = dx_join(a, va[i]), *pb = dx_join(b, vb[j]);
             struct stat sa, sb;
             int da = stat(pa, &sa) == 0 && S_ISDIR(sa.st_mode), db = stat(pb, &sb) == 0 && S_ISDIR(sb.st_mode);
-            if (da && db)
+            if (stat(pa, &sa) != 0 && stat(pb, &sb) != 0 && lstat(pa, &sa) == 0 && lstat(pb, &sb) == 0 && S_ISLNK(sa.st_mode) &&
+                S_ISLNK(sb.st_mode)) {
+                /* two links that lead nowhere: the same if they say the same */
+                char la[4096], lb[4096];
+                long na = readlink(pa, la, sizeof la), nb2 = readlink(pb, lb, sizeof lb);
+                if (na != nb2 || na < 0 || memcmp(la, lb, (size_t)na)) {
+                    printf("Symbolic links %s and %s differ\n", pa, pb);
+                    r |= 1;
+                }
+            } else if (da && db)
                 r |= dx_dirs(pa, pb);
             else if (da != db) {
                 printf("File %s is a %s while file %s is a %s\n", pa, da ? "directory" : "regular file", pb, db ? "directory" : "regular file");

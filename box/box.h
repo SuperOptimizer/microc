@@ -53,7 +53,6 @@ char *path_search(const char *name, const char *path);
 void box_exec(char **argv, char **env); /* does not return */
 int box_spawn(char **argv);
 void box_huff_lengths(const unsigned *freq, int n, int limit, unsigned char *len); /* code lengths */
-int box_gz_stream(int in, int out, int decompress, int level); /* gzip / gunzip from fd in to fd out */
 
 int sh_main(int argc, char **argv);
 int echo_main(int argc, char **argv);

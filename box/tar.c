@@ -1,11 +1,12 @@
 /* tar: archives in the ustar format (what `docker import` and every other tar reads), and init: the first
    process of a container. */
-#include "box.h"
+#include "zio.h"
 
 /* --- tar ----------------------------------------------------------------------------------------------- */
 
 /* A header block. Names longer than its fields are written the GNU way (an 'L' or 'K' member in front, whose
-   data is the name); those and pax 'x' members (path=, linkpath=) are understood when reading. */
+   data is the name); those and pax 'x' members (path=, linkpath=, size=) are understood when reading. A size of
+   8 GB or more does not fit the field's eleven octal digits and is written the GNU way too, as a binary number. */
 #define BLK 512
 #define T_NAME 0
 #define T_MODE 100
@@ -67,7 +68,15 @@ static void tar_header(const char *name, const char *link, int type, unsigned lo
     octal(h + T_MODE, 8, mode);
     octal(h + T_UID, 8, uid);
     octal(h + T_GID, 8, gid);
-    octal(h + T_SIZE, 12, size);
+    if (size >> 33) { /* binary, big-endian, marked by the first byte's top bit */
+        unsigned long v = size;
+        for (i = 11; i > 0; i--) {
+            h[T_SIZE + i] = (char)(v & 255);
+            v >>= 8;
+        }
+        h[T_SIZE] = (char)0x80;
+    } else
+        octal(h + T_SIZE, 12, size);
     octal(h + T_MTIME, 12, mtime);
     h[T_TYPE] = (char)type;
     if (link)
@@ -111,6 +120,44 @@ static void tar_longname(const char *name, int type)
     tar_pad((unsigned long)n);
 }
 
+static int tar_strip;       /* --strip-components=N: so many leading directories are taken off the names unpacked */
+static char *tar_excl[64];  /* --exclude=PATTERN: names (or last parts of names) left out */
+static int tar_nexcl;
+
+static int excluded(const char *name)
+{
+    int i;
+    const char *base = strrchr(name, '/');
+    size_t n = strlen(name);
+    char *copy = 0;
+    int r = 0;
+    if (n > 1 && name[n - 1] == '/') { /* a directory: without its slash */
+        copy = xstrndup(name, n - 1);
+        name = copy;
+        base = strrchr(name, '/');
+    }
+    base = base ? base + 1 : name;
+    for (i = 0; i < tar_nexcl && !r; i++)
+        r = !fnmatch(tar_excl[i], name, 0) || !fnmatch(tar_excl[i], base, 0);
+    free(copy);
+    return r;
+}
+
+/* the name without its first tar_strip directories; 0 if nothing is left */
+static const char *stripped(const char *name)
+{
+    int i;
+    for (i = 0; i < tar_strip; i++) {
+        const char *s = strchr(name, '/');
+        if (!s)
+            return 0;
+        name = s + 1;
+        while (*name == '/')
+            name++;
+    }
+    return *name ? name : 0;
+}
+
 static int cmp_names(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 
 static void tar_add(const char *path)
@@ -120,6 +167,8 @@ static void tar_add(const char *path)
     const char *name = path;
     char *dname = 0;
     unsigned long uid, gid, mtime;
+    if (tar_nexcl && excluded(path))
+        return;
     if (lstat(path, &st) < 0) {
         warn("%s: %s", path, strerror(errno));
         tar_err = 1;
@@ -229,6 +278,11 @@ static unsigned long from_octal(const char *p, int width)
 {
     unsigned long v = 0;
     int i = 0;
+    if (p[0] & 0x80) { /* a binary number (GNU) */
+        for (i = 1; i < width; i++)
+            v = v << 8 | (unsigned char)p[i];
+        return v;
+    }
     while (i < width && p[i] == ' ')
         i++;
     for (; i < width && p[i] >= '0' && p[i] <= '7'; i++)
@@ -236,9 +290,15 @@ static unsigned long from_octal(const char *p, int width)
     return v;
 }
 
+static char tar_pre[8]; /* the archive's first bytes, read to see what it is */
+static size_t tar_pren, tar_prepos;
+
 static int tar_in(char *p, size_t n)
 {
-    size_t got = fread(p, 1, n, tar_f);
+    size_t got = 0;
+    while (tar_prepos < tar_pren && got < n)
+        p[got++] = tar_pre[tar_prepos++];
+    got += fread(p + got, 1, n - got, tar_f);
     if (got == 0)
         return 0;
     if (got != n)
@@ -316,8 +376,10 @@ static int tar_read(int extract, char **pats, int npats)
         char namebuf[260], linkbuf[104];
         const char *name, *target;
         unsigned long size, mode, mtime, left;
+        static unsigned long paxsize;
+        static int havepax;
         unsigned sum = 0, want;
-        int type, i, out = -1, take;
+        int type, i, out = -1, take, hole = 0;
         if (!tar_in(h, BLK))
             break;
         for (i = 0; i < BLK && h[i] == 0; i++)
@@ -360,11 +422,18 @@ static int tar_read(int extract, char **pats, int npats)
                 } else if (!strncmp(kv, "linkpath=", 9)) {
                     free(longlink);
                     longlink = xstrdup(kv + 9);
+                } else if (!strncmp(kv, "size=", 5)) {
+                    paxsize = strtoul(kv + 5, 0, 10);
+                    havepax = 1;
                 }
                 p += len;
             }
             free(t);
             continue;
+        }
+        if (havepax) {
+            size = paxsize;
+            havepax = 0;
         }
         if (longname)
             name = longname;
@@ -389,7 +458,16 @@ static int tar_read(int extract, char **pats, int npats)
         }
         if (type != '0' && type != '7')
             size = type == '1' || type == '2' || type == '5' ? 0 : size;
-        take = wanted(name, pats, npats);
+        take = wanted(name, pats, npats) && !(tar_nexcl && excluded(name));
+        if (take && tar_strip) {
+            name = stripped(name);
+            if (type == '1' && name)
+                target = stripped(target) ? stripped(target) : target;
+            if (!name) {
+                name = "";
+                take = 0;
+            }
+        }
         if (take && (tar_verbose || !extract))
             fprintf(extract ? stderr : stdout, "%s\n", name);
         if (take && extract) {
@@ -428,8 +506,14 @@ static int tar_read(int extract, char **pats, int npats)
             size_t n = left < sizeof buf ? (size_t)left : sizeof buf;
             if (!tar_in(buf, n))
                 die("unexpected end of archive");
-            if (out >= 0) {
+            if (out >= 0 && n == sizeof buf && !buf[0] && !memcmp(buf, buf + 1, n - 1)) {
+                /* zeros are not written: the file gets a hole (and its length when it is closed) */
+                if (lseek(out, (off_t)n, SEEK_CUR) < 0)
+                    die("%s: %s", name, strerror(errno));
+                hole = 1;
+            } else if (out >= 0) {
                 size_t done = 0;
+                hole = 0;
                 while (done < n) {
                     long w = write(out, buf + done, n - done);
                     if (w < 0 && errno == EINTR)
@@ -444,6 +528,8 @@ static int tar_read(int extract, char **pats, int npats)
         if (size % BLK)
             tar_in(buf, BLK - size % BLK);
         if (out >= 0) {
+            if (hole && ftruncate(out, (off_t)size) < 0)
+                die("%s: %s", name, strerror(errno));
             close(out);
             chmod(safe_name(name), (mode_t)(mode & 07777));
             set_mtime(safe_name(name), mtime);
@@ -455,32 +541,48 @@ static int tar_read(int extract, char **pats, int npats)
     return tar_err;
 }
 
-/* -z: a gzip process between the archive and tar (compressing for -c, decompressing for -x / -t); the side of its pipe
-   tar uses comes back as a stream */
-static FILE *gz_filter(FILE *f, int create, pid_t *pid)
+/* -z, -j, -J, --zstd: a process of that format between the archive and tar (compressing for -c, decompressing for
+   -x / -t, where pre[0..npre) is what was already read of the archive); the side of its pipe tar uses comes back
+   as a stream */
+static FILE *tar_filter(const ZCodec *c, int fd, int create, pid_t *pid, const char *pre, size_t npre)
 {
     int p[2];
-    fflush(f);
     if (pipe(p) < 0)
         die("pipe: %s", strerror(errno));
     *pid = fork();
     if (*pid < 0)
         die("fork: %s", strerror(errno));
     if (*pid == 0) {
+        ZIn *zi;
+        ZOut *zo;
         close(create ? p[1] : p[0]);
-        _exit(create ? box_gz_stream(p[0], fileno(f), 0, 6) : box_gz_stream(fileno(f), p[1], 1, 6));
+        zi = zi_open(create ? p[0] : fd);
+        zo = zo_open(create ? fd : p[1]);
+        if (create)
+            c->enc(zi, zo, c->level);
+        else {
+            memcpy(zi->buf + ZBACK, pre, npre);
+            zi->n = ZBACK + npre;
+            c->dec(zi, zo);
+        }
+        zo_flush(zo);
+        _exit(0);
     }
     close(create ? p[0] : p[1]);
+    close(fd);
     return fdopen(create ? p[1] : p[0], create ? "wb" : "rb");
 }
 
-/* tar -c|-x|-t [-v] [-z] [-f FILE] [-C DIR] [--owner=N] [--group=N] [--mtime=@SECONDS] [PATH...]
-   (the old form, "tar cvf FILE ...", too; FILE "-" or none is standard output / input) */
+/* tar -c|-x|-t [-v] [-z|-j|-J|--zstd|-a] [-f FILE] [-C DIR] [--owner=N] [--group=N] [--mtime=@SECONDS]
+       [--exclude=PATTERN]... [--strip-components=N] [PATH...]
+   (the old form, "tar cvf FILE ...", too; FILE "-" or none is standard output / input). -z gzip, -j bzip2, -J xz,
+   --zstd; -a: the one the archive's name ends in (.tar.gz, .tgz, .tar.zst, .tar.xz, .tar.bz2 ...). When reading,
+   the archive says itself what it is compressed with, and none of these is needed. */
 int tar_main(int argc, char **argv)
 {
     const char *file = 0, *dir = 0;
-    int mode = 0, i, k, gz = 0, st;
-    FILE *raw;
+    int mode = 0, i, k, st, autoc = 0, fd;
+    const ZCodec *codec = 0;
     pid_t zpid = -1;
     char **paths = xmalloc((size_t)(argc + 1) * sizeof *paths);
     int npaths = 0;
@@ -489,6 +591,7 @@ int tar_main(int argc, char **argv)
     tar_verbose = 0;
     tar_err = 0;
     tar_owner = tar_group = tar_mtime = -1;
+    tar_strip = tar_nexcl = 0;
     for (i = 1; i < argc; i++) {
         const char *a = argv[i];
         if (!strncmp(a, "--owner=", 8))
@@ -500,7 +603,28 @@ int tar_main(int argc, char **argv)
         else if (!strcmp(a, "--numeric-owner"))
             ;
         else if (!strcmp(a, "--gzip") || !strcmp(a, "--gunzip"))
-            gz = 1;
+            codec = &gz_codec;
+        else if (!strcmp(a, "--zstd"))
+            codec = &zst_codec;
+        else if (!strcmp(a, "--xz"))
+            codec = &xz_codec;
+        else if (!strcmp(a, "--bzip2"))
+            codec = &bz_codec;
+        else if (!strncmp(a, "--strip-components=", 19))
+            tar_strip = atoi(a + 19);
+        else if (!strncmp(a, "--exclude=", 10)) {
+            if (tar_nexcl < 64)
+                tar_excl[tar_nexcl++] = argv[i] + 10;
+        } else if (!strcmp(a, "--auto-compress"))
+            autoc = 1;
+        else if (!strncmp(a, "--file=", 7))
+            file = a + 7;
+        else if (!strncmp(a, "--directory=", 12))
+            dir = a + 12;
+        else if (!strcmp(a, "--create") || !strcmp(a, "--extract") || !strcmp(a, "--list") || !strcmp(a, "--get"))
+            mode = a[2] == 'g' ? 'x' : a[2] == 'l' ? 't' : a[2] == 'e' ? 'x' : 'c';
+        else if (!strcmp(a, "--verbose"))
+            tar_verbose = 1;
         else if (a[0] == '-' && a[1] == '-')
             die("unknown option %s", a);
         else if ((a[0] == '-' && a[1]) || i == 1) {
@@ -510,7 +634,13 @@ int tar_main(int argc, char **argv)
                 else if (a[k] == 'v')
                     tar_verbose = 1;
                 else if (a[k] == 'z')
-                    gz = 1;
+                    codec = &gz_codec;
+                else if (a[k] == 'j')
+                    codec = &bz_codec;
+                else if (a[k] == 'J')
+                    codec = &xz_codec;
+                else if (a[k] == 'a')
+                    autoc = 1;
                 else if (a[k] == 'f' || a[k] == 'C') {
                     if (i + 1 >= argc)
                         die("-%c needs an argument", a[k]);
@@ -526,15 +656,35 @@ int tar_main(int argc, char **argv)
     }
     if (!mode)
         die("one of -c, -x, -t is needed");
+    tar_pren = tar_prepos = 0;
+    fflush(stdout);
     if (file && strcmp(file, "-") != 0) {
-        tar_f = fopen(file, mode == 'c' ? "wb" : "rb");
-        if (!tar_f)
+        fd = open(file, mode == 'c' ? O_WRONLY | O_CREAT | O_TRUNC : O_RDONLY, 0666);
+        if (fd < 0)
             die("%s: %s", file, strerror(errno));
+        if (mode == 'c' && autoc && !codec)
+            codec = zcodec_suffix(file);
     } else
-        tar_f = mode == 'c' ? stdout : stdin;
-    raw = tar_f;
-    if (gz)
-        tar_f = gz_filter(raw, mode == 'c', &zpid);
+        fd = mode == 'c' ? 1 : 0;
+    if (mode != 'c') {
+        /* what the archive begins with says how it is compressed, whatever the options say */
+        while (tar_pren < 6) {
+            long r = read(fd, tar_pre + tar_pren, 6 - tar_pren);
+            if (r < 0 && errno == EINTR)
+                continue;
+            if (r <= 0)
+                break;
+            tar_pren += (size_t)r;
+        }
+        codec = zcodec_magic((const zu8 *)tar_pre, tar_pren);
+    }
+    if (codec) {
+        tar_f = tar_filter(codec, fd, mode == 'c', &zpid, tar_pre, tar_pren);
+        tar_pren = 0;
+    } else
+        tar_f = fd == 1 ? stdout : fd == 0 ? stdin : fdopen(fd, mode == 'c' ? "wb" : "rb");
+    if (!tar_f)
+        die("%s", strerror(errno));
     if (dir && chdir(dir) < 0)
         die("%s: %s", dir, strerror(errno));
     if (mode == 'c') {
@@ -548,8 +698,8 @@ int tar_main(int argc, char **argv)
             die("write: %s", strerror(errno));
     } else
         tar_read(mode == 'x', paths, npaths);
-    if (gz) {
-        /* (-x / -t: what is left of the stream is drained, so gzip is not stopped by a closed pipe) */
+    if (codec) {
+        /* (-x / -t: what is left of the stream is drained, so the other process is not stopped by a closed pipe) */
         char sink[4096];
         if (mode != 'c')
             while (fread(sink, 1, sizeof sink, tar_f) > 0)
@@ -558,11 +708,11 @@ int tar_main(int argc, char **argv)
         while (waitpid(zpid, &st, 0) < 0 && errno == EINTR)
             ;
         if (!WIFEXITED(st) || WEXITSTATUS(st))
-            die("gzip: the %s failed", mode == 'c' ? "compression" : "decompression");
-        tar_f = raw;
-    }
-    if (tar_f != stdout && tar_f != stdin)
+            die("%s: the %s failed", codec->name, mode == 'c' ? "compression" : "decompression");
+    } else if (tar_f != stdout && tar_f != stdin)
         fclose(tar_f);
+    else if (mode == 'c' && fflush(tar_f) != 0)
+        die("write: %s", strerror(errno));
     free(paths);
     return tar_err;
 }

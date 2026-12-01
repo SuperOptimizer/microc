@@ -1,8 +1,8 @@
-/* bzip2: compression only. Run-length coding, the Burrows-Wheeler transform by prefix
-   doubling, move-to-front, and up to six Huffman tables chosen per group of 50 symbols. */
-#include "box.h"
+/* bzip2, bunzip2, bzcat. Run-length coding, the Burrows-Wheeler transform by prefix doubling, move-to-front, and up
+   to six Huffman tables chosen per group of 50 symbols; and the way back. A block at a time (zio.h). */
+#include "zio.h"
 
-static Buf bzout;
+static ZOut *bzout;
 static unsigned long bzbits;
 static int bzcount;
 
@@ -14,7 +14,7 @@ static void bw(int n, unsigned long v)
         bzcount += take;
         n -= take;
         while (bzcount >= 8) {
-            bputc(&bzout, (int)(bzbits >> (bzcount - 8) & 255));
+            zo_byte(bzout, bzbits >> (bzcount - 8) & 255);
             bzcount -= 8;
         }
     }
@@ -22,9 +22,9 @@ static void bw(int n, unsigned long v)
 
 static unsigned long bzcrc_table[256];
 
-static unsigned long bzcrc(const unsigned char *p, size_t n)
+/* the CRC (the most significant bit first, unlike gzip's) with n more bytes; it starts as 0xffffffff and is inverted at the end */
+static unsigned long bzcrc(unsigned long c, const unsigned char *p, size_t n)
 {
-    unsigned long c = 0xffffffffUL;
     size_t i;
     int k;
     if (!bzcrc_table[1])
@@ -36,7 +36,7 @@ static unsigned long bzcrc(const unsigned char *p, size_t n)
         }
     for (i = 0; i < n; i++)
         c = ((c << 8) ^ bzcrc_table[((c >> 24) ^ p[i]) & 255]) & 0xffffffffUL;
-    return ~c & 0xffffffffUL;
+    return c;
 }
 
 /* sorting the rotations of the block: after each pass the ranks order them by
@@ -274,37 +274,55 @@ static void compress_block(const unsigned char *blk, int n, unsigned long crc)
     free(sa);
 }
 
-static void bz_compress(const unsigned char *in, size_t n, int level)
+static void bz_enc(ZIn *in, ZOut *out, int level)
 {
-    size_t max = (size_t)level * 100000 - 19, pos = 0;
-    unsigned char *blk = xmalloc(max + 8);
-    unsigned long combined = 0;
-    memset(&bzout, 0, sizeof bzout);
+    size_t max, bn_ = 0;
+    unsigned char *blk, run[255];
+    unsigned long combined = 0, crc = 0xffffffffUL;
+    int c, cur = -1, nrun = 0;
+    if (level < 1)
+        level = 1;
+    max = (size_t)level * 100000 - 19;
+    blk = xmalloc(max + 8);
+    bzout = out;
     bzbits = 0;
     bzcount = 0;
     bw(8, 'B');
     bw(8, 'Z');
     bw(8, 'h');
     bw(8, (unsigned long)('0' + level));
-    while (pos < n) {
-        size_t start = pos, bn_ = 0;
-        unsigned long crc;
-        while (pos < n && bn_ + 5 <= max) {
-            size_t run = 1;
-            int c = in[pos];
-            while (run < 255 && pos + run < n && in[pos + run] == c)
-                run++;
-            if (run >= 4) {
-                memset(blk + bn_, c, 4);
-                blk[bn_ + 4] = (unsigned char)(run - 4);
+    for (;;) {
+        c = zi_byte(in);
+        if (c >= 0 && c == cur && nrun < 255) {
+            nrun++;
+            continue;
+        }
+        if (nrun) { /* a run of 4 to 255 equal bytes is four of them and a count of the rest */
+            if (bn_ + 5 > max) {
+                crc = ~crc & 0xffffffffUL;
+                combined = ((combined << 1 | combined >> 31) ^ crc) & 0xffffffffUL;
+                compress_block(blk, (int)bn_, crc);
+                bn_ = 0;
+                crc = 0xffffffffUL;
+            }
+            memset(run, cur, (size_t)nrun);
+            crc = bzcrc(crc, run, (size_t)nrun);
+            if (nrun >= 4) {
+                memset(blk + bn_, cur, 4);
+                blk[bn_ + 4] = (unsigned char)(nrun - 4);
                 bn_ += 5;
             } else {
-                memset(blk + bn_, c, run);
-                bn_ += run;
+                memset(blk + bn_, cur, (size_t)nrun);
+                bn_ += (size_t)nrun;
             }
-            pos += run;
         }
-        crc = bzcrc(in + start, pos - start);
+        if (c < 0)
+            break;
+        cur = c;
+        nrun = 1;
+    }
+    if (bn_) {
+        crc = ~crc & 0xffffffffUL;
         combined = ((combined << 1 | combined >> 31) ^ crc) & 0xffffffffUL;
         compress_block(blk, (int)bn_, crc);
     }
@@ -316,77 +334,228 @@ static void bz_compress(const unsigned char *in, size_t n, int level)
     free(blk);
 }
 
-int bzip2_main(int argc, char **argv)
+/* ---- the way back */
+
+static ZIn *bzin;
+static unsigned long rbits;
+static int rcount;
+
+static unsigned long br(int n)
 {
-    int i, level = 9, tostdout = 0, keep = 0, st = 0, nfiles = 0;
-    for (i = 1; i < argc; i++) {
-        const char *p;
-        if (argv[i][0] != '-' || !argv[i][1]) {
-            nfiles++;
-            continue;
-        }
-        if (argv[i][1] == '-')
-            continue;
-        for (p = argv[i] + 1; *p; p++) {
-            if (*p == 'd')
-                die("decompression is not supported");
-            else if (*p == 'c')
-                tostdout = 1;
-            else if (*p == 'k')
-                keep = 1;
-            else if (*p >= '1' && *p <= '9')
-                level = *p - '0';
-        }
+    unsigned long v;
+    while (rcount < n) {
+        rbits = (rbits << 8 | (unsigned long)zi_need(bzin)) & 0xffffffffffUL;
+        rcount += 8;
     }
-    fflush(stdout);
-    for (i = nfiles ? 1 : 0; i < argc; i++) {
-        const char *name = argv[i];
-        unsigned char *data;
-        size_t n, off = 0;
-        int in = 0, out = 1;
-        char *oname = 0;
-        if (nfiles) {
-            if (name[0] == '-' && name[1])
-                continue;
-            if (strcmp(name, "-") && (in = open(name, O_RDONLY)) < 0) {
-                warn("%s: %s", name, strerror(errno));
-                st = 1;
-                continue;
-            }
-            if (in && !tostdout) {
-                oname = xmalloc(strlen(name) + 5);
-                sprintf(oname, "%s.bz2", name);
-                out = open(oname, O_WRONLY | O_CREAT | O_TRUNC, 0666);
-                if (out < 0) {
-                    warn("%s: %s", oname, strerror(errno));
-                    st = 1;
-                    close(in);
-                    continue;
-                }
-            }
-        }
-        data = (unsigned char *)readall(in, &n);
-        bz_compress(data, n, level);
-        while (off < bzout.n) {
-            long w = write(out, bzout.s + off, bzout.n - off);
-            if (w < 0 && errno != EINTR) {
-                st = 1;
+    v = rbits >> (rcount - n) & ((1ul << n) - 1);
+    rcount -= n;
+    return v;
+}
+
+static void bz_dec(ZIn *in, ZOut *out)
+{
+    unsigned *tt = 0;
+    int streams = 0;
+    bzin = in;
+    for (;;) {
+        unsigned long combined = 0, max;
+        int c = zi_byte(in), level;
+        if (c < 0 && streams)
+            break;
+        if (c != 'B' || zi_byte(in) != 'Z' || zi_byte(in) != 'h')
+            zfail(streams ? "trailing garbage after the compressed data" : "not in bzip2 format");
+        level = zi_need(in) - '0';
+        if (level < 1 || level > 9)
+            zfail("not in bzip2 format");
+        max = (unsigned long)level * 100000;
+        if (!tt)
+            tt = xmalloc(900000 * sizeof *tt);
+        rbits = 0;
+        rcount = 0;
+        for (;;) {
+            unsigned long m1 = br(24), m2 = br(24), crc, orig, got = 0xffffffffUL;
+            static unsigned char sel[32768], len[MAXGROUPS][258];
+            static int limit[MAXGROUPS][22], base[MAXGROUPS][22], perm[MAXGROUPS][258], minlen[MAXGROUPS];
+            unsigned char seq[256], yy[256], order[MAXGROUPS];
+            int cftab[257], nin = 0, alpha, ngroups, nsel, i, j, t, eob, gleft = 0, g = -1, run = 0, runbit = 1;
+            unsigned long n = 0;
+            if (m1 == 0x177245 && m2 == 0x385090) {
+                if (br(32) != combined)
+                    zfail("crc error: the data is damaged");
                 break;
             }
-            if (w > 0)
-                off += (size_t)w;
+            if (m1 != 0x314159 || m2 != 0x265359)
+                zfail("bad compressed data");
+            crc = br(32);
+            if (br(1))
+                zfail("a randomised block (bzip2 before 0.9.5): not supported");
+            orig = br(24);
+            {
+                unsigned long used = br(16);
+                for (i = 0; i < 16; i++)
+                    if (used >> (15 - i) & 1) {
+                        unsigned long bits = br(16);
+                        for (j = 0; j < 16; j++)
+                            if (bits >> (15 - j) & 1)
+                                seq[nin++] = (unsigned char)(i * 16 + j);
+                    }
+            }
+            if (!nin)
+                zfail("bad compressed data");
+            alpha = nin + 2;
+            eob = nin + 1;
+            ngroups = (int)br(3);
+            nsel = (int)br(15);
+            if (ngroups < 2 || ngroups > MAXGROUPS || nsel < 1)
+                zfail("bad compressed data");
+            for (t = 0; t < ngroups; t++)
+                order[t] = (unsigned char)t;
+            for (i = 0; i < nsel; i++) {
+                unsigned char v;
+                for (j = 0; br(1); j++)
+                    if (j >= ngroups - 1)
+                        zfail("bad compressed data");
+                v = order[j];
+                memmove(order + 1, order, (size_t)j);
+                order[0] = v;
+                sel[i] = v;
+            }
+            for (t = 0; t < ngroups; t++) {
+                int cur = (int)br(5), vec, lo = 32, hi = 0, pp = 0;
+                for (i = 0; i < alpha; i++) {
+                    for (;;) {
+                        if (cur < 1 || cur > 20)
+                            zfail("bad compressed data");
+                        if (!br(1))
+                            break;
+                        cur += br(1) ? -1 : 1;
+                    }
+                    len[t][i] = (unsigned char)cur;
+                    if (cur < lo)
+                        lo = cur;
+                    if (cur > hi)
+                        hi = cur;
+                }
+                /* the codes in order: limit[l] is the last code of length l, base[l] what takes a code to its place in perm */
+                for (i = lo; i <= hi; i++)
+                    for (j = 0; j < alpha; j++)
+                        if (len[t][j] == i)
+                            perm[t][pp++] = j;
+                vec = 0;
+                pp = 0;
+                for (i = lo; i <= hi; i++) {
+                    int cnt = 0;
+                    for (j = 0; j < alpha; j++)
+                        cnt += len[t][j] == i;
+                    base[t][i] = pp - vec;
+                    vec += cnt;
+                    pp += cnt;
+                    limit[t][i] = vec - 1;
+                    vec <<= 1;
+                }
+                limit[t][hi + 1] = 0x7fffffff;
+                minlen[t] = lo;
+            }
+            for (i = 0; i < nin; i++)
+                yy[i] = (unsigned char)i;
+            memset(cftab, 0, sizeof cftab);
+            for (;;) {
+                int l, code, sym;
+                if (gleft == 0) {
+                    if (++g >= nsel)
+                        zfail("bad compressed data");
+                    gleft = GSIZE;
+                }
+                gleft--;
+                t = sel[g];
+                l = minlen[t];
+                code = (int)br(l);
+                while (code > limit[t][l]) {
+                    if (++l > 20)
+                        zfail("bad compressed data");
+                    code = code << 1 | (int)br(1);
+                }
+                if (code + base[t][l] < 0 || code + base[t][l] >= alpha)
+                    zfail("bad compressed data");
+                sym = perm[t][code + base[t][l]];
+                if (sym <= 1) { /* RUNA, RUNB: a count of the front byte, in a bijective base 2 */
+                    if (runbit > 0x200000)
+                        zfail("bad compressed data");
+                    run += runbit << sym;
+                    runbit <<= 1;
+                    continue;
+                }
+                if (run) {
+                    unsigned char b = seq[yy[0]];
+                    if (n + (unsigned long)run > max)
+                        zfail("bad compressed data");
+                    cftab[b + 1] += run;
+                    while (run--)
+                        tt[n++] = b;
+                    run = 0;
+                    runbit = 1;
+                }
+                if (sym == eob)
+                    break;
+                {
+                    unsigned char v = yy[sym - 1];
+                    memmove(yy + 1, yy, (size_t)(sym - 1));
+                    yy[0] = v;
+                    if (n >= max)
+                        zfail("bad compressed data");
+                    cftab[seq[v] + 1]++;
+                    tt[n++] = seq[v];
+                }
+            }
+            if (orig >= n)
+                zfail("bad compressed data");
+            /* undo the sort: tt[i]'s high bits say where the byte after the i-th of the sorted column is */
+            for (i = 1; i <= 256; i++)
+                cftab[i] += cftab[i - 1];
+            {
+                unsigned long k, pos;
+                int prev = -1, cnt = 0;
+                unsigned char one;
+                for (k = 0; k < n; k++) {
+                    unsigned b = tt[k] & 255;
+                    tt[cftab[b]++] |= (unsigned)k << 8;
+                }
+                pos = tt[orig] >> 8;
+                for (k = 0; k < n; k++) {
+                    unsigned e = tt[pos];
+                    int b = (int)(e & 255);
+                    pos = e >> 8;
+                    if (cnt == 4) { /* after four equal bytes: how many more of them */
+                        int r = b;
+                        one = (unsigned char)prev;
+                        while (r--) {
+                            zo_byte(out, prev);
+                            got = bzcrc(got, &one, 1);
+                        }
+                        cnt = 0;
+                        prev = -1;
+                        continue;
+                    }
+                    cnt = b == prev ? cnt + 1 : 1;
+                    prev = b;
+                    one = (unsigned char)b;
+                    zo_byte(out, b);
+                    got = bzcrc(got, &one, 1);
+                }
+            }
+            got = ~got & 0xffffffffUL;
+            if (got != crc)
+                zfail("crc error: the data is damaged");
+            combined = ((combined << 1 | combined >> 31) ^ got) & 0xffffffffUL;
         }
-        free(bzout.s);
-        free(data);
-        if (in)
-            close(in);
-        if (oname) {
-            close(out);
-            if (!keep && !st)
-                unlink(name);
-        }
-        if (!nfiles)
-            break;
+        streams++;
     }
-    return st;
+    free(tt);
+}
+
+const ZCodec bz_codec = { "bzip2", ".bz2", bz_enc, bz_dec, 9, 9, 0 };
+
+int bzip2_main(int argc, char **argv)
+{
+    return zcodec_main(&bz_codec, argc, argv, !strcmp(argv[0], "bunzip2") || !strcmp(argv[0], "bzcat"), !strcmp(argv[0], "bzcat"));
 }

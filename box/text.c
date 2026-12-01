@@ -1456,7 +1456,7 @@ int sha1sum_main(int argc, char **argv)
 /* SHA-256 */
 #define ROR(x, n) (((((x) & 0xffffffffu) >> (n)) | ((x) << (32 - (n)))) & 0xffffffffu)
 
-static void sha256_block(unsigned int *h, const unsigned char *p)
+void box_sha256_block(unsigned int *h, const unsigned char *p)
 {
     static const unsigned int k[64] = {
         0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
@@ -1517,7 +1517,7 @@ static int sha256_file(const char *name)
         len += n;
         fill += n;
         if (fill == 64) {
-            sha256_block(h, buf);
+            box_sha256_block(h, buf);
             fill = 0;
         }
     }
@@ -1527,13 +1527,13 @@ static int sha256_file(const char *name)
     buf[fill++] = 0x80;
     if (fill > 56) {
         memset(buf + fill, 0, 64 - fill);
-        sha256_block(h, buf);
+        box_sha256_block(h, buf);
         fill = 0;
     }
     memset(buf + fill, 0, 64 - fill);
     for (i = 0; i < 8; i++)
         buf[63 - i] = (unsigned char)(bits >> (8 * i));
-    sha256_block(h, buf);
+    box_sha256_block(h, buf);
     for (i = 0; i < 8; i++)
         printf("%08x", h[i]);
     printf("  %s\n", name);

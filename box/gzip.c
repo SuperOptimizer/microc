@@ -1,29 +1,10 @@
-/* gzip, gunzip, zcat: deflate with hash-chain matching and per-block Huffman codes,
-   and the matching inflate. */
-#include "box.h"
-
-static unsigned long crc_table[256];
-
-static unsigned long crc32_of(const unsigned char *p, size_t n)
-{
-    unsigned long c = 0xffffffffUL;
-    size_t i;
-    int k;
-    if (!crc_table[1])
-        for (i = 0; i < 256; i++) {
-            unsigned long v = (unsigned long)i;
-            for (k = 0; k < 8; k++)
-                v = v & 1 ? 0xedb88320UL ^ (v >> 1) : v >> 1;
-            crc_table[i] = v;
-        }
-    for (i = 0; i < n; i++)
-        c = crc_table[(c ^ p[i]) & 255] ^ (c >> 8);
-    return (c ^ 0xffffffffUL) & 0xffffffffUL;
-}
+/* gzip, gunzip, zcat: deflate with hash-chain matching and per-block Huffman codes, and the matching inflate, both
+   passing the data through in pieces (zio.h). */
+#include "zio.h"
 
 /* ---- deflate */
 
-static Buf zout;
+static ZOut *zout;
 static unsigned long bitbuf;
 static int bitcnt;
 
@@ -32,7 +13,7 @@ static void putbits(unsigned v, int n)
     bitbuf |= (unsigned long)v << bitcnt;
     bitcnt += n;
     while (bitcnt >= 8) {
-        bputc(&zout, (int)(bitbuf & 255));
+        zo_byte(zout, bitbuf & 255);
         bitbuf >>= 8;
         bitcnt -= 8;
     }
@@ -252,132 +233,212 @@ static void write_block(const Token *t, int n, int last)
 #define WSIZE 32768
 #define HSIZE 65536
 #define BLOCK 65536
+#define CHUNK (1 << 18) /* how much is read and compressed at a time, with the WSIZE bytes before it at hand */
 
-static void deflate(const unsigned char *in, size_t n, int level)
+/* The deflate stream of everything `in` still has; the CRC-32 and the length of that go to *crc and *size. */
+void box_deflate(ZIn *in, ZOut *out, int level, zu32 *crc, zu64 *size)
 {
-    static int head[HSIZE], prev[WSIZE];
+    int *head = xmalloc(HSIZE * sizeof *head), *prev = xmalloc((WSIZE + CHUNK) * sizeof *prev);
+    unsigned char *buf = xmalloc(WSIZE + CHUNK);
     Token *tok = xmalloc(BLOCK * sizeof *tok);
-    int ntok = 0, maxchain = level >= 8 ? 1024 : level >= 5 ? 128 : 16, i, final = 0;
-    size_t pos = 0;
-    for (i = 0; i < HSIZE; i++)
-        head[i] = -1;
+    int ntok = 0, maxchain = level >= 8 ? 1024 : level >= 5 ? 128 : level >= 2 ? 16 : 4, i;
+    size_t hist = 0, got;
+    zu32 c = 0;
+    zu64 total = 0;
+    zout = out;
     bitbuf = 0;
     bitcnt = 0;
-    while (pos < n) {
-        int best = 0, bestdist = 0;
-        if (pos + 3 <= n) {
-            unsigned h = ((unsigned)in[pos] << 8 ^ (unsigned)in[pos + 1] << 4 ^ (unsigned)in[pos + 2] * 251u) & (HSIZE - 1);
-            int cand = head[h], chain = maxchain;
-            int maxlen = n - pos < 258 ? (int)(n - pos) : 258;
-            while (cand >= 0 && pos - (size_t)cand <= WSIZE - 262 && chain-- > 0) {
-                const unsigned char *a = in + pos, *b = in + cand;
-                if (b[best] == a[best] && b[0] == a[0]) {
-                    int l = 0;
-                    while (l < maxlen && a[l] == b[l])
-                        l++;
-                    if (l > best) {
-                        best = l;
-                        bestdist = (int)(pos - (size_t)cand);
-                        if (l == maxlen)
-                            break;
-                    }
-                }
-                if (prev[cand & (WSIZE - 1)] >= cand)
-                    break;
-                cand = prev[cand & (WSIZE - 1)];
+#define HASH(p) ((((unsigned)(p)[0] << 8) ^ ((unsigned)(p)[1] << 4) ^ ((unsigned)(p)[2] * 251u)) & (HSIZE - 1))
+    while ((got = zi_read(in, buf + hist, CHUNK)) > 0) {
+        size_t n = hist + got, pos;
+        c = zcrc32(c, buf + hist, got);
+        total += got;
+        if (level == 0) { /* stored blocks */
+            size_t off = hist;
+            while (off < n) {
+                size_t k = n - off > 65535 ? 65535 : n - off;
+                putbits(0, 3);
+                if (bitcnt)
+                    putbits(0, 8 - bitcnt);
+                zo_le(out, k, 2);
+                zo_le(out, k ^ 0xffff, 2);
+                zo_write(out, buf + off, k);
+                off += k;
             }
-            prev[pos & (WSIZE - 1)] = head[h];
-            head[h] = (int)pos;
-        }
-        if (best >= 3 && !(best == 3 && bestdist > 4096)) {
-            int k;
-            tok[ntok].dist = (unsigned short)bestdist;
-            tok[ntok++].lit = (unsigned short)best;
-            for (k = 1; k < best; k++) {
-                size_t q = pos + (size_t)k;
-                if (q + 3 <= n) {
-                    unsigned h = ((unsigned)in[q] << 8 ^ (unsigned)in[q + 1] << 4 ^ (unsigned)in[q + 2] * 251u)
-                                 & (HSIZE - 1);
-                    prev[q & (WSIZE - 1)] = head[h];
-                    head[h] = (int)q;
-                }
-            }
-            pos += (size_t)best;
         } else {
-            tok[ntok].dist = 0;
-            tok[ntok++].lit = in[pos++];
+            for (i = 0; i < HSIZE; i++)
+                head[i] = -1;
+            for (pos = 0; pos < hist; pos++) { /* what came before can be matched */
+                unsigned h = HASH(buf + pos);
+                prev[pos] = head[h];
+                head[h] = (int)pos;
+            }
+            pos = hist;
+            while (pos < n) {
+                int best = 0, bestdist = 0;
+                if (pos + 3 <= n) {
+                    unsigned h = HASH(buf + pos);
+                    int cand = head[h], chain = maxchain;
+                    int maxlen = n - pos < 258 ? (int)(n - pos) : 258;
+                    while (cand >= 0 && pos - (size_t)cand <= WSIZE - 262 && chain-- > 0) {
+                        const unsigned char *a = buf + pos, *b = buf + cand;
+                        if (b[best] == a[best] && b[0] == a[0]) {
+                            int l = 0;
+                            while (l < maxlen && a[l] == b[l])
+                                l++;
+                            if (l > best) {
+                                best = l;
+                                bestdist = (int)(pos - (size_t)cand);
+                                if (l == maxlen)
+                                    break;
+                            }
+                        }
+                        cand = prev[cand];
+                    }
+                    prev[pos] = head[h];
+                    head[h] = (int)pos;
+                }
+                if (best >= 3 && !(best == 3 && bestdist > 4096)) {
+                    int k;
+                    tok[ntok].dist = (unsigned short)bestdist;
+                    tok[ntok++].lit = (unsigned short)best;
+                    for (k = 1; k < best; k++) {
+                        size_t q = pos + (size_t)k;
+                        if (q + 3 <= n) {
+                            unsigned h = HASH(buf + q);
+                            prev[q] = head[h];
+                            head[h] = (int)q;
+                        }
+                    }
+                    pos += (size_t)best;
+                } else {
+                    tok[ntok].dist = 0;
+                    tok[ntok++].lit = buf[pos++];
+                }
+                if (ntok == BLOCK) {
+                    write_block(tok, ntok, 0);
+                    ntok = 0;
+                }
+            }
         }
-        if (ntok == BLOCK) {
-            write_block(tok, ntok, pos >= n);
-            ntok = 0;
-            final = pos >= n;
-        }
+        /* the last WSIZE bytes stay, in front */
+        if (n > WSIZE) {
+            memmove(buf, buf + n - WSIZE, WSIZE);
+            hist = WSIZE;
+        } else
+            hist = n;
     }
-    if (!final)
-        write_block(tok, ntok, 1);
+#undef HASH
+    if (ntok)
+        write_block(tok, ntok, 0);
+    putbits(1, 1); /* the last block: an empty one with the fixed codes */
+    putbits(1, 2);
+    putbits(0, 7);
     if (bitcnt)
         putbits(0, 8 - bitcnt);
+    if (crc)
+        *crc = c;
+    if (size)
+        *size = total;
+    free(head);
+    free(prev);
+    free(buf);
     free(tok);
 }
 
 /* ---- inflate */
 
-static const unsigned char *zin;
-static size_t zn, zpos;
-static unsigned long ibuf;
-static int icnt;
+static ZIn *zin;
+static zu64 ibuf;
+static int icnt, iover; /* iover: bits past the end of the input that were looked at (as zeros) */
 
-static void zfail(const char *msg)
+static void ifill(void)
 {
-    fflush(stdout);
-    fprintf(stderr, "gzip: %s\n", msg);
-    exit(1);
+    while (icnt <= 56) {
+        int c = zi_byte(zin);
+        if (c < 0) {
+            iover += 8;
+            icnt += 8;
+        } else {
+            ibuf |= (zu64)c << icnt;
+            icnt += 8;
+        }
+    }
 }
+
+#define PEEK(n) (icnt < (n) ? ifill() : (void)0, (unsigned)(ibuf & ((1ul << (n)) - 1)))
+#define DROP(n) (ibuf >>= (n), icnt -= (n), icnt < iover ? zfail("unexpected end of data") : (void)0)
 
 static unsigned getbits(int n)
 {
     unsigned v;
-    while (icnt < n) {
-        if (zpos >= zn)
-            zfail("unexpected end of data");
-        ibuf |= (unsigned long)zin[zpos++] << icnt;
-        icnt += 8;
-    }
-    v = (unsigned)(ibuf & ((1ul << n) - 1));
-    ibuf >>= n;
-    icnt -= n;
+    if (!n)
+        return 0;
+    v = PEEK(n);
+    DROP(n);
     return v;
 }
 
+#define FAST 10
 typedef struct Huff {
     short count[16], symbol[288];
+    unsigned short fast[1 << FAST]; /* by the next FAST bits: symbol << 4 | length, or 0 for a longer code */
 } Huff;
 
 static void huff_build(Huff *h, const unsigned char *len, int n)
 {
     short offs[16];
-    int i;
+    int i, code = 0, l, left = 1;
     for (i = 0; i < 16; i++)
         h->count[i] = 0;
     for (i = 0; i < n; i++)
         h->count[len[i]]++;
     h->count[0] = 0;
+    for (i = 1; i < 16; i++) { /* more codes of a length than there can be: not a code */
+        left = left * 2 - h->count[i];
+        if (left < 0)
+            zfail("bad compressed data");
+    }
     offs[1] = 0;
     for (i = 1; i < 15; i++)
         offs[i + 1] = (short)(offs[i] + h->count[i]);
     for (i = 0; i < n; i++)
         if (len[i])
             h->symbol[offs[len[i]]++] = (short)i;
+    memset(h->fast, 0, sizeof h->fast);
+    i = 0;
+    for (l = 1; l <= FAST; l++) {
+        int k;
+        for (k = 0; k < h->count[l]; k++, i++, code++) {
+            unsigned r = 0, c = (unsigned)code, step = 1u << l;
+            int b;
+            for (b = 0; b < l; b++) {
+                r = r << 1 | (c & 1);
+                c >>= 1;
+            }
+            for (; r < (1u << FAST); r += step)
+                h->fast[r] = (unsigned short)(h->symbol[i] << 4 | l);
+        }
+        code <<= 1;
+    }
 }
 
 static int huff_decode(const Huff *h)
 {
+    unsigned v = PEEK(15), e = h->fast[v & ((1 << FAST) - 1)];
     int code = 0, first = 0, index = 0, len;
+    if (e) {
+        DROP((int)(e & 15));
+        return (int)(e >> 4);
+    }
     for (len = 1; len <= 15; len++) {
         int count = h->count[len];
-        code |= (int)getbits(1);
-        if (code - count < first)
+        code |= (int)(v & 1);
+        v >>= 1;
+        if (code - count < first) {
+            DROP(len);
             return h->symbol[index + (code - first)];
+        }
         index += count;
         first += count;
         first <<= 1;
@@ -387,28 +448,29 @@ static int huff_decode(const Huff *h)
     return 0;
 }
 
-static void inflate(Buf *out)
+/* One deflate stream from `in`, which is left just behind it. */
+void box_inflate(ZIn *in, ZOut *out)
 {
+    static Huff lh, dh, ch;
+    ZWin w;
     int last, type, i;
+    zin = in;
     ibuf = 0;
-    icnt = 0;
+    icnt = iover = 0;
+    zw_init(&w, WSIZE, out);
     do {
         last = (int)getbits(1);
         type = (int)getbits(2);
         if (type == 0) {
-            unsigned len;
-            ibuf = 0;
-            icnt = 0;
-            if (zpos + 4 > zn)
-                zfail("unexpected end of data");
-            len = zin[zpos] | (unsigned)zin[zpos + 1] << 8;
-            zpos += 4;
-            if (zpos + len > zn)
-                zfail("unexpected end of data");
-            bput(out, (const char *)zin + zpos, len);
-            zpos += len;
+            unsigned len, nlen;
+            getbits(icnt & 7);
+            len = getbits(16);
+            nlen = getbits(16);
+            if ((len ^ nlen) != 0xffff)
+                zfail("bad compressed data");
+            while (len--)
+                zw_byte(&w, getbits(8));
         } else if (type == 1 || type == 2) {
-            Huff lh, dh;
             unsigned char len[320];
             if (type == 1) {
                 for (i = 0; i < 288; i++)
@@ -419,8 +481,9 @@ static void inflate(Buf *out)
                 huff_build(&dh, len, 30);
             } else {
                 int nl = (int)getbits(5) + 257, nd = (int)getbits(5) + 1, nc = (int)getbits(4) + 4;
-                Huff ch;
                 unsigned char cl[19];
+                if (nl > 286 || nd > 30)
+                    zfail("bad compressed data");
                 memset(cl, 0, sizeof cl);
                 for (i = 0; i < nc; i++)
                     cl[clen_order[i]] = (unsigned char)getbits(3);
@@ -445,18 +508,19 @@ static void inflate(Buf *out)
                     while (rep--)
                         len[i++] = (unsigned char)v;
                 }
+                if (!len[256])
+                    zfail("bad compressed data");
                 huff_build(&lh, len, nl);
                 huff_build(&dh, len + nl, nd);
             }
             for (;;) {
                 int sym = huff_decode(&lh);
                 if (sym < 256)
-                    bputc(out, sym);
+                    zw_byte(&w, sym);
                 else if (sym == 256)
                     break;
                 else {
                     int l, d, ds;
-                    size_t from;
                     sym -= 257;
                     if (sym >= 29)
                         zfail("bad compressed data");
@@ -465,189 +529,101 @@ static void inflate(Buf *out)
                     if (ds >= 30)
                         zfail("bad compressed data");
                     d = dist_base[ds] + (int)getbits(dist_extra[ds]);
-                    if ((size_t)d > out->n)
+                    if ((zu64)d > w.total)
                         zfail("bad compressed data");
-                    from = out->n - (size_t)d;
-                    while (l--)
-                        bputc(out, out->s[from++]);
+                    zw_copy(&w, (size_t)d, (size_t)l);
                 }
             }
         } else
             zfail("bad compressed data");
     } while (!last);
+    if (icnt < iover)
+        zfail("unexpected end of data");
+    zi_unget(in, (size_t)((icnt - iover) / 8)); /* the whole bytes that were taken and not used */
+    zw_flush(&w);
+    zw_free(&w);
 }
 
-static void put32(Buf *b, unsigned long v)
+/* ---- gzip's wrapping */
+
+static void gz_enc(ZIn *in, ZOut *out, int level)
 {
+    zu32 crc;
+    zu64 size;
+    zo_byte(out, 0x1f);
+    zo_byte(out, 0x8b);
+    zo_byte(out, 8);
+    zo_byte(out, 0);
+    zo_le(out, 0, 4);
+    zo_byte(out, level >= 9 ? 2 : level <= 1 ? 4 : 0);
+    zo_byte(out, 3);
+    box_deflate(in, out, level, &crc, &size);
+    zo_le(out, crc, 4);
+    zo_le(out, size & 0xffffffffUL, 4);
+}
+
+static zu64 le_in(ZIn *in, int bytes)
+{
+    zu64 v = 0;
     int i;
-    for (i = 0; i < 4; i++)
-        bputc(b, (int)(v >> (8 * i) & 255));
+    for (i = 0; i < bytes; i++)
+        v |= (zu64)zi_need(in) << (8 * i);
+    return v;
 }
 
-static int gz_stream(int in, int out, int decompress, int level)
+/* every member of the file, one after the other; zeros may follow the last */
+static void gz_dec(ZIn *in, ZOut *out)
 {
-    size_t n, off = 0;
-    unsigned char *data = (unsigned char *)readall(in, &n);
-    Buf o;
-    memset(&o, 0, sizeof o);
-    if (decompress) {
-        int flags;
-        if (n < 18 || data[0] != 0x1f || data[1] != 0x8b || data[2] != 8)
-            zfail("not in gzip format");
-        flags = data[3];
-        zpos = 10;
-        if (flags & 4)
-            zpos += 2 + (data[zpos] | (size_t)data[zpos + 1] << 8);
+    int members = 0;
+    out->want_crc = 1;
+    for (;;) {
+        int c = zi_byte(in), flags, i;
+        zu64 before;
+        if (c < 0 && members)
+            break;
+        if (c == 0 && members) { /* padding, as tapes and some tools add */
+            while ((c = zi_byte(in)) == 0)
+                ;
+            if (c < 0)
+                break;
+            zfail("trailing garbage after the compressed data");
+        }
+        if (c != 0x1f || zi_byte(in) != 0x8b)
+            zfail(members ? "trailing garbage after the compressed data" : "not in gzip format");
+        if (zi_need(in) != 8)
+            zfail("unknown compression method");
+        flags = zi_need(in);
+        for (i = 0; i < 6; i++)
+            zi_need(in);
+        if (flags & 4) {
+            zu64 n = le_in(in, 2);
+            while (n--)
+                zi_need(in);
+        }
         if (flags & 8)
-            while (zpos < n && data[zpos++])
+            while (zi_need(in))
                 ;
         if (flags & 16)
-            while (zpos < n && data[zpos++])
+            while (zi_need(in))
                 ;
         if (flags & 2)
-            zpos += 2;
-        zin = data;
-        zn = n;
-        inflate(&o);
-    } else {
-        memset(&zout, 0, sizeof zout);
-        bputc(&zout, 0x1f);
-        bputc(&zout, 0x8b);
-        bputc(&zout, 8);
-        bputc(&zout, 0);
-        put32(&zout, 0);
-        bputc(&zout, level >= 9 ? 2 : level <= 1 ? 4 : 0);
-        bputc(&zout, 3);
-        deflate(data, n, level);
-        put32(&zout, crc32_of(data, n));
-        put32(&zout, (unsigned long)(n & 0xffffffffUL));
-        o = zout;
+            le_in(in, 2);
+        zo_flush(out);
+        out->crc = 0;
+        before = out->total;
+        box_inflate(in, out);
+        zo_flush(out);
+        if (le_in(in, 4) != out->crc)
+            zfail("crc error: the data is damaged");
+        if (le_in(in, 4) != ((out->total - before) & 0xffffffffUL))
+            zfail("length error: the data is damaged");
+        members++;
     }
-    while (off < o.n) {
-        long w = write(out, o.s + off, o.n - off);
-        if (w < 0) {
-            if (errno == EINTR)
-                continue;
-            return 1;
-        }
-        off += (size_t)w;
-    }
-    free(o.s);
-    free(data);
-    return 0;
 }
+
+const ZCodec gz_codec = { "gzip", ".gz", gz_enc, gz_dec, 6, 9, 0 };
 
 int gzip_main(int argc, char **argv)
 {
-    int i, decompress = 0, tostdout = 0, keep = 0, test = 0, level = 6, st = 0, nfiles = 0;
-    if (!strcmp(argv[0], "gunzip"))
-        decompress = 1;
-    if (!strcmp(argv[0], "zcat"))
-        decompress = tostdout = 1;
-    for (i = 1; i < argc; i++) {
-        const char *p;
-        if (argv[i][0] != '-' || !argv[i][1]) {
-            nfiles++;
-            continue;
-        }
-        if (argv[i][1] == '-')
-            continue;
-        for (p = argv[i] + 1; *p; p++) {
-            if (*p == 'd')
-                decompress = 1;
-            else if (*p == 'c')
-                tostdout = 1;
-            else if (*p == 'k')
-                keep = 1;
-            else if (*p == 't')   /* test: decompress, keep nothing of the output, keep the input */
-                test = decompress = keep = 1;
-            else if (isdigit((unsigned char)*p))
-                level = *p - '0';
-            else if (*p != 'f' && *p != 'n' && *p != 'q' && *p != 'v' && *p != 'N')
-                die("unknown option -%c", *p);   /* (an option taken for another would compress what was to be read)*/
-        }
-    }
-    fflush(stdout);
-    if (test) {   /* -t: every file (or standard input) decompresses whole: status 0 */
-        int null = open("/dev/null", O_WRONLY);
-        if (null < 0)
-            die("/dev/null: %s", strerror(errno));
-        if (!nfiles)
-            return gz_stream(0, null, 1, level);
-        for (i = 1; i < argc; i++) {
-            int in;
-            if (argv[i][0] == '-' && argv[i][1])
-                continue;
-            in = strcmp(argv[i], "-") ? open(argv[i], O_RDONLY) : 0;
-            if (in < 0) {
-                warn("%s: %s", argv[i], strerror(errno));
-                st = 1;
-                continue;
-            }
-            if (gz_stream(in, null, 1, level)) {
-                warn("%s: not a whole gzip stream", argv[i]);
-                st = 1;
-            }
-            if (in)
-                close(in);
-        }
-        close(null);
-        return st;
-    }
-    if (!nfiles)
-        return gz_stream(0, 1, decompress, level);
-    for (i = 1; i < argc; i++) {
-        const char *name = argv[i];
-        char *oname;
-        int in, out;
-        size_t n;
-        struct stat sb;
-        if (name[0] == '-' && name[1])
-            continue;
-        if (!strcmp(name, "-")) {
-            st |= gz_stream(0, 1, decompress, level);
-            continue;
-        }
-        in = open(name, O_RDONLY);
-        if (in < 0 || fstat(in, &sb) < 0) {
-            warn("%s: %s", name, strerror(errno));
-            st = 1;
-            continue;
-        }
-        if (tostdout) {
-            st |= gz_stream(in, 1, decompress, level);
-            close(in);
-            continue;
-        }
-        n = strlen(name);
-        oname = xmalloc(n + 4);
-        strcpy(oname, name);
-        if (decompress) {
-            if (n < 4 || strcmp(name + n - 3, ".gz")) {
-                warn("%s: unknown suffix", name);
-                st = 1;
-                close(in);
-                continue;
-            }
-            oname[n - 3] = 0;
-        } else
-            strcat(oname, ".gz");
-        out = open(oname, O_WRONLY | O_CREAT | O_TRUNC, sb.st_mode & 0777);
-        if (out < 0) {
-            warn("%s: %s", oname, strerror(errno));
-            st = 1;
-            close(in);
-            continue;
-        }
-        if (gz_stream(in, out, decompress, level))
-            st = 1;
-        else if (!keep)
-            unlink(name);
-        close(in);
-        close(out);
-    }
-    return st;
+    return zcodec_main(&gz_codec, argc, argv, !strcmp(argv[0], "gunzip") || !strcmp(argv[0], "zcat"), !strcmp(argv[0], "zcat"));
 }
-
-/* for tar -z: the gzip filter from fd in to fd out */
-int box_gz_stream(int in, int out, int decompress, int level) { return gz_stream(in, out, decompress, level); }

@@ -30,7 +30,6 @@ xzf same
 old form 0
 3
 pipe same
-gzip: not in gzip format
-tar: gzip: the decompression failed
+tar: not a tar archive (bad header checksum)
 not gzip 2
 exit 0

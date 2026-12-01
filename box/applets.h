@@ -58,6 +58,10 @@ int awk_main(int argc, char **argv);
 int gzip_main(int argc, char **argv);
 int bzip2_main(int argc, char **argv);
 int tar_main(int argc, char **argv);
+int zstd_main(int argc, char **argv);
+int xz_main(int argc, char **argv);
+int zip_main(int argc, char **argv);
+int unzip_main(int argc, char **argv);
 int init_main(int argc, char **argv);
 int timeout_main(int argc, char **argv);
 int flock_main(int argc, char **argv);
@@ -145,6 +149,16 @@ static const struct {
     { "bzip2", bzip2_main },
     { "gunzip", gzip_main },
     { "zcat", gzip_main },
+    { "bunzip2", bzip2_main },
+    { "bzcat", bzip2_main },
+    { "zstd", zstd_main },
+    { "unzstd", zstd_main },
+    { "zstdcat", zstd_main },
+    { "xz", xz_main },
+    { "unxz", xz_main },
+    { "xzcat", xz_main },
+    { "zip", zip_main },
+    { "unzip", unzip_main },
     { "tar", tar_main },
     { "init", init_main },
     { "timeout", timeout_main },

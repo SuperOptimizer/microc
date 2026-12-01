@@ -2,7 +2,7 @@
 #include "box.h"
 
 enum { F_TRUE, F_NAME, F_INAME, F_PATH, F_TYPE, F_NEWER, F_PRUNE, F_PRINT, F_PRINT0, F_PRINTF, F_EXEC, F_AND, F_OR,
-       F_NOT, F_EMPTY, F_DELETE, F_QUIT, F_SIZE, F_MTIME, F_PERM, F_FALSE };
+       F_NOT, F_EMPTY, F_DELETE, F_QUIT, F_SIZE, F_MTIME, F_PERM, F_FALSE, F_REGEX };
 
 typedef struct Expr {
     int op;
@@ -14,12 +14,14 @@ typedef struct Expr {
     int cmp; /* -1 less, 0 equal, 1 more */
     char **batch;
     int nbatch;
+    regex_t re; /* -regex / -iregex */
 } Expr;
 
 static char **fv;
 static int fi_, fn_;
 static int maxdepth = 1000000, mindepth, depthfirst, follow, hasaction, pruned, quit, fstatus;
 static Expr *execs[32];
+static int regex_ext; /* -regextype posix-extended / egrep: extended; otherwise (emacs, posix-basic) basic */
 static int nexecs;
 
 static Expr *f_or(void);
@@ -67,6 +69,28 @@ static Expr *f_primary(void)
     if (!strcmp(a, "-name") || !strcmp(a, "-iname") || !strcmp(a, "-path") || !strcmp(a, "-wholename")) {
         e = f_new(a[1] == 'n' ? F_NAME : a[1] == 'i' ? F_INAME : F_PATH, 0, 0);
         e->s = f_arg(a);
+        return e;
+    }
+    if (!strcmp(a, "-regextype")) {
+        const char *t = f_arg(a);
+        regex_ext = !strcmp(t, "posix-extended") || !strcmp(t, "egrep") || !strcmp(t, "posix-egrep") || !strcmp(t, "awk");
+        return f_new(F_TRUE, 0, 0);
+    }
+    if (!strcmp(a, "-regex") || !strcmp(a, "-iregex")) {
+        /* the whole path matches (as GNU find's): the pattern anchored at both ends */
+        char *p;
+        size_t n;
+        e = f_new(F_REGEX, 0, 0);
+        e->s = f_arg(a);
+        n = strlen(e->s);
+        p = xmalloc(n + 5);
+        if (regex_ext)
+            sprintf(p, "^(%s)$", e->s);
+        else
+            sprintf(p, "^\\(%s\\)$", e->s);
+        if (regcomp(&e->re, p, REG_NOSUB | (regex_ext ? REG_EXTENDED : 0) | (a[1] == 'i' ? REG_ICASE : 0)) != 0)
+            die("-regex %s: not a regular expression", e->s);
+        free(p);
         return e;
     }
     if (!strcmp(a, "-type")) {
@@ -268,6 +292,7 @@ static int f_eval(Expr *e, const char *path, const char *start, struct stat *st)
         return r;
     }
     case F_PATH: return fnmatch(e->s, path, 0) == 0;
+    case F_REGEX: return regexec(&e->re, path, 0, 0, 0) == 0;
     case F_TYPE:
         switch (e->s[0]) {
         case 'f': return S_ISREG(st->st_mode);

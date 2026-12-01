@@ -1,0 +1,93 @@
+d41d8cd98f00b204e9800998ecf8427e  e
+900150983cd24fb0d6963f7d28e17f72  a
+f96b697d7cb7938d525a2f31aaf161d0  m
+57edf4a22be3c955ac49da2e2107b67a  l
+900150983cd24fb0d6963f7d28e17f72  -
+16	d
+10	d/s
+16	d
+6	d/f
+6	d/f
+10	d/s/g
+16	total
+1 d
+1 d
+Avail
+1
+Filesystem Size Mounted on
+6
+1024-blocks Capacity
+timeout 124
+timeout -k 137
+timeout -s KILL 124
+timeout pass 7
+timeout 1m 0
+in lock
+flock 0
+c form
+flock -c 0
+flock dir 0
+flock -w busy 75
+flock -n busy 76
+flock -w waited 0
+fd locked 0
+fd held 77
+fd unlocked 0
+0
+5
+nice 4
+1
+    PID     ELAPSED COMMAND
+1 1 sleep
+in -e: sleep
+no header: sleep
+pgrep -x
+pgrep -x part 1
+pgrep -f
+pgrep -l: sleep
+pgrep self 1
+wait 143
+ignored
+caught
+trap 3
+bye
+trap exit 5
+usr1
+wait 138
+parent
+after
+trap reset 129
+sh -n 0 
+sh -n bad 2
+setsid own session 1
+setsid -w 6
+setsid 0
+setsid ran
+nohup survived
+nohup 0
+detached
+2
+pkill -P 0
+parent after 0
+pgrep none 1
+pkill -KILL 0
+killed 137
+pkill none 1
+lslocks WRITE
+PID TYPE
+       1.2500000      0.10000000             inf
+   -1    1 -128    0
+  255    1  128    0
+   ff   01   80   00
+0000000  25185  25699  26213  26727
+             64636261      68676665
+0000008
+0000000 61 62 63 64 65 66 67 68 61 62 63 64 65 66 67 68
+*
+0000040
+0000000   a   b  nl soh  sp
+        141 142 012 001 040
+0000005
+000001   e   l   l
+000004
+exit 0

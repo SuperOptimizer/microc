@@ -368,12 +368,20 @@ static int emit_compare(u32 v)
     if (fused[i->a] == FUSE_COND) /* a chain compared with zero */
         return emit_cond(i->a) ^ (i->op == OP_EQ);
     if (is_fp(ty)) {
-        emit(A_FCMP, ty == IT_F64, NOREG, reg_of(i->a), reg_of(i->b));
+        {
+            u32 sq1_ = reg_of(i->b);
+            u32 sq2_ = reg_of(i->a);
+            emit(A_FCMP, ty == IT_F64, NOREG, sq2_, sq1_);
+        }
     } else if (ir_is_const(f, i->b, &c) && (ty == IT_I64 ? c : (u64)(u32)c) < 4096) {
         MIns *m = emit(A_CMPI, ty == IT_I64, NOREG, reg_of(i->a), NOREG);
         m->imm = (i64)(ty == IT_I64 ? c : (u64)(u32)c);
     } else {
-        emit(A_CMP, ty == IT_I64, NOREG, reg_of(i->a), reg_of(i->b));
+        {
+            u32 sq3_ = reg_of(i->b);
+            u32 sq4_ = reg_of(i->a);
+            emit(A_CMP, ty == IT_I64, NOREG, sq4_, sq3_);
+        }
     }
     return cmp_cc(i->op);
 }
@@ -405,7 +413,11 @@ static int emit_cond(u32 v)
         m = emit(A_CCMP, w, NOREG, reg_of(r->a), NOREG);
         m->imm = (i64)(0x100 | ((w ? c : (u64)(u32)c) << 16));
     } else {
-        m = emit(A_CCMP, w, NOREG, reg_of(r->a), reg_of(r->b));
+        {
+            u32 sq5_ = reg_of(r->b);
+            u32 sq6_ = reg_of(r->a);
+            m = emit(A_CCMP, w, NOREG, sq6_, sq5_);
+        }
         m->imm = 0;
     }
     if (i->op == OP_AND) {
@@ -864,10 +876,18 @@ static void sel_vec(u32 v)
     MIns *m;
     switch (i->op) {
     case OP_VLOAD:
-        m = emit(A_VLDR, 0, d, reg_of(i->a), reg_of(i->b));
+        {
+            u32 sq7_ = reg_of(i->b);
+            u32 sq8_ = reg_of(i->a);
+            m = emit(A_VLDR, 0, d, sq8_, sq7_);
+        }
         break;
     case OP_VSTORE:
-        m = emit(A_VSTR, 0, NOREG, reg_of(i->a), reg_of(i->c));
+        {
+            u32 sq9_ = reg_of(i->c);
+            u32 sq10_ = reg_of(i->a);
+            m = emit(A_VSTR, 0, NOREG, sq10_, sq9_);
+        }
         m->s2 = reg_of(i->b);
         break;
     case OP_VSPLAT:
@@ -883,7 +903,11 @@ static void sel_vec(u32 v)
         m->imm = i->flags;
         break;
     case OP_SELECT:
-        m = emit(A_VSEL, 0, d, reg_of(i->a), reg_of(i->b));
+        {
+            u32 sq11_ = reg_of(i->b);
+            u32 sq12_ = reg_of(i->a);
+            m = emit(A_VSEL, 0, d, sq12_, sq11_);
+        }
         m->s2 = reg_of(i->c);
         break;
     case OP_SITOF: case OP_UITOF: case OP_FTOSI: case OP_FTOUI:
@@ -902,7 +926,11 @@ static void sel_vec(u32 v)
     case OP_FMUL:
         if (fused[v] == FUSE_OPND)
             return; /* in its user's fmla / fmls */
-        m = emit(A_VBIN, 0, d, reg_of(i->a), reg_of(i->b));
+        {
+            u32 sq13_ = reg_of(i->b);
+            u32 sq14_ = reg_of(i->a);
+            m = emit(A_VBIN, 0, d, sq14_, sq13_);
+        }
         m->imm = i->op;
         break;
     case OP_FADD:
@@ -916,12 +944,20 @@ static void sel_vec(u32 v)
             m->imm = i->op == OP_FADD ? 0 : p == i->b ? 1 : 2;
             break;
         }
-        m = emit(A_VBIN, 0, d, reg_of(i->a), reg_of(i->b));
+        {
+            u32 sq15_ = reg_of(i->b);
+            u32 sq16_ = reg_of(i->a);
+            m = emit(A_VBIN, 0, d, sq16_, sq15_);
+        }
         m->imm = i->op;
         break;
     }
     default:
-        m = emit(A_VBIN, 0, d, reg_of(i->a), reg_of(i->b));
+        {
+            u32 sq17_ = reg_of(i->b);
+            u32 sq18_ = reg_of(i->a);
+            m = emit(A_VBIN, 0, d, sq18_, sq17_);
+        }
         m->imm = i->op;
     }
     m->cc = i->mem;
@@ -1043,18 +1079,30 @@ static void sel_ins(u32 v)
                 Ins *yi = &f->ins[y];
                 if (yi->op == OP_MUL) {
                     u32 rx = reg_of(x);
-                    m = emit(i->op == OP_ADD ? A_MADD : A_MSUB, w, d, reg_of(yi->a), reg_of(yi->b));
+                    {
+                        u32 sq19_ = reg_of(yi->b);
+                        u32 sq20_ = reg_of(yi->a);
+                        m = emit(i->op == OP_ADD ? A_MADD : A_MSUB, w, d, sq20_, sq19_);
+                    }
                     m->s2 = rx;
                 } else {
                     u32 src;
                     i64 sh = folded_operand(y, &src);
-                    m = emit(i->op == OP_ADD ? A_ADD : A_SUB, w, d, reg_of(x), reg_of(src));
+                    {
+                        u32 sq21_ = reg_of(src);
+                        u32 sq22_ = reg_of(x);
+                        m = emit(i->op == OP_ADD ? A_ADD : A_SUB, w, d, sq22_, sq21_);
+                    }
                     m->imm = sh;
                 }
                 return;
             }
         }
-        emit(i->op == OP_ADD ? A_ADD : A_SUB, w, d, reg_of(i->a), reg_of(i->b));
+        {
+            u32 sq23_ = reg_of(i->b);
+            u32 sq24_ = reg_of(i->a);
+            emit(i->op == OP_ADD ? A_ADD : A_SUB, w, d, sq24_, sq23_);
+        }
         return;
     case OP_MUL:
         if (fused[v])
@@ -1088,7 +1136,11 @@ static void sel_ins(u32 v)
         goto binary;
     case OP_FDIV: op = A_FDIV; goto binary;
     binary:
-        emit(op, w, d, reg_of(i->a), reg_of(i->b));
+        {
+            u32 sq25_ = reg_of(i->b);
+            u32 sq26_ = reg_of(i->a);
+            emit(op, w, d, sq26_, sq25_);
+        }
         return;
     case OP_SREM:
     case OP_UREM: {
@@ -1119,7 +1171,11 @@ static void sel_ins(u32 v)
         if (fused[i->b] == FUSE_OPND) {
             u32 src;
             i64 sh = folded_operand(i->b, &src);
-            m = emit(op, w, d, reg_of(i->a), reg_of(src));
+            {
+                u32 sq27_ = reg_of(src);
+                u32 sq28_ = reg_of(i->a);
+                m = emit(op, w, d, sq28_, sq27_);
+            }
             m->imm = sh;
             return;
         }

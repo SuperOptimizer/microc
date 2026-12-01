@@ -81,6 +81,9 @@ test-x64-self: x64
 	@sh tests/x64self.sh build/stage$(STAGE)
 test-x64-pgo: x64
 	@PGO=1 sh tests/x64self.sh build/stage$(STAGE)
+# mcc's output does not depend on the compiler that built mcc (cc-built against mcc-built, every src/*.c at -O3 / -O0; x86-64 Linux)
+test-selfrepro: x64
+	@sh tests/selfrepro.sh build/stage$(STAGE)
 # x86-64 Linux with the machine's GNU C library (--sysroot / -mglibc): mcc self-hosting and the C and thread
 # tests there; the third-party libraries built that way and their tests. GLIBC_SYSROOT: the machine's
 # /usr/include mirrored here (tests/x64glibc.sh fetches it).
@@ -110,6 +113,9 @@ test-cuda: cuda
 # the same run time and tests for x86-64 Linux, on the x86-64 machine (X64_SSH, X64_DIR)
 test-x64-cuda: x64 cuda
 	@GPU=$(GPU) sh tests/x64cuda.sh build/stage$(STAGE)
+# a driver older than the PTX: one message naming the CUDA it needs (an sm_120 GPU, x86-64 Linux)
+test-ptxcap: x64 cuda
+	@sh tests/ptxcap.sh build/stage$(STAGE)
 
 # -flto through the system's linker (glibc mode, x86-64 Linux): tests/ltoglibc.sh
 test-lto: $(MCC) $(LIBC)

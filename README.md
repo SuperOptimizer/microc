@@ -698,6 +698,12 @@ containers in which every program is built by mcc from this tree against our own
 one fixed time, so the same tree gives the same bytes), and a `Dockerfile` (`FROM scratch`, `ADD hostfs.tar /`).
 About 12 MB. Nothing in it comes from a distribution. Two things in it are not this tree's: the list of
 certificate authorities, which is data, and ssh, which is Dropbear built here by mcc from its source (both below).
+It builds on macOS and, since 2026-11-28, natively on an x86-64 Linux machine too: there `mcc --hosted` (the build machine's own
+tools, mbox) is an x86-64 Linux program against our Linux C library, static (`MCC_HOSTED_DARWIN=1`: the Darwin flavour as before),
+`mkhostlibc.sh` builds `linux-x64` instead of the Darwin library, mvm (macOS only) is left out, and the third-party libraries are
+built with `-mno-glibc` (an mcc that runs on glibc would otherwise build them against glibc). The image's `pkg-config` answers
+CMake's FindPkgConfig too (`--libs-only-l`, `--cflags-only-I`, `--variable=`, ...) and finds its prefix from where it is, so an
+unpacked rootfs serves as a build sysroot on another machine (ufsm's `cmake --preset hostfs`).
 
 | path | what |
 | --- | --- |

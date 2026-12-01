@@ -24,3 +24,9 @@ mkdir evil && cd evil && mkdir -p x && echo no > x/f && tar -cf ../e.tar x/../x/
 mkdir safe && tar -xf e.tar -C safe; echo "status $?"; ls safe
 echo junk-that-is-not-an-archive-at-all > bad.tar; dd if=/dev/zero bs=512 count=2 >> bad.tar 2>/dev/null
 tar -tf bad.tar; echo "status $?"
+# -z: gzip between tar and the archive, both ways, and with gzip / gunzip
+mkdir zsrc && printf 'one\n' > zsrc/a && seq 1 3000 > zsrc/b && tar -czf z.tgz zsrc; echo "czf $?"
+gunzip -c z.tgz | tar -tf -; mkdir zx && tar -xzf z.tgz -C zx && cmp zsrc/b zx/zsrc/b && echo "xzf same"
+tar -cf - zsrc | gzip -c > z2.tgz && tar zxf z2.tgz -C zx && echo "old form $?"; tar -tzvf z.tgz | wc -l
+tar -czf - zsrc | tar -xzf - -C zx && cmp zsrc/a zx/zsrc/a && echo "pipe same"
+tar -xzf bad.tar; echo "not gzip $?"

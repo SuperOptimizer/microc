@@ -618,3 +618,6 @@ int gzip_main(int argc, char **argv)
     }
     return st;
 }
+
+/* for tar -z: the gzip filter from fd in to fd out */
+int box_gz_stream(int in, int out, int decompress, int level) { return gz_stream(in, out, decompress, level); }

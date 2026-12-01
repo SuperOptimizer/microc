@@ -1415,8 +1415,11 @@ static void sel_avx(u32 v)
         } else if (is_vec(f->ins[i->b].ty)) {
             if (b == 16)
                 die("%s: no x86-64 instruction shifts 16-bit lanes by lanes", f->name);
-            emit_vex(VE(op == OP_SHL ? 0x47 : op == OP_SHR ? 0x45 : 0x46, 2, 1, b == 64) | L, XF_RVM, d, reg_of(i->a), reg_of(i->b),
-                     NOREG, -1);
+            {
+                u32 sq29_ = reg_of(i->b);
+                u32 sq30_ = reg_of(i->a);
+                emit_vex(VE(op == OP_SHL ? 0x47 : op == OP_SHR ? 0x45 : 0x46, 2, 1, b == 64) | L, XF_RVM, d, sq30_, sq29_, NOREG, -1);
+            }
         } else {
             t = new_vreg(1 | VC_V128);
             emit_vex(VE(0x6e, 1, 1, f->ins[i->b].ty == IT_I64), XF_RM, t, reg_of(i->b), NOREG, NOREG, -1); /* vmovd */
@@ -1462,8 +1465,12 @@ static void sel_avx(u32 v)
             Ins *p = &f->ins[left ? i->a : i->b];
             u32 c2 = left ? i->b : i->a;
             /* (packed: vfmadd213ps / pd a8, vfmsub213 aa, vfnmadd213 ac; the scalar forms are one above) */
-            emit_vex(VE(op == OP_FADD ? 0xa8 : left ? 0xaa : 0xac, 2, 1, i->mem == M_F64) | L, XF_FMA, d, reg_of(p->a), reg_of(p->b),
-                     reg_of(c2), -1);
+            {
+                u32 sq31_ = reg_of(c2);
+                u32 sq32_ = reg_of(p->b);
+                u32 sq33_ = reg_of(p->a);
+                emit_vex(VE(op == OP_FADD ? 0xa8 : left ? 0xaa : 0xac, 2, 1, i->mem == M_F64) | L, XF_FMA, d, sq33_, sq32_, sq31_, -1);
+            }
             return;
         }
         goto binop;
@@ -1480,7 +1487,11 @@ static void sel_avx(u32 v)
         if (fused[i->b] == FUSE_LOAD)
             emit_vex_load(enc | L, d, reg_of(i->a), i->b, -1);
         else
-            emit_vex(enc | L, XF_RVM, d, reg_of(i->a), reg_of(i->b), NOREG, -1);
+            {
+                u32 sq34_ = reg_of(i->b);
+                u32 sq35_ = reg_of(i->a);
+                emit_vex(enc | L, XF_RVM, d, sq35_, sq34_, NOREG, -1);
+            }
         return;
     }
     die("internal: x86-64 vector operation %d (lanes %d) in %s", op, i->mem, f->name);
@@ -1666,7 +1677,11 @@ static void sel_avx_more(u32 v)
         u32 c = reg_of(i->a);
         if (i->ty != IT_V512) {
             /* the mask is whole lanes (a comparison's): vpblendvb, whatever their width */
-            emit_vex(VE(0x4c, 3, 1, 0) | L, XF_RVMR, d, reg_of(i->c), reg_of(i->b), c, -1);
+            {
+                u32 sq36_ = reg_of(i->b);
+                u32 sq37_ = reg_of(i->c);
+                emit_vex(VE(0x4c, 3, 1, 0) | L, XF_RVMR, d, sq37_, sq36_, c, -1);
+            }
             return;
         }
         t = vtmp_w(wide);
@@ -1803,10 +1818,19 @@ static void sel_xi(u32 v)
         return;
     case XK_MASKOP:
         emit(X_KMOVK, 0, NOREG, reg_of(args[1]), NOREG);
-        emit_vex(enc, XF_DVMK, d, reg_of(args[0]), reg_of(args[2]), reg_of(args[3]), imm);
+        {
+            u32 sq38_ = reg_of(args[3]);
+            u32 sq39_ = reg_of(args[2]);
+            u32 sq40_ = reg_of(args[0]);
+            emit_vex(enc, XF_DVMK, d, sq40_, sq39_, sq38_, imm);
+        }
         return;
     case XK_KTEST:
-        m = emit(X_KTEST, 0, d, reg_of(args[0]), reg_of(args[1]));
+        {
+            u32 sq41_ = reg_of(args[1]);
+            u32 sq42_ = reg_of(args[0]);
+            m = emit(X_KTEST, 0, d, sq42_, sq41_);
+        }
         m->imm = enc;
         m->cc = (u8)(x->ret == XT_U64 ? 8 : x->ret == XT_U32 ? 4 : 2);
         return;
@@ -1837,7 +1861,11 @@ static void sel_xi(u32 v)
     }
     case XK_TESTZ:
     case XK_TESTC:
-        emit_vex(enc, XF_TEST, NOREG, reg_of(args[0]), reg_of(args[1]), NOREG, -1);
+        {
+            u32 sq43_ = reg_of(args[1]);
+            u32 sq44_ = reg_of(args[0]);
+            emit_vex(enc, XF_TEST, NOREG, sq44_, sq43_, NOREG, -1);
+        }
         m = emit(X_SETCC, 0, d, NOREG, NOREG);
         m->cc = x->kind == XK_TESTZ ? CC_E : CC_B;
         return;
@@ -1972,11 +2000,19 @@ static void sel_vec(u32 v)
     MIns *m;
     switch (i->op) {
     case OP_VLOAD:
-        m = emit(X_VLD, (i->flags & 0x80) != 0, d, reg_of(i->a), reg_of(i->b));
+        {
+            u32 sq45_ = reg_of(i->b);
+            u32 sq46_ = reg_of(i->a);
+            m = emit(X_VLD, (i->flags & 0x80) != 0, d, sq46_, sq45_);
+        }
         m->cc = i->flags & 0x7f;
         return;
     case OP_VSTORE:
-        m = emit(X_VST, (i->flags & 0x80) != 0, NOREG, reg_of(i->b), reg_of(i->a));
+        {
+            u32 sq47_ = reg_of(i->a);
+            u32 sq48_ = reg_of(i->b);
+            m = emit(X_VST, (i->flags & 0x80) != 0, NOREG, sq48_, sq47_);
+        }
         m->s2 = reg_of(i->c);
         m->cc = i->flags & 0x7f;
         return;
@@ -2009,7 +2045,11 @@ static void sel_vec(u32 v)
         m->imm = i->flags;
         return;
     case OP_SELECT:
-        m = emit(X_VSEL, 0, d, reg_of(i->a), reg_of(i->b));
+        {
+            u32 sq49_ = reg_of(i->b);
+            u32 sq50_ = reg_of(i->a);
+            m = emit(X_VSEL, 0, d, sq50_, sq49_);
+        }
         m->s2 = reg_of(i->c);
         return;
     case OP_SHL: case OP_SHR: case OP_SAR: {
@@ -2021,7 +2061,11 @@ static void sel_vec(u32 v)
         return;
     }
     case OP_VGATHER:
-        m = emit(X_VGATH, 0, d, reg_of(i->a), reg_of(i->b));
+        {
+            u32 sq51_ = reg_of(i->b);
+            u32 sq52_ = reg_of(i->a);
+            m = emit(X_VGATH, 0, d, sq52_, sq51_);
+        }
         m->cc = i->flags;
         m->sym = i->c;
         return;
@@ -2080,7 +2124,12 @@ static void sel_vec(u32 v)
             Ins *p = &f->ins[left ? i->a : i->b];
             u32 c2 = left ? i->b : i->a, L = i->ty == IT_V512 ? VE_Z : i->ty == IT_V256 ? VE_L : 0;
             u32 opc = i->op == OP_FADD ? 0xa8 : left ? 0xaa : 0xac; /* (packed) */
-            emit_vex(VE(opc, 2, 1, n == 8) | L, XF_FMA, d, reg_of(p->a), reg_of(p->b), reg_of(c2), -1);
+            {
+                u32 sq53_ = reg_of(c2);
+                u32 sq54_ = reg_of(p->b);
+                u32 sq55_ = reg_of(p->a);
+                emit_vex(VE(opc, 2, 1, n == 8) | L, XF_FMA, d, sq55_, sq54_, sq53_, -1);
+            }
             return;
         }
         if (i->op == OP_FADD)
@@ -2121,15 +2170,27 @@ static void sel_vec(u32 v)
         static const u8 peq[3] = { 0x74, 0x75, 0x76 }, pgt[3] = { 0x64, 0x65, 0x66 };
         int op = i->op, sw = 0, neg = 0;
         if (op == OP_EQ || op == OP_NE) {
-            if (op == OP_NE) {
-                u32 t = vtmp();
-                vbin(t, VP66 | peq[sh], ra, rb, 1);
-                vnot(d, t);
+            /* 64-bit lanes (opt_vec's search loops: while (a[i] != x) on longs or pointers): pcmpeqq with SSE4.1, else the
+               dwords compared and each one anded with its other half. (peq[3] was read past its end before: the byte after
+               the table, which is whatever the compiler that built mcc put there, paddb or pcmpgtb.) */
+            u32 e = op == OP_NE ? vtmp() : d;
+            if (n == 8 && opt_x64_sse41) {
+                vbin(e, VP66 | O_38 | 0x29, ra, rb, 1); /* pcmpeqq */
+            } else if (n == 8) {
+                u32 t = vtmp(), u = vtmp();
+                vbin(t, VP66 | 0x76, ra, rb, 1);  /* pcmpeqd */
+                m = emit(X_VUN, 0, u, t, NOREG);
+                m->imm = VP66 | 0x70 | VIMM(0xb1); /* pshufd: the dwords of each qword swapped */
+                vbin(e, VP66 | 0xdb, t, u, 1);   /* pand */
             } else {
-                vbin(d, VP66 | peq[sh], ra, rb, 1);
+                vbin(e, VP66 | peq[sh], ra, rb, 1);
             }
+            if (op == OP_NE)
+                vnot(d, e);
             return;
         }
+        if (n == 8)
+            die("internal: x86-64 vector instruction selection: 64-bit lanes compared by order in %s", f->name);
         if (op >= OP_ULT) {
             u32 bias = vtmp(), x = vtmp(), y = vtmp();
             vsplat_const(bias, k, (u64)1 << (8 * n - 1));
@@ -2200,7 +2261,11 @@ static void sel_ins(u32 v)
             u32 y = fused[i->b] == FUSE_SKIP ? i->b : i->a, x = y == i->b ? i->a : i->b;
             u64 sh = 0;
             ir_is_const(f, f->ins[y].b, &sh);
-            m = emit(X_LEAX, w, d, reg_of(x), reg_of(f->ins[y].a));
+            {
+                u32 sq56_ = reg_of(f->ins[y].a);
+                u32 sq57_ = reg_of(x);
+                m = emit(X_LEAX, w, d, sq57_, sq56_);
+            }
             m->imm = (i64)sh;
             return;
         }
@@ -2223,7 +2288,12 @@ static void sel_ins(u32 v)
             u32 c2 = left ? i->b : i->a;
             /* a*b + c: vfmadd (a9); a*b - c: vfmsub (ab); c - a*b: vfnmadd (ad) */
             u32 opc = i->op == OP_FADD ? 0xa9 : left ? 0xab : 0xad;
-            emit_vex(VE(opc, 2, 1, dbl), XF_FMA, d, reg_of(p->a), reg_of(p->b), reg_of(c2), -1);
+            {
+                u32 sq58_ = reg_of(c2);
+                u32 sq59_ = reg_of(p->b);
+                u32 sq60_ = reg_of(p->a);
+                emit_vex(VE(opc, 2, 1, dbl), XF_FMA, d, sq60_, sq59_, sq58_, -1);
+            }
             return;
         }
         op = i->op == OP_FADD ? X_FADD : X_FSUB;
@@ -2330,7 +2400,11 @@ static void sel_ins(u32 v)
         if (i->op == OP_AND && (fused[i->a] == FUSE_BZHI || fused[i->b] == FUSE_BZHI)) {
             u32 mk = fused[i->a] == FUSE_BZHI ? i->a : i->b, x = mk == i->a ? i->b : i->a;
             u32 n = f->ins[f->ins[mk].a].b;
-            emit_vex(VE(0xf5, 2, 0, w), XF_RVM, d, reg_of(n), reg_of(x), NOREG, -1); /* bzhi d, x, n */
+            {
+                u32 sq61_ = reg_of(x);
+                u32 sq62_ = reg_of(n);
+                emit_vex(VE(0xf5, 2, 0, w), XF_RVM, d, sq62_, sq61_, NOREG, -1); /* bzhi d, x, n */
+            }
             return;
         }
         if (const_of(i->b, &c)) {
@@ -2358,7 +2432,11 @@ static void sel_ins(u32 v)
         } else if (opt_x64_bmi2) {
             /* BMI2: three operands, any count register (no copy to rcx, nothing tied), the flags left alone; the
                count is taken mod 32 / 64 as shl's */
-            emit_vex(VE(0xf7, 2, op == X_SHL ? 1 : op == X_SHR ? 3 : 2, w), XF_RVM, d, reg_of(i->b), reg_of(i->a), NOREG, -1);
+            {
+                u32 sq63_ = reg_of(i->a);
+                u32 sq64_ = reg_of(i->b);
+                emit_vex(VE(0xf7, 2, op == X_SHL ? 1 : op == X_SHR ? 3 : 2, w), XF_RVM, d, sq64_, sq63_, NOREG, -1);
+            }
         } else {
             u32 ra = reg_of(i->a);
             move_to(RCX, i->b);
@@ -2510,11 +2588,19 @@ static void sel_ins(u32 v)
             Ins *c = &f->ins[i->a];
             int lt = c->op == OP_FLT;
             if (i->b == c->a && i->c == c->b) {
-                emit(lt ? X_FMIN : X_FMAX, w, d, reg_of(c->a), reg_of(c->b));
+                {
+                    u32 sq65_ = reg_of(c->b);
+                    u32 sq66_ = reg_of(c->a);
+                    emit(lt ? X_FMIN : X_FMAX, w, d, sq66_, sq65_);
+                }
                 return;
             }
             if (i->b == c->b && i->c == c->a) {
-                emit(lt ? X_FMAX : X_FMIN, w, d, reg_of(c->b), reg_of(c->a));
+                {
+                    u32 sq67_ = reg_of(c->a);
+                    u32 sq68_ = reg_of(c->b);
+                    emit(lt ? X_FMAX : X_FMIN, w, d, sq68_, sq67_);
+                }
                 return;
             }
         }
@@ -8217,7 +8303,20 @@ void x64_gen(Func *fn, Obj *o)
         capmoff = mf.n + 1;
         moff = (u32 *)xrealloc(moff, capmoff * sizeof(u32));
     }
-    if (mf.cs_n)
+    /* by instruction, the saves of one instruction in the order they were noted: a stable sort (qsort orders the equal keys as
+       the C library's qsort happens to, so mcc on glibc and mcc on its own library spilled round a call in other orders, 11-28) */
+    if (mf.cs_n && !getenv("MCC_CSQSORT")) {
+        u32 n = mf.cs_n / 3, a, b, t0, t1, t2;
+        for (a = 1; a < n; a++) {
+            t0 = mf.cs_list[3 * a], t1 = mf.cs_list[3 * a + 1], t2 = mf.cs_list[3 * a + 2];
+            for (b = a; b > 0 && mf.cs_list[3 * (b - 1)] > t0; b--) {
+                mf.cs_list[3 * b] = mf.cs_list[3 * (b - 1)];
+                mf.cs_list[3 * b + 1] = mf.cs_list[3 * (b - 1) + 1];
+                mf.cs_list[3 * b + 2] = mf.cs_list[3 * (b - 1) + 2];
+            }
+            mf.cs_list[3 * b] = t0, mf.cs_list[3 * b + 1] = t1, mf.cs_list[3 * b + 2] = t2;
+        }
+    } else if (mf.cs_n)
         qsort(mf.cs_list, mf.cs_n / 3, 3 * sizeof(u32), cs_cmp);
     jt_plan();
     for (k = 0; k < mf.nblk; k++) {

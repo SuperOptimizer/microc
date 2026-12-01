@@ -580,18 +580,34 @@ static u32 div_const(Func *f, int sgn, int ty, u32 a, u64 c)
         }
         mg = pow2_div(32 + l, c, &r) + 1;
         t = ir_ins(f, OP_UMULH, IT_I32, a, K32(mg));
-        p = ir_ins(f, OP_SHR, IT_I32, ir_ins(f, OP_SUB, IT_I32, a, t), K32(1));
-        return ir_ins(f, OP_SHR, IT_I32, ir_ins(f, OP_ADD, IT_I32, p, t), K32(l - 1));
+        {
+            u32 sq1_ = K32(1);
+            u32 sq2_ = ir_ins(f, OP_SUB, IT_I32, a, t);
+            p = ir_ins(f, OP_SHR, IT_I32, sq2_, sq1_);
+        }
+        {
+            u32 sq3_ = K32(l - 1);
+            u32 sq4_ = ir_ins(f, OP_ADD, IT_I32, p, t);
+            return ir_ins(f, OP_SHR, IT_I32, sq4_, sq3_);
+        }
     }
     if (!w) {
         if (sgn) {
             mg = pow2_div(31 + l, c, &r) + 1;
-            p = ir_ins(f, OP_MUL, IT_I64, ir_ins(f, OP_SEXT32, IT_I64, a, 0), K64(mg));
+            {
+                u32 sq5_ = K64(mg);
+                u32 sq6_ = ir_ins(f, OP_SEXT32, IT_I64, a, 0);
+                p = ir_ins(f, OP_MUL, IT_I64, sq6_, sq5_);
+            }
             q = ir_ins(f, OP_SAR, IT_I64, p, K64(31 + l));
             q = ir_ins(f, OP_ADD, IT_I64, q, ir_ins(f, OP_SHR, IT_I64, p, K64(63))); /* one more when negative */
         } else {
             mg = pow2_div(32 + l, c, &r) + 1;
-            q = ir_ins(f, OP_UMULH, IT_I64, ir_ins(f, OP_ZEXT32, IT_I64, a, 0), K64(mg << (32 - l)));
+            {
+                u32 sq7_ = K64(mg << (32 - l));
+                u32 sq8_ = ir_ins(f, OP_ZEXT32, IT_I64, a, 0);
+                q = ir_ins(f, OP_UMULH, IT_I64, sq8_, sq7_);
+            }
         }
         return ir_ins(f, OP_TRUNC, IT_I32, q, 0);
     }
@@ -623,8 +639,16 @@ static u32 div_const(Func *f, int sgn, int ty, u32 a, u64 c)
     /* it has 65: the top bit is added by hand */
     mg = pow2_div(64 + l, c, &r) + 1;
     t = ir_ins(f, OP_UMULH, IT_I64, a, K64(mg));
-    p = ir_ins(f, OP_SHR, IT_I64, ir_ins(f, OP_SUB, IT_I64, a, t), K64(1));
-    return ir_ins(f, OP_SHR, IT_I64, ir_ins(f, OP_ADD, IT_I64, p, t), K64(l - 1));
+    {
+        u32 sq9_ = K64(1);
+        u32 sq10_ = ir_ins(f, OP_SUB, IT_I64, a, t);
+        p = ir_ins(f, OP_SHR, IT_I64, sq10_, sq9_);
+    }
+    {
+        u32 sq11_ = K64(l - 1);
+        u32 sq12_ = ir_ins(f, OP_ADD, IT_I64, p, t);
+        return ir_ins(f, OP_SHR, IT_I64, sq12_, sq11_);
+    }
 }
 
 /* device code only: sums are put in the order that lets them share (MCC_NOSELK: not) */
@@ -955,7 +979,11 @@ static u32 fold(Func *f, int op, int ty, u32 a, u32 b)
                 u32 o = k ? a : b, p;
                 if (in->op == OP_ADD && in->ty == ty && ir_is_const(f, in->b, &r) && !ir_is_const(f, in->a, &x)) {
                     p = in->a;
-                    return ir_ins(f, OP_ADD, ty, ir_ins(f, OP_ADD, ty, p < o ? p : o, p < o ? o : p), ir_const(f, ty, r));
+                    {
+                        u32 sq13_ = ir_const(f, ty, r);
+                        u32 sq14_ = ir_ins(f, OP_ADD, ty, p < o ? p : o, p < o ? o : p);
+                        return ir_ins(f, OP_ADD, ty, sq14_, sq13_);
+                    }
                 }
             }
         }
@@ -970,8 +998,11 @@ static u32 fold(Func *f, int op, int ty, u32 a, u32 b)
                 u64 lo = ba == 1 ? ka : kb, hi = ba == 1 ? kb : ka;
                 int xt = f->ins[xa].ty;
                 if (ua ? lo <= hi : (i64)lo <= (i64)hi)
-                    return ir_ins(f, below ? OP_UGT : OP_ULE, IT_I32,
-                                  ir_ins(f, OP_SUB, xt, xa, ir_const(f, xt, lo)), ir_const(f, xt, hi - lo));
+                    {
+                        u32 sq15_ = ir_const(f, xt, hi - lo);
+                        u32 sq16_ = ir_ins(f, OP_SUB, xt, xa, ir_const(f, xt, lo));
+                        return ir_ins(f, below ? OP_UGT : OP_ULE, IT_I32, sq16_, sq15_);
+                    }
             }
         }
         if (op == OP_OR && ty == IT_I32 && !ca && !cb) {

@@ -500,6 +500,8 @@ int setreuid(uid_t r, uid_t e) { return (int)S2(145, r, e); }
 int setregid(gid_t r, gid_t e) { return (int)S2(143, r, e); }
 int setresuid(uid_t r, uid_t e, uid_t s) { return (int)S3(147, r, e, s); }
 int setresgid(gid_t r, gid_t e, gid_t s) { return (int)S3(149, r, e, s); }
+int getresuid(uid_t *r, uid_t *e, uid_t *s) { return (int)S3(148, r, e, s); }
+int getresgid(gid_t *r, gid_t *e, gid_t *s) { return (int)S3(150, r, e, s); }
 int seteuid(uid_t u) { return setresuid((uid_t)-1, u, (uid_t)-1); }
 int setegid(gid_t g) { return setresgid((gid_t)-1, g, (gid_t)-1); }
 int getgroups(int n, gid_t *list) { return (int)S2(158, n, list); }

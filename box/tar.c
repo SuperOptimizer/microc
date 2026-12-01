@@ -455,12 +455,33 @@ static int tar_read(int extract, char **pats, int npats)
     return tar_err;
 }
 
-/* tar -c|-x|-t [-v] [-f FILE] [-C DIR] [--owner=N] [--group=N] [--mtime=@SECONDS] [PATH...]
+/* -z: a gzip process between the archive and tar (compressing for -c, decompressing for -x / -t); the side of its pipe
+   tar uses comes back as a stream */
+static FILE *gz_filter(FILE *f, int create, pid_t *pid)
+{
+    int p[2];
+    fflush(f);
+    if (pipe(p) < 0)
+        die("pipe: %s", strerror(errno));
+    *pid = fork();
+    if (*pid < 0)
+        die("fork: %s", strerror(errno));
+    if (*pid == 0) {
+        close(create ? p[1] : p[0]);
+        _exit(create ? box_gz_stream(p[0], fileno(f), 0, 6) : box_gz_stream(fileno(f), p[1], 1, 6));
+    }
+    close(create ? p[0] : p[1]);
+    return fdopen(create ? p[1] : p[0], create ? "wb" : "rb");
+}
+
+/* tar -c|-x|-t [-v] [-z] [-f FILE] [-C DIR] [--owner=N] [--group=N] [--mtime=@SECONDS] [PATH...]
    (the old form, "tar cvf FILE ...", too; FILE "-" or none is standard output / input) */
 int tar_main(int argc, char **argv)
 {
     const char *file = 0, *dir = 0;
-    int mode = 0, i, k;
+    int mode = 0, i, k, gz = 0, st;
+    FILE *raw;
+    pid_t zpid = -1;
     char **paths = xmalloc((size_t)(argc + 1) * sizeof *paths);
     int npaths = 0;
     char zero[BLK * 2];
@@ -478,6 +499,8 @@ int tar_main(int argc, char **argv)
             tar_mtime = atol(a + 9);
         else if (!strcmp(a, "--numeric-owner"))
             ;
+        else if (!strcmp(a, "--gzip") || !strcmp(a, "--gunzip"))
+            gz = 1;
         else if (a[0] == '-' && a[1] == '-')
             die("unknown option %s", a);
         else if ((a[0] == '-' && a[1]) || i == 1) {
@@ -486,6 +509,8 @@ int tar_main(int argc, char **argv)
                     mode = a[k];
                 else if (a[k] == 'v')
                     tar_verbose = 1;
+                else if (a[k] == 'z')
+                    gz = 1;
                 else if (a[k] == 'f' || a[k] == 'C') {
                     if (i + 1 >= argc)
                         die("-%c needs an argument", a[k]);
@@ -507,6 +532,9 @@ int tar_main(int argc, char **argv)
             die("%s: %s", file, strerror(errno));
     } else
         tar_f = mode == 'c' ? stdout : stdin;
+    raw = tar_f;
+    if (gz)
+        tar_f = gz_filter(raw, mode == 'c', &zpid);
     if (dir && chdir(dir) < 0)
         die("%s: %s", dir, strerror(errno));
     if (mode == 'c') {
@@ -520,6 +548,19 @@ int tar_main(int argc, char **argv)
             die("write: %s", strerror(errno));
     } else
         tar_read(mode == 'x', paths, npaths);
+    if (gz) {
+        /* (-x / -t: what is left of the stream is drained, so gzip is not stopped by a closed pipe) */
+        char sink[4096];
+        if (mode != 'c')
+            while (fread(sink, 1, sizeof sink, tar_f) > 0)
+                ;
+        fclose(tar_f);
+        while (waitpid(zpid, &st, 0) < 0 && errno == EINTR)
+            ;
+        if (!WIFEXITED(st) || WEXITSTATUS(st))
+            die("gzip: the %s failed", mode == 'c' ? "compression" : "decompression");
+        tar_f = raw;
+    }
     if (tar_f != stdout && tar_f != stdin)
         fclose(tar_f);
     free(paths);

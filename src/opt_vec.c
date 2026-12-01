@@ -59,6 +59,7 @@ static u32 *ioff; /* an index or address (K_IDX, K_ADDR): the value from outside
 #define IOFF_ZX 0x20000000U /* in ioff: the value is added 32 bits wide and the sum zero-extended (guarded against wrapping) */
 static int vec_twoinv; /* ((k + i) + c) << s indexes (MCC_NOVECTWOINV: not) */
 static int zext_guard; /* such indexes are taken (MCC_NOVECZX: not) */
+static int nov64eq;    /* MCC_NOV64EQ: search loops leave 64-bit integer compares scalar (x64.c's 64-bit-lane EQ / NE, 11-28) */
 static u32 idx_off, walk_off;
 static u32 gth[MAX_GATH], ngth; /* the gathering loads */ /* that of the index is_idx and the access walks found */
 static u32 L;
@@ -77,6 +78,11 @@ static int vty = IT_V128; /* the type of vector values */
 static u32 iv_phi[MAX_IV], iv_next[MAX_IV], iv_init[MAX_IV], niv;
 static i64 iv_step[MAX_IV];
 
+/* mk appends an instruction, and ir_const / vec_operand may make one: two of them as arguments of one call are made in the
+   order the compiler that built mcc evaluates arguments, which C leaves open (gcc: the last first; mcc: the first first), and
+   the instructions' numbers decide later orders. So mcc built by mcc wrote other code than mcc built by cc (the overlap tests'
+   compares swapped; x64self's stage 1 != stage 2). Such operands are made one at a time, the last first, as cc-built mcc did.
+   tests/selfrepro.sh. */
 static u32 mk(u32 blk, int op, int ty, u32 a, u32 b)
 {
     u32 v = ir_raw(f, op, ty, a, b);
@@ -1652,9 +1658,10 @@ static int try_loop(u32 l, u32 n0)
         u32 d = mk(P, OP_SUB, IT_I64, n, iv_init[c]);
         int sl = st == 2 ? 1 : st == 4 ? 2 : 3;
         ok = mk(P, OP_ULT, IT_I32, iv_init[c], n);
-        if (ci->op == OP_NE)
-            ok = mk(P, OP_AND, IT_I32, ok, mk(P, OP_EQ, IT_I32, mk(P, OP_AND, IT_I64, d, C64(st - 1)), C64(0)));
-        else
+        if (ci->op == OP_NE) {
+            u32 z = C64(0);
+            ok = mk(P, OP_AND, IT_I32, ok, mk(P, OP_EQ, IT_I32, mk(P, OP_AND, IT_I64, d, C64(st - 1)), z));
+        } else
             d = mk(P, OP_ADD, IT_I64, d, C64(st - 1));
         count = mk(P, OP_SHR, IT_I64, d, C64(sl));
     }
@@ -1670,7 +1677,10 @@ static int try_loop(u32 l, u32 n0)
                 /* (unsigned) (k + i): the first index is the sum made 32 bits wide; the rest follow it one by one
                    as long as first + count does not pass 2^32 */
                 v = mk(P, OP_ZEXT32, IT_I64, mk(P, OP_ADD, IT_I32, iv_init[q], outside(koff[k] & (IOFF_ZX - 1))), 0);
-                ok = mk(P, OP_AND, IT_I32, ok, mk(P, OP_ULE, IT_I32, mk(P, OP_ADD, IT_I64, v, count), C64((u64)1 << 32)));
+                {
+                    u32 top = C64((u64)1 << 32);
+                    ok = mk(P, OP_AND, IT_I32, ok, mk(P, OP_ULE, IT_I32, mk(P, OP_ADD, IT_I64, v, count), top));
+                }
             } else if (koff[k] & 0x40000000U)
                 v = mk(P, OP_ADD, IT_I64, v, outside(koff[k] & 0x3fffffffU)); /* already 64 bits wide */
             else if (koff[k])
@@ -1701,7 +1711,10 @@ static int try_loop(u32 l, u32 n0)
         u32 ka = pka[k], kb = pkb[k], ea, eb;
         ea = mk(P, OP_ADD, IT_I64, pa[k], klsh[ka] ? mk(P, OP_SHL, IT_I64, count, C64(klsh[ka])) : count);
         eb = mk(P, OP_ADD, IT_I64, pb[k], klsh[kb] ? mk(P, OP_SHL, IT_I64, count, C64(klsh[kb])) : count);
-        ok = mk(P, OP_AND, IT_I32, ok, mk(P, OP_OR, IT_I32, mk(P, OP_ULE, IT_I32, ea, pb[k]), mk(P, OP_ULE, IT_I32, eb, pa[k])));
+        {
+            u32 c2 = mk(P, OP_ULE, IT_I32, eb, pa[k]), c1 = mk(P, OP_ULE, IT_I32, ea, pb[k]);   /* (one at a time: see mk) */
+            ok = mk(P, OP_AND, IT_I32, ok, mk(P, OP_OR, IT_I32, c1, c2));
+        }
     }
     for (k = 0; k < np && !mixed; k++) {
         u32 d = mk(P, OP_SUB, IT_I64, pa[k], pb[k]);
@@ -1745,8 +1758,10 @@ static int try_loop(u32 l, u32 n0)
             if (!stored[j])
                 continue;
             send = mk(P, OP_ADD, IT_I64, start[j], klsh[j] ? mk(P, OP_SHL, IT_I64, count, C64(klsh[j])) : count);
-            ok = mk(P, OP_AND, IT_I32, ok,
-                    mk(P, OP_OR, IT_I32, mk(P, OP_ULE, IT_I32, aend, start[j]), mk(P, OP_UGE, IT_I32, a, send)));
+            {
+                u32 c2 = mk(P, OP_UGE, IT_I32, a, send), c1 = mk(P, OP_ULE, IT_I32, aend, start[j]);
+                ok = mk(P, OP_AND, IT_I32, ok, mk(P, OP_OR, IT_I32, c1, c2));
+            }
         }
     }
     /* what a gather may read, from its index's first value to its last, must not be among the elements written */
@@ -1761,14 +1776,19 @@ static int try_loop(u32 l, u32 n0)
             ghi = mk(P, OP_SHL, IT_I64, ghi, C64(sh2));
         }
         glo = mk(P, OP_ADD, IT_I64, b0, glo);
-        ghi = mk(P, OP_ADD, IT_I64, mk(P, OP_ADD, IT_I64, b0, ghi), C64((u64)1 << sh2));
+        {
+            u32 one = C64((u64)1 << sh2);
+            ghi = mk(P, OP_ADD, IT_I64, mk(P, OP_ADD, IT_I64, b0, ghi), one);
+        }
         for (j = 0; j < nkeys; j++) {
             u32 send;
             if (!stored[j])
                 continue;
             send = mk(P, OP_ADD, IT_I64, start[j], klsh[j] ? mk(P, OP_SHL, IT_I64, count, C64(klsh[j])) : count);
-            ok = mk(P, OP_AND, IT_I32, ok,
-                    mk(P, OP_OR, IT_I32, mk(P, OP_ULE, IT_I32, ghi, start[j]), mk(P, OP_UGE, IT_I32, glo, send)));
+            {
+                u32 c2 = mk(P, OP_UGE, IT_I32, glo, send), c1 = mk(P, OP_ULE, IT_I32, ghi, start[j]);
+                ok = mk(P, OP_AND, IT_I32, ok, mk(P, OP_OR, IT_I32, c1, c2));
+            }
         }
     }
     /* P decides; what only the vector loop needs (spread values, lane numbers, reciprocals, its count) is made in
@@ -1957,7 +1977,11 @@ static int try_loop(u32 l, u32 n0)
             } else if (nar && in.op == OP_SAR && (ext_of(in.a) & 1)) {
                 nv = mk(V, OP_SHR, vty, vec_operand(in.a, VP), in.b);
             } else if (in.op == OP_ZEXT8 || in.op == OP_ZEXT16) {
-                nv = mk(V, OP_AND, vty, vec_operand(in.a, VP), vec_operand(ir_const(f, IT_I32, in.op == OP_ZEXT8 ? 0xff : 0xffff), VP));
+                {
+                    u32 sq17_ = vec_operand(ir_const(f, IT_I32, in.op == OP_ZEXT8 ? 0xff : 0xffff), VP);
+                    u32 sq18_ = vec_operand(in.a, VP);
+                    nv = mk(V, OP_AND, vty, sq18_, sq17_);
+                }
             } else if (in.op == OP_SEXT8 || in.op == OP_SEXT16) {
                 u32 cn = ir_const(f, IT_I32, lanesz * 8 - (in.op == OP_SEXT8 ? 8 : 16));
                 x = mk(V, OP_SHL, vty, vec_operand(in.a, VP), cn);
@@ -1978,7 +2002,10 @@ static int try_loop(u32 l, u32 n0)
                     rcp[k] = mk(VP, OP_FDIV, in.ty, ir_fconst(f, in.ty, 1.0), outside(in.b));
                     nrcp++;
                 }
-                nv = mk(V, OP_FMUL, vt_of(in.ty), vec_operand(in.a, VP), vec_operand(rcp[k], VP));
+                {
+                    u32 vb = vec_operand(rcp[k], VP), va = vec_operand(in.a, VP);
+                    nv = mk(V, OP_FMUL, vt_of(in.ty), va, vb);
+                }
             } else {
                 if (kind[v] == K_MASK)
                     lk = lane_kind(f->ins[in.a].ty);
@@ -2255,7 +2282,7 @@ static u32 s_vec(u32 x, u32 civ)
         }
         if ((ty == IT_I32 || ty == IT_F32) ? slanesz > 4 : (ty == IT_I64 || ty == IT_F64) ? slanesz != 8 : 1)
             return 0;
-        if (op >= OP_EQ && op <= OP_SGE && slanesz == 8 && ty == IT_I64 && op != OP_EQ && op != OP_NE)
+        if (op >= OP_EQ && op <= OP_SGE && slanesz == 8 && ty == IT_I64 && ((op != OP_EQ && op != OP_NE) || nov64eq))
             return 0;
         a = s_vec(i->a, civ);
         b = a ? s_vec(i->b, civ) : 0;
@@ -2519,7 +2546,8 @@ static int try_search(u32 h, u32 n0)
             ea = mk(A2, OP_ADD, IT_I64, ea, ir_const(f, IT_I64, (u64)(i64)(i32)sl_c[k]));
         if (sl_k[k])
             ea = mk(A2, OP_SHL, IT_I64, ea, ir_const(f, IT_I64, sl_k[k]));
-        t = mk(A2, OP_AND, IT_I64, mk(A2, OP_ADD, IT_I64, sl_base[k], ea), ir_const(f, IT_I64, 15));
+        t = ir_const(f, IT_I64, 15);
+        t = mk(A2, OP_AND, IT_I64, mk(A2, OP_ADD, IT_I64, sl_base[k], ea), t);
         al = al ? mk(A2, OP_OR, IT_I64, al, t) : t;
     }
     f->blk[A2].arg = mk(A2, OP_EQ, IT_I32, al, ir_const(f, IT_I64, 0));
@@ -2563,6 +2591,7 @@ int opt_vectorise(Func *fn)
     vty = vw == 32 ? IT_V256 : IT_V128;
     ir_resolve_all(f);
     zext_guard = opt_arch == ARCH_X64 && !getenv("MCC_NOVECZX");
+    nov64eq = getenv("MCC_NOV64EQ") != 0;
     vec_twoinv = opt_arch == ARCH_X64 && !getenv("MCC_NOVECTWOINV");
     if (opt_arch == ARCH_X64 && !getenv("MCC_NOVECNARROW")) {
         narrow_loops();

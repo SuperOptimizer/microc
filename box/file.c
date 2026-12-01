@@ -928,3 +928,44 @@ int stat_main(int argc, char **argv)
     }
     return st;
 }
+
+/* truncate [-c] -s [+-]SIZE[K|M|G] FILE...: set (or grow / shrink by) a file's size; -c: create no file */
+int truncate_main(int argc, char **argv)
+{
+    int i, st = 0, nocreate = 0, rel = 0;
+    long long size = -1;
+    for (i = 1; i < argc && argv[i][0] == '-'; i++) {
+        if (!strcmp(argv[i], "-c") || !strcmp(argv[i], "--no-create"))
+            nocreate = 1;
+        else if (!strncmp(argv[i], "-s", 2)) {
+            const char *v = argv[i][2] ? argv[i] + 2 : i + 1 < argc ? argv[++i] : "";
+            char *end;
+            rel = *v == '+' ? 1 : *v == '-' ? -1 : 0;
+            size = strtoll(rel ? v + 1 : v, &end, 10);
+            if (*end == 'K' || *end == 'k') size *= 1024;
+            else if (*end == 'M') size *= 1024 * 1024;
+            else if (*end == 'G') size *= 1024LL * 1024 * 1024;
+            else if (*end) die("truncate: -s %s: not a size", v);
+        } else if (!strcmp(argv[i], "--"))
+            { i++; break; }
+        else
+            die("truncate: %s: not an option", argv[i]);
+    }
+    if (size < 0 || i >= argc)
+        die("usage: truncate [-c] -s SIZE FILE...");
+    for (; i < argc; i++) {
+        int fd = open(argv[i], O_WRONLY | (nocreate ? 0 : O_CREAT), 0666);
+        struct stat sb;
+        long long n = size;
+        if (fd < 0) {
+            if (!(nocreate && errno == ENOENT)) { fprintf(stderr, "truncate: %s: %s\n", argv[i], strerror(errno)); st = 1; }
+            continue;
+        }
+        if (rel && fstat(fd, &sb) == 0)
+            n = rel > 0 ? (long long)sb.st_size + size : (long long)sb.st_size - size;
+        if (n < 0) n = 0;
+        if (ftruncate(fd, (off_t)n) != 0) { fprintf(stderr, "truncate: %s: %s\n", argv[i], strerror(errno)); st = 1; }
+        close(fd);
+    }
+    return st;
+}

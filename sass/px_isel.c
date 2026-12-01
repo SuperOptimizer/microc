@@ -4994,7 +4994,7 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
    then one, by what follows. */
 static void cl_fold(struct px_mfunc *o)
 {
-    int ni = o->ni, nv = o->nv, i, j, k, blkid = 1, nf = 0, nmk = 0;
+    int ni = o->ni, nv = o->nv, i, j, k, blkid = 1, nf = 0, nmk = 0, nma = 0, nmae = 0;
     int *nuse, *ndef, *defat, *stamp, *mat, *mm;
     int npa = 0, nopand = getenv("PX_NOPAND") != 0;
     if (getenv("PX_NOFOLD"))
@@ -5067,6 +5067,73 @@ static void cl_fold(struct px_mfunc *o)
                         nf++;
                     }
                 }
+            }
+        }
+        /* a 64-bit product and what is added to it are one instruction, "IMAD.WIDE t, a, b, RZ; IADD.64 r, t, c"
+           -> "IMAD.WIDE r, a, b, c", where the sum alone reads the product, in its block, with a and b not
+           written between: ptxas has 334 of the 422 wide products of one of ufsm's forward kernels with
+           something added, ours had none of 425 and 277 sums of 64 bits right behind them. Only with PX_MULADD (3: as described below), not timed yet: the sums of stall counts go both ways with it. */
+        if (mi->guard < 0 && mi->nop == 3 && !strcmp(mi->text, "IADD.64 \1" "0, \1" "1, \1" "2") && mi->op[0].def == 1 && !mi->op[1].def && !mi->op[2].def &&
+            !mi->op[0].half && !mi->op[1].half && !mi->op[2].half && getenv("PX_MULADD")) {
+            int p;
+            for (p = 1; p <= 2; p++) {
+                int a = mi->op[p].v, x, y;
+                const struct px_minsn *d;
+                const char *un;
+                if (mi->op[3 - p].v == a || nuse[a] != 1 || ndef[a] != 1 || stamp[a] != blkid || o->vkind[a] != PX_R_B64)
+                    continue;
+                d = &o->i[defat[a]];
+                un = !strcmp(d->text, "IMAD.WIDE \1" "0, \1" "1, \1" "2, RZ") ? "" : !strcmp(d->text, "IMAD.WIDE.U32 \1" "0, \1" "1, \1" "2, RZ") ? ".U32" : 0;
+                if (!un || d->guard >= 0 || d->nop != 3 || d->op[0].def != 1 || d->op[0].half || d->op[0].v != a || d->op[1].def || d->op[2].def)
+                    continue;
+                x = d->op[1].v, y = d->op[2].v;
+                if (x == a || y == a || (stamp[x] == blkid && defat[x] > defat[a]) || (stamp[y] == blkid && defat[y] > defat[a]))
+                    continue;
+                {
+                    struct px_mop other = mi->op[3 - p];
+                    int r = mi->op[0].v, c = other.v, early = !(stamp[c] == blkid && defat[c] > defat[a]) && mi->label < 0, q, z;
+                    const char *md = getenv("PX_MULADD");
+                    /* (where the product stood, if what is added was there already and the sum's register is
+                       not named between: a and b are read no later than they were, and what is added no
+                       longer waits for the product. Else where the sum stood - a and b live on to there;
+                       PX_MULADD=1: only the first, 2: only the second) */
+                    for (q = defat[a] + 1; q < j && early; q++) {
+                        if (o->i[q].guard == r)
+                            early = 0;
+                        for (z = 0; z < o->i[q].nop; z++)
+                            if (o->i[q].op[z].v == r)
+                                early = 0;
+                    }
+                    if (md && atoi(md) == 2)
+                        early = 0;
+                    if (!early && md && atoi(md) == 1)
+                        continue;
+                    if (early) {
+                        struct px_minsn *dm = &o->i[defat[a]];
+                        dm->op[0] = mi->op[0];
+                        dm->op[3] = other;
+                        dm->nop = 4;
+                        sprintf(dm->text, "IMAD.WIDE%s \1" "0, \1" "1, \1" "2, \1" "3", un);
+                        mi->text[0] = 0;
+                        mi->nop = 0;
+                        defat[r] = defat[a];
+                        stamp[r] = blkid;
+                        nuse[a] = 0;
+                        nmae++;
+                    } else {
+                        mi->op[1] = d->op[1];
+                        mi->op[2] = d->op[2];
+                        mi->op[3] = other;
+                        mi->nop = 4;
+                        sprintf(mi->text, "IMAD.WIDE%s \1" "0, \1" "1, \1" "2, \1" "3", un);
+                        nuse[a] = 0;
+                        nuse[x]++;
+                        nuse[y]++;
+                    }
+                    nf++;
+                    nma++;
+                }
+                break;
             }
         }
         /* a comparison whose predicate is only joined to another by "and" takes that other as its last
@@ -5147,7 +5214,7 @@ static void cl_fold(struct px_mfunc *o)
             blkid++;
     }
     if (getenv("PX_FOLDLOG"))
-        fprintf(stderr, "fold: %d, masks of masks %d, comparisons with and %d\n", nf, nmk, npa);
+        fprintf(stderr, "fold: %d, masks of masks %d, comparisons with and %d, products with their sum %d (%d where the product stood)\n", nf, nmk, npa, nma, nmae);
     free(nuse);
 }
 
@@ -6494,6 +6561,137 @@ static void cl_pweb(struct px_mfunc *o)
     free(nd), free(pk), free(blk), free(first), free(lab2blk), free(ue);
 }
 
+/* A register written once, by "MOV r, <number>" without a guard, is the number itself where an instruction
+   takes one in its place: the second of two that are added or multiplied (the first changes places), what
+   an ISETP or FSETP compares with, what a MOV copies - where the assembler takes the instruction so. mcc's
+   PTX has "mov.f32 %f22, 0f3F800000; add.f32 %f6, %f22, %f6", and the number stood in a register from there
+   to its last reader: 234 MOV of a number in ufsm's loss statistics kernel where ptxas has 45, and 74
+   registers for 60, three blocks on the multiprocessor for four. Behind cl_web, which makes the one write.
+   The MOV goes with what nobody reads. PX_NOCIMM; PX_CIMMLOG. */
+static void cl_cimm(struct px_mfunc *o)
+{
+    static const char *const shape[] = {"FADD", "FADD.FTZ", "FMUL", "FMUL.FTZ", "IADD", 0};
+    int ni = o->ni, nv = o->nv, i, k, n = 0, nmov = 0;
+    int *nd, *fake, *keep = o->phys;
+    unsigned long *val;
+    unsigned char *isc;
+    if (px_isel_safe || getenv("PX_NOCIMM"))
+        return;
+    nd = (int *)calloc((size_t)(nv + 1) * 2, sizeof(int));
+    fake = nd + nv + 1;
+    val = (unsigned long *)calloc((size_t)nv + 1, sizeof *val);
+    isc = (unsigned char *)calloc((size_t)nv + 1, 1);
+    for (i = 0; i < nv; i++)
+        fake[i] = o->vkind[i] == PX_R_PRED ? i % 6 : 8 + 4 * (i % 58);
+    for (i = 0; i < ni; i++) {
+        const struct px_minsn *mi = &o->i[i];
+        for (k = 0; k < mi->nop; k++)
+            if (mi->op[k].def && nd[mi->op[k].v] < 2)
+                nd[mi->op[k].v]++;
+        if (mi->nop == 1 && mi->guard < 0 && mi->op[0].def == 1 && !mi->op[0].half &&
+            (o->vkind[mi->op[0].v] == PX_R_B32 || o->vkind[mi->op[0].v] == PX_R_F32)) {
+            if (!strncmp(mi->text, "MOV \1" "0, 0x", 10) && !strchr(mi->text + 10, ' ') && !strchr(mi->text + 10, ','))
+                isc[mi->op[0].v] = 1, val[mi->op[0].v] = strtoul(mi->text + 8, 0, 16) & 0xffffffffUL;
+            else if (!strcmp(mi->text, "MOV \1" "0, RZ"))
+                isc[mi->op[0].v] = 1, val[mi->op[0].v] = 0;
+        }
+    }
+    for (i = 0; i < o->npack; i++) {
+        isc[o->pack[i].g] = 0;
+        for (k = 0; k < o->pack[i].n; k++)
+            isc[o->pack[i].v[k]] = 0;
+    }
+    for (i = 0; i < ni; i++) {
+        struct px_minsn *mi = &o->i[i], m2;
+        char want[PX_MTEXT], nt[PX_MTEXT + 40], line[PX_MTEXT + 80], num[24];
+        struct sass_insn si;
+        const char *er = 0, *p;
+        int at = -1, j;
+        if (!mi->text[0])
+            continue;
+#define CI_C(k_) (!mi->op[k_].def && !mi->op[k_].half && isc[mi->op[k_].v] && nd[mi->op[k_].v] == 1)
+        if (mi->nop == 3 && mi->op[0].def && !mi->op[1].def && !mi->op[2].def) {
+            for (j = 0; shape[j] && at < 0; j++) {
+                sprintf(want, "%s \1" "0, \1" "1, \1" "2", shape[j]);
+                if (!strcmp(mi->text, want)) {
+                    if (CI_C(2))
+                        at = 2;
+                    else if (CI_C(1) && !mi->op[2].half) {
+                        struct px_mop t = mi->op[1];
+                        mi->op[1] = mi->op[2];
+                        mi->op[2] = t;
+                        at = 2;
+                    }
+                }
+            }
+            if (at < 0 && (!strncmp(mi->text, "ISETP.", 6) || !strncmp(mi->text, "FSETP.", 6)) && (p = strstr(mi->text, ".AND \1" "0, PT, \1" "1, \1" "2, PT")) != 0 &&
+                !strcmp(p, ".AND \1" "0, PT, \1" "1, \1" "2, PT") && !strstr(mi->text, "64") && CI_C(2))
+                at = 2;
+        } else if (mi->nop == 4 && mi->op[0].def && !mi->op[1].def && !mi->op[2].def && !mi->op[3].def &&
+                   (!strcmp(mi->text, "FFMA \1" "0, \1" "1, \1" "2, \1" "3") || !strcmp(mi->text, "FFMA.FTZ \1" "0, \1" "1, \1" "2, \1" "3"))) {
+            /* (a * b + c: one of the two that are multiplied, in the second's place; the third moves up) */
+            if (!CI_C(2) && CI_C(1) && !mi->op[2].half) {
+                struct px_mop t = mi->op[1];
+                mi->op[1] = mi->op[2];
+                mi->op[2] = t;
+            }
+            if (CI_C(2) && val[mi->op[2].v]) {
+                char nt2[PX_MTEXT + 40], line2[PX_MTEXT + 80];
+                struct sass_insn si2;
+                const char *er2 = 0;
+                struct px_minsn m3 = *mi;
+                sprintf(nt2, "%s \1" "0, \1" "1, 0x%lx, \1" "2", strncmp(mi->text, "FFMA.FTZ", 8) ? "FFMA" : "FFMA.FTZ", val[mi->op[2].v]);
+                strcpy(m3.text, nt2);
+                m3.op[2] = mi->op[3];
+                m3.nop = 3;
+                o->phys = fake;
+                px_mprint_phys(o, &m3, line2);
+                o->phys = keep;
+                if (px_asm(line2, 0, &si2, &er2)) {
+                    *mi = m3;
+                    n++;
+                }
+            }
+        } else if (mi->nop == 2 && !strcmp(mi->text, "MOV \1" "0, \1" "1") && mi->op[0].def && !mi->op[0].half && CI_C(1) &&
+                   (o->vkind[mi->op[0].v] == PX_R_B32 || o->vkind[mi->op[0].v] == PX_R_F32))
+            at = 1;
+#undef CI_C
+        if (at < 0)
+            continue;
+        if (val[mi->op[at].v])
+            sprintf(num, "0x%lx", val[mi->op[at].v]);
+        else
+            strcpy(num, "RZ");
+        /* (the operand is the last one named) */
+        sprintf(want, "\1%d", at);
+        p = strstr(mi->text, want);
+        if (!p || strstr(p + 2, want))
+            continue;
+        m2 = *mi;
+        memcpy(nt, mi->text, (size_t)(p - mi->text));
+        strcpy(nt + (p - mi->text), num);
+        strcat(nt, p + 2);
+        if (strlen(nt) >= PX_MTEXT - 1)
+            continue;
+        strcpy(m2.text, nt);
+        m2.nop--;
+        o->phys = fake;
+        px_mprint_phys(o, &m2, line);
+        o->phys = keep;
+        if (!px_asm(line, 0, &si, &er))
+            continue;
+        *mi = m2;
+        n++;
+        nmov += at == 1;
+    }
+    if (getenv("PX_CIMMLOG"))
+        fprintf(stderr, "cimm: %d numbers in place of a register (%d of them copied)\n", n, nmov);
+    free(nd);
+    free(val);
+    free(isc);
+}
+
+
 /* What the front end and cl_unroll's copies write into one register again and again - the same %f for every
    channel's tanh, the same constant made anew in every copy - are values that have nothing to do with each
    other, and the one name keeps them in the order written: cl_reorder puts nothing of the second between the
@@ -6805,6 +7003,7 @@ static void cleanup(struct px_mfunc *o)
     cl_dse(o);
     cl_ldlcse(o);
     cl_web(o);
+    cl_cimm(o);
     cl_licm(o);
     cl_layout(o);
     cl_pweb(o);

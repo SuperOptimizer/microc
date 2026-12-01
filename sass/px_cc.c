@@ -343,7 +343,7 @@ done:
 
 /* The block's index, S2R SR_CTAID.x, is uniform and is read again in front of each of its readers if it has
    no register left (ra_remat) - or it is kept, in a uniform register if there is one: the kernel is made both
-   ways if it loads from the frame, and what has fewer such loads and no more registers is taken. ufsm's fp4
+   ways if it loads from the frame, and it is kept where that costs no more than a thirty-second more such loads and no more registers. ufsm's fp4
    wgrad kernel has 78 so for 91 and is 116 ms for 129 (bench_wgl0, ptxas 60); its forward kernels, with all
    uniform registers taken, have 20 to 170 more and are 3 to 5% slower. PX_NOS2RTRY; not after PX_REMATS2R or
    PX_NOREMAT; PX_TIGHTLOG. */
@@ -362,7 +362,9 @@ int px_compile(const struct px_module *m, const struct px_func *f, struct px_cod
     px_ra_s2r = 0;
     if (getenv("PX_TIGHTLOG"))
         fprintf(stderr, "s2r: %s: %d loads from the frame with the block's index kept, %d without (%d registers, %d)\n", f->name, r2 ? cc_ldl : -1, l1, r2 ? o2.nregs : -1, n1);
-    if (r2 && cc_ldl < l1 && o2.nregs <= n1) {
+    /* (kept unless that costs loads: with a thirty-second more it is still the faster one - the wgrad kernel
+       with 91 loads kept and 90 not is 116 ms kept and 130 not) */
+    if (r2 && cc_ldl <= l1 + l1 / 32 && o2.nregs <= n1) {
         px_code_free(out);
         *out = o2;
     } else if (r2)

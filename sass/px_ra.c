@@ -275,6 +275,8 @@ static unsigned char *uniform(const struct px_mfunc *o)
     int *ublk = 0, *ulv = 0, *uin = 0, *ul2b = 0, *ubs = 0;
     unsigned char *u = (unsigned char *)calloc((size_t)nv + 1, 1), *nd = (unsigned char *)calloc((size_t)nv + 1, 1);
     int *di = (int *)malloc((size_t)(nv + 1) * sizeof(int));
+    unsigned char *part = (unsigned char *)calloc((size_t)nv + 1, 1); /* written in part somewhere, or of a pack */
+    int numd = 0;
     for (i = 0; i < o->ni; i++)
         for (k = 0; k < o->i[i].nop; k++)
             if (o->i[i].op[k].def) {
@@ -285,12 +287,12 @@ static unsigned char *uniform(const struct px_mfunc *o)
                 /* (one write of the whole register: not a half, not 32 bits of a wider one) */
                 if (o->i[i].op[k].half || o->i[i].op[k].def == 3 || k != 0 ||
                     (wide(o->vkind[v]) && !strstr(o->i[i].text, "64") && !strstr(o->i[i].text, "WIDE")) || o->vkind[v] == PX_R_B128)
-                    nd[v] = 2;
+                    nd[v] = 2, part[v] = 1;
             }
     for (i = 0; i < o->npack; i++) {
-        nd[o->pack[i].g] = 2;
+        nd[o->pack[i].g] = 2, part[o->pack[i].g] = 1;
         for (k = 0; k < o->pack[i].n; k++)
-            nd[o->pack[i].v[k]] = 2;
+            nd[o->pack[i].v[k]] = 2, part[o->pack[i].v[k]] = 1;
     }
     do {
         /* (a load from shared memory at an address that is the same in every thread reads the same in every
@@ -419,10 +421,64 @@ static unsigned char *uniform(const struct px_mfunc *o)
                     chl = 1;
                 }
             }
+        /* (a register with more than one write is the same in every thread too if each write is of the whole
+           of it, by an instruction that only computes from uniform registers or from the register itself,
+           under no guard or one that is the same for all, where all threads of the warp run together: a
+           quotient is "MOV q, x; @p IADD q, q, 1" once the SEL is folded, and what is computed from it - the
+           bound of the inner loops of ufsm's fp4 wgrad kernel, read from the frame in each of them - was
+           uniform no more. PX_NOUMD) */
+        if (!getenv("PX_NOUMD")) {
+            unsigned char *cand = (unsigned char *)calloc((size_t)nv + 1, 1);
+            int chm;
+            for (i = 0; i < nv; i++)
+                cand[i] = (unsigned char)(!u[i] && nd[i] == 2 && !part[i] && o->vkind[i] != PX_R_PRED);
+            for (i = 0; i < o->ni; i++)
+                for (k = 1; k < o->i[i].nop; k++)
+                    if (o->i[i].op[k].def)
+                        cand[o->i[i].op[k].v] = 0;
+            /* (taken to be uniform all together, and what does not hold so goes, until nothing goes any more:
+               a remainder and the condition of its correction are made from each other) */
+            for (i = 0; i < nv; i++)
+                if (cand[i])
+                    u[i] = 1;
+            do {
+                chm = 0;
+                for (i = 0; i < o->ni; i++) {
+                    const struct px_minsn *mi = &o->i[i];
+                    struct px_minsn t;
+                    int v, ok;
+                    if (mi->nop < 1 || !mi->op[0].def || !cand[v = mi->op[0].v])
+                        continue;
+                    t = *mi;
+                    t.guard = -1;
+                    ok = ulv[i] == 99 && ur_pure(&t) && (mi->guard < 0 || u[mi->guard] || (o->vkind[mi->guard] == PX_R_PRED && upred_at(o, u, i, mi->guard, 0)));
+                    for (k = 1; k < mi->nop && ok; k++)
+                        if (!u[mi->op[k].v] && !(o->vkind[mi->op[k].v] == PX_R_PRED && upred_at(o, u, i, mi->op[k].v, 0)))
+                            ok = 0;
+                    if (!ok) {
+                        if (getenv("PX_UMDLOG"))
+                            fprintf(stderr, "umd: v%d not: at %d (lv %d): %.44s\n", v, i, ulv[i], mi->text);
+                        cand[v] = 0;
+                        u[v] = 0;
+                        chm = 1;
+                    }
+                }
+            } while (chm);
+            for (i = 0; i < nv; i++)
+                if (cand[i]) {
+                    u[i] = 2; /* (2: so) */
+                    chl = 1;
+                    numd++;
+                }
+            free(cand);
+        }
     } while (chl);
+    if (getenv("PX_ULDSLOG"))
+        fprintf(stderr, "umd: %d registers with more than one write are uniform\n", numd);
     (void)uin;
     free(ublk), free(ul2b), free(ubs);
     free(nd);
+    free(part);
     free(di);
     return u;
 }
@@ -2357,7 +2413,7 @@ static int uf_try(const struct px_mfunc *o, struct px_minsn *u, int t, int ur)
     struct sass_insn si;
     const char *er = 0;
     char mn[48], arg[12][40], line[PX_MTEXT + 64], want[4];
-    int na = 0, k, p = -1, cnt = 0, a = -1, bi, ai, comm = 0, isel = 0, iset = 0;
+    int na = 0, k, p = -1, cnt = 0, a = -1, bi, ai, comm = 0, isel = 0, iset = 0, addr = 0, zero = 0;
     const char *q = u->text, *e;
     for (k = 0; k < u->nop; k++)
         if (u->op[k].v == t) {
@@ -2392,9 +2448,32 @@ static int uf_try(const struct px_mfunc *o, struct px_minsn *u, int t, int ur)
     for (k = 0; k < na; k++)
         if (!strcmp(arg[k], want))
             a = k;
-    if (a < 0)
-        return 0; /* (negated, or within something) */
-    if (!strncmp(mn, "ISETP.", 6))
+    if (a < 0) {
+        /* (negated, or within something - but the base of an address in shared memory is a uniform register
+           as it stands, "LDS.64 R96, [UR15+0x6910]" is ptxas's: ufsm's forward kernels read what the block
+           keeps there at a base that is the block's, 136 copies in one of them. only with PX_URFOLDX: not timed yet) */
+        if (strncmp(mn, "LDS", 3) || !getenv("PX_URFOLDX"))
+            return 0;
+        for (k = 0; k < na && a < 0; k++)
+            if (arg[k][0] == '[' && arg[k][1] == want[0] && arg[k][2] == want[1]) {
+                char tmp[40];
+                if (strlen(arg[k]) + 4 >= sizeof tmp)
+                    return 0;
+                sprintf(tmp, "[UR%d%s", ur, arg[k] + 3);
+                strcpy(arg[k], tmp);
+                a = k;
+                addr = 1;
+            }
+        if (a < 0)
+            return 0;
+    }
+    if (addr)
+        bi = a, ai = -1;
+    /* (what shifts, and the 64-bit SEL: where it stands, if the machine has the instruction so - a parameter's
+       sign for a 64-bit product is "SHF.R.S32.HI R5, RZ, 0x1f, R16" of a copy. only with PX_URFOLDX: not timed yet) */
+    else if ((!strncmp(mn, "SHF.", 4) || !strcmp(mn, "SEL.64")) && getenv("PX_URFOLDX"))
+        bi = a, ai = -1;
+    else if (!strncmp(mn, "ISETP.", 6))
         bi = 3, ai = 2, iset = 1;
     else if (!strcmp(mn, "IADD") || (!strcmp(mn, "IADD.64") && width(o->vkind[t]) == 2) || !strcmp(mn, "IMAD") || !strcmp(mn, "IMAD.WIDE") || !strcmp(mn, "IMAD.WIDE.U32") || !strcmp(mn, "IMAD.HI") || !strcmp(mn, "IMAD.HI.U32") ||
              !strcmp(mn, "VIMNMX.S32") || !strcmp(mn, "VIMNMX.U32"))
@@ -2415,7 +2494,11 @@ static int uf_try(const struct px_mfunc *o, struct px_minsn *u, int t, int ur)
         return 0;
     if (na <= bi)
         return 0;
-    if (a == ai && arg[bi][0] == 1 && !arg[bi][2]) {
+    /* (compared with nothing, "ISETP.NE.AND P0, PT, t, 0x0, PT": RZ is the first then - 131 of the 637 copies
+       from uniform registers that one forward kernel had left. only with PX_URFOLDX: not timed yet) */
+    if (a == ai && iset && (!strcmp(arg[bi], "0x0") || !strcmp(arg[bi], "RZ")) && getenv("PX_URFOLDX"))
+        strcpy(arg[bi], "RZ"), zero = 1;
+    if (a == ai && ((arg[bi][0] == 1 && !arg[bi][2]) || zero)) {
         char tmp[40];
         if (iset) {
             char *c = 0;
@@ -2443,7 +2526,8 @@ static int uf_try(const struct px_mfunc *o, struct px_minsn *u, int t, int ur)
     }
     if (a != bi)
         return 0;
-    sprintf(arg[bi], "UR%d", ur);
+    if (!addr)
+        sprintf(arg[bi], "UR%d", ur);
     /* (the operand goes: those behind it are one lower) */
     for (k = p; k + 1 < n.nop; k++)
         n.op[k] = n.op[k + 1];
@@ -2481,7 +2565,7 @@ static int uf_try(const struct px_mfunc *o, struct px_minsn *u, int t, int ur)
 
 static void ra_urfold(struct px_mfunc *o)
 {
-    int ni = o->ni, i, j, k, nf = 0, nm = 0, *uses;
+    int ni = o->ni, i, j, k, nf = 0, nm = 0, nr = 0, *uses;
     if (getenv("PX_NOURFOLD"))
         return;
     uses = (int *)calloc((size_t)o->nv + 1, sizeof(int));
@@ -2495,8 +2579,8 @@ static void ra_urfold(struct px_mfunc *o)
                 uses[o->i[i].op[k].v] += 1 << 16; /* (written how often: above) */
     }
     for (i = 0; i < ni; i++) {
-        struct px_minsn *mi = &o->i[i], sav[8];
-        int t, ur, at[8], n = 0, ok = 1;
+        struct px_minsn *mi = &o->i[i];
+        int t, ur, n = 0, ok = 1, part = getenv("PX_URFOLDX") != 0;
         int w64 = !strncmp(mi->text, "MOV.64 \1" "0, UR", 13) && !getenv("PX_NOURFOLD64"), tx = w64 ? 13 : 10;
         if ((!w64 && strncmp(mi->text, "MOV \1" "0, UR", 10)) || mi->nop != 1 || mi->guard >= 0 || !mi->op[0].def || mi->op[0].half ||
             width(o->vkind[mi->op[0].v]) != (w64 ? 2 : 1) || mi->text[tx] < '0' || mi->text[tx] > '9')
@@ -2504,32 +2588,55 @@ static void ra_urfold(struct px_mfunc *o)
         nm++;
         t = mi->op[0].v;
         ur = atoi(mi->text + tx);
-        if (uses[t] >> 16 != 1 || !(uses[t] & 0xffff) || (uses[t] & 0xffff) > 8)
+        /* (each reader for itself: the copy stays for those that need it, and the others do not wait for it -
+           one copy serves all the readers of its straight line. only with PX_URFOLDX, not timed yet; without: all of them or none, 8 at most) */
+        if (uses[t] >> 16 != 1 || !(uses[t] & 0xffff) || (!part && (uses[t] & 0xffff) > 8))
             continue;
-        for (j = i + 1; j < ni && ok && n < (uses[t] & 0xffff); j++) {
+        if (!part) {
+            /* (first whether all of them can) */
+            for (j = i + 1; j < ni && ok && n < (uses[t] & 0xffff); j++) {
+                struct px_minsn c;
+                int has = 0;
+                if (o->i[j].label >= 0 || ends_block(&o->i[j - 1]))
+                    break;
+                if (o->i[j].guard == t)
+                    ok = 0;
+                for (k = 0; k < o->i[j].nop; k++)
+                    has += o->i[j].op[k].v == t;
+                if (!strncmp(o->i[j].text, "R2UR UR", 7) && (atoi(o->i[j].text + 7) == ur || (w64 && atoi(o->i[j].text + 7) == ur + 1)))
+                    ok = 0;
+                if (!has)
+                    continue;
+                c = o->i[j];
+                if (!uf_try(o, &c, t, ur))
+                    ok = 0;
+                n++;
+            }
+            if (!ok || n != (uses[t] & 0xffff))
+                continue;
+            n = 0;
+        }
+        for (j = i + 1; j < ni && n < (uses[t] & 0xffff); j++) {
             int has = 0;
             if (o->i[j].label >= 0 || ends_block(&o->i[j - 1]))
+                break;
+            /* (the uniform register written again before the reader: not the value the copy took) */
+            if (!strncmp(o->i[j].text, "R2UR UR", 7) && (atoi(o->i[j].text + 7) == ur || (w64 && atoi(o->i[j].text + 7) == ur + 1)))
                 break;
             if (o->i[j].guard == t)
                 ok = 0;
             for (k = 0; k < o->i[j].nop; k++)
                 has += o->i[j].op[k].v == t;
-            /* (the uniform register written again before the reader: not the value the copy took) */
-            if (!strncmp(o->i[j].text, "R2UR UR", 7) && (atoi(o->i[j].text + 7) == ur || (w64 && atoi(o->i[j].text + 7) == ur + 1)))
-                ok = 0;
             if (!has)
                 continue;
-            sav[n] = o->i[j];
-            at[n] = j;
-            if (!uf_try(o, &o->i[j], t, ur))
+            if (uf_try(o, &o->i[j], t, ur))
+                nr++;
+            else
                 ok = 0;
             n++;
         }
-        if (!ok || n != (uses[t] & 0xffff)) {
-            for (k = 0; k < n; k++)
-                o->i[at[k]] = sav[k];
+        if (!ok || n != (uses[t] & 0xffff))
             continue;
-        }
         mi->text[0] = 0;
         mi->nop = 0;
         nf++;
@@ -2540,7 +2647,7 @@ static void ra_urfold(struct px_mfunc *o)
             o->i[j++] = o->i[i];
     o->ni = j;
     if (getenv("PX_URFOLDLOG"))
-        fprintf(stderr, "urfold: %d of %d copies from uniform registers are read where they are used\n", nf, nm);
+        fprintf(stderr, "urfold: %d of %d copies from uniform registers are read where they are used (%d readers)\n", nf, nm, nr);
     free(uses);
 }
 
@@ -2948,6 +3055,11 @@ static void ra_ldlup(struct px_mfunc *o)
         fprintf(stderr, "hoist: %d loads from the frame stand earlier in their straight line, by %d instructions in all\n", nmv, far);
 }
 
+/* (ra_umdcheap: a uniform register that is written more than once goes out of the machine's registers as
+   readily as one written once - see px_ra; ra_umdframe: one of them got a place in the frame so, and the
+   run was given up) */
+static int ra_umdcheap, ra_umdframe;
+
 static int ra_run(struct px_mfunc *o, const char **err, int ncache)
 {
     unsigned char *nospill = 0;
@@ -2959,6 +3071,7 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
     int nunif, nextur = 0;
     unsigned char urused[80];
     memset(urused, 0, sizeof urused);
+    ra_umdframe = 0;
     o->phys = 0;
     sync_points(o);
     unif = uniform(o);
@@ -2968,7 +3081,7 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
         unsigned char *ch_ = (unsigned char *)calloc((size_t)nunif + 1, 1);
         int v_;
         for (v_ = 0; v_ < nunif; v_++)
-            ch_[v_] = (unsigned char)((unif[v_] && !getenv("PX_NOUR")) || (b0[v_] >= 0 && !getenv("PX_NOLDCR")));
+            ch_[v_] = (unsigned char)(((ra_umdcheap ? unif[v_] != 0 : unif[v_] == 1) && !getenv("PX_NOUR")) || (b0[v_] >= 0 && !getenv("PX_NOLDCR"))); /* (not what is written more than once: a loop's counter would go first) */
         cheap = ch_;
         ra_cheap = ch_;
         ra_ncheap = nunif;
@@ -3135,7 +3248,8 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
                     if (!o->i[i].op[k].def && o->i[i].op[k].v < nv0)
                         nrd[o->i[i].op[k].v]++;
             for (x = 1; x < nvict; x++)
-                for (y = x; y > 0 && nrd[vict[y]] > nrd[vict[y - 1]]; y--)
+#define UR_KEY(v_) (((v_) < nunif && unif[v_] == 2 && !getenv("PX_UMDSORT") ? 0L : 1L << 24) + nrd[v_]) /* (what is written more than once comes last: it is also written back each time) */
+                for (y = x; y > 0 && UR_KEY(vict[y]) > UR_KEY(vict[y - 1]); y--)
                     t_ = vict[y], vict[y] = vict[y - 1], vict[y - 1] = t_;
             free(nrd);
         }
@@ -3178,6 +3292,13 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
             top += sz;
         }
         nvict = ra_remat(o, vict, nvict, slot, nv0, &capv);
+        if (ra_umdcheap == 1) {
+            for (x = 0; x < nvict; x++)
+                if (vict[x] < nunif && unif[vict[x]] == 2 && slot[vict[x]] >= 0 && slot[vict[x]] < LDC_BASE)
+                    ra_umdframe++;
+            if (ra_umdframe)
+                break; /* (px_ra runs it again without) */
+        }
         if (getenv("PX_URLOG")) {
             int nu_ = 0, nf_ = 0, nuf = 0;
             for (x = 0; x < nvict; x++) {
@@ -3481,7 +3602,7 @@ static void ra_check(const struct px_mfunc *o)
     free(st);
 }
 
-int px_ra(struct px_mfunc *o, const char **err)
+static int px_ra1(struct px_mfunc *o, const char **err)
 {
     int ncache = getenv("PX_LDCACHE") ? atoi(getenv("PX_LDCACHE")) : getenv("PX_RA0") ? 0 : 8, ni0 = o->ni, nv0 = o->nv;
     long frame0 = o->frame;
@@ -3511,6 +3632,53 @@ int px_ra(struct px_mfunc *o, const char **err)
     o->frame = frame0;
     free(k0);
     return ra_run(o, err, 0);
+}
+
+/* A uniform register with more than one write (uniform's second kind: a quotient, a counter) costs a copy from
+   the uniform register where it is read and one back where it is written, and nothing in the frame: it goes
+   out of the machine's registers before others, as the ones written once do - while each that goes finds a
+   uniform register. Where one of them would get a place in the frame instead (ufsm's forward kernels have
+   all 55 uniform registers taken), the registers are given once more with those counted as any other.
+   ufsm's fp4 wgrad kernel is 114.5 ms so for 123.8 (132 with uniform registers for what is written once
+   alone; ptxas 60.3). PX_UMDCHEAP=1: always so, 0: never; PX_UMDLOG. */
+int px_ra(struct px_mfunc *o, const char **err)
+{
+    int ni0 = o->ni, nv0 = o->nv, r;
+    long frame0 = o->frame;
+    struct px_minsn *i0;
+    unsigned char *k0;
+    const char *e = getenv("PX_UMDCHEAP");
+    if (e || getenv("PX_NOUMD") || getenv("PX_NOUR")) {
+        ra_umdcheap = e && atoi(e) > 0 ? 2 : 0; /* (2: and no giving up) */
+        r = px_ra1(o, err);
+        ra_umdcheap = 0;
+        return r;
+    }
+    i0 = (struct px_minsn *)malloc(((size_t)ni0 + 1) * sizeof *i0);
+    k0 = (unsigned char *)malloc((size_t)nv0 + 1);
+    memcpy(i0, o->i, (size_t)ni0 * sizeof *i0);
+    memcpy(k0, o->vkind, (size_t)nv0);
+    ra_umdcheap = 1;
+    r = px_ra1(o, err);
+    ra_umdcheap = 0;
+    if (getenv("PX_UMDLOG"))
+        fprintf(stderr, "umd: %s: %s\n", o->f ? o->f->name : "?", r ? "what is written more than once goes first" : ra_umdframe ? "one of them to the frame: once more without" : "no registers so: once more without");
+    if (r) {
+        free(i0);
+        free(k0);
+        return r;
+    }
+    free(o->i);
+    free(o->phys);
+    o->phys = 0;
+    o->i = i0;
+    o->ni = ni0;
+    o->vkind = (unsigned char *)realloc(o->vkind, (size_t)nv0 + 1);
+    memcpy(o->vkind, k0, (size_t)nv0);
+    o->nv = nv0;
+    o->frame = frame0;
+    free(k0);
+    return px_ra1(o, err);
 }
 
 /* An instruction as text with the machine's registers; a branch's target as ".L<n>". */

@@ -10151,7 +10151,10 @@ static int declaration(int file_scope)
                 if (s->defined)
                     error_at(loc, "redefinition of '%s'", intern_str(name));
                 next();
-                s->ty = ty;
+                /* "extern int a[10]; int a[] = { 12, 34 };" defines all ten: the size of an earlier declaration holds
+                   (tcc tests2 36_array_initialisers.c: a was two elements long and a[2] ... a[9] other objects) */
+                if (!(ty->kind == TY_ARRAY && !ty->complete && s->ty->kind == TY_ARRAY && s->ty->complete))
+                    s->ty = ty;
                 static_init(s);
             } else if (storage != KW(KW_EXTERN) && !s->tentative && !s->defined && !(s->aflags & AT_REGISTER)) {
                 s->tentative = 1;

@@ -1419,6 +1419,21 @@ static void sel(struct is *s, const struct px_stmt *st)
     }
     if (!strcmp(op, "mov")) {
         const struct px_opnd *a = arg(s, st, 1);
+        /* "mov.b32 {a, b}, r": the halves of a word, the lower one first (the two f16 of an f16x2, each read
+           by cvt.f32.f16 - ultra's fp4 kernels). A 16-bit register holds a whole word and who reads it takes
+           its lower half, so a is r and b is r shifted down (ptxas reads the upper half where it is,
+           "HADD2.F32 d, -RZ, r.H1_H1"). */
+        {
+            const struct px_opnd *vec = st->nop > 0 ? &s->f->op[st->op0] : 0;
+            if (na == 2 && !strcmp(st->name, "mov.b32") && vec && vec->kind == PX_O_VEC && vec->n == 2 && st->nop == 4 && vec[1].kind == PX_O_REG &&
+                vec[2].kind == PX_O_REG && vec[1].reg2 < 0 && vec[2].reg2 < 0 && !vec[1].neg && !vec[2].neg && vec[1].reg != vec[2].reg && a &&
+                a->kind == PX_O_REG && a->reg2 < 0 && !a->neg && a->reg != vec[1].reg && a->reg != vec[2].reg) {
+                struct val r = R(s->rb + a->reg);
+                E(s, "MOV @0, $1", 2, R(s->rb + vec[1].reg), r);
+                E(s, "SHF.R.U32.HI @0, RZ, 0x10, $1", 2, R(s->rb + vec[2].reg), r);
+                return;
+            }
+        }
         if (a && a->kind == PX_O_SREG) {
             static const char *const sr[][2] = {{"%tid.x", "SR_TID.X"}, {"%tid.y", "SR_TID.Y"}, {"%tid.z", "SR_TID.Z"},
                                                 {"%ctaid.x", "SR_CTAID.X"}, {"%ctaid.y", "SR_CTAID.Y"}, {"%ctaid.z", "SR_CTAID.Z"},

@@ -10,6 +10,7 @@
 #                              With ptxas and SASSTOOL=path/to/sasstool: instructions and the sum of stall
 #                              counts of each text, ptxas -O3 against ours.
 #   ultra.sh same PXTOOL1 PXTOOL2   two builds of pxtool (two compilers) must write the same cubins
+#   ultra.sh self MCC [FLAGS]      pxtool built by MCC at -O0 and at -O1, -O2, -O3 (LEVELS): the same cubins
 # What runs the kernels and compares results is ultra's own `ultra test` with MCUDA_SASS=own and =driver.
 D=$(cd "$(dirname "$0")" && pwd)/ultra
 case $1 in
@@ -60,5 +61,26 @@ same)
     done
     exit $bad
     ;;
-*) sed -n 2,12p "$0"; exit 2;;
+self)
+    # ultra.sh self MCC [FLAGS...]: pxtool built from sass/ by MCC (FLAGS: how it finds a C library, default
+    # -mglibc) at -O0 and at each of LEVELS (default "-O1 -O2 -O3"): every level's cubins must be the -O0
+    # build's, byte for byte, for every text. One command from anywhere: a wrong-code test of the compiler on
+    # 30,000 lines that have a checkable output.
+    MCC=${2:?MCC}; case $MCC in /*) ;; *) MCC=$(pwd)/$MCC ;; esac; shift 2; FL=${*:--mglibc}; S=$(cd "$D/../../.." && pwd); T=$(mktemp -d) || exit 1; bad=0
+    SRC="pxtool.c sass.c sasstab.c cubin.c pass.c roles.c flow.c sched.c schedtab.c pxpass.c px_parse.c px_isel.c px_ra.c px_asm.c px_cc.c px_elf.c"
+    for o in -O0 ${LEVELS:--O1 -O2 -O3}; do
+        (cd "$S" && "$MCC" $FL $o -w -o "$T/px$o" $SRC) || { echo "FAIL self: pxtool does not build at $o"; exit 1; }
+    done
+    for f in "$D"/*.ptx; do
+        n=$(basename "$f" .ptx)
+        if grep -q "call.*, __mcuda_" "$f"; then continue; fi
+        "$T/px-O0" elf "$T/$n.0.cubin" "$f" > /dev/null 2>&1 || { echo "FAIL $n: the -O0 build refuses it"; bad=1; continue; }
+        for o in ${LEVELS:--O1 -O2 -O3}; do
+            "$T/px$o" elf "$T/$n.x.cubin" "$f" > /dev/null 2>&1
+            if cmp -s "$T/$n.0.cubin" "$T/$n.x.cubin"; then echo "same $n $o"; else echo "FAIL $n: the $o build's cubin is not the -O0 build's"; bad=1; fi
+        done
+    done
+    exit $bad
+    ;;
+*) sed -n 2,13p "$0"; exit 2;;
 esac

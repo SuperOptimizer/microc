@@ -239,6 +239,8 @@ llvm-*)
     # the arguments their build runs the program with (RUN_OPTIONS in the directory's Makefile; read, never run)
     case $name in */SignlessTypes/*) runargs=31415926 ;; esac
     T_CMP="sh $T_HERE/fpcmp.sh"
+    # (benchmarks: some run for most of a minute, with any compiler)
+    case $suite in llvm-bench) RT=${T_RUNTIME:-90} ;; esac
     # the reference is the MD5 of the output where their build says so (HASH_PROGRAM_OUTPUT in CMakeLists.txt; read, never run)
     if grep -q 'HASH_PROGRAM_OUTPUT' "$d/CMakeLists.txt" 2>/dev/null; then exp_hash=1; T_CMP="cmp -s"; fi
     for lv in $T_LEVELS; do

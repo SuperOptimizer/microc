@@ -6874,6 +6874,24 @@ static void cl_cimm(struct px_mfunc *o)
                     n++;
                 }
             }
+        } else if (mi->nop == 4 && mi->op[0].def && !mi->op[1].def && !mi->op[2].def && !mi->op[3].def && !strcmp(mi->text, "PRMT \1" "0, \1" "1, \1" "2, \1" "3") &&
+                   CI_C(2) && val[mi->op[2].v] && !getenv("PX_NOCIMMP")) {
+            /* (which bytes PRMT takes: "PRMT r, a, 0x40, b", as ptxas has every one of ultra's weight-gradient kernel) */
+            char nt2[PX_MTEXT + 40], line2[PX_MTEXT + 80];
+            struct sass_insn si2;
+            const char *er2 = 0;
+            struct px_minsn m3 = *mi;
+            sprintf(nt2, "PRMT \1" "0, \1" "1, 0x%lx, \1" "2", val[mi->op[2].v]);
+            strcpy(m3.text, nt2);
+            m3.op[2] = mi->op[3];
+            m3.nop = 3;
+            o->phys = fake;
+            px_mprint_phys(o, &m3, line2);
+            o->phys = keep;
+            if (px_asm(line2, 0, &si2, &er2)) {
+                *mi = m3;
+                n++;
+            }
         } else if (mi->nop == 2 && !strcmp(mi->text, "MOV \1" "0, \1" "1") && mi->op[0].def && !mi->op[0].half && CI_C(1) &&
                    (o->vkind[mi->op[0].v] == PX_R_B32 || o->vkind[mi->op[0].v] == PX_R_F32))
             at = 1;

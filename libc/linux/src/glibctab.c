@@ -282,6 +282,9 @@
     F(dladdr) \
     F(rename) \
     F(wcslen) \
+    /* what an object with thread-local storage, or one that walks the loaded objects, asks the loader for */ \
+    F(__tls_get_addr) \
+    F(dl_iterate_phdr) \
     /* and what the 580 ones import (older than both) */ \
     F(_exit) \
     F(creat) \

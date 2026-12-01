@@ -60,6 +60,8 @@ struct __tls_image __tls = {0, 0, 0, 16, 16};
 #endif
 int __libc_threaded;
 static struct __pthread first_thread;
+struct __pthread *__thread_list = &first_thread;
+volatile int __thread_list_lock;
 static __thread struct __pthread *self_td;
 static __thread int thread_errno;
 
@@ -272,6 +274,9 @@ char *__tls_main_area(void)
 void __tls_main_enter(char *tp)
 {
     __set_tp(tp);
+#ifdef __x86_64__
+    first_thread.fs = tp + __tls.bias + __tls.memsz - __TCB_SIZE;
+#endif
     self_td = &first_thread;
     first_thread.tid = (int)__syscall(96, (long)&first_thread.tid, 0, 0, 0, 0, 0); /* set_tid_address */
 }
@@ -283,12 +288,18 @@ void __tls_main(void)
 
 #ifdef __x86_64__
 /* A module that got a fixed place after the program started (dlopen of an object that reads its offsets from the
-   thread pointer): this thread's copy of its image. */
+   thread pointer): every thread's copy of its image (the room was zero in all of them). */
 void __tls_static_init(size_t mod)
 {
     struct __tls_mod *m = &__tls_mods[mod];
-    if (m->off)
-        memcpy(__tls_tp() - m->off, m->image, m->filesz);
+    struct __pthread *td;
+    if (!m->off)
+        return;
+    __lock(&__thread_list_lock);
+    for (td = __thread_list; td; td = td->next)
+        if (td->fs)
+            memcpy(td->fs - m->off, m->image, m->filesz);
+    __unlock(&__thread_list_lock);
 }
 #endif
 

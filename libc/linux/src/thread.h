@@ -17,6 +17,8 @@ struct __pthread {
     size_t map_size, guard, stack_size;
     void *tsd[TSD_KEYS];
     unsigned tsd_gen[TSD_KEYS];
+    struct __pthread *next, *prev; /* every thread that has not ended (x86-64), under __thread_list_lock */
+    char *fs;                      /* its thread pointer */
 };
 enum { T_JOINABLE, T_DETACHED, T_EXITED };
 
@@ -58,6 +60,8 @@ extern int __libc_secure;          /* the program runs with rights its user has 
 extern int __libc_dynamic;         /* the loader (dl.c) started this program: thread-local storage and initialisers are done */
 extern void (*__exit_hook)(void);  /* called by exit after the atexit functions (the loader: destructors) */
 
+extern struct __pthread *__thread_list; /* the first thread, and the others behind it */
+extern volatile int __thread_list_lock;
 extern int __libc_threaded; /* a second thread has been made */
 struct __pthread *__thread_self(void);
 void __thread_enter(struct __pthread *td); /* first thing a new thread does */

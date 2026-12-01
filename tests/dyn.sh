@@ -53,6 +53,9 @@ build_shared() {
     so libtls.so $S/tls_lib.c
     so tls_dl.so $S/tls_dl.c
     exe tls -DTLS_DL='"./tls_dl.so"' $S/tls.c -L$W -ltls -lpthread
+    # (the same with the third object reading its offsets from the thread pointer: it gets a place in every thread when loaded)
+    so tls_ie.so -ftls-model=initial-exec $S/tls_dl.c
+    exe tlsie -DTLS_DL='"./tls_ie.so"' $S/tls.c -L$W -ltls -lpthread
     so dl_one.so $S/dl_one.c
     so dl_two.so $S/dl_two.c $W/dl_one.so
     exe dl -rdynamic -DDL_ONE='"./dl_one.so"' -DDL_TWO='"./dl_two.so"' $S/dl.c
@@ -73,6 +76,7 @@ world() {
     build_shared
     [ ! -f $W/failed ] || { cat $W/failed; head -5 $W/err; }
     for t in basic order interpose weak data tls dl; do run $t; done
+    run tlsie tls
     run interpose interpose_pre LD_PRELOAD=./libinterpose_pre.so
 }
 

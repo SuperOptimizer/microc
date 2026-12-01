@@ -138,6 +138,14 @@ void pthread_exit(void *result)
         exit(0); /* the last thread: the process ends as if main had returned */
 #ifdef __x86_64__
     __tls_thread_exit();
+    if (td->prev) { /* (the first thread stays the head of the list) */
+        __lock(&__thread_list_lock);
+        td->prev->next = td->next;
+        if (td->next)
+            td->next->prev = td->prev;
+        td->fs = 0;
+        __unlock(&__thread_list_lock);
+    }
 #endif
     __malloc_thread_exit();
     if (td->map && !CAS(&td->state, T_JOINABLE, T_EXITED)) {
@@ -185,7 +193,20 @@ int pthread_create(pthread_t *t, const pthread_attr_t *attr, void *(*fn)(void *)
     td = (struct __pthread *)((unsigned long)(tp - sizeof(struct __pthread)) & ~(unsigned long)15);
     memset(td, 0, sizeof *td);
     memset(tp, 0, 16);
+#ifdef __x86_64__
+    /* (filled and put on the list in one go: dlopen may be giving an object's thread-local image its place in every thread) */
+    __lock(&__thread_list_lock);
     __tls_fill(tp);
+    td->fs = tp + __tls.bias + __tls.memsz - __TCB_SIZE;
+    td->next = __thread_list->next;
+    td->prev = __thread_list;
+    if (td->next)
+        td->next->prev = td;
+    __thread_list->next = td;
+    __unlock(&__thread_list_lock);
+#else
+    __tls_fill(tp);
+#endif
     td->map = map;
     td->map_size = size;
     td->guard = guard;
@@ -200,6 +221,13 @@ int pthread_create(pthread_t *t, const pthread_attr_t *attr, void *(*fn)(void *)
     r = __clone(thread_start, td, 0x3d0f00, td, (int *)&td->tid, tp, (int *)&td->tid);
     if (r < 0) {
         __atomic_fetch_sub(&nthreads, 1, __ATOMIC_SEQ_CST);
+#ifdef __x86_64__
+        __lock(&__thread_list_lock);
+        td->prev->next = td->next;
+        if (td->next)
+            td->next->prev = td->prev;
+        __unlock(&__thread_list_lock);
+#endif
         release_map(td);
         return r == -ENOMEM ? EAGAIN : (int)-r;
     }

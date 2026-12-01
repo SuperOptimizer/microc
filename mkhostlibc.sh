@@ -3,9 +3,12 @@
 # and install it under DIR/host. Its headers are the neutral ones of the Linux library plus Darwin's layouts.
 set -e
 MCC=$1; D=$2/host; T=$D/obj
-# On x86-64 Linux `mcc --hosted` is the x86-64 Linux library (linux-x64, mklxlibc.sh MCC DIR x86_64): built here if it is not yet
+# On x86-64 Linux `mcc --hosted` is the x86-64 Linux library (linux-x64, mklxlibc.sh MCC DIR x86_64): built here if it is not yet, or is older than its sources
 if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && [ -z "$MCC_HOSTED_DARWIN" ]; then
-    [ -f $2/linux-x64/lib/libc.a ] || sh mklxlibc.sh $MCC $2 x86_64
+    # (also when a source of the library is newer than it: a tree that was built before a function was added must not keep the old archive)
+    if [ ! -f $2/linux-x64/lib/libc.a ] || [ -n "$(find libc mklxlibc.sh -type f -newer $2/linux-x64/lib/libc.a | head -1)" ]; then
+        sh mklxlibc.sh $MCC $2 x86_64
+    fi
     exit 0
 fi
 mkdir -p $D/lib $T

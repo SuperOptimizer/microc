@@ -5200,7 +5200,7 @@ static void rg_of(u32 v, i64 *lo, i64 *hi)
         else if (i->mem == M_16U)
             l = 0, h = 65535;
         else if (i->mem == M_32 && f->ins[RV(i->a)].op == OP_ADDR && (sp = special_of(f->ins[RV(i->a)].a)) >= 0)
-            l = sp & 1 ? 1 : 0, h = sp == 0 ? 1023 : sp == 2 ? 1024 : RG_MAX; /* tid, ctaid, ntid, nctaid */
+            l = sp >= 2, h = sp == 0 ? 1023 : sp == 2 ? 1024 : RG_MAX; /* threadIdx, blockIdx from 0; blockDim, gridDim from 1 */
         break;
     case OP_PHI:
         if (!rg_phi(v, &l, &h)) {

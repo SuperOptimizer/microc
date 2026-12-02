@@ -4632,7 +4632,7 @@ static void cl_shortc(struct px_mfunc *o)
                             x = 1;
                 } else if (mi->nop >= 2 && o->vkind[mi->op[mi->nop - 1].v] == PX_R_PRED && strstr(mi->text, ".AND ")) {
                     /* (a comparison and-ed with a predicate: its last operand) */
-                    char want[8];
+                    char want[24];
                     sprintf(want, ", \1%d", mi->nop - 1);
                     tl = strlen(mi->text);
                     if (tl > 4 && !strcmp(mi->text + tl - 4, want))

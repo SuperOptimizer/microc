@@ -1654,6 +1654,46 @@ int ss_schedule(struct sp_func *f, long *nstalled)
             in->stall = in->stall + n > 15 ? 15 : in->stall + n;
         }
     }
+    /* The barriers of the whole block (BAR.SYNC, BAR.RED, BAR.ARV), DEPBAR and LDGDEPBAR do not drain: they wait
+       by themselves for what they are there to wait for, and ptxas gives them the stall count of an
+       instruction that reads no register - BAR.SYNC 1 in 681 of 1,390, DEPBAR.LE 4 always, LDGDEPBAR 1 - which
+       is the smallest the table has for each. Drained, the instruction stops the warp for a round of the
+       pipeline at every k-step of ultra's weight-gradient products and at every chunk of a convolution: the
+       driver's code under this scheduler, weight-gradient products 1.108 -> 1.022 of its own time, conv
+       forward 1.138 -> 1.113. SASS_SCHED_BARDRAIN: as before. */
+    if (!getenv("SASS_SCHED_BARDRAIN"))
+        for (j = 0; j < f->n; j++) {
+            struct sass_insn *in = &f->v[j].in;
+            const char *n = in->cls >= 0 ? sass_classes[in->cls].name : "";
+            int what = 0, key;
+            if (in->stall || (strncmp(n, "BAR_", 4) && strncmp(n, "DEPBAR", 6) && strncmp(n, "LDGDEPBAR", 9))) continue;
+            /* (SASS_SCHED_BARS=letters: only these - s BAR, d DEPBAR, l LDGDEPBAR; unset or 1: all) */
+            if (getenv("SASS_SCHED_BARS") && !strchr(getenv("SASS_SCHED_BARS"), '1') &&
+                !strchr(getenv("SASS_SCHED_BARS"), !strncmp(n, "BAR_", 4) ? 's' : !strncmp(n, "DEPBAR", 6) ? 'd' : 'l')) continue;
+            key = tab_key(in, &what);
+            in->stall = key >= 0 && ss_tab_keys[key].smin > 1 ? ss_tab_keys[key].smin : 1;
+            /* (LDGDEPBAR sets the barrier DEPBAR.LE SB0 names: ptxas's always has W0, px's came without and
+               drained) */
+            if (!strncmp(n, "LDGDEPBAR", 9) && in->wbar == 7) in->wbar = 0;
+            /* A barrier of the block takes effect some cycles after it is issued: what the warp issues in
+               the cycles after it runs before the other warps have arrived. ptxas has 6 cycles or more from
+               every BAR.SYNC to the next instruction that reads or writes memory or may leave (17 of 17 in
+               ultra's modules exactly 6); with 1 or 2, the loss kernel's tree sum read r[] before the other
+               warps had stored it (on the dev machine's RTX 5060 Ti; an RTX PRO 6000 MIG slice ran the loss test five
+               times right with every gap from 1 to 6). SASS_SCHED_BARGAP=n: n cycles, default 6. */
+            if (!strncmp(n, "BAR_", 4)) {
+                int q, sum = (int)in->stall, need = getenv("SASS_SCHED_BARGAP") ? atoi(getenv("SASS_SCHED_BARGAP")) : 6;
+                for (q = j + 1; q < f->n && sum < need; q++) {
+                    const struct sass_insn *nx = &f->v[q].in;
+                    const char *m = nx->cls >= 0 ? sass_classes[nx->cls].name : "";
+                    if (nx->cls < 0 || f->v[q].tgt >= 0 || !strncmp(m, "LD", 2) || !strncmp(m, "ST", 2) || !strncmp(m, "ATOM", 4) || !strncmp(m, "RED", 3) || !strncmp(m, "EXIT", 4) ||
+                        !strncmp(m, "BR", 2) || !strncmp(m, "RET", 3) || !strncmp(m, "CALL", 4) || !strncmp(m, "JM", 2) || !strncmp(m, "BAR", 3) || !strncmp(m, "B2R", 3) || !strncmp(m, "WARPSYNC", 8))
+                        break;
+                    sum += (int)nx->stall;
+                }
+                if (sum < need) in->stall += (unsigned)(need - sum);
+            }
+        }
     /* the form of the yield bit ptxas uses: set for stall counts 1 to 11 */
     {
         const char *e = getenv("SASS_SCHED_YIELD");

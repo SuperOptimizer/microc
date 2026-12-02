@@ -9,7 +9,7 @@
 #     started by the image's own init as the Dockerfile's ENTRYPOINT would;
 #   - when the image has ssh, tests/hostfs/ssh.sh runs in a second such container: server and client over the
 #     loopback of its empty network, as a user that is not root (see below).
-#   X64_SSH="ssh user@host"   how to reach the machine (it must have bwrap; no root needed)
+#   X64_SSH="ssh user@host"   how to reach the machine (it must have bwrap; no root needed); "local": this one
 #   X64_DIR=dir               a directory there that this may use (default /root/x64); it works in DIR/hostfs
 #   UFSM=dir                  a clone of ufsm: its tests that need no GPU are built HERE by its `cmake --preset hostfs-verify`
 #                             (against OUTDIR/rootfs: static, the image's compiler and libraries) and run in the image
@@ -25,11 +25,18 @@
 #                             hand); ssh as root there, with --network none. Images and containers are named
 #                             mcc-hostfs-test* and removed.
 O=$1
-R=${X64_DIR:-/root/x64}/hostfs
 W=build/hostfstest
 [ -f "$O/hostfs.tar" ] || { echo "usage: tests/hostfs.sh OUTDIR (of mkhostfs.sh)"; exit 1; }
-if [ -z "$X64_SSH" ] || [ "$X64_SSH" = local ]; then
-    echo "tests/hostfs.sh: set X64_SSH (how to reach an x86-64 Linux machine)"; exit 1
+if [ "$X64_SSH" = local ]; then
+    # this machine is the x86-64 Linux machine: the same commands, run by its shell, in a directory of the build
+    [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ] || { echo "tests/hostfs.sh: X64_SSH=local is for an x86-64 Linux machine"; exit 1; }
+    command -v bwrap > /dev/null || { echo "tests/hostfs.sh: no bwrap (bubblewrap) on this machine"; exit 1; }
+    X64_SSH="sh -c"
+    X64_DIR=${X64_DIR:-$(pwd)/build/hostfsrun}
+fi
+R=${X64_DIR:-/root/x64}/hostfs
+if [ -z "$X64_SSH" ]; then
+    echo "tests/hostfs.sh: set X64_SSH (how to reach an x86-64 Linux machine, or \"local\")"; exit 1
 fi
 rm -rf $W; mkdir -p $W/in/work
 cp $O/hostfs.tar $O/Dockerfile $W/in/

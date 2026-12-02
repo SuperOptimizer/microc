@@ -263,7 +263,8 @@ fi
 # the compiler builds itself here, to the bytes of the one that is installed
 if [ -f src.tar ]; then
     tar -xf src.tar
-    check self-build mcc -o mcc2 src/*.c
+    # (with the floating-point flags mkhostfs.sh built it with: -ffast-math unless FPFLAGS said otherwise there)
+    check self-build mcc ${FPFLAGS--ffast-math} -o mcc2 src/*.c
     cmp -s mcc2 /usr/mcc && ok self-identical || bad self-identical
 fi
 echo "== done =="

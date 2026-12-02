@@ -73,7 +73,8 @@ test-ulibs-x64: ulibs-x64
 # hostfs: a root file system for x86-64 Linux containers (build/hostfs/rootfs, hostfs.tar and a Dockerfile, see
 # mkhostfs.sh) in which every program is built by mcc from this tree: the shell and tools, the compiler, the C
 # library, the CUDA headers and, when their sources are under build/ext (libc/ext/fetch.sh), the third-party
-# libraries. test-hostfs runs tests/hostfs/smoke.sh inside it on the x86-64 machine (X64_SSH, X64_DIR; it
+# libraries. test-hostfs runs tests/hostfs/smoke.sh inside it on the x86-64 machine (X64_SSH, X64_DIR; X64_SSH=local:
+# on this machine, 10 s once the image is built; it
 # needs bubblewrap there, not Docker and not root; DOCKER=1: in Docker as well); with UFSM=dir also ufsm's tests that need no GPU.
 hostfs: tools x64 cuda
 	@[ ! -d $(EXT)/zlib-1.4 ] || EXT=$(EXT) ARCH=x86_64 THREADS=$(THREADS) build/stage$(STAGE)/bin/sh mkulibs.sh build/stage$(STAGE)/mcc build/stage$(STAGE)

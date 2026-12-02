@@ -1200,7 +1200,10 @@ With no `-std` C is `gnu23` (as in gcc 15; clang 22 defaults to `gnu17`). It was
 a program that needs what C99 and C23 took away (K&R parameter lists, `f()` that takes any arguments, implicit
 `int`, a function called without a declaration, `bool` / `true` / `false` / `nullptr` / `constexpr` /
 `static_assert` / `thread_local` / `alignas` / `typeof` as its own names) is built with `-std=gnu89` or
-`-std=gnu17`. `.cu` units are not affected (mcc's C++ is one dialect).
+`-std=gnu17`. `.cu` units are not affected (mcc's C++ is one dialect). Third-party sources built by the `mk*.sh`
+scripts get an explicit `-std=` in their script when they need an older language (c-blosc: `-std=gnu17`; bash and
+git: `-std=gnu99`); a library added later that does not build under gnu23, or that assigns through or discards
+`const`, gets the same there, never a weaker default.
 The last `-std` on the command line is the one. `-std=c++NN` and `gnu++NN` are taken for C++ sources; mcc's C++ is
 one dialect.
 

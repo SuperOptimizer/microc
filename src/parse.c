@@ -994,7 +994,9 @@ static void attributes(Attr *a)
                 a->section = attr_string();
                 continue;
             } else if (strcmp(name, "optimize") == 0) {
-                /* gcc's: of its strings, the floating-point ones are taken (a function's own FP mode; the rest is advice) */
+                /* gcc's: of its strings, the floating-point ones are taken (a function's own FP mode) and
+                   "-fno-strict-aliasing": the function's reads and writes are then all of memory that may be read and
+                   written as another type (IF_PUN); the rest is advice */
                 expect(T_LPAREN);
                 while (tok.kind != T_RPAREN && tok.kind != T_EOF) {
                     if (tok.kind == T_STR) {
@@ -1009,6 +1011,8 @@ static void attributes(Attr *a)
                             a->flags = (a->flags | AT_FPFAST) & ~(u32)AT_FPSTRICT;
                         if (strstr(os, "fp-contract=off"))
                             a->flags |= AT_FPNOCONTRACT;
+                        if (strstr(os, "no-strict-aliasing"))
+                            a->flags |= AT_MAY_ALIAS;
                         buf_free(&sb);
                     } else {
                         next();
@@ -1024,24 +1028,6 @@ static void attributes(Attr *a)
                     if (strstr(t, "avx512"))
                         a->flags |= AT_AVX512;
                 }
-                continue;
-            } else if (strcmp(name, "optimize") == 0 && tok.kind == T_LPAREN) {
-                /* optimize("-fno-strict-aliasing", ...): the one option acted on; the function's reads and writes are
-                   then all of memory that may be read and written as another type (IF_PUN) */
-                next();
-                while (tok.kind != T_RPAREN && tok.kind != T_EOF) {
-                    if (tok.kind == T_STR) {
-                        Buf sb;
-                        memset(&sb, 0, sizeof sb);
-                        lex_string(&tok, &sb);
-                        buf_u8(&sb, 0);
-                        if (strstr((const char *)sb.p, "no-strict-aliasing"))
-                            a->flags |= AT_MAY_ALIAS;
-                        buf_free(&sb);
-                    }
-                    next();
-                }
-                expect(T_RPAREN);
                 continue;
             } else if (strcmp(name, "alias") == 0) {
                 a->alias = attr_string();

@@ -92,6 +92,7 @@ void os_exit(int status);                          /* leave without running exit
 i64 os_mtime(const char *path, int *is_dir);       /* nanoseconds; 0 if the file is missing */
 int os_chdir(const char *dir);
 char *os_getcwd(void);
+void os_stack_limit(unsigned long mb);
 int os_run(char **argv, char **envp, int out_fd, int close_fd);
 int os_wait_any(int *code, int block);
 int os_pipe(int fd[2]);

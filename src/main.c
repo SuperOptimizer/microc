@@ -1785,5 +1785,8 @@ int main(int argc, char **argv, char **envp)
         return ld_main(argc - 2, argv + 2);
     if (argc > 1 && strcmp(argv[1], "ar") == 0)
         return ar_main(argc - 2, argv + 2);
+    /* (64 MB, what gcc asks for: gcc's own tests of deep nesting, 10000 parentheses or 10000 nested structures,
+       compile in 16 MB and not in the usual 8) */
+    os_stack_limit(64);
     return cc_main(argv[0], argc - 1, argv + 1);
 }

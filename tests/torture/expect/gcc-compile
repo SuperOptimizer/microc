@@ -49,10 +49,8 @@ gcc.c-torture/compile/complex-6.c	c	CFAIL@O0,CFAIL@O3	_Complex of an integer typ
 gcc.c-torture/compile/dce-inline-asm-1.c	c	CFAIL@O0,CFAIL@O3	inline assembly: gcc.c-torture/compile/dce-inline-asm-1.c:11:7: error: unsupported asm output operand
 gcc.c-torture/compile/dce-inline-asm-2.c	c	CFAIL@O0,CFAIL@O3	inline assembly: gcc.c-torture/compile/dce-inline-asm-2.c:12:7: error: unsupported asm output operand
 gcc.c-torture/compile/dll.c	e	CFAIL@O0,CFAIL@O3	pre-C99 code under a C99+ -std, or a type mcc does not have: gcc.c-torture/compile/dll.c:3:1: error: type specifier missing, defaults to 'int'; ISO C99 and later do not support implicit int
-gcc.c-torture/compile/limits-caselabels.c	a	CCRASH@O0,CCRASH@O3	signal 11 
-gcc.c-torture/compile/limits-exprparen.c	a	CCRASH@O0,CCRASH@O3	signal 11 
+gcc.c-torture/compile/limits-caselabels.c	a	CTIMEOUT@O3	a switch of 100000 labels on one statement: the optimiser takes minutes (simplify_cfg, a block of that many ways in); compiles at -O0
 gcc.c-torture/compile/limits-fndefn.c	c	CFAIL@O0,CFAIL@O3	gcc.c-torture/compile/limits-fndefn.c:23:13: error: too many parameters
-gcc.c-torture/compile/limits-structnest.c	a	CCRASH@O0,CCRASH@O3	signal 11 
 gcc.c-torture/compile/nested-1.c	c	CFAIL@O0,CFAIL@O3	nested function
 gcc.c-torture/compile/nested-2.c	c	CFAIL@O0,CFAIL@O3	nested function
 gcc.c-torture/compile/nested-3.c	c	CFAIL@O0,CFAIL@O3	nested function

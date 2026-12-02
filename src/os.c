@@ -15,6 +15,9 @@
 #endif
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/resource.h>
+#endif
 
 u8 *os_read_file(const char *path, size_t *len)
 {
@@ -166,6 +169,23 @@ i64 os_mtime(const char *path, int *is_dir)
 }
 
 int os_chdir(const char *dir) { return chdir(dir); }
+
+/* The compiler goes down into what it reads, a level of the parser for each level of nesting in the source, and a
+   program written by a program nests deeper than the 8 MB a shell gives: the limit of the stack is raised to mb
+   megabytes, or as far as allowed (Linux lets the stack grow by the limit of the moment; elsewhere it stays). */
+void os_stack_limit(unsigned long mb)
+{
+#ifdef __linux__
+    struct rlimit r;
+    unsigned long want = mb << 20;
+    if (getrlimit(RLIMIT_STACK, &r) != 0 || r.rlim_cur == RLIM_INFINITY || (unsigned long)r.rlim_cur >= want)
+        return;
+    r.rlim_cur = r.rlim_max == RLIM_INFINITY || (unsigned long)r.rlim_max >= want ? want : r.rlim_max;
+    setrlimit(RLIMIT_STACK, &r);
+#else
+    (void)mb;
+#endif
+}
 
 char *os_getcwd(void)
 {

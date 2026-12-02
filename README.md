@@ -726,7 +726,8 @@ and how much of its state stays in memory, so device code is treated differently
   a constant is made wider with the constant outside wherever only the low half of the result is read (an address in shared
   memory is 32 bits, so the sum need not be known not to wrap), and the constant then goes out through the shifts, products and
   sums after it. ultra's `mm_k` (fp16 products of its optimiser): the stretch of 32 products 125 -> 100 instructions as ptxas
-  makes them, 121 -> 97 as our own assembler does; nvcc's text gives 92 (`MCC_NOSHIDX`; `tests/cuda/shidx.cu`);
+  makes them, 121 -> 97 as our own assembler does; nvcc's text gives 92; and a shift inside the index meets the one for the
+  element's size (an index times 8 of 2-byte elements: one shift by 4) (`MCC_NOSHIDX`; `tests/cuda/shidx.cu`);
 - a 16-bit float that is only widened and narrowed again is its bits as they were (`MCC_NOH16`);
 - `MCC_LICMPHI=N` (an experiment, off by default): loops whose head carries at most N values have their 64-bit values and
   divisions computed before them (`MCC_LICMCOST=0`: every pure value); at 16 one of ufsm's kernels was 31 % slower and none faster;

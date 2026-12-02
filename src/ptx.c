@@ -3194,6 +3194,32 @@ static u32 shi_sum(Func *f, u32 v, i64 *k)
     return RV(i->a);
 }
 
+/* x << s (64 bits), x << (c + s) where x is this pass's y << c (nins: the instructions there were before it). */
+static u32 shi_shl(Func *f, u32 *tab, u32 *ntab, u32 pos, u32 nins, const u8 *mark, u32 x, u64 s)
+{
+    Ins *i = &f->ins[x];
+    u64 c;
+    if (i->op == OP_SHL && i->ty == IT_I64 && (x >= nins || mark[x]) && ir_is_const(f, RV(i->b), &c) && c + s < 32) {
+        s += c;
+        x = RV(i->a);
+    }
+    return shi_get(f, tab, ntab, pos, OP_SHL, IT_I64, x, ir_const(f, IT_I64, s));
+}
+
+/* z made wider (op) where only the low half of the result is read: of z = x << c, the wider x shifted, so that
+   the shift meets the one that follows (an index times 8, times the 2 bytes of an element: one shift by 4). */
+static u32 shi_ext(Func *f, u32 *tab, u32 *ntab, u32 pos, u32 nins, const u8 *mark, int op, u32 z)
+{
+    Ins *i = &f->ins[z];
+    u64 c, m;
+    u32 t;
+    if (i->op == OP_SHL && i->ty == IT_I32 && ir_is_const(f, RV(i->b), &c) && c < 32 && !ir_is_const(f, RV(i->a), &m)) {
+        t = shi_get(f, tab, ntab, pos, op, IT_I64, RV(i->a), 0);
+        return shi_shl(f, tab, ntab, pos, nins, mark, t, c);
+    }
+    return shi_get(f, tab, ntab, pos, op, IT_I64, z, 0);
+}
+
 static void sh_index(Func *f)
 {
     static int off = -1;
@@ -3306,7 +3332,7 @@ static void sh_index(Func *f)
                     if (e->op == OP_SUB)
                         ka = -ka;
                     x = RV(e->a);
-                    t = shi_get(f, tab, &ntab, v, op, IT_I64, x, 0);
+                    t = shi_ext(f, tab, &ntab, v, nins, mark, op, x);
                     i = &f->ins[v];
                     i->op = OP_ADD;
                     i->flags = 0;
@@ -3316,11 +3342,26 @@ static void sh_index(Func *f)
                     any = 1;
                     goto keep;
                 }
+                if (e->op == OP_SHL && e->ty == IT_I32 && ir_is_const(f, RV(e->b), &m) && m < 32 && !ir_is_const(f, RV(e->a), &m)) {
+                    /* (long)(x << c): (long)x << c */
+                    int op = i->op;
+                    ir_is_const(f, RV(e->b), &m);
+                    x = RV(e->a);
+                    t = shi_get(f, tab, &ntab, v, op, IT_I64, x, 0);
+                    i = &f->ins[v];
+                    i->op = OP_SHL;
+                    i->flags = 0;
+                    i->a = t;
+                    i->b = ir_const(f, IT_I64, m);
+                    mark[v] = 1;
+                    any = 1;
+                    goto keep;
+                }
             } else if (i->ty == IT_I64 && !whole[v] && (i->op == OP_SHL || i->op == OP_MUL) && a < nins && mark[a] && ir_is_const(f, c, &m) &&
                        (i->op == OP_MUL || m < 32) && (x = shi_sum(f, a, &ka)) != 0) {
                 /* (x + k) << s, (x + k) * m */
                 int op = i->op;
-                t = shi_get(f, tab, &ntab, v, op, IT_I64, x, c);
+                t = op == OP_SHL ? shi_shl(f, tab, &ntab, v, nins, mark, x, m) : shi_get(f, tab, &ntab, v, op, IT_I64, x, c);
                 i = &f->ins[v];
                 i->op = OP_ADD;
                 i->flags = 0;
@@ -3328,6 +3369,16 @@ static void sh_index(Func *f)
                 i->b = ir_const(f, IT_I64, op == OP_SHL ? (u64)ka << m : (u64)ka * m);
                 mark[v] = 1;
                 goto keep;
+            } else if (i->ty == IT_I64 && i->op == OP_SHL && a < nins && mark[a] && f->ins[a].op == OP_SHL && ir_is_const(f, c, &m) &&
+                       m < 32) {
+                /* (y << c) << m */
+                u64 c1;
+                if (ir_is_const(f, RV(f->ins[a].b), &c1) && c1 + m < 32) {
+                    i->a = RV(f->ins[a].a);
+                    i->b = ir_const(f, IT_I64, c1 + m);
+                    i->flags = 0;
+                    mark[v] = 1;
+                }
             } else if (i->ty == IT_I64 && i->op == OP_ADD && (!whole[v] || shd[v]) && a < nins && c < nins && (mark[a] || mark[c]) &&
                        f->ins[a].op != OP_CONST) {
                 x = mark[a] ? shi_sum(f, a, &ka) : 0;

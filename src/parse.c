@@ -5941,7 +5941,10 @@ static int builtin(Expr *e)
             ls = new_sym(id, SK_VAR, type_func(ty_int, 0, 0, 0, 0, 0));
             gsyms[id] = ls;
         }
-        O->syms[sym_obj(ls)].isdev = 1;
+        {
+            u32 lo = sym_obj(ls); /* (first: it may move O->syms) */
+            O->syms[lo].isdev = 1;
+        }
         set_expr(e, ty_int, ir_call(F, IT_I32, ir_addr(F, sym_obj(ls), 0), 0, 0, 0xffffffffU, 0), 0);
         return 1;
     }

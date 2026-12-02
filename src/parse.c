@@ -2116,6 +2116,20 @@ static void need_lvalue(Expr *e)
         error_at(tok.loc, "cannot assign to this type");
 }
 
+/* What the program assigns to, increments or decrements must not be const: the object itself, or the structure
+   or array it is a member or element of. (C++ is left as it was: a mutable member of a const object may be
+   assigned, and mutable is read and forgotten here.) */
+static void need_modifiable(const Expr *e, u32 loc, const char *what)
+{
+    Type *t = e->ty;
+    if (opt_cxx)
+        return;
+    while (t && t->kind == TY_ARRAY && !(t->quals & Q_CONST))
+        t = t->base;
+    if (t && (t->quals & Q_CONST))
+        error_at(loc, "%s a const object", what);
+}
+
 /* lhs = rhs; leaves the assigned value in *lhs as an rvalue. */
 static void binop(int op, Expr *l, Expr *r, u32 loc);
 static void cx_binop(int op, Expr *l, Expr *r, u32 loc);
@@ -4591,6 +4605,7 @@ static void incdec(Expr *e, int op, int post)
 {
     Expr lv, old, one;
     need_lvalue(e);
+    need_modifiable(e, tok.loc, op == T_PLUS ? "increment of" : "decrement of");
     if (atomic_lvalue(e)) {
         set_int(&one, ty_int, 1);
         atomic_rmw(e, op, &one, tok.loc, post);
@@ -7914,6 +7929,10 @@ static void postfix_ops(Expr *e)
                 F->ins[e->v].op == OP_ADD && F->ins[e->v].ty == IT_I64 && !F->ins[e->v].c)
                 F->ins[e->v].c = (u32)type_size(aty);
             e->ty = e->ty->base;
+            /* (C: the elements of a const array are const: "const A a" with A an array type, the array member of a
+               const structure) */
+            if (!opt_cxx && aty && aty->kind == TY_ARRAY && (aty->quals & Q_CONST) && !(e->ty->quals & Q_CONST))
+                e->ty = type_qual(e->ty, Q_CONST);
             e->lval = 1;
             break;
         }
@@ -8534,6 +8553,7 @@ static void assign_expr(Expr *e)
     loc = tok.loc;
     switch (tok.kind) {
     case T_ASSIGN:
+        need_modifiable(e, loc, "assignment to");
         next();
         if (opt_cxx && tok.kind == T_LBRACE && e->lval)
             compound_literal(&r, unqual(e->ty)); /* x = {...}: a value of x's type */
@@ -8555,6 +8575,7 @@ static void assign_expr(Expr *e)
     default:
         return;
     }
+    need_modifiable(e, loc, "assignment to");
     next();
     need_lvalue(e);
     if (atomic_lvalue(e)) {

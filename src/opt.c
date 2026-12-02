@@ -1212,7 +1212,10 @@ static void gvn(void)
                     if (xb == xc && kb != kc) {
                         int ty = i->ty;
                         u32 sel = ir_raw(f, OP_SELECT, ty, i->a, ir_const(f, ty, kb - kc)), sum;
-                        f->ins[sel].c = ir_const(f, ty, 0);
+                        {
+                            u32 z0 = ir_const(f, ty, 0);
+                            f->ins[sel].c = z0;
+                        }
                         ir_insert_before(f, v, sel);
                         sum = ir_raw(f, OP_ADD, ty, xb, sel);
                         ir_insert_before(f, v, sum);
@@ -1220,7 +1223,11 @@ static void gvn(void)
                         if (kc) {
                             i->op = OP_ADD;
                             i->a = sum;
-                            i->b = ir_const(f, ty, kc);
+                            {
+                                u32 kv = ir_const(f, ty, kc);
+                                i = &f->ins[v];
+                                i->b = kv;
+                            }
                             i->c = 0;
                         } else {
                             ir_replace(f, v, sum);
@@ -3167,9 +3174,12 @@ static int store_select(u32 b)
         ir_remove(f, sb);
         bb = &f->blk[b];
         sel = ir_raw(f, OP_SELECT, f->ins[ir_resolve(f, ti->b)].ty, bb->arg, side == 0 ? ti->b : bi->b);
+        ti = &f->ins[st]; /* (a new instruction may have moved the table) */
+        bi = &f->ins[sb];
         f->ins[sel].c = side == 0 ? bi->b : ti->b;
         ir_append(f, b, sel);
         nst = ir_raw(f, OP_STORE, IT_VOID, bi->a, sel);
+        bi = &f->ins[sb];
         f->ins[nst].mem = bi->mem;
         ir_append(f, b, nst);
         return 1;
@@ -3900,7 +3910,11 @@ static int dev_reassoc(void)
             }
             i = &f->ins[v];
             i->a = t;
-            i->b = csum ? ir_const(f, ty, csum) : leaf[nl - 1];
+            {
+                u32 kv_ = csum ? ir_const(f, ty, csum) : leaf[nl - 1]; /* (first: a new constant may move the table i points into) */
+                i = &f->ins[v];
+                i->b = kv_;
+            }
             changed = 1;
         }
     }
@@ -6080,7 +6094,10 @@ static int range_apply(void)
                 }
                 r = range_of(x, b, ord, 0);
                 if (r.smin == r.smax) {
-                    ops[o] = ir_const(f, f->ins[x].ty, (u64)r.smin);
+                    u32 kc = ir_const(f, f->ins[x].ty, (u64)r.smin);
+                    i = &f->ins[v]; /* (a new constant may have moved the table, and ops with it) */
+                    IR_OPS(f, i, ops, nops);
+                    ops[o] = kc;
                     touched = 1;
                 }
             }
@@ -6942,7 +6959,10 @@ static void lfsr_chain(Func *fn)
             }
 #undef LF_NEW
             f->ins[v].a = term[0];
-            f->ins[v].b = nt > 1 ? term[1] : ir_const(f, ty, 0);
+            {
+                u32 kv_ = nt > 1 ? term[1] : ir_const(f, ty, 0);
+                f->ins[v].b = kv_;
+            }
         }
     }
     free(uses);
@@ -7114,8 +7134,8 @@ static u32 ivw_build(u32 e, const u32 *role, u32 nins0, const u8 *live, const u3
     for (a = 0; a < ivw_nleaf; a++)
         if (ivw_leaf[a] == e)
             return ivw_leafx[a];
-    i = &f->ins[e];
     n = ir_raw(f, OP_SEXT32, IT_I64, e, 0);
+    i = &f->ins[e];
     b = i->op == OP_PHI ? f->blk[i->blk].first : i->next;
     while (b && f->ins[b].op == OP_PARAM)
         b = f->ins[b].next; /* (the parameters stay together) */

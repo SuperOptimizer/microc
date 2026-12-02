@@ -4570,7 +4570,10 @@ static void call(Expr *e)
                 u32 sq43_ = ir_const(F, IT_I32, (u64)-1);
                 u32 sq44_ = ir_ins(F, OP_FEQ, IT_I32, x, ninf);
                 u32 t = ir_raw(F, OP_SELECT, IT_I32, sq44_, sq43_);
-                F->ins[t].c = ir_const(F, IT_I32, 0);
+                {
+                    u32 z0 = ir_const(F, IT_I32, 0);
+                    F->ins[t].c = z0;
+                }
                 ir_append(F, F->cur, t);
                 {
                     u32 sq45_ = ir_const(F, IT_I32, 1);
@@ -6361,7 +6364,10 @@ static int builtin(Expr *e)
                 u32 sq62_ = ir_ins(F, OP_ADD, it, v, ir_const(F, it, 1));
                 u32 sq63_ = ir_ins(F, OP_NE, IT_I32, a.v, ir_const(F, it, 0));
                 u32 sel = ir_raw(F, OP_SELECT, it, sq63_, sq62_);
-                F->ins[sel].c = ir_const(F, it, 0);
+                {
+                    u32 z0 = ir_const(F, it, 0);
+                    F->ins[sel].c = z0;
+                }
                 if (ir_is_const(F, a.v, &c))
                     v = c ? F->ins[sel].b : F->ins[sel].c;
                 else {

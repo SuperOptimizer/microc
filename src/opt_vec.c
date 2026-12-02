@@ -580,6 +580,7 @@ static int narrow_exts(u32 l, u32 cond)
                 return 0;
             if (lanesz == 1 && !note_splat(ir_const(f, IT_I32, i->op != OP_SHL ? 0xffu >> c : (0xffu << c) & 0xff)))
                 return 0;
+            i = &f->ins[v]; /* (a new constant may have moved the table) */
             if (i->op != OP_SHL)
                 lext[v] = (u8)(c ? 3 : 1);
             break;
@@ -825,6 +826,7 @@ static u32 nw_do(u32 x, u32 l, u32 P)
     if (i->op == OP_ZEXT32 || i->op == OP_SEXT32)
         return i->a;
     a = nw_do(i->a, l, P);
+    i = &f->ins[x]; /* (what was made may have moved the table) */
     b = i->op == OP_SHL ? ir_const(f, IT_I32, f->ins[i->b].a) : nw_do(f->ins[x].b, l, P);
     i = &f->ins[x];
     i->a = a;
@@ -1243,8 +1245,9 @@ static int try_loop(u32 l, u32 n0)
                 /* ((k + i) + c) << s, both k and c fixed for the loop (a[y * w + x - 1]): k + c is added in the
                    preheader, and that is folded into where the array starts as above */
                 kind[v] = K_IDX;
-                ioff[v] = mk(P, OP_ADD, IT_I64, ioff[i->a] & 0x1fffffffU, base[i->a]) | 0x40000000U;
                 shift[v] = (u8)f->ins[i->b].a;
+                ioff[v] = mk(P, OP_ADD, IT_I64, ioff[i->a] & 0x1fffffffU, base[i->a]) | 0x40000000U;
+                i = &f->ins[v];
                 break;
             }
             if (!is_idx(i->a, &sh))
@@ -1426,6 +1429,7 @@ static int try_loop(u32 l, u32 n0)
             if (i->ty != IT_I32 || !is_vec(i->a) || ((i->op == OP_ZEXT8 || i->op == OP_ZEXT16) &&
                 !note_splat(ir_const(f, IT_I32, i->op == OP_ZEXT8 ? 0xff : 0xffff))))
                 MISS("a value that is neither per-element nor constant in the loop");
+            i = &f->ins[v]; /* (a new constant may have moved the table) */
             if (!INV(i->a) && f->ins[i->a].op == OP_FTOUI)
                 mmk[i->a] = 2; /* only its low bits matter */
             full_only = 1;
@@ -1597,6 +1601,7 @@ static int try_loop(u32 l, u32 n0)
     st = iv_step[c];
     cty = f->ins[t].ty;
     tnext = t == iv_next[c];
+    ci = &f->ins[cond]; /* (the table may have moved since) */
     uns = ci->op == OP_ULT || ci->op == OP_ULE;
     le = ci->op == OP_SLE || ci->op == OP_ULE; /* i <= n: counted as i < n + 1, which 64 bits hold */
     if (f->ins[n].ty != cty || (le && (cty != IT_I32 || st != 1 || !tnext)))
@@ -1651,6 +1656,7 @@ static int try_loop(u32 l, u32 n0)
         count = mk(P, OP_SUB, IT_I64, n64, init64);
         ok = mk(P, uns ? OP_ULT : OP_SLT, IT_I32, init64, n64);
     } else if (st == -1) {
+        ci = &f->ins[cond];
         count = cty == IT_I32 ? mk(P, ci->op == OP_SGT ? OP_SEXT32 : OP_ZEXT32, IT_I64, iv_init[c], 0) : iv_init[c];
         if (!tnext)
             count = mk(P, OP_ADD, IT_I64, count, C64(1));
@@ -1659,6 +1665,7 @@ static int try_loop(u32 l, u32 n0)
         u32 d = mk(P, OP_SUB, IT_I64, n, iv_init[c]);
         int sl = st == 2 ? 1 : st == 4 ? 2 : 3;
         ok = mk(P, OP_ULT, IT_I32, iv_init[c], n);
+        ci = &f->ins[cond];
         if (ci->op == OP_NE) {
             u32 z = C64(0);
             ok = mk(P, OP_AND, IT_I32, ok, mk(P, OP_EQ, IT_I32, mk(P, OP_AND, IT_I64, d, C64(st - 1)), z));
@@ -2259,7 +2266,7 @@ static u32 s_vec(u32 x, u32 civ)
         if (sl_k[n1])
             ea = mk(sblk_, OP_SHL, IT_I64, ea, ir_const(f, IT_I64, sl_k[n1]));
         v = mk(sblk_, OP_VLOAD, IT_V128, sl_base[n1], ea);
-        f->ins[v].mem = (u8)s_lk(i->ty);
+        f->ins[v].mem = (u8)s_lk(f->ins[x].ty);
     } else {
         int op = i->op, ty;
         switch (op) {
@@ -2286,6 +2293,7 @@ static u32 s_vec(u32 x, u32 civ)
         if (op >= OP_EQ && op <= OP_SGE && slanesz == 8 && ty == IT_I64 && ((op != OP_EQ && op != OP_NE) || nov64eq))
             return 0;
         a = s_vec(i->a, civ);
+        i = &f->ins[x]; /* (what was made may have moved the table) */
         b = a ? s_vec(i->b, civ) : 0;
         if (!b)
             return 0;

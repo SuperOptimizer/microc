@@ -3123,7 +3123,11 @@ static void addr_split(Func *f)
                     mb[nm++] = v;
                 } else if (k < nm) {
                     i->a = mb[k];
-                    i->b = ir_const(f, IT_I64, 0);
+                    {
+                        u32 kv_ = ir_const(f, IT_I64, 0); /* (first: a new constant may move the table i points into) */
+                        i = &f->ins[v];
+                        i->b = kv_;
+                    }
                 }
                 continue;
             }
@@ -3140,7 +3144,11 @@ static void addr_split(Func *f)
             }
             i = &f->ins[v];
             i->a = base;
-            i->b = ir_const(f, IT_I64, (u64)(i64)o);
+            {
+                u32 kv_ = ir_const(f, IT_I64, (u64)(i64)o); /* (first: a new constant may move the table i points into) */
+                i = &f->ins[v];
+                i->b = kv_;
+            }
         }
     }
 }
@@ -3337,7 +3345,11 @@ static void sh_index(Func *f)
                     i->op = OP_ADD;
                     i->flags = 0;
                     i->a = t;
-                    i->b = ir_const(f, IT_I64, (u64)ka);
+                    {
+                        u32 kv_ = ir_const(f, IT_I64, (u64)ka); /* (first: a new constant may move the table i points into) */
+                        i = &f->ins[v];
+                        i->b = kv_;
+                    }
                     mark[v] = 1;
                     any = 1;
                     goto keep;
@@ -3352,7 +3364,11 @@ static void sh_index(Func *f)
                     i->op = OP_SHL;
                     i->flags = 0;
                     i->a = t;
-                    i->b = ir_const(f, IT_I64, m);
+                    {
+                        u32 kv_ = ir_const(f, IT_I64, m); /* (first: a new constant may move the table i points into) */
+                        i = &f->ins[v];
+                        i->b = kv_;
+                    }
                     mark[v] = 1;
                     any = 1;
                     goto keep;
@@ -3366,7 +3382,11 @@ static void sh_index(Func *f)
                 i->op = OP_ADD;
                 i->flags = 0;
                 i->a = t;
-                i->b = ir_const(f, IT_I64, op == OP_SHL ? (u64)ka << m : (u64)ka * m);
+                {
+                    u32 kv_ = ir_const(f, IT_I64, op == OP_SHL ? (u64)ka << m : (u64)ka * m); /* (first: a new constant may move the table i points into) */
+                    i = &f->ins[v];
+                    i->b = kv_;
+                }
                 mark[v] = 1;
                 goto keep;
             } else if (i->ty == IT_I64 && i->op == OP_SHL && a < nins && mark[a] && f->ins[a].op == OP_SHL && ir_is_const(f, c, &m) &&
@@ -3375,7 +3395,11 @@ static void sh_index(Func *f)
                 u64 c1;
                 if (ir_is_const(f, RV(f->ins[a].b), &c1) && c1 + m < 32) {
                     i->a = RV(f->ins[a].a);
-                    i->b = ir_const(f, IT_I64, c1 + m);
+                    {
+                        u32 kv_ = ir_const(f, IT_I64, c1 + m); /* (first: a new constant may move the table i points into) */
+                        i = &f->ins[v];
+                        i->b = kv_;
+                    }
                     i->flags = 0;
                     mark[v] = 1;
                 }
@@ -3392,12 +3416,20 @@ static void sh_index(Func *f)
                 if (ir_is_const(f, y, &m)) {
                     /* (x + k) + m */
                     i->a = x;
-                    i->b = ir_const(f, IT_I64, (u64)ka + m);
+                    {
+                        u32 kv_ = ir_const(f, IT_I64, (u64)ka + m); /* (first: a new constant may move the table i points into) */
+                        i = &f->ins[v];
+                        i->b = kv_;
+                    }
                 } else {
                     t = shi_get(f, tab, &ntab, v, OP_ADD, IT_I64, x, y);
                     i = &f->ins[v];
                     i->a = t;
-                    i->b = ir_const(f, IT_I64, (u64)ka + (u64)kc);
+                    {
+                        u32 kv_ = ir_const(f, IT_I64, (u64)ka + (u64)kc); /* (first: a new constant may move the table i points into) */
+                        i = &f->ins[v];
+                        i->b = kv_;
+                    }
                 }
                 i->flags = 0;
                 mark[v] = 1;

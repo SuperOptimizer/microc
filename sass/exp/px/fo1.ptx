@@ -1,0 +1,40 @@
+.version 9.1
+.target sm_120a
+.address_size 64
+
+// Address offsets the instructions have no room for (24 bits with their sign): a constant index folded into
+// the address, "[%rd+268435456]". The bases are moved the other way first, so the buffer stays the 4096 words.
+.visible .entry k_fo(.param .u64 p_o, .param .u32 p_n)
+{
+	.reg .b32 %r<16>;
+	.reg .b64 %rd<16>;
+	.reg .pred %p<2>;
+	ld.param.u64 %rd1, [p_o];
+	ld.param.u32 %r9, [p_n];
+	mov.u32 %r1, %tid.x;
+	mov.u32 %r2, %ctaid.x;
+	shl.b32 %r3, %r2, 6;
+	add.u32 %r3, %r3, %r1;
+	cvt.u64.u32 %rd2, %r3;
+	shl.b64 %rd3, %rd2, 2;
+	add.u64 %rd4, %rd1, %rd3;
+	sub.u64 %rd5, %rd4, 268435456;
+	add.u64 %rd6, %rd4, 16777216;
+	sub.u64 %rd7, %rd4, 8388608;
+	add.u64 %rd8, %rd4, 8388608;
+	st.global.u32 [%rd4+1024], %r3;
+	ld.global.u32 %r4, [%rd5+268436480];
+	ld.global.u32 %r5, [%rd6+-16776192];
+	ld.global.u32 %r6, [%rd7+8389632];
+	ld.global.u32 %r7, [%rd8+-8387584];
+	add.u32 %r8, %r4, %r5;
+	mul.lo.u32 %r10, %r6, 3;
+	add.u32 %r8, %r8, %r10;
+	mul.lo.u32 %r11, %r7, 5;
+	add.u32 %r8, %r8, %r11;
+	setp.lt.u32 %p1, %r3, %r9;
+	@%p1 st.global.u32 [%rd5+268435456], %r8;
+	@!%p1 st.global.u32 [%rd6+-16777216], %r3;
+	st.global.u32 [%rd7+8390656], %r8;
+	ret;
+}

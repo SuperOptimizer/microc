@@ -3734,7 +3734,27 @@ static void body(struct is *s)
             continue;
         s->surveyed = 0;
         s->tmp0 = s->o->nv;
-        sel(s, st);
+        {
+            /* An address "[reg+off]" whose offset the instruction has no room for (24 bits with their sign:
+               "ld.global.u8 %r5, [%rd12+268435456]", a constant index folded into the address, was refused by
+               the assembler): the sum goes into a register of its own first, as ptxas has it. */
+            struct px_opnd *far[4], was[4];
+            int nfar = 0, k;
+            for (k = 0; k < st->nop && nfar < 4; k++) {
+                struct px_opnd *q = (struct px_opnd *)&s->f->op[st->op0 + k];
+                if (q->kind == PX_O_MEM && q->reg >= 0 && (q->off > 0x7fffffl || q->off < -0x800000l)) {
+                    int w64 = s->o->vkind[s->rb + q->reg] == PX_R_B64, nv = newv(s, w64 ? PX_R_B64 : PX_R_B32);
+                    E(s, w64 ? "IADD.64 @0, $1, $2" : "IADD @0, $1, $2", 3, R(nv), R(s->rb + q->reg), I((px_u64)q->off));
+                    far[nfar] = q;
+                    was[nfar++] = *q;
+                    q->reg = nv - s->rb;
+                    q->off = 0;
+                }
+            }
+            sel(s, st);
+            for (k = 0; k < nfar; k++)
+                *far[k] = was[k];
+        }
         if (s->surveyed)
             continue;
         if (st->guard) {

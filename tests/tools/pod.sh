@@ -58,7 +58,8 @@ killall no-such-program-here 2> err; is killall-none "$? $(grep -c 'no process f
 # ---- ps and free in the layouts of procps (what `ps aux | awk`, `ps -ef | grep`, `free -m | awk '/Mem:/'` are written for)
 ./$Z sleep 300 & p=$!; sleep 0.2; me=$(id -un)
 is ps-aux-head "$(ps aux | head -1 | tr -s ' ')" "USER PID %CPU %MEM VSZ RSS TTY STAT START TIME COMMAND"
-is ps-aux-row "$(ps aux | awk -v p=$p '$2 == p { print $1, $8, $11, $12, $13 }')" "$me S ./$Z sleep 300"
+# (the state without the priority letters: a suite started at another niceness, zsh's `&` runs at 5, sleeps as SN)
+is ps-aux-row "$(ps aux | awk -v p=$p '$2 == p { gsub(/[N<]/, "", $8); print $1, $8, $11, $12, $13 }')" "$me S ./$Z sleep 300"
 is ps-ef-head "$(ps -ef | head -1 | tr -s ' ')" "UID PID PPID C STIME TTY TIME CMD"
 is ps-ef-row "$(ps -ef | awk -v p=$p '$2 == p { print $1, $3, $8, $9, $10 }')" "$me $$ ./$Z sleep 300"
 is ps-plain-head "$(ps | head -1 | tr -s ' ')" " PID TTY TIME CMD"

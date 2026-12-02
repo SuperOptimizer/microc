@@ -985,7 +985,10 @@ static u32 fold(Func *f, int op, int ty, u32 a, u32 b)
             for (k = 0; k < 2; k++) {
                 Ins *lo = k ? ib : ia, *hi = k ? ia : ib;
                 u64 c0, c1;
-                int w64 = f->ins[lo->a].ty == IT_I64;
+                int w64;
+                if (lo->op != OP_SGE && lo->op != OP_SGT)
+                    continue; /* (first: of another instruction a need not be a value at all) */
+                w64 = f->ins[lo->a].ty == IT_I64;
                 if (!((lo->op == OP_SGE && ir_is_const(f, lo->b, &c0) && c0 == 0) ||
                       (lo->op == OP_SGT && ir_is_const(f, lo->b, &c0) && c0 == (w64 ? ~(u64)0 : 0xffffffffUL))))
                     continue;

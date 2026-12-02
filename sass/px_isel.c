@@ -563,7 +563,7 @@ static void packs(struct is *s)
     struct tup {
         int r[4], n, cnt, ld;
     } *t = 0;
-    int nt = 0, cap = 0, i, j, k, best, ld;
+    int nt = 0, cap = 0, i, j, k, best, ld, ldv;
     s->pkof = 0;
     if (px_isel_nopack || getenv("PX_NOPACK") || !f->nreg)
         return;
@@ -574,9 +574,17 @@ static void packs(struct is *s)
            kernel loads its b fragments so, and each load was four copies. One that no product takes a half of
            stays as it was. PX_NOPACKLD) */
         ld = st->kind == PX_S_INSN && !strncmp(st->name, "ld.", 3) && strstr(st->name, ".v4.") && !getenv("PX_NOPACKLD");
-        if (st->kind != PX_S_INSN || (strncmp(st->name, "mma", 3) && strncmp(st->name, "ldmatrix", 8) && !ld))
+        /* (any other load of a vector of two or four words is a pack as well, so that the load writes the
+           registers the text names: "ld.global.nc.v2.u32 {a, b}" in an arm of an if whose other arm sets a
+           and b to 0 was a load into a pair and two copies out of it, and the first copy waited for the
+           load right there - eight such in the staging of ultra's conv backward kernel, 12% of its stall
+           samples. PX_NOPACKLDV) */
+        ldv = st->kind == PX_S_INSN && !strncmp(st->name, "ld.", 3) && (strstr(st->name, ".v4.") || strstr(st->name, ".v2.")) && !getenv("PX_NOPACKLDV");
+        if (ldv)
+            ld = 0;
+        if (st->kind != PX_S_INSN || (strncmp(st->name, "mma", 3) && strncmp(st->name, "ldmatrix", 8) && !ld && !ldv))
             continue;
-        for (j = st->op0; j < st->op0 + (ld ? 1 : st->nop); j++) {
+        for (j = st->op0; j < st->op0 + (ld || ldv ? 1 : st->nop); j++) {
             const struct px_opnd *q = &f->op[j];
             int ok = q->kind == PX_O_VEC && (q->n == 4 || q->n == 2) && j + q->n < st->op0 + st->nop;
             for (k = 1; ok && k <= q->n; k++) {

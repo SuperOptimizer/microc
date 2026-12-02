@@ -51,7 +51,7 @@ if [ -n "$UFSM" ]; then
     (cd $UFSM && LC_ALL=C tar cf - src tests 2>/dev/null) > $W/in/work/ufsm.tar
     (cd $ub && LC_ALL=C tar cf - $UFSM_TESTS $UFSM_GPU_TESTS 2>/dev/null) > $W/in/work/ufsm-bin.tar
 fi
-LC_ALL=C tar cf $W/in/work/src.tar src 2>/dev/null
+LC_ALL=C tar cf $W/in/work/src.tar src $(ls sass/*.c sass/*.h) 2>/dev/null   # src/sx_*.c include the assembler's sources from sass/
 cat > $W/in/run.sh <<'REOF'
 rm -rf rootfs; mkdir rootfs
 tar -xf hostfs.tar -C rootfs

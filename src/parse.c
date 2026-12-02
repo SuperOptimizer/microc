@@ -376,7 +376,7 @@ static void fetch(Token *t)
         } else {
             pp_next(t);
         }
-        if (t->kind == T_LBRACK && (opt_c23 || opt_cxx)) {
+        if (t->kind == T_LBRACK) { /* ([[...]] is C23's; taken in every mode, as gcc and clang do) */
             /* [[attributes]]: those written gnu::name become __attribute__((name)), the standard ones are dropped */
             pp_next(&pushback);
             if (pushback.kind == T_LBRACK) {
@@ -708,6 +708,9 @@ static Sym *lookup(u32 name)
 static Sym *new_sym(u32 name, int kind, Type *ty)
 {
     Sym *s = (Sym *)arena_alloc(&A, sizeof(Sym));
+    /* (keywords of C23 that are read as names: not to be declared there) */
+    if (opt_c23 && !opt_cxx && name && (name == id_true || name == id_false || name == id_nullptr || name == id_constexpr))
+        error_at(tok.loc, "'%s' is a keyword in C23: it cannot be declared", intern_str(name));
     s->name = name;
     s->kind = (u8)kind;
     s->ty = ty;
@@ -7257,7 +7260,7 @@ static void primary(Expr *e)
         if (tok.v == id_true || tok.v == id_false) {
             int v = tok.v == id_true;
             next();
-            set_int(e, opt_cxx ? ty_bool : ty_int, (u64)v);
+            set_int(e, ty_bool, (u64)v); /* (C23's true and false are of type bool) */
             return;
         }
     }
@@ -8783,7 +8786,7 @@ static void param_list(DOp *op)
     if (!in_params)
         decl_ptoks = 0;
     if (tok.kind == T_RPAREN) {
-        op->oldstyle = (u8)!opt_cxx;
+        op->oldstyle = (u8)(!opt_cxx && !opt_c23); /* (C23: f() is f(void)) */
     } else if (tok.kind == KW(KW_VOID) && peek()->kind == T_RPAREN) {
         next();
     } else if (tok.kind == T_IDENT && !is_typename(&tok)) {
@@ -8892,7 +8895,7 @@ static i64 array_len(u32 *vla)
     Expr e;
     u64 v = 0;
     u32 loc = tok.loc;
-    if (!F->cur || !level || !opt_gnu)
+    if (!F->cur || !level)
         return const_int_expr();
     cond_expr(&e);
     rvalue(&e);

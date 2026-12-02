@@ -146,6 +146,7 @@ static void fp_pragma(const char *s)
 int pp_asm; /* assembly is being preprocessed: quotes need not balance, '#' need not stringify */
 static Buf predef;
 static u32 pp_unit; /* the number of the translation unit being read, from 1 */
+static u32 id_elifdef, id_elifndef; /* C23's #elifdef NAME and #elifndef NAME: #elif defined NAME, #elif !defined NAME */
 static u32 id_define, id_undef, id_include, id_ifdef, id_ifndef, id_elif, id_endif, id_line, id_error, id_pragma,
     id_defined, id_once, id_push_macro, id_pop_macro;
 /* #pragma push_macro("NAME"): the definitions put aside, the last one first for pop_macro */
@@ -1027,7 +1028,7 @@ static void skip_group(void)
                 return;
             }
             depth--;
-        } else if (depth == 0 && (d.v == ID_ELSE || d.v == id_elif)) {
+        } else if (depth == 0 && (d.v == ID_ELSE || d.v == id_elif || d.v == id_elifdef || d.v == id_elifndef)) {
             Cond *c = &conds[nconds - 1];
             if (c->has_else)
                 error_at(d.loc, "#%s after #else", intern_str(d.v));
@@ -1042,8 +1043,18 @@ static void skip_group(void)
                     return;
                 }
             } else if (!c->taken) {
+                int v;
                 cur->lx.lenient = pp_asm;
-                if (eval_if(d.loc)) {
+                if (d.v == id_elif) {
+                    v = eval_if(d.loc);
+                } else {
+                    Token t;
+                    if (!dir_tok(&t) || t.kind != T_IDENT)
+                        error_at(d.loc, "macro name missing");
+                    skip_line();
+                    v = (macro_get(t.v) != 0) == (d.v == id_elifdef);
+                }
+                if (v) {
                     conds[nconds - 1].taken = 1;
                     return;
                 }
@@ -1295,7 +1306,7 @@ static void directive(u32 loc)
         push_cond(d.loc, v);
         if (!v)
             skip_group();
-    } else if (d.v == id_elif || d.v == ID_ELSE) {
+    } else if (d.v == id_elif || d.v == ID_ELSE || d.v == id_elifdef || d.v == id_elifndef) {
         if (nconds <= cur->cond_base)
             error_at(d.loc, "#%s without #if", intern_str(d.v));
         if (conds[nconds - 1].has_else)
@@ -1538,6 +1549,8 @@ void pp_init(void)
     id_ifdef = intern_cstr("ifdef");
     id_ifndef = intern_cstr("ifndef");
     id_elif = intern_cstr("elif");
+    id_elifdef = intern_cstr("elifdef");
+    id_elifndef = intern_cstr("elifndef");
     id_endif = intern_cstr("endif");
     id_line = intern_cstr("line");
     id_error = intern_cstr("error");
@@ -1572,7 +1585,7 @@ void pp_open(const char *path)
     builtin("__FILE__", BI_FILE);
     builtin("__COUNTER__", BI_COUNTER);
     builtin("__INCLUDE_LEVEL__", BI_LEVEL);
-    if (opt_gnu) {
+    if (opt_gnu || opt_std > STD_C89) {
         builtin("__has_attribute", BI_HAS_ATTR);
         builtin("__has_c_attribute", BI_HAS_C_ATTR);
         builtin("__has_include", BI_HAS_INCLUDE);

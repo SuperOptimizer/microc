@@ -47,7 +47,7 @@ bad8
 #define HDR "inc.h"
 #include HDR
 INC_VALUE twice_ok
-a ??= b ??( c ??) lo\
+a b c lo\
 ng_ident
 after_splice __LINE__
 #line 100

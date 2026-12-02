@@ -1,0 +1,30 @@
+gnu89: version none stdc 1 slash 4 trigraph 4
+gnu90: version none stdc 1 slash 4 trigraph 4
+c89: version none strict stdc 1 slash 2 trigraph 2
+c90: version none strict stdc 1 slash 2 trigraph 2
+iso9899:1990: version none strict stdc 1 slash 2 trigraph 2
+iso9899:199409: version 199409 strict stdc 1 slash 2 trigraph 2
+c99: version 199901 strict stdc 1 slash 4 trigraph 2 true 4
+c9x: version 199901 strict stdc 1 slash 4 trigraph 2 true 4
+iso9899:1999: version 199901 strict stdc 1 slash 4 trigraph 2 true 4
+iso9899:199x: version 199901 strict stdc 1 slash 4 trigraph 2 true 4
+gnu99: version 199901 stdc 1 slash 4 trigraph 4 true 4
+gnu9x: version 199901 stdc 1 slash 4 trigraph 4 true 4
+c11: version 201112 strict stdc 1 slash 4 trigraph 2 true 4
+c1x: version 201112 strict stdc 1 slash 4 trigraph 2 true 4
+iso9899:2011: version 201112 strict stdc 1 slash 4 trigraph 2 true 4
+gnu11: version 201112 stdc 1 slash 4 trigraph 4 true 4
+gnu1x: version 201112 stdc 1 slash 4 trigraph 4 true 4
+c17: version 201710 strict stdc 1 slash 4 trigraph 2 true 4
+c18: version 201710 strict stdc 1 slash 4 trigraph 2 true 4
+iso9899:2017: version 201710 strict stdc 1 slash 4 trigraph 2 true 4
+iso9899:2018: version 201710 strict stdc 1 slash 4 trigraph 2 true 4
+gnu17: version 201710 stdc 1 slash 4 trigraph 4 true 4
+gnu18: version 201710 stdc 1 slash 4 trigraph 4 true 4
+c23: version 202311 strict stdc 1 slash 4 trigraph 4 true 1
+c2x: version 202311 strict stdc 1 slash 4 trigraph 4 true 1
+iso9899:2024: version 202311 strict stdc 1 slash 4 trigraph 4 true 1
+gnu23: version 202311 stdc 1 slash 4 trigraph 4 true 1
+gnu2x: version 202311 stdc 1 slash 4 trigraph 4 true 1
+c2y: version 202500 strict stdc 1 slash 4 trigraph 4 true 1
+gnu2y: version 202500 stdc 1 slash 4 trigraph 4 true 1

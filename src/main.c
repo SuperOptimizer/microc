@@ -296,7 +296,58 @@ static void linker_options(const char *list)
             linker_option(t, 0);
     }
 }
-static const char *std_version; /* -std=c99, c11, iso9899:199409: what __STDC_VERSION__ is then (the others: by opt_c99, opt_c23) */
+/* -std=NAME. The names are gcc's and clang's. cNN and iso9899:YEAR are the standard alone: asm and (before C23)
+   typeof are plain identifiers, __STRICT_ANSI__ is defined, trigraphs are read (before C23, which has none);
+   gnuNN is the standard with GNU's additions. Said or not, the names with two underscores (__asm__, __typeof__,
+   __inline__) and the builtins are there in every mode. With no -std at all it is gnu89, as it has always been here:
+   gcc 15's default is gnu23 and clang 21's gnu17. A standard for C++ (c++17, gnu++20) is taken as before: mcc's C++ is
+   one dialect. std_said: 0 none, 1 a C standard, 2 a C++ one. */
+static const struct {
+    const char *name;
+    int std, gnu;
+} std_names[] = {
+    {"c89", STD_C89, 0}, {"c90", STD_C89, 0}, {"iso9899:1990", STD_C89, 0}, {"iso9899:199409", STD_C94, 0},
+    {"gnu89", STD_C89, 1}, {"gnu90", STD_C89, 1},
+    {"c99", STD_C99, 0}, {"c9x", STD_C99, 0}, {"iso9899:1999", STD_C99, 0}, {"iso9899:199x", STD_C99, 0},
+    {"gnu99", STD_C99, 1}, {"gnu9x", STD_C99, 1},
+    {"c11", STD_C11, 0}, {"c1x", STD_C11, 0}, {"iso9899:2011", STD_C11, 0}, {"gnu11", STD_C11, 1}, {"gnu1x", STD_C11, 1},
+    {"c17", STD_C17, 0}, {"c18", STD_C17, 0}, {"iso9899:2017", STD_C17, 0}, {"iso9899:2018", STD_C17, 0},
+    {"gnu17", STD_C17, 1}, {"gnu18", STD_C17, 1},
+    {"c23", STD_C23, 0}, {"c2x", STD_C23, 0}, {"iso9899:2024", STD_C23, 0}, {"gnu23", STD_C23, 1}, {"gnu2x", STD_C23, 1},
+    {"c2y", STD_C2Y, 0}, {"gnu2y", STD_C2Y, 1}
+};
+static int std_said, trigraphs_said = -1;
+
+static void set_std(const char *v)
+{
+    size_t k, n = sizeof std_names / sizeof std_names[0];
+    if (strncmp(v, "c++", 3) == 0 || strncmp(v, "gnu++", 5) == 0) {
+        std_said = 2;
+        opt_std_said = 1;
+        opt_gnu = opt_c99 = 1;
+        opt_c23 = strstr(v, "23") || strstr(v, "2b") || strstr(v, "26") || strstr(v, "2c");
+        opt_std = opt_c23 ? STD_C23 : STD_C17;
+        return;
+    }
+    for (k = 0; k < n; k++)
+        if (strcmp(v, std_names[k].name) == 0)
+            break;
+    if (k == n) {
+        Buf b;
+        b.p = 0;
+        b.len = b.cap = 0;
+        for (k = 0; k < n; k++) {
+            buf_reserve(&b, strlen(std_names[k].name) + 2);
+            b.len += (size_t)sprintf((char *)b.p + b.len, " %s", std_names[k].name);
+        }
+        die("-std=%s: no such standard; the ones there are:%s (and c++NN, gnu++NN for C++)", v, (char *)b.p);
+    }
+    std_said = opt_std_said = 1;
+    opt_std = std_names[k].std;
+    opt_gnu = std_names[k].gnu;
+    opt_c99 = opt_std >= STD_C99;
+    opt_c23 = opt_std >= STD_C23;
+}
 /* opt_c99 (lex.c): -std names C99 or later: restrict is a keyword, no implicit int f() or implicit int */
 static int force_cuda; /* -x cuda */
 const char *opt_ptx_out;
@@ -728,12 +779,18 @@ static void target_macros(void)
         pp_define("__OPTIMIZE__"); /* (not at -O0: headers and programs ask it whether calls are folded and inlined) */
     if (opt_c99)
         pp_define("restrict=__restrict");
-    if (opt_c23)
+    if (std_said == 1) {
+        static const char *const ver[] = {0, "__STDC_VERSION__=199409L", "__STDC_VERSION__=199901L", "__STDC_VERSION__=201112L",
+                                          "__STDC_VERSION__=201710L", "__STDC_VERSION__=202311L", "__STDC_VERSION__=202500L"};
+        if (ver[opt_std])
+            pp_define(ver[opt_std]);
+        if (!opt_gnu)
+            pp_define("__STRICT_ANSI__");
+    } else if (opt_c23) {
         pp_define("__STDC_VERSION__=202311L");
-    else if (std_version)
-        pp_define(std_version);
-    else if (opt_c99)
+    } else if (opt_c99) {
         pp_define("__STDC_VERSION__=201710L");
+    }
     if (hosted) {
         pp_define("__unix__");
         pp_define("__STDC_HOSTED__=1");
@@ -746,6 +803,10 @@ static void target_macros(void)
         return;
     for (k = 0; linux_defs[k]; k++)
         pp_define(linux_defs[k]);
+    if (opt_gnu && !opt_cxx) {
+        pp_define("unix=1"); /* (gcc's, in the GNU modes only: these are a program's names under -std=cNN) */
+        pp_define("linux=1");
+    }
     if (opt_arch == ARCH_X64) {
         static const char *const no[] = {"__aarch64__", "__AARCH64EL__", "__ARM_64BIT_STATE", "__ARM_ARCH",
             "__ARM_ARCH_ISA_A64", "__CHAR_UNSIGNED__", "__WCHAR_TYPE__", "__WCHAR_MAX__", "__WCHAR_MIN__", 0};
@@ -1140,17 +1201,18 @@ static int cc_main(const char *argv0, int argc, char **argv)
             opt_fmad = strcmp(a + 6, "false") != 0;
         else if (strcmp(a, "-fsyntax-only") == 0)
             opt_syntax_only = compile_only = 1;
-        else if (strcmp(a, "-ansi") == 0 || strcmp(a, "-std=c89") == 0 || strcmp(a, "-std=c90") == 0)
-            opt_gnu = 0;
-        else if (strncmp(a, "-std=", 5) == 0) {
-            const char *y = strncmp(a + 5, "iso9899:", 8) == 0 ? a + 13 : a + 5; /* (-std=iso9899:1999 is no C89) */
-            opt_gnu = 1;
-            opt_c99 = !strstr(y, "89") && !strstr(y, "90") && strncmp(y, "1994", 4) != 0;
-            opt_c23 = strstr(y, "23") || strstr(y, "2x") || strncmp(y, "2024", 4) == 0;
-            std_version = strncmp(y, "1994", 4) == 0 ? "__STDC_VERSION__=199409L" : !opt_c99 ? 0
-                        : strstr(y, "99") || strstr(y, "9x") ? "__STDC_VERSION__=199901L"
-                        : strstr(y, "11") || strstr(y, "1x") ? "__STDC_VERSION__=201112L" : 0;
-        }
+        else if (strcmp(a, "-ansi") == 0)
+            set_std("c90");
+        else if (strncmp(a, "-std=", 5) == 0)
+            set_std(a + 5);
+        else if (strcmp(a, "--std") == 0 && i + 1 < argc)
+            set_std(argv[++i]);
+        else if (strncmp(a, "--std=", 6) == 0)
+            set_std(a + 6);
+        else if (strcmp(a, "-trigraphs") == 0 || strcmp(a, "-ftrigraphs") == 0)
+            trigraphs_said = 1;
+        else if (strcmp(a, "-fno-trigraphs") == 0)
+            trigraphs_said = 0;
         else if (strncmp(a, "-j", 2) == 0 && a[2] >= '0' && a[2] <= '9')
             jobs = atoi(a + 2);
         else if (strncmp(a, "-finline-limit=", 15) == 0)
@@ -1450,6 +1512,7 @@ static int cc_main(const char *argv0, int argc, char **argv)
             opt_aumax = (u32)atoi(getenv("MCC_AUMAX"));
         if (getenv("MCC_AUTOMAX"))
             opt_automax = (u32)atoi(getenv("MCC_AUTOMAX"));
+        opt_trigraphs = trigraphs_said >= 0 ? trigraphs_said : std_said == 1 && !opt_gnu && opt_std < STD_C23;
         opt_cxx = opt_cuda; /* CUDA is a dialect of C++ */
         pp_init();
         target_macros();

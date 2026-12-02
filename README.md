@@ -1150,6 +1150,51 @@ Not in it: the time zone database (`TZ` in POSIX's form, `EST5EDT,M3.2.0,M11.1.0
 sftp. Not tried: RunPod (what its run time injects is taken to be what `--gpus all` does; the name of the
 variable that carries the public key is from memory).
 
+## The C standard: -std
+
+`-std=NAME` takes every name gcc and clang have for a C standard; another name is an error that lists them.
+
+| standard | alone (`__STRICT_ANSI__`) | with GNU's additions | `__STDC_VERSION__` |
+|---|---|---|---|
+| C89 | `c89` `c90` `iso9899:1990` `-ansi` | `gnu89` `gnu90` | not defined |
+| C89 with the 1994 amendment | `iso9899:199409` | | `199409L` |
+| C99 | `c99` `c9x` `iso9899:1999` `iso9899:199x` | `gnu99` `gnu9x` | `199901L` |
+| C11 | `c11` `c1x` `iso9899:2011` | `gnu11` `gnu1x` | `201112L` |
+| C17 | `c17` `c18` `iso9899:2017` `iso9899:2018` | `gnu17` `gnu18` | `201710L` |
+| C23 | `c23` `c2x` `iso9899:2024` | `gnu23` `gnu2x` | `202311L` |
+| the next one | `c2y` | `gnu2y` | `202500L` |
+
+With no `-std` the language is `gnu89`, as it has always been here (gcc 15 defaults to `gnu23`, clang 22 to `gnu17`),
+with `thread_local` a keyword, which under a `-std` it is from C23 on.
+The last `-std` on the command line is the one. `-std=c++NN` and `gnu++NN` are taken for C++ sources; mcc's C++ is
+one dialect.
+
+What depends on the standard:
+
+- **keywords.** `inline` from C99 on and in every GNU mode; `restrict` from C99 on; `asm` in the GNU modes only;
+  `typeof` in the GNU modes and from C23 on; `bool`, `true`, `false`, `nullptr`, `constexpr`, `alignas`, `alignof`,
+  `static_assert`, `thread_local`, `typeof_unqual` from C23 on (before that they are a program's names, or
+  `<stdbool.h>`'s macros). The spellings with underscores (`__inline__`, `__asm__`, `__typeof__`, `__restrict`,
+  `_Bool`, `_Alignas`, `_Static_assert`, `_Thread_local`, `_Generic`, ...) are there in every mode.
+- **C99 on:** a call of an undeclared function and a declaration without a type are errors
+  (`-fpermissive`, `-Wno-error=implicit-function-declaration`, `-Wno-error=implicit-int` make them warnings again).
+  `//` comments and hexadecimal floating constants; before C99 they are GNU's.
+- **C11 on:** `u"..."`, `U"..."`, `u8"..."`; before C11 they are GNU's.
+- **C23:** `f()` declares a function of no arguments, a K&R definition is an error, `true` and `false` are of type
+  `bool`, `1'000'000`, `u8'a'`, `auto x = ...`.
+- **the standard alone (`cNN`):** `__STRICT_ANSI__` is defined (the GNU C library's headers then declare only what
+  that standard has, unless `_GNU_SOURCE` or the like is defined); trigraphs are read (before C23, which has none;
+  `-trigraphs` and `-fno-trigraphs` say so for any mode); `unix` and `linux` are not macros.
+
+Taken in every mode, as gcc and clang do without `-pedantic`: `[[attributes]]`, `#elifdef`, binary constants, mixed
+declarations and statements, variable length arrays, designated initialisers, compound literals, `long long`,
+`_Static_assert`, `_Generic`, the builtins. `-pedantic` and `-pedantic-errors` are accepted and add no diagnostics.
+A plain `inline` definition is an external definition in every mode (GNU89's rule, `__GNUC_GNU_INLINE__`): C99's
+rule, under which it is not, is not implemented.
+
+`tests/std.sh` (in `make test`): what a program sees under each of the 30 names, the words that are identifiers
+under each standard, and 20 programs that a standard brought or took away, each as gcc 15 and clang 22 have it.
+
 ## Known gaps
 
 - Structures are always passed and returned by reference. This differs from

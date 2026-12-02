@@ -18,22 +18,22 @@ const char *const tok_names[] = {
 };
 
 int opt_gnu = 1, opt_syntax_only, opt_skip_asm, opt_c23, opt_cxx, opt_cuda;
-int opt_c99, opt_permissive;
+int opt_c99, opt_permissive, opt_std, opt_std_said, opt_trigraphs;
 Buf *opt_asm_text;
 
-/* Other spellings of keywords; those marked 1 are identifiers in strict C89,
-   those marked 2 are keywords from C23 on (and in C++). */
+/* Other spellings of keywords; those marked 1 are GNU's (identifiers under -std=cNN), those marked 2 are keywords
+   from C23 on (and in C++), 3 GNU's or from C99 on, 4 GNU's or from C23 on, 5 from C23 on and with no -std at all. */
 static const struct {
     const char *name;
     u8 kw, gnu;
 } kw_alias[] = {
-    {"inline", KW_INLINE, 1}, {"__inline", KW_INLINE, 0}, {"__restrict", KW_RESTRICT, 0},
-    {"typeof", KW_TYPEOF, 1}, {"__typeof", KW_TYPEOF, 0}, {"asm", KW_ASM, 1}, {"__asm", KW_ASM, 0},
+    {"inline", KW_INLINE, 3}, {"__inline", KW_INLINE, 0}, {"__restrict", KW_RESTRICT, 0},
+    {"typeof", KW_TYPEOF, 4}, {"__typeof", KW_TYPEOF, 0}, {"asm", KW_ASM, 1}, {"__asm", KW_ASM, 0},
     {"__attribute", KW_ATTRIBUTE, 0}, {"__alignof", KW_ALIGNOF, 0}, {"_Alignof", KW_ALIGNOF, 0},
     {"__const", KW_CONST, 0}, {"__const__", KW_CONST, 0}, {"__volatile", KW_VOLATILE, 0},
     {"__volatile__", KW_VOLATILE, 0}, {"__signed", KW_SIGNED, 0}, {"__signed__", KW_SIGNED, 0},
     {"bool", KW_BOOL, 2}, {"static_assert", KW_STATIC_ASSERT, 2}, {"alignof", KW_ALIGNOF, 2},
-    {"typeof_unqual", KW_TYPEOF, 2}, {"__thread", KW_THREAD_LOCAL, 0}, {"thread_local", KW_THREAD_LOCAL, 1}
+    {"typeof_unqual", KW_TYPEOF, 2}, {"__thread", KW_THREAD_LOCAL, 0}, {"thread_local", KW_THREAD_LOCAL, 5}
 };
 #define NALIAS (sizeof kw_alias / sizeof kw_alias[0])
 
@@ -43,7 +43,8 @@ int lex_keyword(u32 name)
         return name ? T_KEYWORD + (int)name - 1 : 0;
     if (name <= KW_COUNT + NALIAS) {
         int g = kw_alias[name - KW_COUNT - 1].gnu;
-        if (g == 0 || (g == 1 && opt_gnu) || (g == 2 && (opt_c23 || opt_cxx)))
+        if (g == 0 || (g != 2 && g != 5 && opt_gnu) || (g == 3 && opt_std >= STD_C99) || (g != 1 && g != 3 && (opt_c23 || opt_cxx)) ||
+            (g == 5 && !opt_std_said))
             return T_KEYWORD + kw_alias[name - KW_COUNT - 1].kw;
     }
     return 0;
@@ -68,11 +69,11 @@ static LineAdj *line_adjs; /* most recent first */
 static size_t clean_source(char *s, size_t len)
 {
     size_t i = 0, j = 0, owed = 0;
-    if (!memchr(s, '\\', len) && !memchr(s, '?', len))
+    if (!memchr(s, '\\', len) && !(opt_trigraphs && memchr(s, '?', len)))
         return len;
     while (i < len) {
         char c = s[i];
-        if (c == '?' && i + 2 < len && s[i + 1] == '?') {
+        if (c == '?' && opt_trigraphs && i + 2 < len && s[i + 1] == '?') {
             char r = 0;
             switch (s[i + 2]) {
             case '=': r = '#'; break;
@@ -379,7 +380,7 @@ void lex_raw(Lexer *lx, Token *t)
             }
             p = e + 2;
             flags |= TF_SPACE;
-        } else if (c == '/' && p[1] == '/' && opt_gnu) {
+        } else if (c == '/' && p[1] == '/' && (opt_gnu || opt_std >= STD_C99)) {
             while (*p && *p != '\n')
                 p++;
             flags |= TF_SPACE;
@@ -405,13 +406,13 @@ void lex_raw(Lexer *lx, Token *t)
             goto quoted;
         }
         /* C11: u"..." (char16_t), U"..." (char32_t), u8"..." (UTF-8), and the character constants */
-        if (opt_gnu && (c == 'u' || c == 'U') && (p[1] == '\'' || p[1] == '"')) {
+        if ((opt_gnu || opt_std >= STD_C11) && (c == 'u' || c == 'U') && (p[1] == '\'' || p[1] == '"')) {
             t->flags |= TF_WIDE;
             p++;
             c = *p;
             goto quoted;
         }
-        if (opt_gnu && c == 'u' && p[1] == '8' && (p[2] == '"' || (p[2] == '\'' && opt_c23))) {
+        if ((opt_gnu || opt_std >= STD_C11) && c == 'u' && p[1] == '8' && (p[2] == '"' || (p[2] == '\'' && opt_c23))) {
             t->flags |= TF_WIDE;
             p += 2;
             c = *p;
@@ -428,10 +429,12 @@ void lex_raw(Lexer *lx, Token *t)
     }
     if ((cclass[c & 0xff] & C_DIGIT) || (c == '.' && (cclass[(u8)p[1]] & C_DIGIT))) {
         for (;;) {
-            if ((*p == 'e' || *p == 'E' || ((*p == 'p' || *p == 'P') && opt_gnu)) && (p[1] == '+' || p[1] == '-'))
+            if ((*p == 'e' || *p == 'E' || ((*p == 'p' || *p == 'P') && (opt_gnu || opt_std >= STD_C99))) && (p[1] == '+' || p[1] == '-'))
                 p += 2;
             else if ((cclass[(u8)*p] & C_IDENT) || *p == '.')
                 p++;
+            else if (*p == '\'' && (opt_c23 || opt_cxx) && (cclass[(u8)p[1]] & C_IDENT) && p[1] != '_' && !lx->lenient)
+                p += 2; /* C23's digit separator: 1'000'000 */
             else
                 break;
         }
@@ -626,6 +629,17 @@ int lex_number(const Token *t, u64 *ival, double *fval, int *flags)
     u64 v = 0;
     int isfloat = 0, hex = 0, f = 0;
     const char *q;
+    char nosep[128];
+
+    if (memchr(p, '\'', t->v)) { /* without its digit separators */
+        size_t n = 0;
+        for (q = p; q < end && n + 1 < sizeof nosep; q++)
+            if (*q != '\'')
+                nosep[n++] = *q;
+        nosep[n] = 0;
+        p = nosep;
+        end = nosep + n;
+    }
 
     if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X') && end - p > 2)
         hex = 1;

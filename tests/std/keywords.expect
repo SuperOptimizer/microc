@@ -1,0 +1,13 @@
+c89: inline restrict asm typeof typeof_unqual bool true false nullptr constexpr alignas alignof static_assert thread_local
+iso9899:199409: inline restrict asm typeof typeof_unqual bool true false nullptr constexpr alignas alignof static_assert thread_local
+gnu89: restrict typeof_unqual bool true false nullptr constexpr alignas alignof static_assert thread_local
+c99: asm typeof typeof_unqual bool true false nullptr constexpr alignas alignof static_assert thread_local
+gnu99: typeof_unqual bool true false nullptr constexpr alignas alignof static_assert thread_local
+c11: asm typeof typeof_unqual bool true false nullptr constexpr alignas alignof static_assert thread_local
+gnu11: typeof_unqual bool true false nullptr constexpr alignas alignof static_assert thread_local
+c17: asm typeof typeof_unqual bool true false nullptr constexpr alignas alignof static_assert thread_local
+gnu17: typeof_unqual bool true false nullptr constexpr alignas alignof static_assert thread_local
+c23: asm
+gnu23:
+c2y: asm
+gnu2y:

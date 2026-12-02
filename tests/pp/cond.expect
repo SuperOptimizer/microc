@@ -7,7 +7,7 @@ ok6
 ok7
 int inc_counter;
 included_once twice_ok
-a # b [ c ] long_ident
+a b c long_ident
 after_splice 52
 line 100
 end

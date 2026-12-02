@@ -28,6 +28,7 @@ $(LIBC): $(MCC) $(LIBC_SRC) mklibc.sh
 
 test: $(MCC) $(LIBC)
 	@sh tests/run.sh build/stage$(STAGE)/mcc
+	@sh tests/std.sh build/stage$(STAGE)/mcc
 
 # The rest of the toolchain, all built by mcc: the C libraries for Linux programs and for programs of this
 # machine, and mbox (the shell and the Unix tools a build needs). build/stage$(STAGE)/bin then holds every
@@ -197,6 +198,12 @@ THREADS = 1
 
 # Self-hosting check: each stage is built by the previous one, against the
 # C library the previous stage built. Stages 2 and 3 must be identical.
+# On x86-64 Linux: the same three stages there, static, with mcc's C library for Linux (tests/selfhost.sh, in
+# build/selfhost).
+ifeq ($(shell uname -s)-$(shell uname -m),Linux-x86_64)
+bootstrap: x64
+	@sh tests/selfhost.sh build/stage$(STAGE)
+else
 bootstrap: $(MCC) $(LIBC)
 	@for n in 1 2 3; do \
 		prev=build/stage$$((n - 1)); cur=build/stage$$n; \
@@ -204,6 +211,7 @@ bootstrap: $(MCC) $(LIBC)
 	done
 	@cmp build/stage2/mcc build/stage3/mcc && cmp build/stage2/lib/libc.a build/stage3/lib/libc.a \
 		&& echo "bootstrap: stage2 and stage3 are identical"
+endif
 
 # The same on an x86-64 Linux machine, static against our own C library there (tests/lxboot.sh): stage 0 builds
 # stage 1, and stages 1, 2 and 3 must be identical, compiler and library.

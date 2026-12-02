@@ -11826,6 +11826,8 @@ static void statement1(void)
         /* the condition guards the loop and is tested again after each step */
         u32 ur = unroll_req > 1 && !opt_nounroll ? unroll_req : 0;
         int once = unroll_req == 1; /* #pragma unroll 1 */
+        int asked = unroll_req > 1 && !opt_nounroll && cur_fn_dev; /* device code: an unroll asked for and not done is said */
+        u32 an0 = auto_n;
         int tidu = 0;               /* the counter starts at threadIdx (unroll_var_tid): guarded copies */
         u8 tidg[UNROLL_TID_N] = {1, 1, 1, 1, 1, 1, 1, 1}; /* (which of them need their test) */
         /* device code: a short loop that counts to a constant is unrolled unasked, as nvcc does */
@@ -11862,9 +11864,17 @@ static void statement1(void)
             u32 in;
             Token *itk = grab_done(&in, 0);
             uv = unroll_var(itk, in, &uval);
-            if (!uv && au) {
+            if (!uv && (au || (ur && cur_fn_dev && !opt_size && !opt_noauto))) {
                 uv = unroll_var_tid(itk, in, &uval);
                 tidu = uv != 0;
+                if (tidu && ur) {
+                    /* #pragma unroll before a loop from threadIdx (ultra's mm_k: "for (e = threadIdx.x; e < 1024; e += 256)",
+                       its tile's loads): the counter is no constant, so the asked-for way has nothing to read the
+                       condition with and left an ordinary loop, where the same loop without the pragma got its copies.
+                       It is unrolled the unasked way. */
+                    ur = 0;
+                    au = 1;
+                }
             }
             if (au && opt_autolog && !uv)
                 warn_at(for_loc, "loop %u: no counter", au_n);
@@ -12174,8 +12184,11 @@ static void statement1(void)
                 rvalue(&e);
                 c = to_bool(&e);
                 expect(T_SEMI);
-                if (!ir_is_const(F, c, &cv) || copies >= ur || ((u64)copies + 1) * bn > 3000000)
+                if (!ir_is_const(F, c, &cv) || copies >= ur || ((u64)copies + 1) * bn > 3000000) {
+                    if (asked && !copies && ur && !ir_is_const(F, c, &cv))
+                        warn_at(for_loc, "#pragma unroll: how often the loop runs is not known when it is compiled: it stays a loop");
                     break;
+                }
                 if (!cv) {
                     done = 1;
                     break;
@@ -12235,6 +12248,9 @@ static void statement1(void)
             pop_scope();
             break;
         }
+        if (asked && (!uv || (tidu && auto_n == an0)))
+            warn_at(for_loc, !uv ? "#pragma unroll: the loop has no counter that starts at a constant or at threadIdx: it stays a loop"
+                                 : "#pragma unroll: the loop from threadIdx is too long or too large for copies: it stays a loop");
         if (ur || au) {
             body = ir_new_block(F);
             step = ir_new_block(F);

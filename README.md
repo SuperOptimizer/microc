@@ -661,7 +661,9 @@ and how much of its state stays in memory, so device code is treated differently
   once for each value of the counter, which is a constant while they are read; a loop whose condition is not
   constant then stays a loop. Short `for` loops that count to a constant are unrolled the same way unasked
   (at most 32 times, and 600 instructions as measured by reading the body once into blocks that are never
-  run), as nvcc does;
+  run), as nvcc does; a loop that starts at `threadIdx` is unrolled as guarded copies whether or not the pragma stands before it (with the
+  pragma it used to stay a loop, silently: ultra's `mm_k`), and device code is told when a `#pragma unroll` leaves a loop
+  (`tests/cuda/tidunroll.cu`);
 - local arrays and structures that are only read and written at constant places are split into one local
   per place (`opt_split` in `src/opt_ssa.c`), which the ordinary promotion then turns into values; a place
   read as a float and written as an integer is converted with a move between register classes (`OP_BITCAST`);

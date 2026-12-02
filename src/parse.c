@@ -4509,7 +4509,27 @@ static void call(Expr *e)
                 at = ct;
                 nat = nb;
             }
-            assign_expr(&a);
+            {
+                u32 n0 = F->nins, s0 = F->nslots, k;
+                assign_expr(&a);
+                /* a launch: the row is named again in the launch parameters and in the facts made of them, so what
+                   names it must give the same row each time: no call (one of a constexpr function with constant
+                   arguments left none), no assignment, ++ or -- (a write to anything but a temporary of its own) */
+                for (k = lc.on ? n0 : F->nins; k < F->nins; k++) {
+                    Ins *x = &F->ins[k];
+                    u32 d;
+                    if (!x->blk)
+                        continue; /* (not placed: read to see whether it is a constant) */
+                    if (x->op == OP_CALL)
+                        error_at(loc, "the argument of the [[mcc::static]] parameter of '%s' calls a function at run time (a launch reads it more than once: give it a variable)", intern_str(msm->s->name));
+                    if (x->op != OP_STORE && x->op != OP_MEMCPY && x->op != OP_MEMZERO)
+                        continue;
+                    for (d = x->a; F->ins[d].op == OP_ADD || F->ins[d].op == OP_COPY; d = F->ins[d].a)
+                        ;
+                    if (F->ins[d].op != OP_SLOT || F->ins[d].a < s0)
+                        error_at(loc, "the argument of the [[mcc::static]] parameter of '%s' changes something (a launch reads it more than once: no assignment, ++ or -- in it)", intern_str(msm->s->name));
+                }
+            }
             accept(T_COMMA);
         }
         ms_at = at;

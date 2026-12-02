@@ -1281,7 +1281,10 @@ What depends on the standard:
   instance's value in their place: `conv_s<<<dim3(nt, CONV[j].nbo), 256, CONV[j].nch > 1 ? 1152 : 640>>>(CONV[j],
   ...)` with `j` of the run gives each row's kernel its own grid y and shared bytes (a `dim3(x, y, z)` written out
   is read number by number). The tokens must be the same (`CONV[j]` and `CONV[j]`, not `CONV[j]` and `CONV[i]`
-  with `i == j`, nor a pointer to the row), and the argument must give the same row each time it is evaluated.
+  with `i == j`, nor a pointer to the row), and the argument must give the same row each time it is evaluated: in a
+  launch, an argument that calls a function at run time, assigns, or has `++` or `--` is an error (a constexpr call
+  with constant arguments is a constant, not a call). What is not seen there, a row variable changed between the
+  launch parameters and the argument, is left to the run time's comparison of the launch with the facts.
 - **the standard alone (`cNN`):** `__STRICT_ANSI__` is defined (the GNU C library's headers then declare only what
   that standard has, unless `_GNU_SOURCE` or the like is defined); trigraphs are read (before C23, which has none;
   `-trigraphs` and `-fno-trigraphs` say so for any mode); `unix` and `linux` are not macros.

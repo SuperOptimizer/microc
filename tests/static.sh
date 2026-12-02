@@ -9,6 +9,7 @@
 #                            never evaluated may hold a call that is no constant
 #   ms_launch.cu             launch parameters that name the row as the argument does are constants of each instance
 #   cx_fn_split.c            compiles in under a second (a search of 512 x 512 box shapes, nine times over)
+#   tests/static/neg/NAME.cu the same for device code (first line only)
 #   tests/static/neg/NAME.c  must be refused with the message of its first line (/* error: TEXT */), and with the
 #                            note of its second line if that is one (/* note: TEXT */)
 MCC=$1
@@ -60,6 +61,11 @@ for src in $D/neg/*.c; do
     "$MCC" -std=c23 -fsyntax-only $src > $T/err 2>&1; rc=$?
     note=$(sed -n '2s|^/\* \(note: .*\) \*/$|\1|p' $src)
     if [ $rc != 0 ] && [ -n "$want" ] && grep -qF "$want" $T/err && { [ -z "$note" ] || grep -qF "$note" $T/err; }; then ok; else bad "neg/$n: wanted '$want' (status $rc): $(head -n 1 $T/err)"; fi
+done
+for src in $D/neg/*.cu; do
+    n=$(basename $src .cu); want=$(sed -n '1s|^/\* \(.*\) \*/$|\1|p' $src)
+    "$MCC" -isystem cuda/devinc -include cuda/devinc/mcuda_device.h -c -o $T/neg.o $src > $T/err 2>&1; rc=$?
+    if [ $rc != 0 ] && [ -n "$want" ] && grep -qF "$want" $T/err; then ok; else bad "neg/$n.cu: wanted '$want' (status $rc): $(head -n 1 $T/err)"; fi
 done
 rm -rf $T
 echo "static: $pass passed, $fail failed"

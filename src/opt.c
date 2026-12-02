@@ -7624,6 +7624,8 @@ static u8 *sr_lin;    /* value linear in the counter */
 static i64 *sr_k;     /* its factor */
 static u32 *sr_clone; /* its copy in front of the loop (for the root being done) */
 static u32 sr_q[SR_MAX], sr_qst[SR_MAX], sr_nq; /* the counters made so far for this loop and their first values */
+#define SR_RMAX 8
+static u32 sr_rn[SR_RMAX], sr_rst[SR_RMAX], sr_nr; /* the sums taken apart so far (B + (p << sh)) and their first values */
 
 static int sr_inv(u32 v)
 {
@@ -7640,6 +7642,12 @@ static u32 sr_copy(u32 v, u32 p, u32 init, u32 pre, u32 nins0)
     for (a = 0; a < sr_nq; a++)
         if (v == sr_q[a])
             return sr_qst[a]; /* (an earlier root's counter, which a later root's chain now reads: its first value) */
+    /* ... and an earlier sum that was taken apart: what stands for it is made in the loop, and went into the copy
+       in front of the loop as it was ("s[t->i0 + k - sl]": the index was taken apart first, the address read it,
+       and its fixed part was worked out from the index of the trip before) */
+    for (a = 0; a < sr_nr; a++)
+        if (v == sr_rn[a])
+            return sr_rst[a];
     if (v >= nins0 || sr_inv(v))
         return v;
     if (sr_clone[v])
@@ -7725,7 +7733,6 @@ static void sr_subst(u32 R, u32 q, u32 nins0)
     }
 }
 
-#define SR_RMAX 8
 static void iv_reduce(Func *fn)
 {
     static int off = -1, log, noreas;
@@ -7772,7 +7779,7 @@ static void iv_reduce(Func *fn)
             }
         }
         free(stack);
-        sr_nq = 0;
+        sr_nq = sr_nr = 0;
         for (ph = hb->phis; ph && nroot < SR_MAX; ph = f->ins[ph].next) {
             Ins *pi_ = &f->ins[ph], *ni;
             u32 next, init, x, r, r0 = nroot, rr[SR_RMAX], nrr = 0;
@@ -7918,6 +7925,8 @@ static void iv_reduce(Func *fn)
                 else
                     ir_append(f, h, n);
                 sr_subst(R, n, nins0);
+                if (sr_nr < SR_RMAX)
+                    sr_rn[sr_nr] = n, sr_rst[sr_nr++] = st;
                 done++;
                 if (log)
                     fprintf(stderr, "ivsr: %s block %u: factor %ld taken out of a sum\n", f->name ? f->name : "?", h, (long)sr_k[R]);

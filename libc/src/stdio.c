@@ -375,6 +375,24 @@ static void put_bytes(FILE *f, const char *s, size_t n)
         f->flags &= ~F_WRITING;
         return;
     }
+    if (n >= f->cap) {
+        /* a block at least as large as the buffer: what the buffer holds, then the block straight to the file (it went
+           through the buffer, a write of 4 KB at a time: 262,144 system calls for 1 GB in 64 KB pieces, glibc 32,768) */
+        if (f->pos && flush_out(f))
+            return;
+        f->pos = 0;
+        while (n) {
+            long w = write(f->fd, s, n);
+            if (w <= 0) {
+                f->flags |= F_ERR;
+                break;
+            }
+            s += w;
+            n -= (size_t)w;
+        }
+        f->flags &= ~F_WRITING;
+        return;
+    }
     while (n) {
         size_t room = f->cap - f->pos;
         if (room == 0) {

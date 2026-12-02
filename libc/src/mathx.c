@@ -4,6 +4,7 @@
 #define MATH_KERNELS
 #include "mathimpl.h"
 #include "mathtab.h"
+#include "mathin.h"
 
 COUNT_IS(cbrt_poly, 6);
 typedef char erf_tab_count[ERF_TAB_N == 13 ? 1 : -1];
@@ -71,8 +72,17 @@ double expm1(double x)
 
 double log2(double x)
 {
+    u64 ix = d2u(x);
     double h, l, p, pl, s, e;
     int k;
+    if (LOG_NORMAL(ix)) {
+        /* (h + l) / ln 2 + k: |log2 z| < 1/2 <= |k| unless k is 0 */
+        h = log_in(ix, &l, &k);
+        TWOPROD_IN(p, pl, h, INVLN2_H);
+        pl += h * INVLN2_L + l * INVLN2_H;
+        FASTSUM(s, e, (double)k, p);
+        return s + (e + pl);
+    }
     if (log_special(x, &l))
         return l;
     h = log_dd(x, &l, &k);
@@ -190,7 +200,7 @@ void sincos(double x, double *sp, double *cp)
         *sp = *cp = x - x;
         return;
     } else {
-        n = __math_rem_pio2(x, &h, &l);
+        n = ax < PIO2_IN_BITS ? rem_pio2_in(x, &h, &l) : __math_rem_pio2(x, &h, &l);
     }
     s = sin_k(h, l, &lo);
     c = cos_k(h, l, &lo);
@@ -217,7 +227,7 @@ void __mcc_sincospi(double x, double *sp, double *cp)
     r = a - 2.0 * floor(a * 0.5);
     n = (int)floor(2.0 * r + 0.5);
     f = r - 0.5 * n;
-    TWOPROD(h, l, f, PI_H);
+    TWOPROD_IN(h, l, f, PI_H);
     l += f * PI_L;
     s = f == 0.0 ? 0.0 : sin_k(h, l, &lo);
     c = cos_k(h, l, &lo);

@@ -20,7 +20,7 @@ if [ $# -gt 0 ]; then tests="$*"; else
 fi
 if [ -n "$POD_MCC" ]; then
     COPYFILE_DISABLE=1 tar --no-xattrs -cf - mkcuda.sh cuda/hw cuda/include cuda/devinc cuda/errtab.h cuda/algo.c cuda/mc.h libc/src/f16.c \
-        libc/src/math.c libc/src/mathd.c libc/src/mathx.c libc/src/mathimpl.h libc/src/mathtab.h libc/src/int128.c \
+        libc/src/math.c libc/src/mathd.c libc/src/mathx.c libc/src/mathimpl.h libc/src/mathtab.h libc/src/mathin.h libc/src/int128.c \
         $(for t in $tests; do echo $S/$t.cu; done) | \
         $CUDA_SSH "rm -rf $R/tree && mkdir -p $R/tree $R/inst $R/t && cd $R/tree && tar xf - 2>/dev/null; sh mkcuda.sh $POD_MCC $R/inst hw" || { echo "the run time does not build"; exit 1; }
 else

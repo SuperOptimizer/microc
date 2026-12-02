@@ -11,7 +11,7 @@ mkdir -p $W || exit 1
 # The double-precision functions and the 128-bit division are the C library's: its sources, with every function definition marked as
 # code for both sides (a definition starts in the first column with its type and ends with a parenthesis, a comma or its body).
 L=${LIBCSRC:-$H/../../libc/src}
-for f in mathimpl.h mathtab.h math.c mathd.c mathx.c int128.c; do
+for f in mathimpl.h mathtab.h mathin.h math.c mathd.c mathx.c int128.c; do
     sed -E '/^(static )?(inline )?(double|float|int|long|void|u64|u32|i64) [A-Za-z_0-9]+\(.*(\)|,|\{.*)$/s/^/__host__ __device__ /' $L/$f > $W/$f || exit 1
 done
 objs=

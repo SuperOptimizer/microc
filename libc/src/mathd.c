@@ -10,6 +10,7 @@
 #define MATH_KERNELS
 #include "mathimpl.h"
 #include "mathtab.h"
+#include "mathin.h"
 
 /* c[0] + c[1] z + ... + c[n-1] z^(n-1), n >= 2; the even and the odd terms separately, to halve the dependency chain */
 double poly(double z, const double *c, int n)
@@ -286,16 +287,30 @@ int log_special(double x, double *r)
 
 double log(double x)
 {
-    double l;
-    if (log_special(x, &l))
-        return l;
-    return log_dd(x, &l, 0);
+    u64 ix = d2u(x);
+    double h, l;
+    if (!LOG_NORMAL(ix)) {
+        if (log_special(x, &l))
+            return l;
+        return log_dd(x, &l, 0); /* subnormal */
+    }
+    h = log_in(ix, &l, 0);
+    return h + l;
 }
 
 double log10(double x)
 {
+    u64 ix = d2u(x);
     double h, l, p, pl, s, e;
     int k;
+    if (LOG_NORMAL(ix)) {
+        /* (h + l) / ln 10 + k log10(2): |log10 z| < 0.16 < |k log10(2)| unless k is 0 */
+        h = log_in(ix, &l, &k);
+        TWOPROD_IN(p, pl, h, INVLN10_H);
+        pl += h * INVLN10_L + l * INVLN10_H;
+        FASTSUM(s, e, (double)k * LOG10_2_H42, p);
+        return s + (e + (pl + (double)k * LOG10_2_L42));
+    }
     if (log_special(x, &l))
         return l;
     h = log_dd(x, &l, &k);
@@ -494,7 +509,7 @@ double sin_k(double h, double l, double *lo)
 double cos_k(double h, double l, double *lo)
 {
     double zh, zl, z2, hz, w, c, r;
-    TWOPROD(zh, zl, h, h);
+    TWOPROD_IN(zh, zl, h, h);
     hz = 0.5 * zh;
     w = 1.0 - hz;
     z2 = zh * zh;
@@ -512,7 +527,7 @@ double sin(double x)
         return ax < TINY_BITS ? x : sin_k(x, 0.0, &lo);
     if (ax >= INF64)
         return x - x;
-    switch (__math_rem_pio2(x, &h, &l)) {
+    switch (ax < PIO2_IN_BITS ? rem_pio2_in(x, &h, &l) : __math_rem_pio2(x, &h, &l)) {
     case 0: return sin_k(h, l, &lo);
     case 1: return cos_k(h, l, &lo);
     case 2: return -sin_k(h, l, &lo);
@@ -528,7 +543,7 @@ double cos(double x)
         return ax < TINY_BITS ? 1.0 : cos_k(x, 0.0, &lo);
     if (ax >= INF64)
         return x - x;
-    switch (__math_rem_pio2(x, &h, &l)) {
+    switch (ax < PIO2_IN_BITS ? rem_pio2_in(x, &h, &l) : __math_rem_pio2(x, &h, &l)) {
     case 0: return cos_k(h, l, &lo);
     case 1: return -sin_k(h, l, &lo);
     case 2: return -cos_k(h, l, &lo);
@@ -547,11 +562,11 @@ double tan(double x)
     } else if (ax >= INF64) {
         return x - x;
     } else {
-        n = __math_rem_pio2(x, &h, &l);
+        n = ax < PIO2_IN_BITS ? rem_pio2_in(x, &h, &l) : __math_rem_pio2(x, &h, &l);
     }
     sh = sin_k(h, l, &sl);
     ch = cos_k(h, l, &cl);
-    return (n & 1) ? -div_dd(ch, cl, sh, sl) : div_dd(sh, sl, ch, cl);
+    return (n & 1) ? -div_in(ch, cl, sh, sl) : div_in(sh, sl, ch, cl);
 }
 
 /* atan(th + tl) for 0 <= t <= 1 as hi + lo: atan(t) = atan(c) + atan((t - c) / (1 + t c)), c = i/64 */

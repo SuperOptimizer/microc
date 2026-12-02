@@ -22,3 +22,12 @@ cat > M3 <<'M'
 	@echo "default .c.o $<"
 M
 printf 'int x;\n' > k.c; make -f M3 k.o
+# a variable whose value sets the variable itself while it is read (worked out once, then a plain value)
+cat > M4 <<'M'
+ONCE = $(eval ONCE := $(shell echo computed; echo x >> count))$(ONCE)
+LONG = $(eval LONG := $(subst a,bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb,aaaaaaaa))$(words $(LONG)) $(LONG:b%=B)
+all:
+	@echo "$(ONCE) $(ONCE) $(ONCE)"; wc -l < count | tr -d ' '
+	@echo "$(LONG)" | cut -c1-12
+M
+make -f M4

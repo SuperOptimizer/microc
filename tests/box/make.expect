@@ -9,4 +9,7 @@ make: 'x.out' is up to date.
 *** No rule to make target 'x.out'.  Stop.
 cleared 0
 default .c.o k.c
+computed computed computed
+1
+1 B
 exit 0

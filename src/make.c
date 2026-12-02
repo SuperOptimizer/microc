@@ -321,7 +321,13 @@ static void var_expand(Buf *out, const char *name, size_t n)
     if (v->busy)
         fatal("Recursive variable '%s' references itself (eventually)", v->name, 0);
     v->busy = 1;
-    expand(out, v->value);
+    {
+        /* a copy: the text may set the variable it is the value of ("V = $(eval V := $(shell ...))$(V)", which git's
+           Makefile does), and that frees the value being read */
+        char *text = save_str(v->value);
+        expand(out, text);
+        free(text);
+    }
     v->busy = 0;
 }
 

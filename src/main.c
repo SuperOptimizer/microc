@@ -299,8 +299,8 @@ static void linker_options(const char *list)
 /* -std=NAME. The names are gcc's and clang's. cNN and iso9899:YEAR are the standard alone: asm and (before C23)
    typeof are plain identifiers, __STRICT_ANSI__ is defined, trigraphs are read (before C23, which has none);
    gnuNN is the standard with GNU's additions. Said or not, the names with two underscores (__asm__, __typeof__,
-   __inline__) and the builtins are there in every mode. With no -std at all it is gnu89, as it has always been here:
-   gcc 15's default is gnu23 and clang 21's gnu17. A standard for C++ (c++17, gnu++20) is taken as before: mcc's C++ is
+   __inline__) and the builtins are there in every mode. With no -std at all C is gnu23, as in gcc 15 (clang 21: gnu17; mcc
+   itself until 2026-12: gnu89). A standard for C++ (c++17, gnu++20) is taken as before: mcc's C++ is
    one dialect. std_said: 0 none, 1 a C standard, 2 a C++ one. */
 static const struct {
     const char *name;
@@ -1516,6 +1516,17 @@ static int cc_main(const char *argv0, int argc, char **argv)
             opt_aumax = (u32)atoi(getenv("MCC_AUMAX"));
         if (getenv("MCC_AUTOMAX"))
             opt_automax = (u32)atoi(getenv("MCC_AUTOMAX"));
+        if (!std_said && !opt_cuda) {
+            /* no -std: C is gnu23, C23 with GNU's additions (gcc 15's default too). It was gnu89 until 2026-12:
+               a program that needs what C99 took away (implicit int, functions called without a declaration, K&R
+               "f()" that takes anything, bool / true / false as its own names) says -std=gnu89 or gnu17 */
+            opt_std = STD_C23;
+            opt_gnu = opt_c99 = opt_c23 = 1;
+        } else if (!std_said) {
+            /* (a .cu unit after a C file on one command line: as when it stands alone) */
+            opt_std = STD_C89;
+            opt_c99 = opt_c23 = 0;
+        }
         opt_trigraphs = trigraphs_said >= 0 ? trigraphs_said : std_said == 1 && !opt_gnu && opt_std < STD_C23;
         opt_cxx = opt_cuda; /* CUDA is a dialect of C++ */
         pp_init();

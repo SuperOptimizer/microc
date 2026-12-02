@@ -8627,7 +8627,7 @@ static Tag *bind_tag(u32 name, Type *ty)
     return t;
 }
 
-static void static_assert(void);
+static void static_assert_decl(void);
 static void static_init(Sym *s);
 static void ctor_decl(Type *t);
 static Type *rec_resume; /* C++: the type whose body the next record_spec() reads */
@@ -8829,7 +8829,7 @@ body:
         if (accept(T_SEMI))
             continue;
         if (tok.kind == KW(KW_STATIC_ASSERT)) {
-            static_assert();
+            static_assert_decl();
             continue;
         }
         if (opt_cxx && tok.kind == T_IDENT && !lookup(tok.v)) {
@@ -11177,7 +11177,7 @@ static void const_decl(u32 name, Type *ty, int must, u32 loc)
 }
 
 /* Returns 1 if it parsed a function definition. */
-static void static_assert(void)
+static void static_assert_decl(void)
 {
     u32 loc = tok.loc;
     i64 v;
@@ -11256,7 +11256,7 @@ static int declaration(int file_scope)
     Attr at0;
 
     if (tok.kind == KW(KW_STATIC_ASSERT)) {
-        static_assert();
+        static_assert_decl();
         return 0;
     }
     if (opt_cxx && cxx_decl())

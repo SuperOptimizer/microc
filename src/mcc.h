@@ -239,7 +239,7 @@ extern int opt_cuda;           /* CUDA: device code goes to PTX */
 extern int opt_c23, opt_cxx;   /* C23 keywords and syntax; C++ subset */
 extern int opt_check_assume; /* parse.c: -fcheck-assume */
 extern int opt_gnu;         /* 0: a standard without GNU's additions (-std=c99, -ansi): asm and, before C23, typeof are plain identifiers */
-extern int opt_std;         /* the standard: STD_C89 ... (the default is STD_C89 with opt_gnu) */
+extern int opt_std;         /* the standard: STD_C89 ... (with no -std: STD_C23 with opt_gnu for C) */
 extern int opt_std_said;    /* a -std was given (with none, thread_local stays the keyword it has always been here) */
 extern int opt_trigraphs;   /* ??= and the like are read as trigraphs (strict modes before C23, -trigraphs) */
 enum { STD_C89, STD_C94, STD_C99, STD_C11, STD_C17, STD_C23, STD_C2Y };

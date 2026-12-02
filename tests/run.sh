@@ -91,7 +91,7 @@ for src in tests/c/*.c; do
     if cmp -s "$OUT/$name.out" "tests/c/$name.expect"; then ok; else bad "$name (output)"; fi
 done
 
-# --- the same in C99 mode, -std=iso9899:1999 (the default is GNU C89): tests/c99/NAME.c, for what depends on the standard ---
+# --- the same in C99 mode, -std=iso9899:1999: tests/c99/NAME.c, for what depends on the standard ---
 for src in tests/c99/*.c; do
     [ -f "$src" ] || continue
     name=$(basename "$src" .c)
@@ -100,6 +100,17 @@ for src in tests/c99/*.c; do
     fi
     { "$OUT/c99_$name"; echo "exit $?"; } >"$OUT/c99_$name.out" 2>/dev/null
     if cmp -s "$OUT/c99_$name.out" "tests/c99/$name.expect"; then ok; else bad "c99-$name (output)"; fi
+done
+
+# --- and in GNU C89 mode, -std=gnu89: tests/c89/NAME.c, for what C99 and C23 took away ---
+for src in tests/c89/*.c; do
+    [ -f "$src" ] || continue
+    name=$(basename "$src" .c)
+    if ! "$MCC" -std=gnu89 -w -o "$OUT/c89_$name" "$src" 2>"$OUT/c89_$name.err"; then
+        bad "c89-$name (compile)"; continue
+    fi
+    { "$OUT/c89_$name"; echo "exit $?"; } >"$OUT/c89_$name.out" 2>/dev/null
+    if cmp -s "$OUT/c89_$name.out" "tests/c89/$name.expect"; then ok; else bad "c89-$name (output)"; fi
 done
 
 # --- Link-time optimisation: every C test again, then several files at once ---

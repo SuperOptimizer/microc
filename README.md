@@ -1192,8 +1192,11 @@ variable that carries the public key is from memory).
 | C23 | `c23` `c2x` `iso9899:2024` | `gnu23` `gnu2x` | `202311L` |
 | the next one | `c2y` | `gnu2y` | `202500L` |
 
-With no `-std` the language is `gnu89`, as it has always been here (gcc 15 defaults to `gnu23`, clang 22 to `gnu17`),
-with `thread_local` a keyword, which under a `-std` it is from C23 on.
+With no `-std` C is `gnu23` (as in gcc 15; clang 22 defaults to `gnu17`). It was `gnu89` here until December 2026:
+a program that needs what C99 and C23 took away (K&R parameter lists, `f()` that takes any arguments, implicit
+`int`, a function called without a declaration, `bool` / `true` / `false` / `nullptr` / `constexpr` /
+`static_assert` / `thread_local` / `alignas` / `typeof` as its own names) is built with `-std=gnu89` or
+`-std=gnu17`. `.cu` units are not affected (mcc's C++ is one dialect).
 The last `-std` on the command line is the one. `-std=c++NN` and `gnu++NN` are taken for C++ sources; mcc's C++ is
 one dialect.
 
@@ -1216,7 +1219,7 @@ What depends on the standard:
   widths, other `constexpr` initializers) and is the number itself in the generated code at every level. The
   initializer must be constant and hold the object's value exactly (`constexpr unsigned char c = 300;`,
   `constexpr float f = 0.1;` are errors); a pointer must be null. `tests/static.sh` (in `make test`).
-- **`constexpr` functions** (an extension in C, under `-std=c23`; and in `.cu` units, for host and device code):
+- **`constexpr` functions** (an extension in C, from C23 on; and in `.cu` units, for host and device code):
   `constexpr size_t woff(int i) { ... }` is this unit's own, like `static inline`. A call with constant arguments
   is worked out by the compiler (`src/cx.c`, an interpreter of the function's IR as it was read): it must be
   where C wants a constant (array lengths, `static_assert`, `case`, enumerators, the initializer of a `constexpr`

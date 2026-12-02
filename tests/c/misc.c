@@ -43,10 +43,8 @@ int many(int a, int b, int c, int d, int e, int f, int g, int h, int i, int j, l
 {
     return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * h + 9 * i + 10 * j + (int)k + l;
 }
-int old(a, b, c)
-int a;
-char c;
-long b;
+int undeclared(int x); /* (called without a declaration: tests/c89/knr.c) */
+int old(int a, long b, char c) /* (as a K&R definition: tests/c89/knr.c) */
 {
     return a + (int)b + c;
 }

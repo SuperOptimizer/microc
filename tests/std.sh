@@ -10,7 +10,7 @@
 #                            but for u"..." in gnu89 and gnu99 (taken here); gcc 15 differs from clang in four
 #                            programs (it refuses #elifdef under -std=c89 to c17 and a declaration in a for under
 #                            c89, takes a K&R definition under c23, and takes u"..." under gnu99).
-#   and: no -std is gnu89 (with thread_local a keyword); an unknown name is an error that lists the names; -ansi; -trigraphs; unix and linux.
+#   and: no -std is gnu23; an unknown name is an error that lists the names; -ansi; -trigraphs; unix and linux.
 MCC=$1
 D=tests/std
 T=${TMPDIR:-/tmp}/mccstd.$$
@@ -38,8 +38,10 @@ while read -r line; do
     m=${line%% *}; m=${m%:}
     is "keywords -std=$m" "$m:$(kw -std=$m)" "$line"
 done < $D/keywords.expect
-# (no -std: gnu89, but that thread_local is the keyword it has always been here)
-is "keywords with no -std (gnu89)" "gnu89:$(kw) thread_local" "$(grep '^gnu89:' $D/keywords.expect)"
+# (no -std: gnu23)
+is "keywords with no -std (gnu23)" "gnu23:$(kw)" "$(grep '^gnu23:' $D/keywords.expect)"
+printf '#if __STDC_VERSION__ != 202311L || defined __STRICT_ANSI__\n#error not gnu23\n#endif\nint main(void) { bool b = true; return !b; }\n' > $T/d.c
+if "$MCC" -fsyntax-only $T/d.c 2> $T/err; then ok; else bad "no -std is not gnu23: $(head -n 1 $T/err)"; fi
 is "keywords -ansi (c89)" "c89:$(kw -ansi)" "$(grep '^c89:' $D/keywords.expect)"
 
 while read -r n m want; do

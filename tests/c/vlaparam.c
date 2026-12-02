@@ -22,7 +22,7 @@ static int vp(int n, int (*p)[n], int k) { return p[1][k] + (int)sizeof *p; }
 static int cnt(const int n, const char s[static n + 1]) { int c = 0, i; for (i = 0; i < n; i++) c += s[i] == 'a'; return c; }
 static int fp(int n, int (*f)(int m, int a[m]), int a[__restrict n]) { return f(n, a); }
 static int tot(int m, int a[m]) { int s = 0, i; for (i = 0; i < m; i++) s += a[i]; return s + (int)sizeof(int[m]); }
-int old(a, b) int a, b; { return a + b; }
+int old(int a, int b) { return a + b; } /* (as a K&R definition: tests/c89/knr.c) */
 int none() { return 5; }
 int main(void)
 {

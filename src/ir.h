@@ -72,6 +72,9 @@ enum {
     OP_VMATH, /* lane by lane, b (a number, VM_*) of a: x86-64 only (opt_vec.c makes it from calls of sqrtf and the like) */
     OP_XI,    /* x86-64 intrinsic: operands xargs[a .. a+b), c (a number) = its index in x86i_tab (x86i.h).
                  Reads memory when the table says so (gathers); never writes it (stores are OP_STORE) */
+    OP_ASSUME, /* a != 0 where this stands and wherever control comes from here ([[assume(e)]], __builtin_assume,
+                  __builtin_unreachable: a = the constant 0). No value, no code: opt.c's range analysis reads it
+                  (opt_range) and opt_run takes it out before it returns */
     OP_COUNT
 };
 
@@ -252,6 +255,21 @@ void ir_remove(Func *f, u32 v);
 u32 ir_ins(Func *f, int op, int ty, u32 a, u32 b); /* fold, else create and append to f->cur */
 u32 ir_load(Func *f, int ty, int mem, u32 addr);
 void ir_store(Func *f, int mem, u32 addr, u32 val);
+/* opt.c: what is known of an integer value at a place (assumptions, the branches passed, what the value is made of):
+   signed and unsigned bounds, low bits that are 0, whether it is a power of two. Between opt_range_begin and
+   opt_range_end, and only while the function is not changed. opt_range: anywhere in block at_block; opt_range_at:
+   where instruction at_ins stands. opt_range_seed: a fact from outside (device code: threadIdx.x < 256), given
+   before or after opt_range_begin, kept until opt_range_end */
+typedef struct OptRange {
+    i64 smin, smax;
+    u64 umin, umax;
+    u8 zero_bits, pow2;
+} OptRange;
+void opt_range_begin(Func *fn);
+void opt_range(Func *fn, u32 v, u32 at_block, OptRange *out);
+void opt_range_at(Func *fn, u32 v, u32 at_ins, OptRange *out);
+void opt_range_seed(Func *fn, u32 v, i64 smin, i64 smax, u32 zero_bits);
+void opt_range_end(void);
 extern u8 ir_mem_flags; /* flags for the loads and stores made while it is set (IF_PUN) */
 u32 ir_call(Func *f, int ty, u32 callee, const u32 *args, u32 nargs, u32 nfixed, int flags);
 u32 ir_phi(Func *f, u32 blk, int ty); /* arguments filled in later */

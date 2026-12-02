@@ -1678,7 +1678,7 @@ void opt_dce(Func *f)
             if (op == OP_STORE ||
                 (op == OP_CALL && (!(f->ins[v].flags & IF_PURE) || (f->ins[v].flags & (IF_SRET | IF_ASM | IF_ATOMIC | IF_ALLOCA)) ||
                                    nopuredce)) ||
-                op == OP_MEMCPY || op == OP_MEMZERO || op == OP_PARAM || op == OP_VSTORE ||
+                op == OP_MEMCPY || op == OP_MEMZERO || op == OP_PARAM || op == OP_VSTORE || op == OP_ASSUME ||
                 (op == OP_XI && (f->ins[v].flags & XI_EFFECT))) {
                 live[v] = 1;
                 stack[sp++] = v;

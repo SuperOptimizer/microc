@@ -4575,11 +4575,31 @@ u8 *opt_sym_private;
 u32 opt_sym_private_n;
 
 /* (what the passes make has no source location of its own: the line table carries on with the one before) */
+/* the assumptions (OP_ASSUME) go, and what only they read; returns how many there were */
+static int assume_drop(Func *fn)
+{
+    u32 b, v, nx;
+    int n = 0;
+    for (b = 1; b < fn->nblk; b++)
+        for (v = fn->blk[b].first; v; v = nx) {
+            nx = fn->ins[v].next;
+            if (fn->ins[v].op == OP_ASSUME) {
+                ir_remove(fn, v);
+                fn->ins[v].op = OP_NOP;
+                n++;
+            }
+        }
+    if (n)
+        opt_dce(fn);
+    return n;
+}
+
 void opt_run(Func *fn)
 {
     u32 saved = ir_loc;
     ir_loc = 0;
     run_passes(fn);
+    assume_drop(fn); /* (no back end knows them) */
     ir_loc = saved;
 }
 
@@ -4592,6 +4612,7 @@ static void addr_shape(Func *fn);
 static void iv_widen(Func *fn);
 static void unswitch(Func *fn);
 static void peel_loops(Func *fn);
+static int range_apply(void);
 
 /* x86-64 host, before selection: a branch on whether a flag is still set that several tests may have cleared,
        int inside = 1; for (d = 0; d < 3; d++) if (v[d] < 0 || v[d] > P - 1) inside = 0; ... if (!inside) continue;
@@ -5131,6 +5152,1027 @@ static u32 unswitch_one(u32 room, u32 minbr, u32 per, int *slots, u32 peel_h)
 #undef UNSW_SLOT
 #undef UNSW_LOAD
 #undef UNSW_MAP
+
+/* ---- value ranges (SPEC: static-work/SPEC.md, section 4) ----
+   What is known of an integer value at a place: a signed and an unsigned range, low bits known to be 0, "a power
+   of two or 0". Facts come from the assumptions (OP_ASSUME: [[assume(e)]], __builtin_assume, __builtin_unreachable,
+   __builtin_assume_aligned), from the branch a block is come to by, and from what is registered from outside
+   (opt_range_seed: device code's threadIdx and the like). A fact is about an SSA value, which never changes, so it
+   holds wherever its source has been passed: in the blocks the source's block dominates, and after the assumption
+   in its own block. The rest is worked out from the instruction that makes the value and its operands' ranges.
+
+   One analysis for host and device: opt_range_begin(fn) reads the function as it stands (dominators, facts);
+   opt_range / opt_range_at answer until the function is changed; opt_range_end() frees. range_apply (x86-64 host)
+   is the consumer here; device consumers are the PTX back end's. MCC_NORANGE: no fact is read. */
+typedef struct Range {
+    i64 smin, smax;
+    u64 umin, umax;
+    u8 tz;    /* so many low bits are 0 */
+    u8 pow2z; /* a power of two, or 0 */
+} Range;
+
+typedef struct RFact {
+    u32 val, blk, after; /* holds in blk past the instruction of order `after` (0: all of it; RF_END: at its end only), and
+                            below blk; RF_EDGE0 / 1: only on the way from blk's branch to its first / second successor
+                            (what a phi there gets from blk: a loop's counter after the test at the loop's end) */
+    u32 next, eq;        /* eq: the value is this other value (0: none) */
+    Range r;
+} RFact;
+
+#define RF_END 0xffffffffU
+#define RF_EDGE0 0xfffffffdU
+#define RF_EDGE1 0xfffffffeU
+#define RF_DEPTH 4
+static RFact *rf;
+static u32 nrf, caprf, *rf_head, *rf_ord, rf_n;
+static struct RSeed { u32 val; Range r; } *rf_seed;
+static u32 rf_nseed, rf_capseed;
+static int rf_built;
+static u32 rf_lim; /* rf_learn inside a phi: only of values made above this block */
+
+static Range r_full(int ty)
+{
+    Range r;
+    if (ty == IT_I32) {
+        r.smin = -(i64)0x7fffffffL - 1;
+        r.smax = 0x7fffffffL;
+        r.umin = 0;
+        r.umax = 0xffffffffUL;
+    } else {
+        r.smin = (i64)((u64)1 << 63);
+        r.smax = (i64)(~(u64)0 >> 1);
+        r.umin = 0;
+        r.umax = ~(u64)0;
+    }
+    r.tz = 0;
+    r.pow2z = 0;
+    return r;
+}
+
+/* the two ranges say the same thing where they can; returns 0 if nothing is left (a contradiction: not used) */
+static int r_norm(Range *r, int ty)
+{
+    Range fl = r_full(ty);
+    if (r->smin < fl.smin)
+        r->smin = fl.smin;
+    if (r->smax > fl.smax)
+        r->smax = fl.smax;
+    if (r->umax > fl.umax)
+        r->umax = fl.umax;
+    if (r->smin >= 0) {
+        if ((u64)r->smin > r->umin)
+            r->umin = (u64)r->smin;
+        if ((u64)r->smax < r->umax)
+            r->umax = (u64)r->smax;
+    }
+    if (r->umax <= (u64)fl.smax) {
+        if ((i64)r->umin > r->smin)
+            r->smin = (i64)r->umin;
+        if ((i64)r->umax < r->smax)
+            r->smax = (i64)r->umax;
+    }
+    return r->smin <= r->smax && r->umin <= r->umax;
+}
+
+static void r_meet(Range *r, const Range *o)
+{
+    if (o->smin > r->smin)
+        r->smin = o->smin;
+    if (o->smax < r->smax)
+        r->smax = o->smax;
+    if (o->umin > r->umin)
+        r->umin = o->umin;
+    if (o->umax < r->umax)
+        r->umax = o->umax;
+    if (o->tz > r->tz)
+        r->tz = o->tz;
+    r->pow2z |= o->pow2z;
+}
+
+static void r_join(Range *r, const Range *o)
+{
+    if (o->smin < r->smin)
+        r->smin = o->smin;
+    if (o->smax > r->smax)
+        r->smax = o->smax;
+    if (o->umin < r->umin)
+        r->umin = o->umin;
+    if (o->umax > r->umax)
+        r->umax = o->umax;
+    if (o->tz < r->tz)
+        r->tz = o->tz;
+    r->pow2z &= o->pow2z;
+}
+
+static int rf_valid(const RFact *q, u32 blk, u32 ord)
+{
+    if (q->blk == blk) {
+        if (q->after == 0)
+            return 1;
+        if (q->after == RF_EDGE0 || q->after == RF_EDGE1)
+            return ord == q->after;
+        if (q->after == RF_END)
+            return ord >= RF_EDGE0;
+        return ord != 0 && ord > q->after;
+    }
+    if (q->after == RF_EDGE0 || q->after == RF_EDGE1)
+        return 0;
+    return rpo_num[blk] != 0xffffffffU && rpo_num[q->blk] != 0xffffffffU && dominates(q->blk, blk);
+}
+
+static u32 ctz64(u64 x)
+{
+    u32 n = 0;
+    if (!x)
+        return 63;
+    while (!(x & 1))
+        x >>= 1, n++;
+    return n;
+}
+
+static int add_ok(i64 a, i64 b, i64 *o)
+{
+    if ((b > 0 && a > (i64)(~(u64)0 >> 1) - b) || (b < 0 && a < (i64)((u64)1 << 63) - b))
+        return 0;
+    *o = a + b;
+    return 1;
+}
+
+static int mul_ok(i64 a, i64 b, i64 *o)
+{
+    const i64 mx = (i64)(~(u64)0 >> 1), mn = (i64)((u64)1 << 63);
+    if (a == 0 || b == 0) {
+        *o = 0;
+        return 1;
+    }
+    if ((a == -1 && b == mn) || (b == -1 && a == mn))
+        return 0;
+    if (a > 0 ? (b > 0 ? a > mx / b : b < mn / a) : (b > 0 ? a < mn / b : a < mx / b))
+        return 0;
+    *o = a * b;
+    return 1;
+}
+
+static Range range_of(u32 v, u32 blk, u32 ord, int depth)
+{
+    Ins *i;
+    Range r, a, b;
+    int ty, nowrap;
+    u64 c;
+    u32 k;
+    v = ir_resolve(f, v);
+    i = &f->ins[v];
+    ty = i->ty;
+    if (ty != IT_I32 && ty != IT_I64)
+        return r_full(IT_I64);
+    r = r_full(ty);
+    if (ir_is_const(f, v, &c)) {
+        r.smin = r.smax = ty == IT_I32 ? (i64)(i32)(u32)c : (i64)c;
+        r.umin = r.umax = ty == IT_I32 ? (u32)c : c;
+        r.tz = (u8)ctz64(c);
+        r.pow2z = !(c & (c - 1));
+        return r;
+    }
+    nowrap = ty == IT_I32 && (i->op == OP_ADD || i->op == OP_SUB || i->op == OP_MUL || i->op == OP_SHL) &&
+             (i->flags & (opt_dev_fn ? IF_NSWD : IF_NSW)) != 0;
+    if (depth < RF_DEPTH && i->blk)
+        switch (i->op) {
+        case OP_ZEXT8: r.smin = 0, r.smax = 255; break;
+        case OP_ZEXT16: r.smin = 0, r.smax = 65535; break;
+        case OP_SEXT8: r.smin = -128, r.smax = 127; break;
+        case OP_SEXT16: r.smin = -32768, r.smax = 32767; break;
+        case OP_LOAD:
+            if (i->mem == M_8U)
+                r.smin = 0, r.smax = 255;
+            else if (i->mem == M_16U)
+                r.smin = 0, r.smax = 65535;
+            else if (i->mem == M_8S)
+                r.smin = -128, r.smax = 127;
+            else if (i->mem == M_16S)
+                r.smin = -32768, r.smax = 32767;
+            break;
+        case OP_EQ: case OP_NE: case OP_SLT: case OP_SLE: case OP_SGT: case OP_SGE: case OP_ULT: case OP_ULE: case OP_UGT: case OP_UGE: {
+            int oty = f->ins[ir_resolve(f, i->a)].ty, res = -1;
+            r.smin = 0, r.smax = 1;
+            if (oty != IT_I32 && oty != IT_I64)
+                break;
+            if (ir_resolve(f, i->a) == ir_resolve(f, i->b)) {
+                r.smin = r.smax = i->op == OP_EQ || i->op == OP_SLE || i->op == OP_SGE || i->op == OP_ULE || i->op == OP_UGE;
+                break;
+            }
+            a = range_of(i->a, blk, ord, depth + 1);
+            b = range_of(i->b, blk, ord, depth + 1);
+            switch (i->op) {
+            case OP_EQ: case OP_NE: {
+                int ne = a.smax < b.smin || b.smax < a.smin || a.umax < b.umin || b.umax < a.umin ||
+                         (a.tz && b.tz == 0 && b.smin == b.smax && (b.smin & (((i64)1 << (a.tz > 62 ? 62 : a.tz)) - 1)));
+                int eq = a.smin == a.smax && b.smin == b.smax && a.smin == b.smin;
+                res = ne ? i->op == OP_NE : eq ? i->op == OP_EQ : -1;
+                break;
+            }
+            case OP_SLT: res = a.smax < b.smin ? 1 : a.smin >= b.smax ? 0 : -1; break;
+            case OP_SLE: res = a.smax <= b.smin ? 1 : a.smin > b.smax ? 0 : -1; break;
+            case OP_SGT: res = a.smin > b.smax ? 1 : a.smax <= b.smin ? 0 : -1; break;
+            case OP_SGE: res = a.smin >= b.smax ? 1 : a.smax < b.smin ? 0 : -1; break;
+            case OP_ULT: res = a.umax < b.umin ? 1 : a.umin >= b.umax ? 0 : -1; break;
+            case OP_ULE: res = a.umax <= b.umin ? 1 : a.umin > b.umax ? 0 : -1; break;
+            case OP_UGT: res = a.umin > b.umax ? 1 : a.umax <= b.umin ? 0 : -1; break;
+            default: res = a.umin >= b.umax ? 1 : a.umax < b.umin ? 0 : -1; break;
+            }
+            if (res >= 0)
+                r.smin = r.smax = res;
+            break;
+        }
+        case OP_ZEXT32:
+            a = range_of(i->a, blk, ord, depth + 1);
+            r.smin = (i64)a.umin, r.smax = (i64)a.umax;
+            r.tz = a.tz;
+            r.pow2z = a.pow2z;
+            break;
+        case OP_SEXT32:
+            a = range_of(i->a, blk, ord, depth + 1);
+            r.smin = a.smin, r.smax = a.smax;
+            r.tz = a.tz;
+            r.pow2z = a.pow2z && a.smin >= 0;
+            break;
+        case OP_TRUNC:
+            a = range_of(i->a, blk, ord, depth + 1);
+            if (a.smin >= r.smin && a.smax <= r.smax)
+                r.smin = a.smin, r.smax = a.smax;
+            else if (a.umax <= 0xffffffffUL)
+                r.umin = a.umin, r.umax = a.umax;
+            r.tz = a.tz > 32 ? 32 : a.tz;
+            break;
+        case OP_AND:
+            a = range_of(i->a, blk, ord, depth + 1);
+            b = range_of(i->b, blk, ord, depth + 1);
+            if (a.smin >= 0 || b.smin >= 0) {
+                r.smin = 0;
+                r.smax = a.smin >= 0 && b.smin >= 0 ? (a.smax < b.smax ? a.smax : b.smax) : a.smin >= 0 ? a.smax : b.smax;
+            }
+            r.tz = a.tz > b.tz ? a.tz : b.tz;
+            /* (every bit one of them may have is a bit the other is known not to have) */
+            if ((b.smin >= 0 && a.tz < 63 && ((u64)b.smax >> a.tz) == 0) || (a.smin >= 0 && b.tz < 63 && ((u64)a.smax >> b.tz) == 0))
+                r.smin = r.smax = 0;
+            break;
+        case OP_OR: case OP_XOR:
+            a = range_of(i->a, blk, ord, depth + 1);
+            b = range_of(i->b, blk, ord, depth + 1);
+            if (a.smin >= 0 && b.smin >= 0) {
+                u64 m = (u64)(a.smax > b.smax ? a.smax : b.smax), p = 1;
+                while (p <= m && p)
+                    p <<= 1;
+                r.smin = 0;
+                if (p)
+                    r.smax = (i64)(p - 1);
+            }
+            r.tz = a.tz < b.tz ? a.tz : b.tz;
+            break;
+        case OP_SHL:
+            a = range_of(i->a, blk, ord, depth + 1);
+            if (ir_is_const(f, ir_resolve(f, i->b), &c) && c < 62) {
+                i64 lo, hi;
+                if (mul_ok(a.smin, (i64)1 << c, &lo) && mul_ok(a.smax, (i64)1 << c, &hi) &&
+                    (ty == IT_I64 || nowrap || (lo >= r.smin && hi <= r.smax))) {
+                    if (lo > r.smin && lo <= r.smax)
+                        r.smin = lo;
+                    if (hi < r.smax && hi >= r.smin)
+                        r.smax = hi;
+                }
+                r.tz = (u8)(a.tz + c > 63 ? 63 : a.tz + c);
+            }
+            break;
+        case OP_SHR:
+            a = range_of(i->a, blk, ord, depth + 1);
+            if (ir_is_const(f, ir_resolve(f, i->b), &c) && c < 64) {
+                r.umin = a.umin >> c, r.umax = a.umax >> c;
+                if (c)
+                    r.smin = 0, r.smax = (i64)r.umax;
+            }
+            break;
+        case OP_SAR:
+            a = range_of(i->a, blk, ord, depth + 1);
+            if (ir_is_const(f, ir_resolve(f, i->b), &c) && c < 64)
+                r.smin = a.smin >> c, r.smax = a.smax >> c; /* (an arithmetic shift, as every compiler mcc is built by has it) */
+            break;
+        case OP_ADD: case OP_SUB: case OP_MUL: {
+            i64 lo = 0, hi = 0, t[4];
+            int ok;
+            a = range_of(i->a, blk, ord, depth + 1);
+            b = range_of(i->b, blk, ord, depth + 1);
+            if (i->op == OP_ADD)
+                ok = add_ok(a.smin, b.smin, &lo) && add_ok(a.smax, b.smax, &hi);
+            else if (i->op == OP_SUB)
+                ok = b.smax != (i64)((u64)1 << 63) && b.smin != (i64)((u64)1 << 63) && add_ok(a.smin, -b.smax, &lo) &&
+                     add_ok(a.smax, -b.smin, &hi);
+            else {
+                ok = mul_ok(a.smin, b.smin, &t[0]) && mul_ok(a.smin, b.smax, &t[1]) && mul_ok(a.smax, b.smin, &t[2]) &&
+                     mul_ok(a.smax, b.smax, &t[3]);
+                if (ok) {
+                    lo = hi = t[0];
+                    for (k = 1; k < 4; k++) {
+                        if (t[k] < lo)
+                            lo = t[k];
+                        if (t[k] > hi)
+                            hi = t[k];
+                    }
+                }
+            }
+            /* (in 32 bits: the sum as a number, which is the value where it fits, or where the program's own
+               arithmetic stood there, IF_NSW: then it did not wrap. In 64 bits a sum that leaves the range is
+               not known) */
+            if (ok && (ty == IT_I64 || (lo >= r.smin && hi <= r.smax) || nowrap)) {
+                if (ty == IT_I32 && !(lo >= r.smin && hi <= r.smax)) {
+                    if (lo > r.smin && lo <= r.smax)
+                        r.smin = lo;
+                    if (hi < r.smax && hi >= r.smin)
+                        r.smax = hi;
+                } else {
+                    r.smin = lo, r.smax = hi;
+                }
+            }
+            if (i->op == OP_MUL)
+                r.tz = (u8)(a.tz + b.tz > 63 ? 63 : a.tz + b.tz);
+            else
+                r.tz = a.tz < b.tz ? a.tz : b.tz;
+            break;
+        }
+        case OP_UDIV: case OP_UREM: case OP_SDIV: case OP_SREM:
+            a = range_of(i->a, blk, ord, depth + 1);
+            b = range_of(i->b, blk, ord, depth + 1);
+            if (i->op == OP_UDIV && b.umin > 0)
+                r.umin = a.umin / b.umax, r.umax = a.umax / b.umin;
+            else if (i->op == OP_UREM && b.umax > 0)
+                r.umin = 0, r.umax = a.umax < b.umax - 1 ? a.umax : b.umax - 1;
+            else if (i->op == OP_SDIV && a.smin >= 0 && b.smin > 0)
+                r.smin = a.smin / b.smax, r.smax = a.smax / b.smin;
+            else if (i->op == OP_SREM && b.smin > 0) {
+                r.smax = b.smax - 1;
+                r.smin = a.smin >= 0 ? 0 : -(b.smax - 1);
+                if (a.smin >= 0 && a.smax < r.smax)
+                    r.smax = a.smax;
+            }
+            break;
+        case OP_SELECT:
+            a = range_of(i->b, blk, ord, depth + 1);
+            b = range_of(i->c, blk, ord, depth + 1);
+            r = a;
+            r_join(&r, &b);
+            break;
+        case OP_CLZ: case OP_CTZ: case OP_POPCNT:
+            r.smin = 0, r.smax = ty == IT_I32 ? 32 : 64;
+            break;
+        case OP_PHI: {
+            Block *pb = &f->blk[i->blk];
+            u32 n = i->b, j, self = 0, other = 0;
+            Range cr = r;
+            if (n == 2 && pb->npreds == 2) {
+                /* a counter: from its first value by a constant step that does not wrap, it never passes back over it */
+                for (j = 0; j < 2 && !self; j++) {
+                    u32 x = ir_resolve(f, f->xargs[i->a + j]);
+                    Ins *xi = &f->ins[x];
+                    if (xi->op == OP_ADD && xi->blk && (xi->ty == IT_I64 || (xi->flags & (opt_dev_fn ? IF_NSWD : IF_NSW))) &&
+                        ((ir_resolve(f, xi->a) == v && ir_is_const(f, ir_resolve(f, xi->b), &c)) ||
+                         (ir_resolve(f, xi->b) == v && ir_is_const(f, ir_resolve(f, xi->a), &c))) && c)
+                        self = j + 1, other = 1 - j;
+                }
+                if (self && rpo_num[pb->preds[other]] != 0xffffffffU) {
+                    i64 st = ty == IT_I32 ? (i64)(i32)(u32)c : (i64)c;
+                    a = range_of(f->xargs[i->a + other], pb->preds[other], RF_END, depth + 1);
+                    /* (in 64 bits nothing says the sum does not wrap: only small steps from a first value far from
+                       the ends, where wrapping would take 2^50 trips; a hash stepped by a large constant is no counter) */
+                    if (ty == IT_I64 && (st > 4096 || st < -4096 || a.smin < -((i64)1 << 62) || a.smax > ((i64)1 << 62)))
+                        ;
+                    else if (st > 0)
+                        cr.smin = a.smin;
+                    else
+                        cr.smax = a.smax;
+                }
+            }
+            /* and what comes in each way, as it is known on that way (past the test at a loop's end) */
+            if (n >= 1 && n <= 4 && n == pb->npreds) {
+                a = r;
+                for (j = 0; j < n; j++) {
+                    u32 p = pb->preds[j];
+                    const Block *qb = &f->blk[p];
+                    if (rpo_num[p] == 0xffffffffU)
+                        break;
+                    b = range_of(f->xargs[i->a + j], p,
+                                 qb->term == TERM_BR && qb->succ[0] != qb->succ[1] ? (qb->succ[0] == i->blk ? RF_EDGE0 : RF_EDGE1) : RF_END,
+                                 depth + 2);
+                    if (!j)
+                        a = b;
+                    else
+                        r_join(&a, &b);
+                }
+                if (j == n)
+                    r = a;
+            }
+            r_meet(&r, &cr);
+            break;
+        }
+        }
+    if (!r_norm(&r, ty))
+        r = r_full(ty);
+    for (k = 0; k < rf_nseed; k++)
+        if (rf_seed[k].val == v)
+            r_meet(&r, &rf_seed[k].r);
+    if (v < rf_n)
+        for (k = rf_head[v]; k; k = rf[k].next)
+            if (rf_valid(&rf[k], blk, ord))
+                r_meet(&r, &rf[k].r);
+    if (!r_norm(&r, ty))
+        r = r_full(ty); /* (two facts that cannot both hold: the place is not reached; nothing is made of it) */
+    return r;
+}
+
+static void rf_add(u32 val, u32 blk, u32 after, const Range *r, u32 eq)
+{
+    RFact *q;
+    val = ir_resolve(f, val);
+    if (val >= rf_n || f->ins[val].op == OP_CONST || (f->ins[val].ty != IT_I32 && f->ins[val].ty != IT_I64))
+        return;
+    /* only of a value made above the source: one made below it and read back round a loop (through a phi the
+       assumption looked into) is another value by the time it is read under the source again */
+    if (!f->ins[val].blk || rpo_num[f->ins[val].blk] == 0xffffffffU || !dominates(f->ins[val].blk, blk))
+        return;
+    if (eq && (eq >= rf_n || !f->ins[eq].blk || rpo_num[f->ins[eq].blk] == 0xffffffffU || !dominates(f->ins[eq].blk, blk)))
+        return;
+    if (rf_lim && (f->ins[val].blk == rf_lim || !dominates(f->ins[val].blk, rf_lim) ||
+                   (eq && (f->ins[eq].blk == rf_lim || !dominates(f->ins[eq].blk, rf_lim)))))
+        return; /* (above the phi's block, not in it) */
+    /* (one value in another's place only for numbers: a pointer equal to another is still not a way to reach
+       what the other was made from, as the alias tests read it) */
+    if (eq && f->ins[val].ty != IT_I32)
+        return;
+    if (nrf == caprf) {
+        caprf = caprf ? caprf * 2 : 64;
+        rf = (RFact *)xrealloc(rf, caprf * sizeof(RFact));
+    }
+    q = &rf[nrf];
+    q->val = val;
+    q->blk = blk;
+    q->after = after;
+    q->r = *r;
+    q->eq = eq;
+    q->next = rf_head[val];
+    rf_head[val] = nrf++;
+}
+
+/* c is true (truth) or false at the source (blk, after): what that says of the values it is made of */
+static void rf_learn(u32 c, int truth, u32 blk, u32 after, int depth)
+{
+    Ins *i;
+    u64 k;
+    int op, ty;
+    u32 x, y;
+    Range r;
+    c = ir_resolve(f, c);
+    i = &f->ins[c];
+    if (depth > 8 || ir_is_const(f, c, &k))
+        return;
+    op = i->op;
+    if (i->ty == IT_I32 || i->ty == IT_I64) {
+        /* the value itself: 0, or not 0 */
+        r = r_full(i->ty);
+        if (truth)
+            r.umin = 1;
+        else
+            r.smin = r.smax = 0, r.umax = 0;
+        if (truth && op >= OP_EQ && op <= OP_UGE)
+            r.smin = r.smax = 1, r.umax = 1;
+        rf_add(c, blk, after, &r, 0);
+    }
+    if (op == OP_AND && i->ty == IT_I32 && ir_is_bool(f, ir_resolve(f, i->a), 3) && ir_is_bool(f, ir_resolve(f, i->b), 3)) {
+        if (truth) {
+            rf_learn(i->a, 1, blk, after, depth + 1);
+            rf_learn(i->b, 1, blk, after, depth + 1);
+        }
+        return;
+    }
+    if (op == OP_OR && i->ty == IT_I32) {
+        if (!truth) {
+            rf_learn(i->a, 0, blk, after, depth + 1);
+            rf_learn(i->b, 0, blk, after, depth + 1);
+        }
+        return;
+    }
+    if (op == OP_SELECT) {
+        u64 kb = 1, kc = 1;
+        int cb = ir_is_const(f, ir_resolve(f, i->b), &kb), cc = ir_is_const(f, ir_resolve(f, i->c), &kc);
+        if (truth && cc && !kc) {
+            rf_learn(i->a, 1, blk, after, depth + 1);
+            rf_learn(i->b, 1, blk, after, depth + 1);
+        } else if (truth && cb && !kb) {
+            rf_learn(i->a, 0, blk, after, depth + 1);
+            rf_learn(i->c, 1, blk, after, depth + 1);
+        } else if (!truth && cb && kb) {
+            rf_learn(i->a, 0, blk, after, depth + 1);
+            rf_learn(i->c, 0, blk, after, depth + 1);
+        } else if (!truth && cc && kc) {
+            rf_learn(i->a, 1, blk, after, depth + 1);
+            rf_learn(i->b, 0, blk, after, depth + 1);
+        }
+        return;
+    }
+    if (op == OP_PHI) {
+        /* `a && b` as the parser leaves it: 0 from where a failed, b's truth from where it was tested. True: that
+           way was taken, so b holds and so does every test on the way to it */
+        /* The phi was made when its block last ran, and what was tested on the way there was tested before that: of
+           a value made above the phi's block (rf_lim) that still holds at the source, which the phi's block
+           dominates; a value made below it (in a loop the phi heads) is another one by now */
+        Block *pb = &f->blk[i->blk];
+        u32 j, n = 0, w = 0, p = 0, lim0 = rf_lim;
+        if (i->b != pb->npreds || rpo_num[i->blk] == 0xffffffffU || !dominates(i->blk, rf_lim ? rf_lim : blk))
+            return;
+        for (j = 0; j < i->b; j++) {
+            u32 a = ir_resolve(f, f->xargs[i->a + j]);
+            if (ir_is_const(f, a, &k) && (k != 0) != (truth != 0))
+                continue;
+            n++;
+            w = a;
+            p = pb->preds[j];
+        }
+        if (n != 1 || rpo_num[p] == 0xffffffffU)
+            return;
+        rf_lim = i->blk;
+        /* (the tests on the way first: what the last one says of two values is read with their bounds known) */
+        for (j = 0; j < 16 && p != 1 && !dominates(p, blk); j++) {
+            Block *xb = &f->blk[p];
+            if (xb->npreds == 1) {
+                Block *qb = &f->blk[xb->preds[0]];
+                if (qb->term == TERM_BR && qb->succ[0] != qb->succ[1] && qb->arg)
+                    rf_learn(qb->arg, qb->succ[0] == p, blk, after, depth + 2);
+            }
+            if (idom[p] == p)
+                break;
+            p = idom[p];
+        }
+        rf_learn(w, truth, blk, after, depth + 1);
+        rf_lim = lim0;
+        return;
+    }
+    if (op < OP_EQ || op > OP_UGE)
+        return;
+    x = ir_resolve(f, i->a);
+    y = ir_resolve(f, i->b);
+    ty = f->ins[x].ty;
+    if (ty != IT_I32 && ty != IT_I64)
+        return;
+    if (!truth) {
+        static const u8 neg[10] = { OP_NE, OP_EQ, OP_SGE, OP_SGT, OP_SLE, OP_SLT, OP_UGE, OP_UGT, OP_ULE, OP_ULT };
+        op = neg[op - OP_EQ];
+    }
+    if (ir_is_const(f, x, &k) && !ir_is_const(f, y, &k)) {
+        static const u8 sw[10] = { OP_EQ, OP_NE, OP_SGT, OP_SGE, OP_SLT, OP_SLE, OP_UGT, OP_UGE, OP_ULT, OP_ULE };
+        u32 t = x;
+        x = y;
+        y = t;
+        op = sw[op - OP_EQ];
+    }
+    if (ir_is_const(f, y, &k)) {
+        i64 sk = ty == IT_I32 ? (i64)(i32)(u32)k : (i64)k;
+        u64 uk = ty == IT_I32 ? (u32)k : k;
+        Range fl = r_full(ty);
+        Ins *xi = &f->ins[x];
+        r = fl;
+        if (!k && (op == OP_EQ || op == OP_NE) && depth < 8 &&
+            (xi->op == OP_PHI || xi->op == OP_SELECT || xi->op == OP_AND || xi->op == OP_OR || (xi->op >= OP_EQ && xi->op <= OP_UGE)))
+            rf_learn(x, op == OP_NE, blk, after, depth + 1); /* (a truth value tested against 0) */
+        if ((op == OP_ULT || op == OP_ULE) && xi->op == OP_ADD && xi->blk) {
+            /* x + C <= K unsigned: the range test the folder makes of "x >= lo && x <= hi": x in [-C, K - C] */
+            u64 ac;
+            u32 w = ir_resolve(f, xi->a);
+            if (ir_is_const(f, ir_resolve(f, xi->b), &ac) && !(op == OP_ULT && !uk)) {
+                i64 lo = -(ty == IT_I32 ? (i64)(i32)(u32)ac : (i64)ac), hi;
+                u64 span = uk - (u64)(op == OP_ULT);
+                if (span <= (u64)fl.smax && lo > fl.smin && add_ok(lo, (i64)span, &hi) && hi <= fl.smax) {
+                    Range z = fl;
+                    z.smin = lo;
+                    z.smax = hi;
+                    rf_add(w, blk, after, &z, 0);
+                }
+            }
+        }
+        switch (op) {
+        case OP_EQ:
+            r.smin = r.smax = sk, r.umin = r.umax = uk;
+            if (!k) {
+                /* x & M == 0: low bits; x & (x - 1) == 0: a power of two or 0; x % 2^n == 0 */
+                u64 m;
+                Range z = fl;
+                int two = xi->blk && (xi->op == OP_AND || xi->op == OP_UREM || xi->op == OP_SREM); /* (a and b are values) */
+                u32 xa = two ? ir_resolve(f, xi->a) : 0, xb = two ? ir_resolve(f, xi->b) : 0;
+                if (xi->op == OP_AND && (ir_is_const(f, xb, &m) || ir_is_const(f, xa, &m))) {
+                    u32 o = ir_is_const(f, xb, &m) ? xa : xb;
+                    z.tz = (u8)ctz64(~m);
+                    if (z.tz)
+                        rf_add(o, blk, after, &z, 0);
+                } else if (xi->op == OP_AND) {
+                    u32 o;
+                    int s;
+                    for (s = 0; s < 2; s++) {
+                        Ins *d = &f->ins[s ? xa : xb];
+                        o = s ? xb : xa;
+                        if ((d->op == OP_ADD && ir_resolve(f, d->a) == o && ir_is_const(f, ir_resolve(f, d->b), &m) &&
+                             (ty == IT_I32 ? (u32)m == 0xffffffffUL : m == ~(u64)0)) ||
+                            (d->op == OP_SUB && ir_resolve(f, d->a) == o && ir_is_const(f, ir_resolve(f, d->b), &m) && m == 1)) {
+                            z.pow2z = 1;
+                            rf_add(o, blk, after, &z, 0);
+                            break;
+                        }
+                    }
+                } else if ((xi->op == OP_UREM || xi->op == OP_SREM) && ir_is_const(f, xb, &m) && m && !(m & (m - 1))) {
+                    z.tz = (u8)ctz64(m);
+                    rf_add(xa, blk, after, &z, 0);
+                }
+            }
+            break;
+        case OP_NE:
+            if (!k)
+                r.umin = 1;
+            else if (sk == fl.smin)
+                r.smin = sk + 1;
+            else if (sk == fl.smax)
+                r.smax = sk - 1;
+            else
+                return;
+            break;
+        case OP_SLT: if (sk == fl.smin) return; r.smax = sk - 1; break;
+        case OP_SLE: r.smax = sk; break;
+        case OP_SGT: if (sk == fl.smax) return; r.smin = sk + 1; break;
+        case OP_SGE: r.smin = sk; break;
+        case OP_ULT: if (!uk) return; r.umax = uk - 1; break;
+        case OP_ULE: r.umax = uk; break;
+        case OP_UGT: if (uk == fl.umax) return; r.umin = uk + 1; break;
+        default: r.umin = uk; break;
+        }
+        rf_add(x, blk, after, &r, 0);
+        return;
+    }
+    if (op == OP_EQ) {
+        /* the later of the two is the earlier one (which is there wherever the later is) */
+        r = r_full(ty);
+        if (f->ins[x].op == OP_PARAM || (f->ins[y].op != OP_PARAM && x < y))
+            rf_add(y, blk, after, &r, x);
+        else
+            rf_add(x, blk, after, &r, y);
+        return;
+    }
+    if (op >= OP_SLT) {
+        /* x < y, x <= y and the like between two values: each bounds the other by what is known of it here */
+        int uns = op >= OP_ULT, o = uns ? op - (OP_ULT - OP_SLT) : op, strict = o == OP_SLT || o == OP_SGT;
+        Range a, b, fa = r_full(ty), fb = r_full(ty);
+        u32 lo = x, hi = y; /* lo < hi or lo <= hi */
+        if (o == OP_SGT || o == OP_SGE)
+            lo = y, hi = x;
+        /* (as of just past the source: what the same assumption said before this is counted) */
+        a = range_of(lo, blk, after == 0 || after >= RF_EDGE0 ? after : after + 1, 2);
+        b = range_of(hi, blk, after == 0 || after >= RF_EDGE0 ? after : after + 1, 2);
+        if (uns) {
+            if (!(strict && b.umax == 0))
+                fa.umax = b.umax - (u64)strict;
+            if (!(strict && a.umin == r_full(ty).umax))
+                fb.umin = a.umin + (u64)strict;
+        } else {
+            if (!(strict && b.smax == r_full(ty).smin))
+                fa.smax = b.smax - strict;
+            if (!(strict && a.smin == r_full(ty).smax))
+                fb.smin = a.smin + strict;
+        }
+        rf_add(lo, blk, after, &fa, 0);
+        rf_add(hi, blk, after, &fb, 0);
+    }
+}
+
+static void range_free(void)
+{
+    free(rf);
+    free(rf_head);
+    rf = 0;
+    rf_head = rf_ord = 0;
+    nrf = caprf = rf_n = 0;
+    rf_built = 0;
+}
+
+/* the facts of the function as it stands (f); compute_dom's tables are read until range_free */
+static void range_build(void)
+{
+    static int off = -1;
+    u32 k, b, v, ord;
+    if (off < 0)
+        off = getenv("MCC_NORANGE") != 0;
+    range_free();
+    rf_lim = 0;
+    compute_dom();
+    rf_n = f->nins;
+    rf_head = (u32 *)xmalloc((size_t)rf_n * 2 * sizeof(u32));
+    rf_ord = rf_head + rf_n;
+    memset(rf_head, 0, (size_t)rf_n * 2 * sizeof(u32));
+    caprf = 64;
+    rf = (RFact *)xmalloc(caprf * sizeof(RFact));
+    nrf = 1; /* (0: the end of a list) */
+    rf_built = 1;
+    for (b = 1; b < f->nblk; b++)
+        for (v = f->blk[b].first, ord = 1; v; v = f->ins[v].next)
+            rf_ord[v] = ord++;
+    if (off)
+        return;
+    for (k = 0; k < nrpo; k++) {
+        Block *bb;
+        b = rpo[k];
+        bb = &f->blk[b];
+        /* the branch this block is come to by */
+        if (bb->npreds == 1 && b != 1) {
+            Block *pb = &f->blk[bb->preds[0]];
+            if (pb->term == TERM_BR && pb->succ[0] != pb->succ[1] && pb->arg)
+                rf_learn(pb->arg, pb->succ[0] == b, b, 0, 0);
+        }
+        /* ... and the ways its own branch leaves by, where the block there has other ways in */
+        if (bb->term == TERM_BR && bb->succ[0] != bb->succ[1] && bb->arg) {
+            if (f->blk[bb->succ[0]].npreds != 1 && f->blk[bb->succ[0]].phis)
+                rf_learn(bb->arg, 1, b, RF_EDGE0, 0);
+            if (f->blk[bb->succ[1]].npreds != 1 && f->blk[bb->succ[1]].phis)
+                rf_learn(bb->arg, 0, b, RF_EDGE1, 0);
+        }
+        for (v = bb->first; v; v = f->ins[v].next) {
+            Ins *i = &f->ins[v];
+            u64 c;
+            if (i->op != OP_ASSUME)
+                continue;
+            if (ir_is_const(f, ir_resolve(f, i->a), &c)) {
+                /* never reached (__builtin_unreachable, or what an assumption folded to): where this is the first
+                   thing in a block come to by a branch, the branch does not go this way */
+                u32 w;
+                int first = 1;
+                if (c)
+                    continue;
+                for (w = bb->first; w != v && first; w = f->ins[w].next)
+                    first = f->ins[w].op != OP_CALL && f->ins[w].op != OP_STORE && f->ins[w].op != OP_XI;
+                if (first && bb->npreds == 1 && b != 1) {
+                    u32 p = bb->preds[0];
+                    Block *pb = &f->blk[p];
+                    if (pb->term == TERM_BR && pb->succ[0] != pb->succ[1] && pb->arg)
+                        rf_learn(pb->arg, pb->succ[0] != b, p, RF_END, 0);
+                }
+                continue;
+            }
+            rf_learn(i->a, 1, b, rf_ord[v], 0);
+        }
+    }
+}
+
+static void range_out(const Range *r, int ty, OptRange *o)
+{
+    (void)ty;
+    o->smin = r->smin;
+    o->smax = r->smax;
+    o->umin = r->umin;
+    o->umax = r->umax;
+    o->zero_bits = r->tz;
+    o->pow2 = (u8)(r->pow2z && r->umin > 0);
+}
+
+void opt_range_begin(Func *fn)
+{
+    f = fn;
+    ir_resolve_all(f);
+    range_build();
+}
+
+void opt_range(Func *fn, u32 v, u32 at_block, OptRange *out)
+{
+    Range r;
+    f = fn;
+    v = ir_resolve(f, v);
+    if (!rf_built || at_block >= f->nblk || rpo_num[at_block] == 0xffffffffU)
+        r = r_full(f->ins[v].ty == IT_I32 ? IT_I32 : IT_I64);
+    else
+        r = range_of(v, at_block, 0, 0);
+    range_out(&r, f->ins[v].ty, out);
+}
+
+void opt_range_at(Func *fn, u32 v, u32 at_ins, OptRange *out)
+{
+    Range r;
+    f = fn;
+    v = ir_resolve(f, v);
+    if (!rf_built || at_ins >= rf_n || !f->ins[at_ins].blk || rpo_num[f->ins[at_ins].blk] == 0xffffffffU)
+        r = r_full(f->ins[v].ty == IT_I32 ? IT_I32 : IT_I64);
+    else
+        r = range_of(v, f->ins[at_ins].blk, rf_ord[at_ins], 0);
+    range_out(&r, f->ins[v].ty, out);
+}
+
+void opt_range_seed(Func *fn, u32 v, i64 smin, i64 smax, u32 zero_bits)
+{
+    Range r;
+    v = ir_resolve(fn, v);
+    r = r_full(fn->ins[v].ty == IT_I32 ? IT_I32 : IT_I64);
+    r.smin = smin;
+    r.smax = smax;
+    r.tz = (u8)(zero_bits > 63 ? 63 : zero_bits);
+    if (rf_nseed == rf_capseed) {
+        rf_capseed = rf_capseed ? rf_capseed * 2 : 16;
+        rf_seed = (struct RSeed *)xrealloc(rf_seed, rf_capseed * sizeof *rf_seed);
+    }
+    rf_seed[rf_nseed].val = v;
+    rf_seed[rf_nseed++].r = r;
+}
+
+void opt_range_end(void)
+{
+    range_free();
+    free(rf_seed);
+    rf_seed = 0;
+    rf_nseed = rf_capseed = 0;
+}
+
+
+/* is a fact known of v, or of an operand of it, or of theirs (two levels down)? */
+static int range_near(u32 v, u32 nins0, int depth)
+{
+    Ins *i;
+    u32 n;
+    v = ir_resolve(f, v);
+    if (v >= nins0)
+        return 0;
+    if (rf_head[v])
+        return 1;
+    i = &f->ins[v];
+    if (depth >= 2 || !i->blk || i->op == OP_PHI || i->op == OP_CALL || i->op == OP_XI)
+        return i->op == OP_PHI && depth < 2; /* (a phi: perhaps a counter with a bound on the way round) */
+    n = ir_opcount_tab[i->op];
+    if (n == 255 || n == 0)
+        return 0;
+    if (range_near(i->a, nins0, depth + 1))
+        return 1;
+    return n >= 2 && range_near(i->b, nins0, depth + 1);
+}
+
+/* x86-64 host: what follows from the ranges (SPEC section 4, "what must follow"):
+   - an operand known to be one number where it is read is that number (x == C assumed or tested; then the folder:
+     a division by it is the constant's sequence), one known to be another value is that value;
+   - a comparison the ranges decide is its result, and the branch on it goes one way;
+   - x >> n arithmetic of a value known not negative is the logical shift, and the sign's copy (x >> 31) is 0: with
+     the folder that is x / 2^n as one shift; the same value's extension to 64 bits is the zero extension;
+   - x / y and x % y, unsigned or of a value not negative, with y known a power of two: a shift by ctz(y), a mask;
+   - a mask that takes nothing away goes.
+   Returns whether anything changed. MCC_NORANGEAPPLY: off; MCC_RANGELOG. */
+static int range_apply(void)
+{
+    static int off = -1, log, nozext;
+    u32 k, b, v, nx, n = 0, nplace = 0, nins0;
+    if (off < 0) {
+        off = getenv("MCC_NORANGEAPPLY") != 0;
+        log = getenv("MCC_RANGELOG") != 0;
+        nozext = getenv("MCC_RANGEZEXT") == 0;
+    }
+    if (off)
+        return 0;
+    ir_resolve_all(f);
+    range_build();
+    if (log && getenv("MCC_RANGELOG")[0] == '2')
+        ir_dump(f);
+    if (nrf <= 1 && !rf_nseed) {
+        range_free();
+        return 0;
+    }
+    nins0 = rf_n;
+    for (k = 0; k < nrpo; k++) {
+        Block *bb;
+        b = rpo[k];
+        bb = &f->blk[b];
+        for (v = bb->first; v; v = nx) {
+            Ins *i = &f->ins[v];
+            u32 *ops, nops, o, ord, x, y;
+            Range r, a;
+            u64 c;
+            int touched = 0;
+            nx = i->next;
+            if (v >= nins0 || i->op == OP_ASSUME)
+                continue;
+            ord = rf_ord[v];
+            IR_OPS(f, i, ops, nops);
+            for (o = 0; o < nops; o++) {
+                u32 q;
+                x = ir_resolve(f, ops[o]);
+                if (x != ops[o]) {
+                    ops[o] = x; /* (what an earlier step here replaced: the folder sees the new operand) */
+                    touched = 1;
+                }
+                if (x >= nins0 || !rf_head[x])
+                    continue;
+                for (q = rf_head[x]; q; q = rf[q].next)
+                    if (rf[q].eq && rf_valid(&rf[q], b, ord))
+                        break;
+                if (q) {
+                    ops[o] = rf[q].eq;
+                    touched = 1;
+                    continue;
+                }
+                r = range_of(x, b, ord, 0);
+                if (r.smin == r.smax) {
+                    ops[o] = ir_const(f, f->ins[x].ty, (u64)r.smin);
+                    touched = 1;
+                }
+            }
+            i = &f->ins[v];
+            /* (the rest only where something is known of an operand, or of what an operand is made of: the ranges
+               of everything else were the folder's to use when the instruction was made) */
+            if ((i->ty == IT_I32 || i->ty == IT_I64) && i->op != OP_PHI && i->op != OP_CALL && i->op != OP_XI && range_near(v, nins0, 0)) {
+                if (ir_opcount_tab[i->op] != 1 && ir_opcount_tab[i->op] != 2)
+                    goto fold;
+                x = ir_resolve(f, i->a);
+                y = ir_opcount_tab[i->op] == 2 ? ir_resolve(f, i->b) : 0;
+                if (((i->op >= OP_EQ && i->op <= OP_UGE) || i->op == OP_SHR || i->op == OP_SAR || i->op == OP_AND ||
+                     (i->op >= OP_SDIV && i->op <= OP_UREM)) && (f->ins[x].ty == IT_I32 || f->ins[x].ty == IT_I64)) {
+                    /* one number whatever its operands are: a comparison the ranges decide, the sign of a value
+                       not negative (as the folder writes x / 2), a mask of bits known 0 */
+                    r = range_of(v, b, ord, 0);
+                    if (r.smin == r.smax) {
+                        ir_replace(f, v, ir_const(f, i->ty, (u64)r.smin));
+                        n++;
+                        continue;
+                    }
+                }
+                if (i->op == OP_SAR && ir_is_const(f, y, &c)) {
+                    a = range_of(x, b, ord, 0);
+                    if (a.smin >= 0) {
+                        if (c == (i->ty == IT_I32 ? 31u : 63u)) {
+                            ir_replace(f, v, ir_const(f, i->ty, 0));
+                            n++;
+                            continue;
+                        }
+                        i->op = OP_SHR;
+                        touched = 1;
+                    }
+                } else if (i->op == OP_SEXT32 && !nozext && f->ins[x].op != OP_PHI && !(f->ins[x].op == OP_ADD && f->ins[ir_resolve(f, f->ins[x].a)].op == OP_PHI)) {
+                    /* (the zero extension. Not on the host unless asked, MCC_RANGEZEXT: the two cost the same there,
+                       and iv_widen carries sign extensions, not zero extensions, through index arithmetic: ultra's
+                       opt_ns ran 3.7% more instructions with this on) */
+                    a = range_of(x, b, ord, 0);
+                    if (a.smin >= 0) {
+                        i->op = OP_ZEXT32;
+                        nplace++; /* (nothing to fold after it) */
+                    }
+                } else if ((i->op == OP_UDIV || i->op == OP_UREM || i->op == OP_SDIV || i->op == OP_SREM) && !ir_is_const(f, y, &c)) {
+                    Range d = range_of(y, b, ord, 0);
+                    a = range_of(x, b, ord, 0);
+                    if (d.pow2z && d.umin > 0 && (i->op == OP_UDIV || i->op == OP_UREM || (a.smin >= 0 && d.smin > 0))) {
+                        u32 t;
+                        if (i->op == OP_UDIV || i->op == OP_SDIV) {
+                            t = ir_raw(f, OP_CTZ, i->ty, y, 0);
+                            ir_insert_before(f, v, t);
+                            i = &f->ins[v];
+                            i->op = OP_SHR;
+                            i->b = t;
+                        } else {
+                            t = ir_raw(f, OP_ADD, i->ty, y, ir_const(f, i->ty, i->ty == IT_I32 ? 0xffffffffUL : ~(u64)0));
+                            ir_insert_before(f, v, t);
+                            i = &f->ins[v];
+                            i->op = OP_AND;
+                            i->b = t;
+                        }
+                        i->flags = 0;
+                        n++;
+                        continue;
+                    }
+                } else if (i->op == OP_AND && ir_is_const(f, y, &c) && c && !(c & (c + 1))) {
+                    a = range_of(x, b, ord, 0);
+                    if (a.umax <= c) {
+                        ir_replace(f, v, x);
+                        n++;
+                        continue;
+                    }
+                }
+            }
+        fold:
+            if (touched) {
+                u32 nv = f->ins[v].op >= OP_ADD && f->ins[v].op <= OP_ASMOUT ? ir_fold_at(f, v) : 0; /* (as gvn: what the folder knows) */
+                if (nv)
+                    ir_replace(f, v, nv);
+                n++;
+            }
+        }
+        if (bb->arg && (bb->term == TERM_BR || bb->term == TERM_RET)) {
+            u32 x = ir_resolve(f, bb->arg);
+            u64 c;
+            if (x < nins0 && !ir_is_const(f, x, &c) && (f->ins[x].ty == IT_I32 || f->ins[x].ty == IT_I64)) {
+                Range r = range_of(x, b, RF_END, 0);
+                if (r.smin == r.smax) {
+                    bb->arg = ir_const(f, f->ins[x].ty, (u64)r.smin);
+                    n++;
+                }
+            }
+        }
+    }
+    if (log && (n || nplace))
+        fprintf(stderr, "range %s: %lu facts, %lu changes, %lu sign extensions\n", f->name ? f->name : "?", (unsigned long)(nrf - 1),
+                (unsigned long)n, (unsigned long)nplace);
+    range_free();
+    return n != 0;
+}
 
 /* ---- a loop that runs a known number of times, as that many copies ----
    x86-64 host, -O3. The parser unrolls a loop whose count it can read (UNROLL_HOST_N); a count that became a constant
@@ -7104,6 +8146,20 @@ static void run_passes(Func *fn)
         } while (simplify_cfg() && --rounds);
         ir_resolve_all(f);
     }
+    /* (x86-64: what the assumptions and the branches passed say. After the rounds above and with a value numbering
+       of its own behind it: measured on ultra, each cheaper place (before the rounds, between them, without the
+       numbering) kept the compile time and lost the gain: emul2, refmx 2.5%, targets 3.8% fewer instructions) */
+    if (!opt_dev_fn && !opt_cuda && opt_arch == ARCH_X64 && opt_level >= 1 && range_apply()) {
+        int rounds = opt_level >= 3 ? 2 : 1;
+        ir_resolve_all(f);
+        gvn();
+        ir_resolve_all(f);
+        while (rounds-- > 0 && simplify_cfg()) {
+            ir_resolve_all(f);
+            gvn();
+            ir_resolve_all(f);
+        }
+    }
     if (!opt_dev_fn && !opt_cuda && opt_arch == ARCH_X64 && opt_level >= 3 && !opt_size) {
         peel_loops(fn);
         f = fn;
@@ -7150,6 +8206,9 @@ static void run_passes(Func *fn)
     if (!opt_dev_fn && !opt_cuda && opt_arch == ARCH_X64 && opt_level >= 2 && !opt_size && opt_glibc && opt_obj && !getenv("MCC_NOSINCOS") &&
         fuse_sincos())
         ir_resolve_all(f);
+    /* (the host has read its assumptions, range_apply: they go before the loops are copied and made vectors) */
+    if (!opt_dev_fn && !opt_cuda && opt_arch == ARCH_X64)
+        assume_drop(f);
     /* (before the vectoriser: the scalar passes that tidy up after it do not know vector code) */
     if (!opt_dev_fn && !opt_cuda && opt_arch == ARCH_X64 && opt_level >= 2 && !opt_size) {
         unswitch(fn);

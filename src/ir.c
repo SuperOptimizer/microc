@@ -347,7 +347,7 @@ static void opcount_init(void)
             break;
         case OP_COPY: case OP_NEG: case OP_NOT: case OP_FNEG: case OP_LOAD: case OP_MEMZERO: case OP_PIN:
         case OP_VSPLAT: case OP_VSUM: case OP_ISCONST: case OP_CLZ: case OP_CTZ: case OP_BSWAP: case OP_POPCNT: case OP_BITCAST:
-        case OP_ASMOUT: case OP_TLS: case OP_BYVAL: case OP_VMATH:
+        case OP_ASMOUT: case OP_TLS: case OP_BYVAL: case OP_VMATH: case OP_ASSUME:
             ir_opcount_tab[op] = 1;
             break;
         default:
@@ -1710,7 +1710,7 @@ static const char *const op_names[OP_COUNT] = {
     "sitof", "uitof", "ftosi", "ftoui", "fext", "ftrunc", "umulh", "smulh", "isconst", "clz", "ctz", "bswap", "popcnt",
     "bitcast", "tls", "asmout",
     "load", "store", "call", "memcpy", "memzero", "vastart", "select", "frameaddr", "pin", "byval",
-    "vload", "vstore", "vsplat", "vsum", "vsmax", "vsmin", "vumax", "vumin", "viota", "vmath", "xi"
+    "vload", "vstore", "vsplat", "vsum", "vsmax", "vsmin", "vumax", "vumin", "viota", "vgather", "vmath", "xi", "assume"
 };
 static const char *const ty_names[] = { "void", "i32", "i64", "f32", "f64", "v128", "v256" };
 static const char *const mem_names[] = { "s8", "u8", "s16", "u16", "m32", "m64", "f32", "f64", "v128", "v256" };

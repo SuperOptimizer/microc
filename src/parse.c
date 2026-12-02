@@ -353,7 +353,7 @@ static void ns_add(u32 id)
     ns_ids[id] = 1;
 }
 
-static Token attrq[64]; /* the tokens a [[gnu::...]] attribute was turned into */
+static Token attrq[256]; /* the tokens a [[gnu::...]] attribute was turned into ([[assume(e)]]: __builtin_assume(e)) */
 static u32 attrq_n, attrq_i;
 
 static void fetch(Token *t)
@@ -380,12 +380,12 @@ static void fetch(Token *t)
             /* [[attributes]]: those written gnu::name become __attribute__((name)), the standard ones are dropped */
             pp_next(&pushback);
             if (pushback.kind == T_LBRACK) {
-                int depth = 2, gnu = 0, any = 0, start = 1;
+                int depth = 2, gnu = 0, any = 0, start = 1, raw = 0;
                 u32 loc = t->loc;
                 Token x;
                 attrq_n = attrq_i = 0;
 #define AQ(K, V) do { \
-        if (attrq_n >= 60) error_at(loc, "attribute too long"); \
+        if (attrq_n >= 250) error_at(loc, "attribute too long"); \
         memset(&x, 0, sizeof x); x.kind = (u8)(K); x.v = (V); x.loc = loc; attrq[attrq_n++] = x; \
     } while (0)
                 AQ(T_IDENT, intern_cstr("__attribute__"));
@@ -401,6 +401,20 @@ static void fetch(Token *t)
                         error_at(t->loc, "unterminated attribute");
                     if (depth < 2)
                         continue;
+                    if (raw) {
+                        if (attrq_n >= 250)
+                            error_at(loc, "attribute too long");
+                        attrq[attrq_n++] = *t;
+                        continue;
+                    }
+                    if (start && !any && depth == 2 && t->kind == T_IDENT && strcmp(intern_str(t->v), "assume") == 0) {
+                        /* C23 [[assume(e)]]: the statement __builtin_assume(e) (what follows it to the brackets' end) */
+                        attrq_n = 0;
+                        AQ(T_IDENT, intern_cstr("__builtin_assume"));
+                        raw = 1;
+                        any = 1;
+                        continue;
+                    }
                     if (depth == 2 && t->kind == T_COMMA) {
                         start = 1;
                         gnu = 0;
@@ -419,13 +433,15 @@ static void fetch(Token *t)
                             AQ(T_COMMA, 0);
                         gnu = 2;
                         any = 1;
-                        if (attrq_n >= 60)
+                        if (attrq_n >= 250)
                             error_at(loc, "attribute too long");
                         attrq[attrq_n++] = *t;
                     }
                 }
-                AQ(T_RPAREN, 0);
-                AQ(T_RPAREN, 0);
+                if (!raw) {
+                    AQ(T_RPAREN, 0);
+                    AQ(T_RPAREN, 0);
+                }
 #undef AQ
                 if (!any)
                     attrq_n = 0;
@@ -4982,8 +4998,25 @@ static int builtin(Expr *e)
         rvalue(e);
         if (!keep)
             convert(e, ty_long);
-        while (accept(T_COMMA))
-            assign_expr(&x); /* (evaluated: "__builtin_expect (c, z++)" counts z up) */
+        {
+            u32 nargs = 0;
+            u64 al = 0;
+            while (accept(T_COMMA)) {
+                assign_expr(&x); /* (evaluated: "__builtin_expect (c, z++)" counts z up) */
+                if (keep && !nargs++) {
+                    rvalue(&x);
+                    if (!ir_is_const(F, x.v, &al))
+                        al = 0;
+                }
+            }
+            /* __builtin_assume_aligned(p, a): p, and the assumption that p's low bits are 0 (opt.c, opt_range) */
+            if (keep && nargs == 1 && al > 1 && !(al & (al - 1)) && F->cur && F != const_func && type_ir(e->ty) == IT_I64 &&
+                (opt_level >= 1 || cur_fn_dev || opt_dev_parse || opt_cuda) && !getenv("MCC_NOASSUME")) {
+                u32 m = ir_ins(F, OP_AND, IT_I64, e->v, ir_const(F, IT_I64, al - 1));
+                u32 c = ir_ins(F, OP_EQ, IT_I32, m, ir_const(F, IT_I64, 0));
+                ir_append(F, F->cur, ir_raw(F, OP_ASSUME, IT_VOID, c, 0));
+            }
+        }
         expect(T_RPAREN);
         return 1;
     }
@@ -5248,22 +5281,62 @@ static int builtin(Expr *e)
         set_expr(e, type_ptr(ty_void), v, 0);
         return 1;
     }
-    if (strcmp(b, "assume") == 0) {
-        /* __builtin_assume(e): e is true here; it is not evaluated (read into a block that is never run). What it
-           says is not used yet. (It was no builtin at all: an implicit declaration in C and a link error, "not
-           declared" in C++ and in device code.) */
-        u32 keep;
+    if (strcmp(b, "assume") == 0 || strcmp(b, "unreachable") == 0) {
+        /* __builtin_assume(e), C23's [[assume(e)]] (fetch): e holds here, and is not evaluated. It is read into a
+           block of its own; where it writes or calls nothing, an OP_ASSUME of its truth stands at that block's end
+           (opt.c's range analysis reads it, opt_run takes it out); where it does, or nothing is optimised, the
+           block is not come to. __builtin_unreachable() is the assumption of 0. MCC_NOASSUME: none is made. */
+        int on = (opt_level >= 1 || cur_fn_dev || opt_dev_parse || opt_cuda) && !getenv("MCC_NOASSUME") && F != const_func;
+        u32 loc = tok.loc;
         next();
         expect(T_LPAREN);
-        keep = F->cur;
-        F->cur = ir_new_block(F);
-        assign_expr(&x);
-        F->cur = keep;
-        expect(T_RPAREN);
+        if (b[0] == 'u') {
+            expect(T_RPAREN);
+            if (on && F->cur)
+                ir_append(F, F->cur, ir_raw(F, OP_ASSUME, IT_VOID, ir_const(F, IT_I32, 0), 0));
+        } else if (!F->cur || F == const_func) {
+            assign_expr(&x);
+            expect(T_RPAREN);
+        } else {
+            u32 pre = F->cur, eb = ir_new_block(F), after = ir_new_block(F), n0, ns0, c, v;
+            int impure = 0;
+            ir_jmp(F, eb);
+            F->cur = eb;
+            n0 = F->nins;
+            ns0 = F->nslots;
+            assign_expr(&x);
+            rvalue(&x);
+            c = to_bool(&x);
+            expect(T_RPAREN);
+            for (v = n0; v < F->nins && !impure; v++) {
+                Ins *i = &F->ins[v];
+                if (!i->blk)
+                    continue;
+                if (i->op == OP_STORE)
+                    impure = !(F->ins[i->a].op == OP_SLOT && F->ins[i->a].a >= ns0); /* (a && b keeps its value in a temporary) */
+                else if (i->op == OP_CALL)
+                    impure = !(i->flags & IF_PURE);
+                else if (i->op == OP_MEMCPY || i->op == OP_MEMZERO || i->op == OP_VSTORE || (i->op == OP_XI && (i->flags & XI_EFFECT)))
+                    impure = 1;
+            }
+            if (F->cur) {
+                if (on && !impure)
+                    ir_append(F, F->cur, ir_raw(F, OP_ASSUME, IT_VOID, c, 0));
+                ir_jmp(F, after);
+            }
+            F->cur = after;
+            if (impure || !on) {
+                F->blk[pre].succ[0] = after;
+                F->blk[eb].npreds = 0;
+                ir_add_pred(F, after, pre);
+                if (impure)
+                    warn_at(loc, "the assumption writes or calls something: it is not evaluated, and ignored");
+            }
+        }
         set_expr(e, ty_void, 0, 0);
         return 1;
     }
-    if (strcmp(b, "unreachable") == 0 || strcmp(b, "prefetch") == 0) {
+    if (strcmp(b, "prefetch") == 0) {
         next();
         expect(T_LPAREN);
         while (tok.kind != T_RPAREN) {

@@ -18,4 +18,5 @@ void run(float *out, const float *in, int n, int j)
 {
     conv_s<<<(n + 255) / 256, 256>>>(TAB[1], out, in, n);
     conv_s<<<(n + 255) / 256, 256>>>(TAB[j], out, in, n);
+    conv_s<<<4, 256, 64>>>(TAB[3], out, in, n); /* (so only the block is the same at every launch of that row's kernel) */
 }

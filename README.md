@@ -1250,8 +1250,13 @@ What depends on the standard:
   an instance. An instance is named after the function, `$S` and 16 hexadecimal digits, the FNV-1a hash of the
   value's members in the order they are declared: `conv_s$S39a845f2149180ac`, for a kernel its PTX `.entry` name.
   `mcc --static-map` prints each instance's name, its value as an initializer, and the table rows that have it.
-  Such a function has no address and is called only in the unit that defines it. More than 256 instances of one
-  function: a warning.
+  Such a function has no address and is called only in the unit that defines it, after its definition; it cannot
+  be a template (its static parameter is what the template's parameters were for). More than 256 instances of one
+  function: a warning. A kernel instance needs no `cudaFuncSetAttribute` for its dynamic shared memory (which
+  would want its address): mcudahw's launch raises that limit itself. Of each kernel instance's launches the
+  compiler notes what they all have in common where it is written as a constant (grid x, y, z, block x, y, z,
+  shared bytes: `conv_s<<<g, 256, 64>>>(...)` at every site gives block 256, 1, 1 and 64 bytes), for the PTX back
+  end (`--static-map` shows it in a fourth column, `?` where the sites differ or the number is the run's).
 - **the standard alone (`cNN`):** `__STRICT_ANSI__` is defined (the GNU C library's headers then declare only what
   that standard has, unless `_GNU_SOURCE` or the like is defined); trigraphs are read (before C23, which has none;
   `-trigraphs` and `-fno-trigraphs` say so for any mode); `unix` and `linux` are not macros.

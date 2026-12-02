@@ -40,6 +40,8 @@ if "$MCC" -isystem cuda/devinc -include cuda/devinc/mcuda_device.h -O2 --ptx-out
 # [[mcc::static]]: ms.c above; its instances by name and value; ms.cu: three kernels for four rows, the launches
 is "ms.c: --static-map" "$("$MCC" --static-map -c -o $T/ms.o $D/ms.c 2>&1 | grep '^conv' | sort | tr '\t\n' '| ')" \
    "conv\$S22fbdc191824dc5c|{.ci = 8, .co = 8, .relu = false, .k = {1, 2}}| OLD[0] conv\$S2845193a13470f1f|{.ci = 64, .co = 64, .relu = false, .k = {1, 1}}| TAB[1] conv\$S300549fc26f7c12f|{.ci = 16, .co = 32, .relu = true, .k = {1, 2}}| conv\$S3594ecdb7f7e31a5|{.ci = 8, .co = 16, .relu = false, .k = {5, 7}}| TAB[3] conv\$S39a845f2149180ac|{.ci = 32, .co = 64, .relu = true, .k = {3, 3}}| TAB[0] TAB[2] conv\$S60769026f5064a14|{.ci = 16, .co = 8, .relu = true, .k = {2, 2}}| OLD[1] "
+is "ms.cu: what the launches of each instance have in common" "$("$MCC" -isystem cuda/devinc -include cuda/devinc/mcuda_device.h -O2 --static-map -c -o $T/msm.o $D/ms.cu 2>&1 | grep conv_s | cut -f2,4 | sort | tr '\t\n' '| ')" \
+   "{.ci = 32, .co = 64, .relu = true, .k = {3, 3}}|grid ?,1,1 block 256,1,1 shared 0 {.ci = 64, .co = 64, .relu = false, .k = {1, 1}}|grid ?,1,1 block 256,1,1 shared 0 {.ci = 8, .co = 16, .relu = false, .k = {5, 7}}|grid ?,1,1 block 256,1,1 shared ? "
 if "$MCC" -isystem cuda/devinc -include cuda/devinc/mcuda_device.h -O2 --ptx-out=$T/ms.ptx -c -o $T/msc.o $D/ms.cu 2> $T/err; then
     is "ms.cu: the kernels" "$(grep -c '^\.visible \.entry _Z6conv_s3rowPfPKfi\$S[0-9a-f]*(.*)$' $T/ms.ptx)" 3
     is "ms.cu: a device function's instance is its number" "$(grep -c 'mov.b32 %r[0-9]*, 35;' $T/ms.ptx)" 1

@@ -327,6 +327,8 @@ static int launch_stop; /* CUDA: reading the <<<...>>> of a kernel launch, where
 static struct Launch {
     int on;
     u32 grid, block, shm, stream;
+    u32 kv[7]; /* what of the launch is a constant where it is written: grid x y z, block x y z, shared bytes ... */
+    u8 kmask;  /* ... bit k: kv[k] is */
 } launch;
 static Expr sv_val;            /* value of the last statement of a statement expression */
 static int sv_pending, sv_has; /* the next statement is asked for its value; it had one */
@@ -3734,6 +3736,8 @@ typedef struct MsInst {
     Sym *fn;
     u32 val;     /* the constexpr object with the value */
     Buf rows;    /* --static-map: the table rows that have this value */
+    u32 fact[7]; /* a kernel: what every launch of the instance has in common, as struct Launch's kv and kmask: the */
+    u8 fact_mask, launched; /* numbers that are the same constant at each of its launch sites (the PTX back end's) */
     struct MsInst *next;
 } MsInst;
 
@@ -3753,6 +3757,28 @@ static MsInst *ms_cur; /* the instance whose body is being read */
 static int param_mstatic; /* the parameter list just read has a [[mcc::static]] parameter */
 int opt_static_map;
 static void ms_pend(Ms *m, MsInst *in);
+static void lazy_facts(u32 sym, const u32 *v, u8 mask);
+
+/* The instance in is launched at a site with these constants (lc 0: called, not launched). */
+static void ms_site(MsInst *in, const struct Launch *lc)
+{
+    u8 m;
+    int k;
+    if (!lc || !lc->on)
+        return;
+    m = lc->kmask;
+    if (in->launched) {
+        m &= in->fact_mask;
+        for (k = 0; k < 7; k++)
+            if (((m >> k) & 1) && in->fact[k] != lc->kv[k])
+                m &= (u8)~(1 << k);
+    } else {
+        memcpy(in->fact, lc->kv, sizeof in->fact);
+    }
+    in->launched = 1;
+    in->fact_mask = m;
+    lazy_facts(sym_obj(in->fn), in->fact, m);
+}
 
 /* The members of an object of type t at off, in the order they are declared: their bytes go to key (if it is
    one) from the object at p; 0 if the type has something a static parameter cannot be (a pointer). */
@@ -3986,7 +4012,7 @@ static u32 ms_base(u32 v, i64 *off, int *rest)
 /* The argument *a for the static parameter of m at a call or launch. A constant value: returns its instance
    (*idx 0). An element of a constant table at an index of the run: an instance for every row; returns 0, *tab is
    a new table of the rows' functions (kernels: of their names) and *idx the index as a value. */
-static MsInst *ms_arg(Ms *m, Expr *a, u32 loc, u32 *tab, u32 *idx, int kernel)
+static MsInst *ms_arg(Ms *m, Expr *a, u32 loc, u32 *tab, u32 *idx, const struct Launch *lc)
 {
     Type *pt = m->ty->params[0];
     u64 size = type_size(pt), n, k;
@@ -4028,7 +4054,8 @@ static MsInst *ms_arg(Ms *m, Expr *a, u32 loc, u32 *tab, u32 *idx, int kernel)
             u32 target;
             sprintf(row, " %.40s[%lu]", O->syms[bsym].name ? intern_str(O->syms[bsym].name) : "(table)", (unsigned long)k);
             buf_put(&in->rows, row, strlen(row));
-            if (kernel) {
+            ms_site(in, lc);
+            if (lc && lc->on) {
                 const char *kn = intern_str(in->fn->asmname);
                 target = string_sym((const u8 *)kn, strlen(kn) + 1);
             } else {
@@ -4072,7 +4099,19 @@ static void ms_map(void)
             memset(&b, 0, sizeof b);
             ms_text(m->ty->params[0], 0, O->sec[SEC_CONST].p + O->syms[in->val].value, &b);
             buf_put(&b, "", 1);
-            printf("%s\t%s\t%.*s\n", intern_str(in->fn->asmname), (const char *)b.p, (int)in->rows.len, in->rows.len ? (const char *)in->rows.p : "");
+            printf("%s\t%s\t%.*s", intern_str(in->fn->asmname), (const char *)b.p, (int)in->rows.len, in->rows.len ? (const char *)in->rows.p : "");
+            if (in->launched) {
+                /* what every launch of it has in common: grid x y z, block x y z, shared bytes; ? where they differ or are not constants */
+                static const char *const nm[7] = {"\tgrid ", ",", ",", " block ", ",", ",", " shared "};
+                int k;
+                for (k = 0; k < 7; k++) {
+                    if ((in->fact_mask >> k) & 1)
+                        printf("%s%lu", nm[k], (unsigned long)in->fact[k]);
+                    else
+                        printf("%s?", nm[k]);
+                }
+            }
+            printf("\n");
             free(b.p);
         }
     ms_all = 0;
@@ -4277,8 +4316,9 @@ static void call(Expr *e)
             assign_expr(&a);
             accept(T_COMMA);
         }
-        in = ms_arg(msm, &a, loc, &tab, &idx, lc.on);
+        in = ms_arg(msm, &a, loc, &tab, &idx, &lc);
         if (in) {
+            ms_site(in, &lc);
             ft = in->fn->ty;
             callee = ir_addr(F, sym_obj(in->fn), 0);
         } else {
@@ -7980,6 +8020,7 @@ static void launch_config(u32 loc)
     next();
     saved_stop = launch_stop;
     launch_stop = 2; /* only the closing >>> ends an expression */
+    launch.kmask = 0;
     for (;;) {
         if (n == 4)
             error_at(loc, "too many launch parameters");
@@ -8001,7 +8042,17 @@ static void launch_config(u32 loc)
             dims[k] = c[k].v;
         } else {
             u32 t = ir_slot_addr(F, ir_new_slot(F, 12, 4), 0);
+            u64 kc;
             convert(&c[k], ty_uint);
+            if (ir_is_const(F, c[k].v, &kc)) {
+                /* an integer: (n, 1, 1) */
+                launch.kv[3 * k] = (u32)kc;
+                launch.kv[3 * k + 1] = launch.kv[3 * k + 2] = 1;
+                launch.kmask |= (u8)(7 << (3 * k));
+            } else {
+                launch.kv[3 * k + 1] = launch.kv[3 * k + 2] = 1;
+                launch.kmask |= (u8)(6 << (3 * k));
+            }
             ir_store(F, M_32, t, c[k].v);
             {
                 u32 sq70_ = ir_const(F, IT_I32, 1);
@@ -8028,6 +8079,13 @@ static void launch_config(u32 loc)
     launch.block = dims[1];
     launch.shm = n > 2 ? c[2].v : ir_const(F, IT_I64, 0);
     launch.stream = n > 3 ? c[3].v : ir_const(F, IT_I64, 0);
+    {
+        u64 kc;
+        if (ir_is_const(F, launch.shm, &kc) && kc <= 0xffffffffUL) {
+            launch.kv[6] = (u32)kc;
+            launch.kmask |= 64;
+        }
+    }
 }
 
 static void primary(Expr *e)
@@ -13743,6 +13801,11 @@ typedef struct LazyFn {
     u32 maxntid; /* a kernel's launch_bounds */
     u32 cluster; /* and its cluster_dims */
     u32 maxnreg; /* and its maxnreg */
+    /* a kernel that is an instance of one with a [[mcc::static]] parameter: what all its launches have in common.
+       fact_mask bit 0-2: fact_grid[0..2] is the grid's x / y / z at every launch; bit 3-5: fact_block; bit 6:
+       fact_shared, the bytes of dynamic shared memory. 0: nothing is known (and for every other kernel) */
+    u32 fact_grid[3], fact_block[3], fact_shared;
+    u8 fact_mask;
 } LazyFn;
 
 static LazyFn *lazy;
@@ -13766,6 +13829,15 @@ static LazyFn *lazy_fn(u32 sym)
         nlazy = n;
     }
     return &lazy[sym];
+}
+
+static void lazy_facts(u32 sym, const u32 *v, u8 mask)
+{
+    LazyFn *lf = lazy_fn(sym);
+    memcpy(lf->fact_grid, v, sizeof lf->fact_grid);
+    memcpy(lf->fact_block, v + 3, sizeof lf->fact_block);
+    lf->fact_shared = v[6];
+    lf->fact_mask = mask;
 }
 
 static u32 *defer_gen, ndefer_gen, capdefer_gen; /* functions to generate at the end of the unit, in order */

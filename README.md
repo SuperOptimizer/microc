@@ -865,6 +865,12 @@ source with its own start-up, system calls and thread-local layout.
                                            # against gas, the calling convention against gcc both ways
     make test-x64-self                     # mcc cross-built, then building itself there: stage 2 = stage 3,
                                            # and = the cross-built one; test-x64-pgo: also with a profile
+    make test-asan                         # make test and test-x64 with a stage 0 that checks itself: the address
+                                           # and undefined-behaviour sanitizers, and every growing table moved on
+                                           # each addition (a stale pointer into the instructions is then seen
+                                           # wherever the tests go). 16 minutes, so not part of `make test`: run
+                                           # it before a push that touches src/opt*.c, parse.c, ptx.c or ir.c.
+                                           # ASAN_SURVEY=1 sh tests/asan.sh TARGETS: any build, all complaints
     make ulibs-x64 test-ulibs-x64          # the third-party libraries and their tests
     make fuzz-x64 FUZZ_FIRST=1 FUZZ_COUNT=200   # random programs against the machine's C compiler
 

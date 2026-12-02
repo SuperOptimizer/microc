@@ -759,9 +759,37 @@ static u64 run(CxFn *c, u64 *args, u32 nargs, Frame *up)
    of a constexpr function. 1: *val is the value (of the call's type; floating values as their bits), and for a
    function that returns a structure the ret_size bytes of it are in a new block *bytes (the caller frees it), bytes
    without a value as 0. 0: not a constant; *reason says why and *loc where (0: nowhere in particular). */
+/* The arguments of the call being read are not placed in the function (parse.c: cx_call), so a "c ? x : y" among
+   them with c not a constant on sight (a call of a constexpr function) leaves its two arms in blocks nothing jumps
+   to. parse.c says here which they are: the instruction count when the choice was made, the condition, the block
+   of each arm, the block after, and the block the choice stands in (0: none). cx_eval then runs one arm only. */
+typedef struct CxBr { u32 pos, cond, yes, no, end, from; } CxBr;
+static CxBr *brs;
+static u32 nbrs, capbrs;
+
+void cx_branch(u32 pos, u32 cond, u32 yes, u32 no, u32 end, u32 from)
+{
+    if (!pos) {
+        nbrs = 0;
+        return;
+    }
+    if (nbrs == capbrs) {
+        capbrs = capbrs ? capbrs * 2 : 16;
+        brs = (CxBr *)xrealloc(brs, capbrs * sizeof(CxBr));
+    }
+    brs[nbrs].pos = pos;
+    brs[nbrs].cond = cond;
+    brs[nbrs].yes = yes;
+    brs[nbrs].no = no;
+    brs[nbrs].end = end;
+    brs[nbrs++].from = from;
+}
+
 int cx_eval(Func *caller, u32 first, u32 nslots0, u32 call, u64 ret_size, u64 *val, u8 **bytes, const char **reason, u32 *loc)
 {
     static char msg[900];
+    u8 *live; /* by block: its instructions are run (block 0, where what is not placed says it is: always) */
+    u32 bi = 0;
     Frame top;
     Ins *ci = &caller->ins[call];
     u64 av[64], r = 0;
@@ -785,11 +813,28 @@ int cx_eval(Func *caller, u32 first, u32 nslots0, u32 call, u64 ret_size, u64 *v
     top_slots = nslots0;
     /* what the arguments do before they are values, in the order it was written: the results of calls that come
        back in memory, and the copies of those */
+    live = (u8 *)xmalloc(caller->nblk + 1);
+    memset(live, 0, caller->nblk + 1);
+    live[0] = 1;
     for (k = first; k < call && !failed; k++) {
         Ins *x = &caller->ins[k];
+        for (; bi < nbrs && brs[bi].pos <= k && !failed; bi++) {
+            /* a choice made before this instruction: its condition is known now (all before it has been done) */
+            CxBr *b = &brs[bi];
+            if (b->from < caller->nblk && live[b->from] && b->yes < caller->nblk && b->no < caller->nblk && b->end < caller->nblk) {
+                u64 c = value(&top, b->cond);
+                live[c ? b->yes : b->no] = 1;
+                live[b->end] = 1;
+            }
+        }
+        if (x->blk >= caller->nblk || !live[x->blk])
+            continue;
         if (x->op == OP_STORE || x->op == OP_MEMCPY || x->op == OP_MEMZERO || (x->op == OP_CALL && ((x->flags & IF_SRET) || x->ty == IT_VOID)))
             step(&top, k);
     }
+    if (!failed && !live[ci->blk < caller->nblk ? ci->blk : 0])
+        fail(&top, "an argument that is not a constant expression%s", "", 0);
+    free(live);
     for (k = 0; k < n && !failed; k++)
         av[k] = value(&top, caller->xargs[ci->a + k]);
     if (!failed)

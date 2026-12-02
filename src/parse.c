@@ -1839,6 +1839,7 @@ static void cx_exact(const Expr *e, Type *to, u32 loc)
    for cx.c to work out; cx_last_call is its instruction. cx_required: what is read is where C wants a constant. */
 static u32 *cx_sgn, cx_nsgn, cx_capsgn;
 static int cx_fn_parse, cx_pass, cx_required, cx_quiet;
+static int cx_dead; /* an operand that is never evaluated is being read: the other arm of "1 ? x : y", the right of "0 && x" */
 static u32 cx_last_call;
 
 static void cx_signed(u32 v)
@@ -4197,7 +4198,9 @@ static int cx_call(Expr *e, u32 loc, Expr *pre, u32 npre, Sym *csym)
     u8 *bytes = 0;
     const char *why = "";
     /* (C++: an initializer at file scope that is not constant is run when the program starts) */
-    int ok, need = !cx_quiet && (cx_required || cx_init_name || (F == const_func && !opt_cxx));
+    /* (and not where the call is never evaluated: the other arm of "1 ? 3 : f(0)", the right of "0 && f(0)", whose
+       code is not placed. There a call that is not a constant is no error; it stays the call it is, in dead code) */
+    int ok, need = !cx_quiet && !cx_dead && (cx_required || cx_init_name || (F == const_func && !opt_cxx));
     if (!pre) {
         for (;;) {
             int k = tok.kind;
@@ -4229,6 +4232,7 @@ static int cx_call(Expr *e, u32 loc, Expr *pre, u32 npre, Sym *csym)
     }
     call_sym = csym;
     F->cur = 0;
+    cx_branch(0, 0, 0, 0, 0, 0);
     cx_pass = 1;
     cx_last_call = 0;
     call(&r);
@@ -8867,9 +8871,11 @@ static void binary(Expr *e, int minprec)
                 saved = F->cur;
                 if (decided)
                     F->cur = 0;
+                cx_dead += decided;
                 binary(&r, prec + 1);
                 rvalue(&r);
                 rhs = to_bool(&r);
+                cx_dead -= decided;
                 if (decided) {
                     dead_close();
                     F->cur = saved;
@@ -8955,16 +8961,20 @@ static void cond_expr(Expr *e)
         if (!cv)
             F->cur = 0;
     } else {
+        if (cx_pass)
+            cx_branch(F->nins, c, tb, eb, end, saved); /* (nothing is placed: cx.c is told of the choice) */
         ir_br(F, c, tb, eb);
         F->cur = tb;
     }
     la.lval = 0;
     if (tok.kind != T_COLON) { /* GNU: "a ?: b" is a if a is true */
         ref_bind = want;
+        cx_dead += is_const && !cv;
         expr(&a);
         ref_bind = 0;
         la = a;
         rvalue(&a);
+        cx_dead -= is_const && !cv;
     }
     if (is_const && !cv)
         dead_close();
@@ -8975,9 +8985,11 @@ static void cond_expr(Expr *e)
     else
         F->cur = eb;
     ref_bind = want;
+    cx_dead += is_const && cv;
     cond_expr(&b);
     lb = b;
     rvalue(&b);
+    cx_dead -= is_const && cv;
     if (is_const && cv)
         dead_close();
     tbend = F->cur;

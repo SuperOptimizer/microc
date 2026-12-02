@@ -237,6 +237,7 @@ int ir_fold_int(int op, int w64, u64 x, u64 y, u64 *out);
 extern u64 cx_max_steps;
 void cx_register(Func *f, const u32 *sgn, u32 nsgn);
 int cx_is_fn(u32 sym);
+void cx_branch(u32 pos, u32 cond, u32 yes, u32 no, u32 end, u32 from); /* (pos 0: forget them all) */
 int cx_eval(Func *caller, u32 first, u32 nslots0, u32 call, u64 ret_size, u64 *val, u8 **bytes, const char **reason, u32 *loc);
 u32 ir_const(Func *f, int ty, u64 v);
 u32 ir_fconst(Func *f, int ty, double v);

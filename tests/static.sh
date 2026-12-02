@@ -5,6 +5,8 @@
 #                            with -DSC (static const tables, -O1): the same
 #   cx_fn.c, cx_fn.cu        and the IR of g / f and of the kernel: the number wpack_woff(3) is; a kernel that calls a
 #                            constexpr function with a value of the run compiles
+#   cx_choice.c, cx_choice.cu  "c ? x : y" among a call's arguments with c a call: one arm is worked out; an operand
+#                            never evaluated may hold a call that is no constant
 #   cx_fn_split.c            compiles in under a second (a search of 512 x 512 box shapes, nine times over)
 #   tests/static/neg/NAME.c  must be refused with the message of its first line (/* error: TEXT */), and with the
 #                            note of its second line if that is one (/* note: TEXT */)
@@ -33,6 +35,8 @@ is "cx_obj.cu: the host function" "$(fn f $T/ir)" "b1: ret 264 "
 is "cx_obj.cu: the kernel" "$(fn k $T/ir | sed 's/v[0-9]*/v/g')" "b1: v = param i64 0 store m32 v, 264 v = add i64 v, 4 store m32 v, 8 ret "
 "$MCC" -std=c23 -O0 --ir $D/cx_fn.c > $T/ir 2>&1
 is "cx_fn.c: g is a number at -O0" "$(fn g $T/ir)" "b1: ret 639744 "
+"$MCC" -isystem cuda/devinc -include cuda/devinc/mcuda_device.h -O2 --ir $D/cx_choice.cu > $T/ir 2>&1
+is "cx_choice.cu: the kernel stores the number of the arm taken" "$(fn k $T/ir | sed 's/v[0-9]*/v/g')" "b1: v = param i64 0 store m32 v, 12 ret "
 "$MCC" -isystem cuda/devinc -include cuda/devinc/mcuda_device.h -O2 --ir $D/cx_fn.cu > $T/ir 2>&1
 is "cx_fn.cu: the host function" "$(fn f $T/ir)" "b1: ret 639744 "
 is "cx_fn.cu: the kernel" "$(fn k $T/ir | sed 's/v[0-9]*/v/g')" "b1: v = param i64 0 store m32 v, 152320 v = add i64 v, 4 store m32 v, 80 ret "

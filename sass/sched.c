@@ -1156,6 +1156,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
     unsigned orphan = 0;        /* those of them that stand for no register (FENCE, a store's memory) */
     unsigned lastset = 0;       /* those the instruction before set */
     long bar_age[6];
+    const char *bar_cls[6] = {0, 0, 0, 0, 0, 0};
     int nobar = ss_sched_bar < 0 ? getenv("SASS_SCHED_NOBAR") != 0 : !ss_sched_bar; /* (the scheduler without the scoreboard) */
     unsigned resv = 0;          /* barriers that are not given out */
     /* Control flow that gets ptxas's common smallest stall count instead of the drain, once everything on its
@@ -1163,6 +1164,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
        looked into; BSSY and the forward BRA are below. */
     const char *ctlstall = getenv("SASS_SCHED_CTL") ? getenv("SASS_SCHED_CTL") : "BRA,BSYNC,WARPSYNC,ENDCOLLECTIVE";
     int mmaanti = getenv("SASS_SCHED_MMAANTI") ? atoi(getenv("SASS_SCHED_MMAANTI")) : 8;
+    int sjoin = getenv("SASS_SCHED_NOJOIN") ? 0 : getenv("SASS_SCHED_JOIN") ? atoi(getenv("SASS_SCHED_JOIN")) : 2; /* (see below) */
     int shb = getenv("SASS_SCHED_NOSHB") == 0, shw = -1, shr = -1; /* (the barriers the loads from shared memory share) */
     unsigned char *keep = (unsigned char *)calloc((size_t)f->n + 1, 1), *ctls;
     /* A forward BRA closes nothing: the barriers held go to its target with it (the instruction there that
@@ -1466,6 +1468,21 @@ int ss_schedule(struct sp_func *f, long *nstalled)
                     continue;
                 }
                 while (b < 6 && ((pending & ~w) | set | resv) >> b & 1) b++;
+                if (b == 6 && sjoin) {
+                    /* All six are held: the youngest that an instruction of the same kind set last (LDG with
+                       LDG, LDL with LDL) is shared - a barrier counts, so who waits for it waits for both - and
+                       nothing waits here. Waiting for the oldest held the third and later loads of each staging
+                       group of ultra's conv kernels, whose results are read only after the tile's products
+                       (7500 stall samples each in conv_k<1,3>); with loads of another kind (LDS, S2R) the
+                       forward kernels lost a little. SASS_SCHED_NOJOIN: the oldest is waited for, as before;
+                       SASS_SCHED_JOIN=1: the youngest of any kind. */
+                    int o = -1;
+                    for (b = 0; b < 6; b++)
+                        if (!((set | resv) >> b & 1) && (pending & ~w) >> b & 1 && (o < 0 || bar_age[b] > bar_age[o]) &&
+                            (sjoin < 2 || (bar_cls[b] && !strncmp(bar_cls[b], sass_classes[in->cls].name, 3))))
+                            o = b;
+                    b = o >= 0 ? o : 6;
+                }
                 if (b == 6) {
                     /* all six are held: the oldest is waited for and taken */
                     int o = -1;
@@ -1511,6 +1528,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
             int b = need[i] >> 4;
             pending |= 1u << b;
             bar_age[b] = j + 1;
+            bar_cls[b] = in->cls >= 0 ? sass_classes[in->cls].name : 0;
             lastset |= 1u << b;
             if ((need[i] & 15) == 1) {
                 in->rbar = (unsigned)b;

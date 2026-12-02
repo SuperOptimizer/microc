@@ -6392,8 +6392,40 @@ static int peel_cmp(int op, int ty, u64 a, u64 b)
     return a >= b;
 }
 
+/* What only the assumptions read (their conditions' code, which opt_drop_assumes takes out with them) does not count
+   towards a loop's size: an assumption must not decide which loop is unrolled. 1 by instruction; 0 if the unit has
+   no assumption. */
+static u8 *assume_only(void)
+{
+    u32 n, v, sp = 0, *uses, *stack, *ops, k, no;
+    u8 *only;
+    if (!ir_assumes)
+        return 0;
+    uses = count_uses(&n);
+    only = (u8 *)xmalloc(n + 1);
+    stack = (u32 *)xmalloc((n + 1) * sizeof(u32));
+    memset(only, 0, n + 1);
+    for (v = 1; v < n; v++)
+        if (f->ins[v].op == OP_ASSUME && f->ins[v].blk)
+            only[v] = 1, stack[sp++] = v;
+    while (sp) {
+        Ins *i = &f->ins[stack[--sp]];
+        IR_OPS(f, i, ops, no);
+        for (k = 0; k < no; k++) {
+            u32 x = ir_resolve(f, ops[k]);
+            if (x < n && uses[x] && --uses[x] == 0 && !only[x] && f->ins[x].blk && f->ins[x].op != OP_PHI && is_pure(f->ins[x].op))
+                only[x] = 1, stack[sp++] = x;
+        }
+    }
+    free(uses);
+    free(stack);
+    return only;
+}
+
 static u32 peel_find(u32 room, u32 work, u32 *trips)
 {
+    u8 *aonly = assume_only();
+    u32 an = aonly ? f->nins : 0;
     u32 nb = f->nblk, *mark, *stack, *lblk, nl, li, k, p, q, v, sp, h;
     compute_dom();
     mark = (u32 *)xmalloc((size_t)nb * 3 * sizeof(u32));
@@ -6451,7 +6483,8 @@ static u32 peel_find(u32 room, u32 work, u32 *trips)
                 size++;
             for (v = bb->first; v && ok; v = f->ins[v].next) {
                 Ins *i = &f->ins[v];
-                size++;
+                if (!(v < an && aonly[v]))
+                    size++;
                 if ((i->op == OP_CALL && (i->flags & (IF_ALLOCA | IF_ASM))) ||
                     (ir_opcount_tab[i->op] == 255 && i->op != OP_CALL && i->op != OP_XI) || i->op == OP_COPY || i->op == OP_NOP)
                     ok = 0;
@@ -6530,9 +6563,11 @@ static u32 peel_find(u32 room, u32 work, u32 *trips)
             fprintf(stderr, "peel %s: loop at b%lu, %lu instructions, %lu copies%s\n", f->name ? f->name : "?", (unsigned long)h,
                     (unsigned long)size, (unsigned long)(best + 1), pure ? " (reads constants only)" : "");
         free(mark);
+        free(aonly);
         return h;
     }
     free(mark);
+    free(aonly);
     return 0;
 }
 

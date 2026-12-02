@@ -1057,6 +1057,8 @@ static int cc_main(const char *argv0, int argc, char **argv)
             opt_fp_contract = strcmp(a + 14, "off") != 0;
         else if (strcmp(a, "-flto") == 0)
             opt_lto = 1;
+        else if (strcmp(a, "-fcheck-assume") == 0 || strcmp(a, "-fno-check-assume") == 0)
+            opt_check_assume = a[2] != 'n'; /* every assumption a test: FILE:LINE: assumption failed: EXPR, and abort */
         else if (strcmp(a, "-fprofile-generate") == 0)
             opt_prof_gen = 1;
         else if (strcmp(a, "-fprofile-use") == 0)

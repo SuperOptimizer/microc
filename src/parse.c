@@ -37,6 +37,7 @@
 #define AT_HIDDEN 1048576    /* visibility("hidden"): the symbol is this program's or shared object's own */
 #define AT_PROTECTED 2097152 /* visibility("protected"): seen from outside, but our own references mean ours */
 #define AT_VISDEFAULT 4194304 /* visibility("default"), said */
+#define AT_CHECK_ASSUME 134217728 /* [[mcc::check_assume]]: the function's assumptions are tested where they stand (-fcheck-assume) */
 
 enum { SK_VAR, SK_TYPEDEF, SK_ENUM, SK_TEMPLATE };
 
@@ -218,6 +219,9 @@ static u32 id_complex, id_float16, id_bf16, id_real, id_imag, id_alignas, id_ali
 static const char *cur_fn_name = "";
 static void nlazy_reset(void);
 static u32 shared_seq;
+int opt_check_assume;      /* -fcheck-assume: every assumption is a test; a false one says where it stands and aborts */
+static int cur_fn_chk;     /* ... in the function being read ([[mcc::check_assume]] too) */
+static Buf *spell_rec;     /* next(): the tokens passed are spelled into this (an assumption's text, for its test) */
 static int cur_fn_dev;  /* CUDA: the function being read is device code */
 static int unit_asm;    /* the unit has assembly outside its functions (which may name any of its objects) */
 /* The sums and differences of ints worked out lately, and the blocks they were worked out in: such a one
@@ -380,7 +384,7 @@ static void fetch(Token *t)
             /* [[attributes]]: those written gnu::name become __attribute__((name)), the standard ones are dropped */
             pp_next(&pushback);
             if (pushback.kind == T_LBRACK) {
-                int depth = 2, gnu = 0, any = 0, start = 1, raw = 0;
+                int depth = 2, gnu = 0, any = 0, start = 1, raw = 0, ours = 0;
                 u32 loc = t->loc;
                 Token x;
                 attrq_n = attrq_i = 0;
@@ -423,10 +427,19 @@ static void fetch(Token *t)
                     if (start && t->kind == T_IDENT && strcmp(intern_str(t->v), "gnu") == 0) {
                         gnu = 1; /* then "::", as one token or two */
                         start = 0;
+                        ours = 0;
+                        continue;
+                    }
+                    if (start && t->kind == T_IDENT && strcmp(intern_str(t->v), "mcc") == 0) {
+                        gnu = 1; /* mcc::check_assume goes on as the attribute of that name; the others of ours are read elsewhere */
+                        start = 0;
+                        ours = 1;
                         continue;
                     }
                     start = 0;
                     if (gnu == 1 && (t->kind == T_COLON || t->kind == T_SCOPE))
+                        continue;
+                    if (gnu && ours && !(t->kind == T_IDENT && strcmp(intern_str(t->v), "check_assume") == 0))
                         continue;
                     if (gnu) {
                         if (gnu == 1 && any)
@@ -517,6 +530,11 @@ static void next(void)
             grabbed = (Token *)xrealloc(grabbed, capgrab * sizeof(Token));
         }
         grabbed[ngrab++] = tok;
+    }
+    if (spell_rec) {
+        if (spell_rec->len && (tok.flags & (TF_SPACE | TF_BOL)))
+            buf_u8(spell_rec, ' ');
+        tok_spell(&tok, spell_rec);
     }
     if (has_ptok) {
         tok = ptok;
@@ -919,6 +937,8 @@ static void attributes(Attr *a)
                 a->flags |= AT_ALWAYS_INLINE;
             else if (strcmp(name, "noinline") == 0)
                 a->flags |= AT_NOINLINE;
+            else if (strcmp(name, "check_assume") == 0)
+                a->flags |= AT_CHECK_ASSUME;
             else if (strcmp(name, "used") == 0)
                 a->flags |= AT_USED;
             else if (strcmp(name, "constructor") == 0)
@@ -2257,6 +2277,45 @@ static u32 h_round(u32 v)
     if (f16c_here())
         return h2f(f2h(v));
     return rt_call("__mcc_fround16", ty_float, ty_float, v);
+}
+
+/* -fcheck-assume: the code for an assumption found false: "FILE:LINE: assumption failed: EXPR" on standard error,
+   then abort. The line is made here, whole, so nothing but write and abort is asked of the C library the program
+   is linked with (static-work/SPEC.md names a function __mcc_assume_fail(file, line, expr) for this; it would have
+   to be in every C library mcc links with). */
+static u32 rt_call(const char *name, Type *ret, Type *pt, u32 arg);
+static u32 string_sym(const u8 *data, size_t len);
+static void assume_failed(u32 loc, const char *expr)
+{
+    const char *file = "?";
+    u32 line = 0, col = 0, id = intern_cstr("write"), args[3];
+    char num[16];
+    Buf m;
+    Sym *s;
+    memset(&m, 0, sizeof m);
+    loc_decode(loc, &file, &line, &col);
+    sprintf(num, ":%lu: ", (unsigned long)line);
+    buf_put(&m, file, strlen(file));
+    buf_put(&m, num, strlen(num));
+    buf_put(&m, "assumption failed: ", 19);
+    buf_put(&m, expr, strlen(expr));
+    buf_u8(&m, '\n');
+    names_reserve(id);
+    s = gsyms[id];
+    if (!s) {
+        Type **ps = (Type **)arena_alloc(&A, 3 * sizeof(Type *));
+        ps[0] = ty_int;
+        ps[1] = type_ptr(ty_void);
+        ps[2] = ty_ulong;
+        s = new_sym(id, SK_VAR, type_func(ty_long, ps, 0, 3, 0, 0));
+        gsyms[id] = s;
+    }
+    args[0] = ir_const(F, IT_I32, 2);
+    args[1] = ir_addr(F, string_sym(m.p, m.len), 0);
+    args[2] = ir_const(F, IT_I64, m.len);
+    ir_call(F, IT_I64, ir_addr(F, sym_obj(s), 0), args, 3, 0xffffffffU, 0);
+    rt_call("abort", ty_void, ty_int, ir_const(F, IT_I32, 0));
+    free(m.p);
 }
 
 /* A call of a library function of one argument. */
@@ -5010,7 +5069,18 @@ static int builtin(Expr *e)
                 }
             }
             /* __builtin_assume_aligned(p, a): p, and the assumption that p's low bits are 0 (opt.c, opt_range) */
-            if (keep && nargs == 1 && al > 1 && !(al & (al - 1)) && F->cur && F != const_func && type_ir(e->ty) == IT_I64 &&
+            if (keep && nargs == 1 && al > 1 && !(al & (al - 1)) && F->cur && F != const_func && type_ir(e->ty) == IT_I64 && cur_fn_chk) {
+                /* -fcheck-assume: tested */
+                char what[48];
+                u32 m = ir_ins(F, OP_AND, IT_I64, e->v, ir_const(F, IT_I64, al - 1));
+                u32 c = ir_ins(F, OP_EQ, IT_I32, m, ir_const(F, IT_I64, 0)), ok = ir_new_block(F), fb = ir_new_block(F);
+                ir_br(F, c, ok, fb);
+                F->cur = fb;
+                sprintf(what, "aligned to %lu", (unsigned long)al);
+                assume_failed(tok.loc, what);
+                ir_jmp(F, ok);
+                F->cur = ok;
+            } else if (keep && nargs == 1 && al > 1 && !(al & (al - 1)) && F->cur && F != const_func && type_ir(e->ty) == IT_I64 &&
                 (opt_level >= 1 || cur_fn_dev || opt_dev_parse || opt_cuda) && !getenv("MCC_NOASSUME")) {
                 u32 m = ir_ins(F, OP_AND, IT_I64, e->v, ir_const(F, IT_I64, al - 1));
                 u32 c = ir_ins(F, OP_EQ, IT_I32, m, ir_const(F, IT_I64, 0));
@@ -5287,11 +5357,22 @@ static int builtin(Expr *e)
            (opt.c's range analysis reads it, opt_run takes it out); where it does, or nothing is optimised, the
            block is not come to. __builtin_unreachable() is the assumption of 0. MCC_NOASSUME: none is made. */
         int on = (opt_level >= 1 || cur_fn_dev || opt_dev_parse || opt_cuda) && !getenv("MCC_NOASSUME") && F != const_func;
+        int chk = cur_fn_chk && F != const_func && F->cur; /* -fcheck-assume: a test, and nothing is made of it */
         u32 loc = tok.loc;
+        Buf text;
+        memset(&text, 0, sizeof text);
+        if (chk)
+            on = 0;
         next();
         expect(T_LPAREN);
         if (b[0] == 'u') {
             expect(T_RPAREN);
+            if (chk) {
+                u32 after = ir_new_block(F);
+                assume_failed(loc, "unreachable");
+                ir_jmp(F, after);
+                F->cur = after;
+            }
             if (on && F->cur)
                 ir_append(F, F->cur, ir_raw(F, OP_ASSUME, IT_VOID, ir_const(F, IT_I32, 0), 0));
         } else if (!F->cur || F == const_func) {
@@ -5304,7 +5385,10 @@ static int builtin(Expr *e)
             F->cur = eb;
             n0 = F->nins;
             ns0 = F->nslots;
+            if (chk)
+                spell_rec = &text;
             assign_expr(&x);
+            spell_rec = 0;
             rvalue(&x);
             c = to_bool(&x);
             expect(T_RPAREN);
@@ -5322,15 +5406,24 @@ static int builtin(Expr *e)
             if (F->cur) {
                 if (on && !impure)
                     ir_append(F, F->cur, ir_raw(F, OP_ASSUME, IT_VOID, c, 0));
+                if (chk && !impure) {
+                    u32 fb = ir_new_block(F);
+                    ir_br(F, c, after, fb);
+                    F->cur = fb;
+                    buf_u8(&text, 0);
+                    assume_failed(loc, (const char *)text.p);
+                }
                 ir_jmp(F, after);
             }
             F->cur = after;
-            if (impure || !on) {
+            free(text.p);
+            if (impure || !(on || chk)) {
                 F->blk[pre].succ[0] = after;
                 F->blk[eb].npreds = 0;
                 ir_add_pred(F, after, pre);
                 if (impure)
-                    warn_at(loc, "the assumption writes or calls something: it is not evaluated, and ignored");
+                    warn_at(loc, chk ? "the assumption writes or calls something: it is not evaluated, and not tested"
+                                     : "the assumption writes or calls something: it is not evaluated, and ignored");
             }
         }
         set_expr(e, ty_void, 0, 0);
@@ -12924,6 +13017,7 @@ static void func_def(Sym *s, Type *ty, u32 loc)
     ir_loc = loc;
     cur_fn_dev = opt_cuda && (s->aflags & (AT_GLOBAL | AT_DEVICE)) != 0;
     cur_fn_avx = (s->aflags & AT_AVX) != 0;
+    cur_fn_chk = (opt_check_assume || (s->aflags & AT_CHECK_ASSUME)) && !cur_fn_dev; /* (device code: the PTX back end's) */
     cur_fn_avx512 = (s->aflags & AT_AVX512) != 0;
     cur_fn_pun = (s->aflags & AT_MAY_ALIAS) != 0;
     F->avx = (u8)(opt_avx || cur_fn_avx);

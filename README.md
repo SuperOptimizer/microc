@@ -150,6 +150,29 @@ assembly and weak definitions are compiled at once, not kept as IR
 (its unused functions are still dropped). The C library can be built this
 way too (`mklibc.sh` with `-flto -c`); `make` does not do so by default.
 
+## Assumptions
+
+`[[assume(e)]]` (C23), `__builtin_assume(e)`, `__builtin_unreachable()` and
+`__builtin_assume_aligned(p, n)` say what holds where they stand; `e` is not
+evaluated (one that writes or calls is ignored, with a warning). With the
+branches a place is reached by, they give each integer value bounds, low bits
+known to be zero and "a power of two" (src/opt.c, `opt_range`; device code can
+add what it knows of `threadIdx` and the like with `opt_range_seed`). On
+x86-64 at `-O1` and up: comparisons and branches the bounds decide go, a
+division or remainder by a power of two of a value known not negative is a
+shift or a mask, a division by a value assumed to be a constant or a power of
+two is that constant's sequence or a shift by its `ctz`, a loop whose count is
+assumed is unrolled like one whose count is written (tests/x64c/assume.c).
+`MCC_NOASSUME=1` reads none, `MCC_NORANGEAPPLY=1` makes nothing of them.
+
+`-fcheck-assume` (or, for one function, `[[mcc::check_assume]]` /
+`__attribute__((check_assume))`) turns every assumption of host code into a
+test where it stands and concludes nothing from it: a false one writes
+`FILE:LINE: assumption failed: EXPR` to standard error and aborts
+(`unreachable` and `aligned to N` stand for EXPR in the other two forms;
+tests/x64c/assume_chk.c). The program otherwise computes what it computes
+without the option.
+
 ## Profile-guided optimisation
 
     mcc -fprofile-generate -o prog-gen *.c    # every block counts its executions

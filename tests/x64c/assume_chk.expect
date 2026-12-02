@@ -1,0 +1,7 @@
+0: exit: returned 68
+1: abort: assume_chk.c:20: assumption failed: x >= 0
+2: abort: assume_chk.c:25: assumption failed: w == 512 && x != 7
+3: abort: assume_chk.c:31: assumption failed: unreachable
+4: abort: assume_chk.c:36: assumption failed: aligned to 32
+5: abort: assume_chk.c:25: assumption failed: w == 512 && x != 7
+8

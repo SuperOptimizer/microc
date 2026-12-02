@@ -2,6 +2,8 @@
    every call is synchronous, streams and events are bookkeeping. Also the two entry points that compiled
    CUDA code calls (__mcuda_launch, __mcuda_symbol). All tables are guarded by MC_LOCK_RT. */
 #define MCUDA_INTERNAL
+#define MCUDA_FACTS_HOLD
+#include "facts.h"
 #include "mc.h"
 #include <mcuda.h>
 #include <mcuda_pack.h>
@@ -1354,6 +1356,15 @@ int __mcuda_launch(struct __mcuda_module *m, const char *kernel, const unsigned 
     e = mcuda_launch_check(f, grid, block, shared_bytes);
     if (e)
         return ret(e);
+    { /* the launch facts in the text of the module that defines the kernel (facts.h), read once a kernel */
+        unsigned fv[7];
+        int fm;
+        mcuda_lock(MC_LOCK_RT);
+        fm = mc_func_facts(f, fv);
+        mcuda_unlock(MC_LOCK_RT);
+        if (fm)
+            mcuda_facts_hold(kernel, fm, fv, grid, block, shared_bytes);
+    }
     if (!args && mc_func_nparams(f) > 0)
         return ret(cudaErrorInvalidValue);
     return ret(mc_launch(f, grid, block, shared_bytes, args));

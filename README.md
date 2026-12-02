@@ -751,6 +751,13 @@ and how much of its state stays in memory, so device code is treated differently
   run), as nvcc does; a loop that starts at `threadIdx` is unrolled as guarded copies whether or not the pragma stands before it (with the
   pragma it used to stay a loop, silently: ultra's `mm_k`), and device code is told when a `#pragma unroll` leaves a loop
   (`tests/cuda/tidunroll.cu`);
+- the launch facts of a `[[mcc::static]]` kernel's instance (what the front end finds to be the same number at
+  every launch of it: grid x y z, block x y z, shared bytes) are used by the PTX back end: `gridDim` / `blockDim`
+  members that are facts are those numbers before the kernel is optimised (a division by `blockDim.x` is a shift),
+  `threadIdx` / `blockIdx` are known to be below them, `.maxntid` is the block when all three are facts, and the
+  entry carries the line `// mcuda-facts MASK: grid X Y Z block X Y Z shared N` (`tests/cuda/lfacts.cu`;
+  `MCC_NOLAUNCHFACTS`: off). Both run times read that line (`cuda/facts.h`) and stop the program at a launch that
+  differs, naming the kernel and the numbers (`tests/cuda/lfbad.cu`: a row read twice at the launch with two answers);
 - `__restrict__` on the pointer parameters of kernels and device functions is honoured as on the x86-64 host (the
   optimiser's object roots, `alias_prepare` in `src/opt.c`): a store through another pointer does not make what
   was read or written through a restrict parameter be read again (`tests/cuda/restrict.cu`; `MCC_NODEVRESTRICT`:

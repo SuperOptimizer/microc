@@ -1,6 +1,8 @@
 /* PTX text to modules: the module level (variables, function headers) is read when a module is loaded;
    a function's body is decoded into Ins when it is first launched or called from a launched one. */
 #include "ptx.h"
+#define MCUDA_FACTS_READ
+#include "facts.h"
 
 #define NOSLOT 0x7fffffff
 
@@ -1158,6 +1160,16 @@ u64 mc_func_param_bytes(McFunc *f) { return f->param_bytes; }
 const char *mc_func_name(McFunc *f) { return f->name; }
 
 static u64 shared_used(McFunc *f, u32 stamp);
+
+int mc_func_facts(McFunc *f, unsigned v[7])
+{
+    if (!f->facts_read) {
+        f->facts_mask = (u8)mcuda_facts(f->mod ? f->mod->ptx : 0, f->name, f->facts);
+        f->facts_read = 1;
+    }
+    memcpy(v, f->facts, 7 * sizeof(unsigned));
+    return f->facts_mask;
+}
 
 void mc_func_limits(McFunc *f, u32 maxntid[3], u32 reqntid[3], u64 *static_shared)
 {

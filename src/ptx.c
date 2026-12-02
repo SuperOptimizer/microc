@@ -41,6 +41,12 @@ int opt_norange, opt_nofastexp, opt_noifasm, opt_shsym, opt_nocondrec, opt_nodiv
 u32 opt_automax = 0xffffffffU, opt_aumax = 0xffffffffU;
 int opt_dev_code, opt_dolicm, opt_slotcheck, opt_norounds, opt_nosh32, opt_nochain, opt_nowide, opt_dev_parse, opt_plaindiv, opt_noasmco, opt_nopred, opt_nodist, opt_noifcall, opt_nolocal, opt_noxrem, opt_nowiden, opt_nominmax, opt_noselk, opt_noglobal, opt_premat, opt_nospecial1, opt_ifc = 6, opt_noparm, opt_noumax, opt_nonswd;
 u32 ptx_maxntid;
+/* What every launch of the kernel ptx_fact_sym has in common (a [[mcc::static]] instance; parse.c's LazyFn): bit k of
+   the mask says ptx_fact[k] is the number at each launch, k = 0-2 the grid's x y z, 3-5 the block's, 6 the bytes of
+   dynamic shared memory. Used: gridDim / blockDim read as those numbers, threadIdx / blockIdx below them, .maxntid;
+   and the kernel's text says them in a comment for the run time to hold a launch against ("// mcuda-facts"). */
+u32 ptx_fact_sym, ptx_fact[7];
+u8 ptx_fact_mask;
 u32 ptx_cluster;
 u32 ptx_maxnreg;
 static u32 *byoff;     /* of an OP_BYVAL: where in the frame its copy is */
@@ -5232,7 +5238,14 @@ static void rg_of(u32 v, i64 *lo, i64 *hi)
         else if (i->mem == M_16U)
             l = 0, h = 65535;
         else if (i->mem == M_32 && f->ins[RV(i->a)].op == OP_ADDR && (sp = special_of(f->ins[RV(i->a)].a)) >= 0)
+        {
             l = sp >= 2, h = sp == 0 ? 1023 : sp == 2 ? 1024 : RG_MAX; /* threadIdx, blockIdx from 0; blockDim, gridDim from 1 */
+            if (ptx_fact_mask && f->sym == ptx_fact_sym && f->ins[RV(i->a)].b <= 8 && !(f->ins[RV(i->a)].b & 3)) {
+                u32 k = (sp & 1 ? 0 : 3) + (f->ins[RV(i->a)].b >> 2); /* blockIdx, gridDim: the grid; threadIdx, blockDim: the block */
+                if ((ptx_fact_mask >> k & 1) && ptx_fact[k])
+                    h = sp >= 2 ? (l = (i64)ptx_fact[k]) : (i64)ptx_fact[k] - 1;
+            }
+        }
         break;
     case OP_PHI:
         if (!rg_phi(v, &l, &h)) {
@@ -5599,14 +5612,54 @@ static int ld_combine(Func *f)
    the least value p starts with plus S is already at least the most N can be, and p + S cannot wrap; it becomes the
    constant false, and simplify_cfg drops the way back. MCC_NOSTRIP: off. */
 int opt_nostrip;
+/* gridDim and blockDim where every launch of this kernel gives the same number: that number */
+static int launch_facts(Func *f)
+{
+    u32 b, v, nx;
+    int done = 0;
+    if (!ptx_fact_mask || f->sym != ptx_fact_sym || getenv("MCC_NOLAUNCHFACTS"))
+        return 0;
+    for (b = 1; b < f->nblk; b++)
+        for (v = f->blk[b].first; v; v = nx) {
+            Ins *i = &f->ins[v], *a = &f->ins[RV(i->a)];
+            int sp;
+            u32 k;
+            nx = i->next;
+            if (i->op != OP_LOAD || i->mem != M_32 || a->op != OP_ADDR || (sp = special_of(a->a)) < 2 || a->b > 8 || (a->b & 3))
+                continue;
+            k = (sp == 3 ? 0 : 3) + (a->b >> 2);
+            if (ptx_fact_mask >> k & 1) {
+                u32 c = ir_const(f, IT_I32, ptx_fact[k]);
+                ir_replace(f, v, c);
+                done = 1;
+            }
+        }
+    if (done) { /* what reads them is worked out again: a division by blockDim.x is now one by a number */
+        u32 n0 = f->nins, r;
+        ir_resolve_all(f);
+        for (b = 1; b < f->nblk; b++)
+            for (v = f->blk[b].first; v; v = nx) {
+                nx = f->ins[v].next;
+                if (v < n0 && (f->ins[v].ty == IT_I32 || f->ins[v].ty == IT_I64) && f->ins[v].op >= OP_ADD && f->ins[v].op <= OP_UGE &&
+                    f->ins[RV(f->ins[v].b)].op == OP_CONST && (r = ir_fold_at(f, v)) != 0 && r != v)
+                    ir_replace(f, v, r);
+            }
+    }
+    return done;
+}
+
 int ptx_single_trip(Func *f)
 {
     u32 b, n = f->nins, k;
     int done = 0;
-    if (opt_nostrip || opt_norange || !ptx_obj)
+    if (!ptx_obj)
         return 0;
     PF = f;
     PO = ptx_obj;
+    done = launch_facts(f);
+    if (opt_nostrip || opt_norange)
+        return done;
+    n = f->nins;
     rg_lo = (i64 *)xmalloc((size_t)(n + 1) * sizeof(i64));
     rg_hi = (i64 *)xmalloc((size_t)(n + 1) * sizeof(i64));
     rg_st = (u8 *)xmalloc((size_t)n + 1);
@@ -6270,7 +6323,13 @@ void ptx_gen(Func *f, Obj *o, int entry)
     memset(&head, 0, sizeof head);
     s = sig_find(f->sym); /* the table may have moved since: the body's calls add to it */
     proto(&head, s, name, 1);
-    if (entry && (ptx_maxntid & 0xffff))
+    if (entry && ptx_fact_mask && f->sym == ptx_fact_sym)
+        BP(&head, "\n// mcuda-facts %u: grid %u %u %u block %u %u %u shared %u", (unsigned)ptx_fact_mask, ptx_fact[0], ptx_fact[1], ptx_fact[2],
+           ptx_fact[3], ptx_fact[4], ptx_fact[5], ptx_fact[6]);
+    if (entry && ptx_fact_mask && f->sym == ptx_fact_sym && (ptx_fact_mask >> 3 & 7) == 7 &&
+        (u64)ptx_fact[3] * ptx_fact[4] * ptx_fact[5] <= 1024 && ptx_fact[3] && ptx_fact[4] && ptx_fact[5])
+        BP(&head, "\n.maxntid %u, %u, %u", ptx_fact[3], ptx_fact[4], ptx_fact[5]);
+    else if (entry && (ptx_maxntid & 0xffff))
         BP(&head, "\n.maxntid %u, 1, 1", ptx_maxntid & 0xffff);
     if (entry && ptx_maxntid >> 16)
         BP(&head, "\n.minnctapersm %u", ptx_maxntid >> 16);

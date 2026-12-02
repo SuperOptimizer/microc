@@ -197,6 +197,8 @@ struct McFunc {
     u32 nsrefs, ncallees, stamp;
     u64 shared_used;
     struct McJit *jit; /* its translation to machine code, if there is one */
+    u8 facts_read, facts_mask; /* rt.c: the launch facts of its text (facts.h), once looked for */
+    u32 facts[7];
 };
 
 struct McModule {

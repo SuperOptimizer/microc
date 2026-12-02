@@ -11,6 +11,9 @@
    kernel's module defines its own .const copy, filled from the device's block at the kernel's first launch (on the
    launch's stream), and a copy to the symbol writes the block and every loaded copy on that device. */
 #include "hw.h"
+#define MCUDA_FACTS_READ
+#define MCUDA_FACTS_HOLD
+#include "../facts.h"
 #include <mcuda.h>
 #include <mcuda_pack.h>
 #include <stdio.h>
@@ -3191,6 +3194,8 @@ typedef struct {
     double least;        /* the shortest launch after the first (a card shared with other programs: the sum is theirs too) */
     double first;        /* the first launch, which loads the code: not in secs */
     void *spec;          /* MCUDA_SPEC: its SpecSt */
+    int fmask;           /* what every launch must have in common (facts.h); 0: nothing */
+    unsigned fact[7];
 } Fn;
 static Fn *fns;
 static unsigned nfns, capfns;
@@ -3236,6 +3241,7 @@ static Fn *fn_get(struct __mcuda_module *m, const char *kernel, int *err)
     f->dev = dev;
     hw.FuncGetAttribute(&v, 8 /* MAX_DYNAMIC_SHARED_SIZE_BYTES */, f->f);
     f->maxdyn = (unsigned)v;
+    f->fmask = mcuda_facts(mods[g->mod].m->ptx, kernel, f->fact); /* (the unit that defines it: not always the launching one) */
     nfns++;
     return f;
 }
@@ -3702,6 +3708,8 @@ int __mcuda_launch(struct __mcuda_module *m, const char *kernel, const unsigned 
     if (!r) {
         hw_lock();
         f = fn_get(m, kernel, &r);
+        if (f && f->fmask && grid && block)
+            mcuda_facts_hold(kernel, f->fmask, f->fact, grid, block, shared_bytes);
         if (f && f->K && spec_after() && f->K->nw + f->K->dims)
             SK = spec_pick(f, grid, block, args, &maxdyn, &timed);
         else if (f)

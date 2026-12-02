@@ -14154,6 +14154,11 @@ static void emit_lazy(void)
 static void ptx_one(u32 sym, int entry)
 {
     lazy[sym].ptx = 1;
+    ptx_fact_mask = entry ? lazy[sym].fact_mask : 0; /* (before the kernel is optimised: the numbers fold there) */
+    ptx_fact_sym = sym;
+    memcpy(ptx_fact, lazy[sym].fact_grid, 3 * sizeof(u32));
+    memcpy(ptx_fact + 3, lazy[sym].fact_block, 3 * sizeof(u32));
+    ptx_fact[6] = lazy[sym].fact_shared;
     func_realise(fn_func, sym);
     func_unstash(fn_func, sym);
     opt_finish(fn_func);

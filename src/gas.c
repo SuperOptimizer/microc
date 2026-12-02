@@ -2620,7 +2620,8 @@ void gas_text(const char *text, size_t len, int sec, const char *path, u32 line,
 {
     char *t = (char *)xmalloc(len + 1), *s;
     u32 depth = nsecstack, conds = ncond;
-    memcpy(t, text, len);
+    if (len)
+        memcpy(t, text, len); /* (an empty asm("") has no text at all) */
     t[len] = 0;
     strip(t, file);
     as_path = path;

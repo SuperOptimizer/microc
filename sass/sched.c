@@ -808,6 +808,15 @@ static int any_gap(int key)
 /* the same for a writer of what the instruction reads */
 static int anti_gap(int key)
 {
+    /* (a matrix product has read its operands 8 cycles after it issues: the gap of 442 of the 520 kinds of pair
+       of a product and an arithmetic writer of an operand seen 30 times or more in ptxas's code, the others
+       are distances. 10 here. It was the largest gap of the table and two, 98 for OMMA: with more than three
+       products reading one fragment the oldest is only known by this, and the load of the next fragment
+       waited for it, which a product can only do by draining - 204 of the 2,200 products of ultra's conv
+       kernels did. SASS_SCHED_MMAANTIANY=n: n; 0: the largest) */
+    static int ma = -1;
+    if (ma < 0) ma = getenv("SASS_SCHED_MMAANTIANY") ? atoi(getenv("SASS_SCHED_MMAANTIANY")) : 10;
+    if (key >= 0 && kmma[key] && ma > 0) return ma;
     if (key >= 0 && kmma[key]) return (kamax[key] > kmax[key] ? kamax[key] : kmax[key]) + 2;
     return ss_tab_anti;
 }

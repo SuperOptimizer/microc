@@ -195,8 +195,13 @@ bootstrap: $(MCC) $(LIBC)
 	@cmp build/stage2/mcc build/stage3/mcc && cmp build/stage2/lib/libc.a build/stage3/lib/libc.a \
 		&& echo "bootstrap: stage2 and stage3 are identical"
 
+# The same on an x86-64 Linux machine, static against our own C library there (tests/lxboot.sh): stage 0 builds
+# stage 1, and stages 1, 2 and 3 must be identical, compiler and library.
+bootstrap-linux: x64
+	@sh tests/lxboot.sh build/stage$(STAGE)
+
 STAGE = 0
 clean:
 	rm -rf build
 
-.PHONY: test-pxdiff test-dyn desk-install dlcheck hostfs test-hostfs test-x64-cuda all libc test tools test-tools test-threads ulibs test-ulibs cuda test-cuda test-mangle test-lto test-cuerr bootstrap clean
+.PHONY: bootstrap-linux test-pxdiff test-dyn desk-install dlcheck hostfs test-hostfs test-x64-cuda all libc test tools test-tools test-threads ulibs test-ulibs cuda test-cuda test-mangle test-lto test-cuerr bootstrap clean

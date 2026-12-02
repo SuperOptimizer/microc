@@ -2513,7 +2513,7 @@ static void cx_make(Expr *e, Type *ct, u32 re, u32 im)
 static void cx_binop(int op, Expr *l, Expr *r, u32 loc)
 {
     Type *lt = VK(l->ty) == 2 ? l->ty->canon->base : l->ty, *rt = VK(r->ty) == 2 ? r->ty->canon->base : r->ty, *et;
-    u32 a, b, c, d, re, im;
+    u32 a, b, c, d, re, im, p, q;
     int it;
     if (VK(l->ty) == 1 || VK(r->ty) == 1 || !type_is_arith(lt) || !type_is_arith(rt))
         error_at(loc, "invalid operands to binary '%s'", tok_names[op]);
@@ -2534,13 +2534,26 @@ static void cx_binop(int op, Expr *l, Expr *r, u32 loc)
         im = FOP(OP_FSUB, b, d);
         break;
     case T_STAR:
-        re = FOP(OP_FSUB, FOP(OP_FMUL, a, c), FOP(OP_FMUL, b, d));
-        im = FOP(OP_FADD, FOP(OP_FMUL, a, d), FOP(OP_FMUL, b, c));
+        /* (one instruction a statement: the order of two calls in one expression is the host compiler's choice,
+           and the code we write must not depend on who built us: tests/fastrepro.sh) */
+        p = FOP(OP_FMUL, a, c);
+        q = FOP(OP_FMUL, b, d);
+        re = FOP(OP_FSUB, p, q);
+        p = FOP(OP_FMUL, a, d);
+        q = FOP(OP_FMUL, b, c);
+        im = FOP(OP_FADD, p, q);
         break;
     case T_SLASH: {
-        u32 den = FOP(OP_FADD, FOP(OP_FMUL, c, c), FOP(OP_FMUL, d, d));
-        re = FOP(OP_FDIV, FOP(OP_FADD, FOP(OP_FMUL, a, c), FOP(OP_FMUL, b, d)), den);
-        im = FOP(OP_FDIV, FOP(OP_FSUB, FOP(OP_FMUL, b, c), FOP(OP_FMUL, a, d)), den);
+        u32 den;
+        p = FOP(OP_FMUL, c, c);
+        q = FOP(OP_FMUL, d, d);
+        den = FOP(OP_FADD, p, q);
+        p = FOP(OP_FMUL, a, c);
+        q = FOP(OP_FMUL, b, d);
+        re = FOP(OP_FDIV, FOP(OP_FADD, p, q), den);
+        p = FOP(OP_FMUL, b, c);
+        q = FOP(OP_FMUL, a, d);
+        im = FOP(OP_FDIV, FOP(OP_FSUB, p, q), den);
         break;
     }
     case T_EQ:

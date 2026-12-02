@@ -777,8 +777,8 @@ static void target_macros(void)
         pp_define("__MCC_WMMA_SOFT"); /* mma.h: nvcuda::wmma in plain arithmetic, no tensor core (the sums as before 2026-11-28) */
     if (opt_level)
         pp_define("__OPTIMIZE__"); /* (not at -O0: headers and programs ask it whether calls are folded and inlined) */
-    if (opt_c99)
-        pp_define("restrict=__restrict");
+    if (opt_c99 || opt_cuda)
+        pp_define("restrict=__restrict"); /* (.cu: C's spelling too, as kernels shared with C headers write it) */
     if (std_said == 1) {
         static const char *const ver[] = {0, "__STDC_VERSION__=199409L", "__STDC_VERSION__=199901L", "__STDC_VERSION__=201112L",
                                           "__STDC_VERSION__=201710L", "__STDC_VERSION__=202311L", "__STDC_VERSION__=202500L"};

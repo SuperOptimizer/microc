@@ -2,7 +2,7 @@
    of the run takes the kernel's name from a table of the rows' instances. */
 typedef struct { short ci, co; bool relu; int k[2]; } row;
 constexpr row TAB[4] = {{32, 64, true, {3, 3}}, {64, 64, false, {1, 1}}, {32, 64, true, {3, 3}}, {8, 16, false, {5, 7}}};
-__global__ void __launch_bounds__(256, 2) conv_s(const row s [[mcc::static]], float *__restrict__ out, const float *in, int n)
+__global__ void __launch_bounds__(256, 2) conv_s(const row s [[mcc::static]], float *restrict out, const float *in, int n)
 {
     static_assert(s.ci % 8 == 0);
     int i = blockIdx.x * blockDim.x + threadIdx.x;

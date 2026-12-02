@@ -3145,6 +3145,224 @@ static void addr_split(Func *f)
     }
 }
 
+/* ---- the constant of an index into shared memory ----
+   sR + (x + 320) * 2 + y, the place of an element in a __shared__ array whose row is a constant further on in each
+   copy of an unrolled loop: the index is an int's sum (made by the multiplying out of (wj + 8 b + g) * 40, so that it
+   does not carry the program's promise that an int sum does not wrap), it is made wider as it is, and each copy had
+   add, shl, mov (the array), add, add and then its loads, where one address serves them all with the constants in
+   the loads: [%r35+640], [%r35+656]. Only the low half of an address in shared memory is read (sh_find), and the low
+   half of a sum, a product or a shift follows from the low halves of what it is made of, so there the widening may
+   go inside the sum whether or not it wraps: (long)(x + k) is (long)x + k for every reader that reads 32 bits.
+   sh_index does this where no reader wants the whole number (its own account of that, on the side of caution:
+   only the addresses that are an object's plus whole numbers, as sh_find begins), then takes the constant outwards
+   through the shifts, products and sums that follow, one sum for each set of other terms in a block.
+   ultra's mm_k (the fp16 product of its optimiser): the stretch of 32 products had 5 instructions an address, 16
+   times. MCC_NOSHIDX: off. */
+static int shi_same(Func *f, u32 x, u32 y)
+{
+    Ins *a = &f->ins[x], *b = &f->ins[y];
+    return x == y || (a->op == b->op && a->ty == b->ty && a->a == b->a && a->b == b->b && (a->op == OP_ADDR || a->op == OP_CONST));
+}
+
+/* The instruction of block's stretch so far that is op of a and b (in either order for a sum), or a new one before pos. */
+static u32 shi_get(Func *f, u32 *tab, u32 *ntab, u32 pos, int op, int ty, u32 a, u32 b)
+{
+    u32 k, v;
+    for (k = *ntab; k-- > 0;) {
+        Ins *i = &f->ins[tab[k]];
+        if (i->op != op || i->ty != ty)
+            continue;
+        if ((shi_same(f, RV(i->a), a) && (op == OP_SEXT32 || op == OP_ZEXT32 || shi_same(f, RV(i->b), b))) ||
+            (op == OP_ADD && shi_same(f, RV(i->a), b) && shi_same(f, RV(i->b), a)))
+            return tab[k];
+    }
+    v = ir_raw(f, op, ty, a, b);
+    ir_insert_before(f, pos, v);
+    if (*ntab < 4096)
+        tab[(*ntab)++] = v;
+    return v;
+}
+
+/* v is x + a constant (64 bits): x, and the constant in *k. */
+static u32 shi_sum(Func *f, u32 v, i64 *k)
+{
+    Ins *i = &f->ins[v];
+    u64 c;
+    if (i->op != OP_ADD || i->ty != IT_I64 || !ir_is_const(f, RV(i->b), &c))
+        return 0;
+    *k = (i64)c;
+    return RV(i->a);
+}
+
+static void sh_index(Func *f)
+{
+    static int off = -1;
+    u32 b, v, k, n, *p, nins = f->nins, *tab, ntab;
+    u8 *shd, *whole, *mark;
+    int changed, any = 0;
+    if (off < 0)
+        off = getenv("MCC_NOSHIDX") != 0;
+    if (off || !nshared || opt_nosh32)
+        return;
+    shd = (u8 *)xmalloc(3 * (size_t)(nins + 1));
+    memset(shd, 0, 3 * (size_t)(nins + 1));
+    whole = shd + nins + 1;
+    mark = whole + nins + 1;
+    for (v = 1; v < nins; v++)
+        if (f->ins[v].op == OP_ADDR && is_shared(f->ins[v].a) && special_of(f->ins[v].a) < 0)
+            shd[v] = 1, any = 1;
+    if (!any) {
+        free(shd);
+        return;
+    }
+    do {
+        changed = 0;
+        for (b = 1; b < f->nblk; b++)
+            for (v = f->blk[b].first; v; v = f->ins[v].next) {
+                Ins *i = &f->ins[v];
+                if (i->ty == IT_I64 && !shd[v] && (i->op == OP_ADD || i->op == OP_SUB) && shd[RV(i->a)] != shd[RV(i->b)] &&
+                    (i->op == OP_ADD || shd[RV(i->a)]))
+                    shd[v] = 1, changed = 1;
+            }
+    } while (changed);
+    for (v = 1; v < nins; v++) {
+        Ins *i = &f->ins[v];
+        if (shd[v] && i->op != OP_ADDR && !(shd[RV(i->a)] != shd[RV(i->b)])) {
+            free(shd); /* (a sum of two such addresses: not what sh_find will take for one) */
+            return;
+        }
+    }
+    /* the numbers some reader wants whole */
+#define WHOLE(x) \
+    do { \
+        u32 x_ = RV(x); \
+        if (x_ && !whole[x_]) \
+            whole[x_] = 1, changed = 1; \
+    } while (0)
+    do {
+        changed = 0;
+        for (b = 1; b < f->nblk; b++) {
+            Block *bb = &f->blk[b];
+            for (v = bb->phis; v; v = f->ins[v].next)
+                for (k = 0; k < f->ins[v].b; k++)
+                    WHOLE(f->xargs[f->ins[v].a + k]);
+            for (v = bb->first; v; v = f->ins[v].next) {
+                Ins *i = &f->ins[v];
+                u64 c;
+                if (i->op == OP_LOAD || i->op == OP_STORE) {
+                    i64 o;
+                    u32 x = RV(i->a);
+                    if (addr_sum(x, &o))
+                        x = RV(f->ins[x].a);
+                    if (!shd[x] || special_load(v)) {
+                        WHOLE(i->a);
+                        WHOLE(x);
+                    }
+                    if (i->op == OP_STORE)
+                        WHOLE(i->b);
+                } else if (shd[v] && (i->op == OP_ADD || i->op == OP_SUB)) {
+                    continue; /* (an address in shared memory: read by its low half) */
+                } else if (i->op == OP_SEXT32 || i->op == OP_ZEXT32) {
+                    continue;
+                } else if (i->ty == IT_I64 && (i->op == OP_ADD || i->op == OP_SUB || i->op == OP_MUL ||
+                                               (i->op == OP_SHL && ir_is_const(f, RV(i->b), &c) && c < 32))) {
+                    if (whole[v]) {
+                        WHOLE(i->a);
+                        WHOLE(i->b);
+                    }
+                } else {
+                    IR_OPS(f, i, p, n);
+                    for (k = 0; k < n; k++)
+                        WHOLE(p[k]);
+                    if (i->op == OP_CALL)
+                        WHOLE(i->c);
+                }
+            }
+            if (bb->arg)
+                WHOLE(bb->arg);
+        }
+    } while (changed);
+#undef WHOLE
+    tab = (u32 *)xmalloc(4096 * sizeof(u32));
+    any = 0;
+    for (b = 1; b < f->nblk; b++) {
+        u32 next;
+        ntab = 0;
+        for (v = f->blk[b].first; v; v = next) {
+            Ins *i = &f->ins[v];
+            u32 a = RV(i->a), c = RV(i->b), x, y, t;
+            i64 ka = 0, kc = 0;
+            u64 m;
+            next = i->next;
+            if (v >= nins)
+                continue; /* (one of this pass's own) */
+            if ((i->op == OP_SEXT32 || i->op == OP_ZEXT32) && !whole[v]) {
+                Ins *e = &f->ins[a];
+                if ((e->op == OP_ADD || e->op == OP_SUB) && e->ty == IT_I32 && ir_is_const(f, RV(e->b), &m) &&
+                    !ir_is_const(f, RV(e->a), &m) && ir_is_const(f, RV(e->b), &m) && (i32)(u32)m > -0x40000000 &&
+                    (i32)(u32)m < 0x40000000 && (u32)m) {
+                    int op = i->op;
+                    ka = (i64)(i32)(u32)m;
+                    if (e->op == OP_SUB)
+                        ka = -ka;
+                    x = RV(e->a);
+                    t = shi_get(f, tab, &ntab, v, op, IT_I64, x, 0);
+                    i = &f->ins[v];
+                    i->op = OP_ADD;
+                    i->flags = 0;
+                    i->a = t;
+                    i->b = ir_const(f, IT_I64, (u64)ka);
+                    mark[v] = 1;
+                    any = 1;
+                    goto keep;
+                }
+            } else if (i->ty == IT_I64 && !whole[v] && (i->op == OP_SHL || i->op == OP_MUL) && a < nins && mark[a] && ir_is_const(f, c, &m) &&
+                       (i->op == OP_MUL || m < 32) && (x = shi_sum(f, a, &ka)) != 0) {
+                /* (x + k) << s, (x + k) * m */
+                int op = i->op;
+                t = shi_get(f, tab, &ntab, v, op, IT_I64, x, c);
+                i = &f->ins[v];
+                i->op = OP_ADD;
+                i->flags = 0;
+                i->a = t;
+                i->b = ir_const(f, IT_I64, op == OP_SHL ? (u64)ka << m : (u64)ka * m);
+                mark[v] = 1;
+                goto keep;
+            } else if (i->ty == IT_I64 && i->op == OP_ADD && (!whole[v] || shd[v]) && a < nins && c < nins && (mark[a] || mark[c]) &&
+                       f->ins[a].op != OP_CONST) {
+                x = mark[a] ? shi_sum(f, a, &ka) : 0;
+                y = mark[c] ? shi_sum(f, c, &kc) : 0;
+                if (!x && !y)
+                    goto keep;
+                if (!x)
+                    x = a, ka = 0;
+                if (!y)
+                    y = c, kc = 0;
+                if (ir_is_const(f, y, &m)) {
+                    /* (x + k) + m */
+                    i->a = x;
+                    i->b = ir_const(f, IT_I64, (u64)ka + m);
+                } else {
+                    t = shi_get(f, tab, &ntab, v, OP_ADD, IT_I64, x, y);
+                    i = &f->ins[v];
+                    i->a = t;
+                    i->b = ir_const(f, IT_I64, (u64)ka + (u64)kc);
+                }
+                i->flags = 0;
+                mark[v] = 1;
+            }
+        keep:
+            i = &f->ins[v];
+            if (ntab < 4096 && (i->op == OP_SEXT32 || i->op == OP_ZEXT32 || (i->ty == IT_I64 && (i->op == OP_ADD || i->op == OP_SHL || i->op == OP_MUL))))
+                tab[ntab++] = v;
+        }
+    }
+    free(tab);
+    free(shd);
+    if (any)
+        opt_dce(f);
+}
+
 /* An assembly statement's operand that is read and written ("+f": a tensor product's running sums) is
    given its value by a move before the statement. Where the value read is itself such a result or a phi, of
    the statement's own block, and nothing else reads it, the result takes its register and there is no move;
@@ -5572,6 +5790,7 @@ void ptx_gen(Func *f, Obj *o, int entry)
     if (entry && opt_nospecial1)
         special_once(f);
     range_fold(f);
+    sh_index(f);
     addr_split(f);
     if (ld_combine(f)) {
         /* (twice: a pair of halves made of pairs of bytes) */

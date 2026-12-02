@@ -721,6 +721,12 @@ and how much of its state stays in memory, so device code is treated differently
 - the vector types have CUDA's alignment (`__half2` 4, `float2` / `int2` / `uint2` 8, `float4` / `int4` / `uint4` 16), a copy of
   one through a pointer is one `ld` / `st.v2` / `.v4`, and loads or stores of one base at consecutive places whose address is known
   to be aligned to the whole are one vector instruction (`MCC_NOVEC`);
+- the constant of an index into shared memory is part of the load: `sR + (x + 320) * 2 + y` in each copy of an unrolled loop
+  is one address for all the copies and `[%r35+640]`, `[%r35+656]`, ... (`sh_index` in `src/ptx.c`): an index that is a sum with
+  a constant is made wider with the constant outside wherever only the low half of the result is read (an address in shared
+  memory is 32 bits, so the sum need not be known not to wrap), and the constant then goes out through the shifts, products and
+  sums after it. ultra's `mm_k` (fp16 products of its optimiser): the stretch of 32 products 125 -> 100 instructions as ptxas
+  makes them, 121 -> 97 as our own assembler does; nvcc's text gives 92 (`MCC_NOSHIDX`; `tests/cuda/shidx.cu`);
 - a 16-bit float that is only widened and narrowed again is its bits as they were (`MCC_NOH16`);
 - `MCC_LICMPHI=N` (an experiment, off by default): loops whose head carries at most N values have their 64-bit values and
   divisions computed before them (`MCC_LICMCOST=0`: every pure value); at 16 one of ufsm's kernels was 31 % slower and none faster;

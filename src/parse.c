@@ -9,35 +9,71 @@
 #define NOSYM 0xffffffffU
 
 /* attributes mcc acts on */
-#define AT_PACKED 1
-#define AT_WEAK 2
-#define AT_NORETURN 4
-#define AT_ALWAYS_INLINE 8
-#define AT_NOINLINE 16
-#define AT_USED 32
-#define AT_GNU_INLINE 64
-#define AT_TRANSPARENT 128
-#define AT_NAKED 256
-#define AT_ERROR 1024
-#define AT_REGISTER 512 /* declared register: with a name from asm(), it is that register */
-#define AT_GLOBAL 2048    /* CUDA: a kernel */
-#define AT_DEVICE 4096    /* CUDA: runs on the device */
-#define AT_HOST 8192      /* CUDA: runs on the host (as well) */
-#define AT_SHARED 16384   /* CUDA: lives in the block's shared memory */
-#define AT_CONSTANT 32768 /* CUDA: device constant memory */
-#define AT_GUARD 65536    /* C++: a lock guard type */
-#define AT_CTOR 131072     /* called before main */
-#define AT_AVX 262144      /* x86-64: target("avx2" ...): the function may use AVX */
-#define AT_MAY_ALIAS 1048576 /* may_alias: objects of the type may be read and written as other types too (Q_PUN) */
-#define AT_AVX512 524288   /* x86-64: target("avx512f" ...): and 64-byte vectors in zmm registers */
-#define AT_FPSTRICT 16777216   /* optimize("no-fast-math"): the function's arithmetic is IEEE whatever the options */
-#define AT_FPNOCONTRACT 33554432 /* optimize("fp-contract=off") */
-#define AT_FPFAST 67108864     /* optimize("fast-math" / "Ofast") */
-#define AT_DTOR 8388608      /* called when the program ends (or its shared object is unloaded) */
-#define AT_HIDDEN 1048576    /* visibility("hidden"): the symbol is this program's or shared object's own */
-#define AT_PROTECTED 2097152 /* visibility("protected"): seen from outside, but our own references mean ours */
-#define AT_VISDEFAULT 4194304 /* visibility("default"), said */
-#define AT_CHECK_ASSUME 134217728 /* [[mcc::check_assume]]: the function's assumptions are tested where they stand (-fcheck-assume) */
+/* The attributes of a declaration, one bit each. The bits are counted off by the enumeration, so that two can never
+   be the same one (AT_MAY_ALIAS and AT_HIDDEN were: a hidden function read memory as a may_alias type would, and a
+   may_alias type made its objects hidden). */
+enum {
+    ATB_PACKED,
+    ATB_WEAK,
+    ATB_NORETURN,
+    ATB_ALWAYS_INLINE,
+    ATB_NOINLINE,
+    ATB_USED,
+    ATB_GNU_INLINE,
+    ATB_TRANSPARENT,
+    ATB_NAKED,
+    ATB_ERROR,
+    ATB_REGISTER,
+    ATB_GLOBAL,
+    ATB_DEVICE,
+    ATB_HOST,
+    ATB_SHARED,
+    ATB_CONSTANT,
+    ATB_GUARD,
+    ATB_CTOR,
+    ATB_AVX,
+    ATB_MAY_ALIAS,
+    ATB_AVX512,
+    ATB_FPSTRICT,
+    ATB_FPNOCONTRACT,
+    ATB_FPFAST,
+    ATB_DTOR,
+    ATB_HIDDEN,
+    ATB_PROTECTED,
+    ATB_VISDEFAULT,
+    ATB_CHECK_ASSUME,
+    ATB_COUNT
+};
+typedef char at_bits_fit[ATB_COUNT <= 32 ? 1 : -1];
+#define AT_PACKED ((u32)1 << ATB_PACKED)
+#define AT_WEAK ((u32)1 << ATB_WEAK)
+#define AT_NORETURN ((u32)1 << ATB_NORETURN)
+#define AT_ALWAYS_INLINE ((u32)1 << ATB_ALWAYS_INLINE)
+#define AT_NOINLINE ((u32)1 << ATB_NOINLINE)
+#define AT_USED ((u32)1 << ATB_USED)
+#define AT_GNU_INLINE ((u32)1 << ATB_GNU_INLINE)
+#define AT_TRANSPARENT ((u32)1 << ATB_TRANSPARENT)
+#define AT_NAKED ((u32)1 << ATB_NAKED)
+#define AT_ERROR ((u32)1 << ATB_ERROR)
+#define AT_REGISTER ((u32)1 << ATB_REGISTER) /* declared register: with a name from asm(), it is that register */
+#define AT_GLOBAL ((u32)1 << ATB_GLOBAL) /* CUDA: a kernel */
+#define AT_DEVICE ((u32)1 << ATB_DEVICE) /* CUDA: runs on the device */
+#define AT_HOST ((u32)1 << ATB_HOST) /* CUDA: runs on the host (as well) */
+#define AT_SHARED ((u32)1 << ATB_SHARED) /* CUDA: lives in the block's shared memory */
+#define AT_CONSTANT ((u32)1 << ATB_CONSTANT) /* CUDA: device constant memory */
+#define AT_GUARD ((u32)1 << ATB_GUARD) /* C++: a lock guard type */
+#define AT_CTOR ((u32)1 << ATB_CTOR) /* called before main */
+#define AT_AVX ((u32)1 << ATB_AVX) /* x86-64: target("avx2" ...): the function may use AVX */
+#define AT_MAY_ALIAS ((u32)1 << ATB_MAY_ALIAS) /* may_alias: objects of the type may be read and written as other types too (Q_PUN) */
+#define AT_AVX512 ((u32)1 << ATB_AVX512) /* x86-64: target("avx512f" ...): and 64-byte vectors in zmm registers */
+#define AT_FPSTRICT ((u32)1 << ATB_FPSTRICT) /* optimize("no-fast-math"): the function's arithmetic is IEEE whatever the options */
+#define AT_FPNOCONTRACT ((u32)1 << ATB_FPNOCONTRACT) /* optimize("fp-contract=off") */
+#define AT_FPFAST ((u32)1 << ATB_FPFAST) /* optimize("fast-math" / "Ofast") */
+#define AT_DTOR ((u32)1 << ATB_DTOR) /* called when the program ends (or its shared object is unloaded) */
+#define AT_HIDDEN ((u32)1 << ATB_HIDDEN) /* visibility("hidden"): the symbol is this program's or shared object's own */
+#define AT_PROTECTED ((u32)1 << ATB_PROTECTED) /* visibility("protected"): seen from outside, but our own references mean ours */
+#define AT_VISDEFAULT ((u32)1 << ATB_VISDEFAULT) /* visibility("default"), said */
+#define AT_CHECK_ASSUME ((u32)1 << ATB_CHECK_ASSUME) /* [[mcc::check_assume]]: the function's assumptions are tested where they stand (-fcheck-assume) */
 
 enum { SK_VAR, SK_TYPEDEF, SK_ENUM, SK_TEMPLATE };
 

@@ -30,6 +30,7 @@ test: $(MCC) $(LIBC)
 	@sh tests/run.sh build/stage$(STAGE)/mcc
 	@sh tests/std.sh build/stage$(STAGE)/mcc
 	@sh tests/static.sh build/stage$(STAGE)/mcc
+	@sh tests/attr.sh build/stage$(STAGE)/mcc
 
 # The rest of the toolchain, all built by mcc: the C libraries for Linux programs and for programs of this
 # machine, and mbox (the shell and the Unix tools a build needs). build/stage$(STAGE)/bin then holds every

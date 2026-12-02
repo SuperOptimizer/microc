@@ -6013,11 +6013,62 @@ static u32 sr_cost(u32 v, u32 p, u32 nins0, int depth)
     return n;
 }
 
+/* the values fixed for the loop, constants apart, among what v is made of (v linear in the counter p). With one,
+   v is fixed + (p + c << n) + c2, which an address takes whole; with two the sum of them is made every trip */
+static u32 sr_fixed(u32 v, u32 p, u32 nins0, int depth)
+{
+    Ins *i;
+    u32 n;
+    u64 c;
+    v = ir_resolve(f, v);
+    if (v == p || ir_is_const(f, v, &c))
+        return 0;
+    if (v >= nins0 || sr_inv(v) || depth > 8)
+        return 1;
+    i = &f->ins[v];
+    n = sr_fixed(i->a, p, nins0, depth + 1);
+    if (i->op == OP_ADD || i->op == OP_SUB)
+        n += sr_fixed(i->b, p, nins0, depth + 1);
+    return n;
+}
+
+/* the loop's uses of R take q */
+static void sr_subst(u32 R, u32 q, u32 nins0)
+{
+    u32 j, b, v;
+    for (j = 0; j < nrpo; j++) {
+        b = rpo[j];
+        if (!sr_in[b])
+            continue;
+        for (v = f->blk[b].first; v; v = f->ins[v].next) {
+            Ins *i = &f->ins[v];
+            u32 *ops, nops, o;
+            if (v >= nins0)
+                continue;
+            IR_OPS(f, i, ops, nops);
+            for (o = 0; o < nops; o++)
+                if (ir_resolve(f, ops[o]) == R)
+                    ops[o] = q;
+        }
+        for (v = f->blk[b].phis; v; v = f->ins[v].next) {
+            Ins *i = &f->ins[v];
+            u32 o;
+            if (v >= nins0 || v == q)
+                continue;
+            for (o = 0; o < i->b; o++)
+                if (ir_resolve(f, f->xargs[i->a + o]) == R)
+                    f->xargs[i->a + o] = q;
+        }
+    }
+}
+
+#define SR_RMAX 8
 static void iv_reduce(Func *fn)
 {
-    static int off = -1, log;
+    static int off = -1, log, noreas;
     u32 k, h, nins0, done = 0;
     if (off < 0) {
+        noreas = getenv("MCC_NOIVREAS") != 0;
         off = getenv("MCC_NOIVSR") != 0;
         log = getenv("MCC_IVSRLOG") != 0;
     }
@@ -6061,7 +6112,7 @@ static void iv_reduce(Func *fn)
         sr_nq = 0;
         for (ph = hb->phis; ph && nroot < SR_MAX; ph = f->ins[ph].next) {
             Ins *pi_ = &f->ins[ph], *ni;
-            u32 next, init, x, r, r0 = nroot;
+            u32 next, init, x, r, r0 = nroot, rr[SR_RMAX], nrr = 0;
             u64 cv;
             i64 c;
             if (pi_->ty != IT_I64 || pi_->b != 2)
@@ -6138,8 +6189,18 @@ static void iv_reduce(Func *fn)
                         kk = (u64)sr_k[q];
                         if ((i64)kk < 0)
                             kk = (u64)0 - kk; /* (b - p * 4 is a subtraction and an address: queens' diagonals) */
-                        if (!kk || kk == 1 || kk == 2 || kk == 4 || kk == 8)
+                        if (!kk || kk == 1 || kk == 2 || kk == 4 || kk == 8) {
+                            /* a factor an address takes, but more than the address's own sum made of it each trip:
+                               G[i * n + j] is G + ((i * n + j) << 2), an addition every j. (G + (i * n << 2)) is
+                               fixed for the loop: worked out in front of it, and the load is at that + (j << 2) */
+                            if (!noreas && sr_k[q] > 0 && nrr < SR_RMAX && sr_cost(q, ph, nins0, 0) >= 2 && sr_fixed(q, ph, nins0, 0) >= 2) {
+                                for (z = 0; z < nrr && rr[z] != q; z++)
+                                    ;
+                                if (z == nrr)
+                                    rr[nrr++] = q;
+                            }
                             continue;
+                        }
                         if (f->ins[q].op != OP_MUL && sr_cost(q, ph, nins0, 0) < 2)
                             continue; /* (one shift for one addition and a register) */
                         for (z = 0; z < nroot && roots[z] != q; z++)
@@ -6161,35 +6222,42 @@ static void iv_reduce(Func *fn)
                 ir_phi_set_args(f, q, args, 2);
                 sr_q[sr_nq] = q;
                 sr_qst[sr_nq++] = st;
-                /* the loop's uses of R take q (it is R's value wherever the loop is) */
-                for (j = 0; j < nrpo; j++) {
-                    b = rpo[j];
-                    if (!sr_in[b])
-                        continue;
-                    for (v = f->blk[b].first; v; v = f->ins[v].next) {
-                        Ins *i = &f->ins[v];
-                        u32 *ops, nops, o;
-                        if (v >= nins0)
-                            continue;
-                        IR_OPS(f, i, ops, nops);
-                        for (o = 0; o < nops; o++)
-                            if (ir_resolve(f, ops[o]) == R)
-                                ops[o] = q;
-                    }
-                    for (v = f->blk[b].phis; v; v = f->ins[v].next) {
-                        Ins *i = &f->ins[v];
-                        u32 o;
-                        if (v >= nins0 || v == q)
-                            continue;
-                        for (o = 0; o < i->b; o++)
-                            if (ir_resolve(f, f->xargs[i->a + o]) == R)
-                                f->xargs[i->a + o] = q;
-                    }
-                }
+                sr_subst(R, q, nins0); /* (q is R's value wherever the loop is) */
                 done++;
                 if (log)
                     fprintf(stderr, "ivsr: %s block %u: factor %ld step %ld\n", f->name ? f->name : "?", h,
                             (long)sr_k[R], (long)c);
+            }
+            for (r = 0; r < nrr; r++) {
+                /* R = B + (p << sh): B from R's first value (the same instructions, the first p in place of p) */
+                u32 R = rr[r], st, bq, x2, n, cur, sh = sr_k[R] == 1 ? 0 : sr_k[R] == 2 ? 1 : sr_k[R] == 4 ? 2 : 3;
+                memset(sr_clone, 0, nins0 * sizeof(u32));
+                st = sr_copy(R, ph, init, pre, nins0);
+                cur = f->cur;
+                f->cur = pre;
+                bq = ir_ins(f, OP_SUB, IT_I64, st, sh ? ir_ins(f, OP_SHL, IT_I64, init, ir_const(f, IT_I64, sh)) : init);
+                f->cur = cur;
+                x2 = ph;
+                if (sh) {
+                    x2 = ir_raw(f, OP_SHL, IT_I64, ph, ir_const(f, IT_I64, sh));
+                    if (f->blk[h].first)
+                        ir_insert_before(f, f->blk[h].first, x2);
+                    else
+                        ir_append(f, h, x2);
+                }
+                n = ir_raw(f, OP_ADD, IT_I64, bq, x2);
+                if (sh && f->ins[x2].next)
+                    ir_insert_before(f, f->ins[x2].next, n);
+                else if (sh)
+                    ir_append(f, h, n);
+                else if (f->blk[h].first)
+                    ir_insert_before(f, f->blk[h].first, n);
+                else
+                    ir_append(f, h, n);
+                sr_subst(R, n, nins0);
+                done++;
+                if (log)
+                    fprintf(stderr, "ivsr: %s block %u: factor %ld taken out of a sum\n", f->name ? f->name : "?", h, (long)sr_k[R]);
             }
             sr_k[0] = 0;
         }

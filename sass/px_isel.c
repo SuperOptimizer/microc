@@ -1320,6 +1320,11 @@ static void sel(struct is *s, const struct px_stmt *st)
         s->o->nlab += cf->nst;
         s->retlab = s->o->nlab++;
         (void)local_off(s, "", &tot);
+        /* (the called function's .local variables begin at a multiple of 16, as its depot's .align 16 asks: the
+           .param variables before it, 4 bytes each for a .b32, left the top at a multiple of 4, and the f64
+           arrays of ultra's geometry kernel sg_cell_k, read through generic pointers, faulted "misaligned
+           address" at R1 + 0x1d4) */
+        s->top = (s->top + 15) / 16 * 16;
         s->fb = s->top;
         s->top += tot;
         body(s);

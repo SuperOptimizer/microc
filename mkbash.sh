@@ -33,10 +33,12 @@ cp $O/include/stdckdint.in.h $O/stdckdint.h
 # names is the loader beside the compiler's libc.so, so that it runs where it is built (the tests), and mkhostfs.sh
 # gives it the image's when it puts it there. STATIC=1: linked statically, as it used to be.
 LINK=-dynamic; [ -z "$STATIC" ] || LINK=-static
-CC="$MCC --target=x86_64-linux-gnu -mno-glibc -std=gnu99 -O2"
+# (-Wno-discarded-qualifiers: bash assigns pointers to const to pointers to non-const (builtins/common.c and others):
+# an error in mcc, a warning in gcc)
+CC="$MCC --target=x86_64-linux-gnu -mno-glibc -std=gnu99 -O2 -Wno-discarded-qualifiers"
 # the build tools run here, on this machine: on x86-64 Linux the target's own static form (no system cc / ld needed), elsewhere
 # (macOS) mcc's default target
-HCC="$MCC -std=gnu99 -O2"
+HCC="$MCC -std=gnu99 -O2 -Wno-discarded-qualifiers"
 [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && HCC=$CC
 # (TOP goes through eval: each value keeps its double quotes, as the makefile's '"..."')
 TOP="-DPROGRAM='\"bash\"' -DCONF_HOSTTYPE='\"x86_64\"' -DCONF_OSTYPE='\"linux-gnu\"' -DCONF_MACHTYPE='\"x86_64-pc-linux-gnu\"'"

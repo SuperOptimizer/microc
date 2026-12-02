@@ -248,7 +248,9 @@ extern int opt_trigraphs;   /* ??= and the like are read as trigraphs (strict mo
 enum { STD_C89, STD_C94, STD_C99, STD_C11, STD_C17, STD_C23, STD_C2Y };
 extern int opt_c99;         /* -std=c99 or later (C or C++): no implicit function declarations, no implicit int */
 extern int opt_permissive;  /* PERM_*: what C99 removed, accepted again on request (with a warning at each use) */
-enum { PERM_IMPLICIT_FN = 1, PERM_IMPLICIT_INT = 2 };
+enum { PERM_IMPLICIT_FN = 1, PERM_IMPLICIT_INT = 2,
+       PERM_DISCARD_QUAL = 4, /* -Wno-error=discarded-qualifiers: const dropped from a pointer's target is a warning, */
+       PERM_DISCARD_QUIET = 8 /* -Wno-discarded-qualifiers: or nothing (for sources that are not ours) */ };
 extern int opt_syntax_only; /* parse and check, generate nothing */
 extern int opt_skip_asm;    /* debugging aid: inline assembly generates nothing */
 int lex_keyword(u32 name);  /* token kind of a keyword or one of its aliases, else 0 */

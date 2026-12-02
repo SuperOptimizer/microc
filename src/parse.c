@@ -1877,7 +1877,9 @@ static void rvalue(Expr *e)
     Type *t = e->ty;
     u32 byte;
     if (t->kind == TY_ARRAY) {
-        e->ty = type_ptr(t->base);
+        /* (C: a const array - the array member of a const structure, "const A a" with A an array type - gives a
+           pointer to const elements) */
+        e->ty = type_ptr(!opt_cxx && (t->quals & Q_CONST) && !(t->base->quals & Q_CONST) ? type_qual(t->base, Q_CONST) : t->base);
         e->lval = 0;
         return;
     }
@@ -2143,6 +2145,28 @@ static void need_modifiable(const Expr *e, u32 loc, const char *what)
         error_at(loc, "%s a const object", what);
 }
 
+/* C: a pointer to const does not become a pointer to non-const without a cast: in an assignment, an initializer,
+   an argument or a returned value that would let the program write what it said it would not (and what may lie
+   in read-only memory). what: "assignment", "initializer", "argument", "return". */
+static void qual_keep(const Expr *e, Type *to, u32 loc, const char *what)
+{
+    Type *fb, *tb;
+    if (opt_cxx || !to || to->kind != TY_PTR || !e->ty || (e->ty->kind != TY_PTR && e->ty->kind != TY_ARRAY))
+        return;
+    fb = e->ty->base;
+    tb = to->base;
+    while (fb && tb && fb->kind == TY_ARRAY && tb->kind == TY_ARRAY && !(fb->quals & Q_CONST)) {
+        fb = fb->base;
+        tb = tb->base;
+    }
+    if (fb && tb && (fb->quals & Q_CONST) && !(tb->quals & Q_CONST)) {
+        if (!(opt_permissive & PERM_DISCARD_QUAL))
+            error_at(loc, "%s discards 'const' from what the pointer points to (a cast says that it is meant)", what);
+        if (!(opt_permissive & PERM_DISCARD_QUIET))
+            warn_at(loc, "%s discards 'const' from what the pointer points to", what);
+    }
+}
+
 /* lhs = rhs; leaves the assigned value in *lhs as an rvalue. */
 static void binop(int op, Expr *l, Expr *r, u32 loc);
 static void cx_binop(int op, Expr *l, Expr *r, u32 loc);
@@ -2151,6 +2175,7 @@ static void vec_binop(int op, Expr *l, Expr *r, u32 loc);
 static void assign(Expr *lhs, Expr *rhs)
 {
     need_lvalue(lhs);
+    qual_keep(rhs, lhs->ty, tok.loc, "assignment");
     if (special_pair(lhs->ty, rhs->ty))
         convert(rhs, lhs->ty);
     if (type_is_record(lhs->ty)) {
@@ -4380,6 +4405,7 @@ static void call(Expr *e)
                 convert(&a, pt);
             if (type_is_record(pt) != type_is_record(a.ty))
                 error_at(loc, "incompatible type for argument %u", np + 1);
+            qual_keep(&a, pt, loc, "argument");
             convert(&a, pt);
         } else {
             if (!ft->oldstyle && !ft->variadic)
@@ -10206,6 +10232,7 @@ static void init_scalar(Init *in, Type *ty, u64 off, Field *bf)
             expect(T_RBRACE);
         }
     }
+    qual_keep(&e, ty, loc, "initializer");
     if (special_pair(ty, e.ty))
         convert(&e, ty);
     if (type_is_record(ty) != type_is_record(e.ty))
@@ -13632,6 +13659,7 @@ static void statement1(void)
             else
                 expr(&e);
             rvalue(&e);
+            qual_keep(&e, cur_ret, loc, "return");
             if (cur_ret->kind != TY_VOID && special_pair(cur_ret, e.ty))
                 convert(&e, cur_ret);
             if (cur_ret->kind == TY_VOID) {

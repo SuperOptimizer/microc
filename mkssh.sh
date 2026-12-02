@@ -24,7 +24,9 @@ mkdir -p $O/inc $O/ltc $O/ltm $O/db $D/linux-x64/ssh
 # names is the loader beside the compiler's libc.so, so that it runs where it is built (the tests), and mkhostfs.sh
 # gives it the image's when it puts it there. STATIC=1: linked statically, as it used to be.
 LINK=-dynamic; [ -z "$STATIC" ] || LINK=-static
-CC="$MCC --target=x86_64-linux-gnu -mno-glibc -O2"
+# (-Wno-discarded-qualifiers: Dropbear passes pointers to const where its functions take pointers to non-const
+# (curve25519.c and others); an error in mcc, a warning in gcc. A source of ours would get the cast instead.)
+CC="$MCC --target=x86_64-linux-gnu -mno-glibc -O2 -Wno-discarded-qualifiers"
 cp $P/config.h $P/localoptions.h $O/inc/
 # default_options.h with every #define inside an #ifndef, so that localoptions.h comes first (what the
 # package's ifndef_wrapper.sh does)

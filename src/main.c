@@ -1276,6 +1276,10 @@ static int cc_main(const char *argv0, int argc, char **argv)
             opt_permissive |= PERM_IMPLICIT_FN;
         else if (strcmp(a, "-Wno-error=implicit-int") == 0)
             opt_permissive |= PERM_IMPLICIT_INT;
+        else if (strcmp(a, "-Wno-error=discarded-qualifiers") == 0)
+            opt_permissive |= PERM_DISCARD_QUAL;
+        else if (strcmp(a, "-Wno-discarded-qualifiers") == 0)
+            opt_permissive |= PERM_DISCARD_QUAL | PERM_DISCARD_QUIET;
         else if (strncmp(a, "-W", 2) == 0 || strncmp(a, "-f", 2) == 0 || strncmp(a, "-m", 2) == 0 ||
                  strncmp(a, "-g", 2) == 0 || strncmp(a, "-O", 2) == 0 || strncmp(a, "-Q", 2) == 0 ||
                  strcmp(a, "-pipe") == 0 || strcmp(a, "-w") == 0)

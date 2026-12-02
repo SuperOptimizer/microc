@@ -76,7 +76,8 @@ int main(void)
     unsigned char bytes[128];
     int k;
     for (k = 0; k < 64; k++)
-        a[k] = (float)k * 0.37f - 5;
+        a[k] = (float)k * 0.25f - 5; /* (quarters: every sum and product below is exact, so the bits are the same
+                                        whether or not a * b + c is contracted, -ffast-math or not) */
     for (k = 0; k < 128; k++)
         bytes[k] = (unsigned char)((k * 37) % 5 == 0 ? 0 : k);
     if (!__builtin_cpu_supports("avx512bw")) {

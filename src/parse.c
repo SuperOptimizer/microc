@@ -5262,6 +5262,21 @@ static int builtin(Expr *e)
         set_expr(e, type_ptr(ty_void), v, 0);
         return 1;
     }
+    if (strcmp(b, "assume") == 0) {
+        /* __builtin_assume(e): e is true here; it is not evaluated (read into a block that is never run). What it
+           says is not used yet. (It was no builtin at all: an implicit declaration in C and a link error, "not
+           declared" in C++ and in device code.) */
+        u32 keep;
+        next();
+        expect(T_LPAREN);
+        keep = F->cur;
+        F->cur = ir_new_block(F);
+        assign_expr(&x);
+        F->cur = keep;
+        expect(T_RPAREN);
+        set_expr(e, ty_void, 0, 0);
+        return 1;
+    }
     if (strcmp(b, "unreachable") == 0 || strcmp(b, "prefetch") == 0) {
         next();
         expect(T_LPAREN);

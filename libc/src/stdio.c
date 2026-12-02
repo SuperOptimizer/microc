@@ -600,7 +600,23 @@ void setbuf(FILE *f, char *buf)
     setvbuf(f, buf, buf ? _IOFBF : _IONBF, BUFSIZ);
 }
 
+/* a file by unlink, a directory (which must be empty) by rmdir: unlink says EISDIR of one (Linux) or EPERM (macOS) */
+#ifdef EISDIR /* (the Linux and the macOS library; the freestanding one has neither the number nor rmdir) */
+int rmdir(const char *path);
+int remove(const char *path)
+{
+    int r = unlink(path), e;
+    if (r == 0 || (errno != EISDIR && errno != EPERM))
+        return r;
+    e = errno;
+    r = rmdir(path);
+    if (r && errno == ENOTDIR)
+        errno = e; /* (no directory after all: unlink's reason stands) */
+    return r;
+}
+#else
 int remove(const char *path) { return unlink(path); }
+#endif
 int rename(const char *from, const char *to) { return __rename(from, to); }
 
 char *tmpnam(char *s)

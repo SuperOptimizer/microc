@@ -454,6 +454,14 @@ static int call_spares(u32 addr)
 /* the kind of a load or store as may_alias and the table of known memory take it: with M_PUN if it is through a union */
 #define AMEM(i) ((i)->mem | ((i)->flags & IF_PUN ? M_PUN : 0))
 
+/* gvn, at a store: the instruction, so that two addresses from one base are told apart by what is assumed of their
+   indices where it stands (offsets_apart, with the value ranges below) */
+static u32 rg_at;
+int ir_assumes;
+static int rg_state; /* 0: not looked yet, 1: the facts are built, 2: the function assumes nothing */
+static int offsets_apart(u32 a, u32 sa, u32 b, u32 sb);
+static void range_free(void);
+
 /* May an access of kind ma at address a overlap one of kind mb at b? 2: no, but by the rule of types alone. */
 static int may_alias2(u32 a, int ma, u32 b, int mb)
 {
@@ -477,6 +485,8 @@ static int may_alias2(u32 a, int ma, u32 b, int mb)
     }
     if (!fa && !fb && addr_base(a, &oa) == addr_base(b, &ob))
         return oa < ob + (i64)sb && ob < oa + (i64)sa;
+    if (rg_at && offsets_apart(a, sa, b, sb))
+        return 0;
     if (roots_apart(a, b))
         return 0;
     /* unrelated addresses: the language says objects are accessed through
@@ -1018,6 +1028,8 @@ static void gvn(void)
     u32 k, v, nx, n, j, mask;
     compute_dom();
     alias_prepare();
+    rg_state = 0;
+    rg_at = 0;
     hdr = 0;
     if (getenv("MCC_HOISTD"))
         hoist_depth = (u32)atoi(getenv("MCC_HOISTD"));
@@ -1141,7 +1153,9 @@ static void gvn(void)
                     mem_add(i->a, AMEM(i), v, 0);
                 continue;
             case OP_STORE:
+                rg_at = v;
                 mem_kill(i->a, AMEM(i));
+                rg_at = 0;
                 mem_add(i->a, AMEM(i), i->b, 1);
                 continue;
             case OP_CALL:
@@ -1334,6 +1348,9 @@ static void gvn(void)
     }
     free(hdr);
     hdr = 0;
+    if (rg_state == 1)
+        range_free();
+    rg_state = 0;
 }
 
 /* ---- control-flow simplification ---- */
@@ -5206,13 +5223,19 @@ typedef struct RFact {
 #define RF_END 0xffffffffU
 #define RF_EDGE0 0xfffffffdU
 #define RF_EDGE1 0xfffffffeU
-#define RF_DEPTH 4
+#define RF_DEPTH 6
 static RFact *rf;
 static u32 nrf, caprf, *rf_head, *rf_ord, rf_n;
 static struct RSeed { u32 val; Range r; } *rf_seed;
 static u32 rf_nseed, rf_capseed;
 static int rf_built;
 static u32 rf_lim; /* rf_learn inside a phi: only of values made above this block */
+/* What is worked out of a value from its instruction alone - no fact of it or of anything it is made of, no phi (which
+   reads its operands as they come in), not cut short by RF_DEPTH - is the same wherever it is asked: kept by value */
+static Range *rf_cache;
+static u8 *rf_cached;
+static int rf_dep; /* range_of: the result so far hangs on the place or the depth */
+static int rf_building; /* (not while the facts are still being read: the next one may be of this value) */
 
 static Range r_full(int ty)
 {
@@ -5337,7 +5360,8 @@ static int mul_ok(i64 a, i64 b, i64 *o)
     return 1;
 }
 
-static Range range_of(u32 v, u32 blk, u32 ord, int depth)
+static Range range_of(u32 v, u32 blk, u32 ord, int depth);
+static Range range_of1(u32 v, u32 blk, u32 ord, int depth)
 {
     Ins *i;
     Range r, a, b;
@@ -5357,6 +5381,8 @@ static Range range_of(u32 v, u32 blk, u32 ord, int depth)
         r.pow2z = !(c & (c - 1));
         return r;
     }
+    if (depth >= RF_DEPTH || i->op == OP_PHI)
+        rf_dep = 1;
     nowrap = ty == IT_I32 && (i->op == OP_ADD || i->op == OP_SUB || i->op == OP_MUL || i->op == OP_SHL) &&
              (i->flags & (opt_dev_fn ? IF_NSWD : IF_NSW)) != 0;
     if (depth < RF_DEPTH && i->blk)
@@ -5600,13 +5626,33 @@ static Range range_of(u32 v, u32 blk, u32 ord, int depth)
         r = r_full(ty);
     for (k = 0; k < rf_nseed; k++)
         if (rf_seed[k].val == v)
-            r_meet(&r, &rf_seed[k].r);
-    if (v < rf_n)
+            r_meet(&r, &rf_seed[k].r), rf_dep = 1;
+    if (v < rf_n) {
+        if (rf_head[v])
+            rf_dep = 1;
         for (k = rf_head[v]; k; k = rf[k].next)
             if (rf_valid(&rf[k], blk, ord))
                 r_meet(&r, &rf[k].r);
+    }
     if (!r_norm(&r, ty))
         r = r_full(ty); /* (two facts that cannot both hold: the place is not reached; nothing is made of it) */
+    return r;
+}
+
+static Range range_of(u32 v, u32 blk, u32 ord, int depth)
+{
+    Range r;
+    int dep0 = rf_dep;
+    v = ir_resolve(f, v);
+    if (v < rf_n && rf_cached[v])
+        return rf_cache[v];
+    rf_dep = 0;
+    r = range_of1(v, blk, ord, depth);
+    if (!rf_dep && v < rf_n && !rf_building) {
+        rf_cache[v] = r;
+        rf_cached[v] = 1;
+    }
+    rf_dep |= dep0;
     return r;
 }
 
@@ -5873,6 +5919,10 @@ static void range_free(void)
 {
     free(rf);
     free(rf_head);
+    free(rf_cache);
+    free(rf_cached);
+    rf_cache = 0;
+    rf_cached = 0;
     rf = 0;
     rf_head = rf_ord = 0;
     nrf = caprf = rf_n = 0;
@@ -5880,7 +5930,7 @@ static void range_free(void)
 }
 
 /* the facts of the function as it stands (f); compute_dom's tables are read until range_free */
-static void range_build(void)
+static void range_build_x(int dom)
 {
     static int off = -1;
     u32 k, b, v, ord;
@@ -5888,11 +5938,15 @@ static void range_build(void)
         off = getenv("MCC_NORANGE") != 0;
     range_free();
     rf_lim = 0;
-    compute_dom();
+    if (dom)
+        compute_dom();
     rf_n = f->nins;
     rf_head = (u32 *)xmalloc((size_t)rf_n * 2 * sizeof(u32));
     rf_ord = rf_head + rf_n;
     memset(rf_head, 0, (size_t)rf_n * 2 * sizeof(u32));
+    rf_cache = (Range *)xmalloc(((size_t)rf_n + 1) * sizeof(Range));
+    rf_cached = (u8 *)xmalloc((size_t)rf_n + 1);
+    memset(rf_cached, 0, (size_t)rf_n + 1);
     caprf = 64;
     rf = (RFact *)xmalloc(caprf * sizeof(RFact));
     nrf = 1; /* (0: the end of a list) */
@@ -5902,6 +5956,7 @@ static void range_build(void)
             rf_ord[v] = ord++;
     if (off)
         return;
+    rf_building = 1;
     for (k = 0; k < nrpo; k++) {
         Block *bb;
         b = rpo[k];
@@ -5944,6 +5999,79 @@ static void range_build(void)
             rf_learn(i->a, 1, b, rf_ord[v], 0);
         }
     }
+    rf_building = 0;
+}
+
+static void range_build(void)
+{
+    range_build_x(1);
+}
+
+/* gvn (SPEC section 5, no-alias by offset): accesses of sa bytes at a and sb bytes at b, where the store being
+   looked at stands (rg_at). 1: the two addresses are one value plus offsets whose ranges there do not meet: a
+   constant, or a constant and an index that is bounded by what is assumed ("y = arena + 4096; x = arena;
+   y[0] = 1" leaves x[i] known under assume(i < 4096)). The ranges are both read where the store stands: an address
+   in gvn's table is a value that was made on the way here, and what is known of a value here is true of it.
+   Only in a function with an assumption (or a range given from outside): the facts are built the first time
+   they are asked for. MCC_NOOFFAPART: off. */
+static u32 offs_cands(u32 v, u32 blk, u32 ord, u32 *core, i64 *lo, i64 *hi)
+{
+    const i64 big = (i64)1 << 40;
+    i64 o, ox;
+    u32 n = 0, c = addr_base(ir_resolve(f, v), &o), s;
+    const Ins *i;
+    c = ir_resolve(f, c);
+    core[n] = c, lo[n] = hi[n] = o, n++;
+    i = &f->ins[c];
+    if (i->op == OP_ADD && i->ty == IT_I64 && i->blk)
+        for (s = 0; s < 2; s++) {
+            u32 x = ir_resolve(f, s ? i->b : i->a), y = s ? i->a : i->b;
+            Range r = range_of(y, blk, ord, 1);
+            if (r.smin <= -big || r.smax >= big)
+                continue;
+            core[n] = ir_resolve(f, addr_base(x, &ox));
+            if (ox <= -big || ox >= big || o <= -big || o >= big)
+                continue;
+            lo[n] = o + ox + r.smin;
+            hi[n] = o + ox + r.smax;
+            n++;
+        }
+    return n;
+}
+
+static int offsets_apart(u32 a, u32 sa, u32 b, u32 sb)
+{
+    static int off = -1;
+    u32 ca[3], cb[3], na, nb, j, k, blk, ord;
+    i64 la[3], ha[3], lb[3], hb[3];
+    if (off < 0)
+        off = getenv("MCC_NOOFFAPART") != 0;
+    if (off || !rg_at || rg_state == 2)
+        return 0;
+    if (rg_state == 0) {
+        u32 v, any = rf_nseed != 0;
+        /* (ir_assumes: not one in the whole run, the usual case, and nothing is looked for. Functions read back
+           from -flto objects are not counted: their stores are judged without this) */
+        for (v = 1; v < f->nins && !any && ir_assumes; v++)
+            any = f->ins[v].op == OP_ASSUME && f->ins[v].blk;
+        if (!any) {
+            rg_state = 2;
+            return 0;
+        }
+        range_build_x(0); /* (gvn's own dominators stand: it changes no block) */
+        rg_state = 1;
+    }
+    blk = f->ins[rg_at].blk;
+    if (!blk || blk >= f->nblk || rpo_num[blk] == 0xffffffffU || !sa || !sb)
+        return 0;
+    ord = rg_at < rf_n ? rf_ord[rg_at] : 0;
+    na = offs_cands(a, blk, ord, ca, la, ha);
+    nb = offs_cands(b, blk, ord, cb, lb, hb);
+    for (j = 0; j < na; j++)
+        for (k = 0; k < nb; k++)
+            if (ca[j] == cb[k] && (ha[j] + (i64)sa <= lb[k] || hb[k] + (i64)sb <= la[j]))
+                return 1;
+    return 0;
 }
 
 static void range_out(const Range *r, int ty, OptRange *o)

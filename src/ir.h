@@ -267,6 +267,7 @@ void ir_store(Func *f, int mem, u32 addr, u32 val);
    opt_range_end, and only while the function is not changed. opt_range: anywhere in block at_block; opt_range_at:
    where instruction at_ins stands. opt_range_seed: a fact from outside (device code: threadIdx.x < 256), given
    before or after opt_range_begin, kept until opt_range_end */
+extern int ir_assumes; /* an OP_ASSUME was made in this run of the compiler (parse.c): gvn asks for the ranges only then */
 typedef struct OptRange {
     i64 smin, smax;
     u64 umin, umax;

@@ -6130,7 +6130,7 @@ static int builtin(Expr *e)
                 (opt_level >= 1 || cur_fn_dev || opt_dev_parse || opt_cuda) && !getenv("MCC_NOASSUME")) {
                 u32 m = ir_ins(F, OP_AND, IT_I64, e->v, ir_const(F, IT_I64, al - 1));
                 u32 c = ir_ins(F, OP_EQ, IT_I32, m, ir_const(F, IT_I64, 0));
-                ir_append(F, F->cur, ir_raw(F, OP_ASSUME, IT_VOID, c, 0));
+                ir_append(F, F->cur, (ir_assumes = 1, ir_raw)(F, OP_ASSUME, IT_VOID, c, 0));
             }
         }
         expect(T_RPAREN);
@@ -6423,7 +6423,7 @@ static int builtin(Expr *e)
                 F->cur = after;
             }
             if (on && F->cur)
-                ir_append(F, F->cur, ir_raw(F, OP_ASSUME, IT_VOID, ir_const(F, IT_I32, 0), 0));
+                ir_append(F, F->cur, (ir_assumes = 1, ir_raw)(F, OP_ASSUME, IT_VOID, ir_const(F, IT_I32, 0), 0));
         } else if (!F->cur || F == const_func) {
             assign_expr(&x);
             expect(T_RPAREN);
@@ -6454,7 +6454,7 @@ static int builtin(Expr *e)
             }
             if (F->cur) {
                 if (on && !impure)
-                    ir_append(F, F->cur, ir_raw(F, OP_ASSUME, IT_VOID, c, 0));
+                    ir_append(F, F->cur, (ir_assumes = 1, ir_raw)(F, OP_ASSUME, IT_VOID, c, 0));
                 if (chk && !impure) {
                     u32 fb = ir_new_block(F);
                     ir_br(F, c, after, fb);

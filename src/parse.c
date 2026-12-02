@@ -329,6 +329,8 @@ static struct Launch {
     u32 grid, block, shm, stream;
     u32 kv[7]; /* what of the launch is a constant where it is written: grid x y z, block x y z, shared bytes ... */
     u8 kmask;  /* ... bit k: kv[k] is */
+    Token *xt[3]; /* the tokens of the grid, the block and the shared bytes as they are written (ms_subst reads them */
+    u32 xn[3];    /* again for each instance of a kernel with a [[mcc::static]] parameter) */
 } launch;
 static Expr sv_val;            /* value of the last statement of a statement expression */
 static int sv_pending, sv_has; /* the next statement is asked for its value; it had one */
@@ -3807,6 +3809,140 @@ static void ms_site(MsInst *in, const struct Launch *lc)
     lazy_facts(sym_obj(in->fn), in->fact, m);
 }
 
+static int tok_same(const Token *a, const Token *b)
+{
+    if (a->kind != b->kind || a->v != b->v)
+        return 0;
+    return a->kind == T_IDENT || a->p == b->p || (a->p && b->p && memcmp(a->p, b->p, a->v) == 0);
+}
+
+/* The n tokens t of one launch number with the instance's value put for the argument (the tokens at, nat, as the
+   call has them: "CONV[j]"), read with nothing placed: 1 and *out if that is a constant. */
+static int ms_number(MsInst *in, Ms *m, const Token *t, u32 n, const Token *at, u32 nat, Type *to, u64 *out)
+{
+    static u32 vname;
+    Token *b;
+    u32 k, nb = 0, hit = 0, saved = F->cur;
+    int saved_stop = launch_stop, ok;
+    Expr x;
+    Sym *v;
+    if (!n || !nat)
+        return 0;
+    if (!vname)
+        vname = intern("__mcc_static_value", 18);
+    b = (Token *)xmalloc((n + 1) * sizeof(Token));
+    for (k = 0; k < n;) {
+        u32 j = 0;
+        while (k + nat <= n && j < nat && tok_same(&t[k + j], &at[j]))
+            j++;
+        if (j == nat) {
+            b[nb] = t[k];
+            b[nb].kind = T_IDENT;
+            b[nb++].v = vname;
+            k += nat;
+            hit = 1;
+        } else {
+            b[nb++] = t[k++];
+        }
+    }
+    if (!hit) {
+        free(b);
+        return 0; /* (it does not name the value: what it is was seen where it was first read) */
+    }
+    b[nb] = t[n - 1];
+    b[nb++].kind = T_SEMI;
+    push_scope();
+    v = new_sym(vname, SK_VAR, type_qual(m->ty->params[0], Q_CONST));
+    v->is_static = 1;
+    v->defined = 1;
+    v->objsym = in->val;
+    bind(v);
+    F->cur = 0;
+    launch_stop = 0;
+    replay(b, nb);
+    assign_expr(&x);
+    rvalue(&x);
+    if (tok.kind != T_SEMI)
+        error_at(tok.loc, "a launch parameter of '%s' cannot be read with the value of its [[mcc::static]] parameter", intern_str(m->s->name));
+    next();
+    ok = !type_is_record(x.ty) && type_is_scalar(x.ty);
+    if (ok) {
+        convert(&x, to);
+        ok = ir_is_const(F, x.v, out);
+    }
+    dead_close();
+    F->cur = saved;
+    launch_stop = saved_stop;
+    pop_scope();
+    free(b);
+    return ok;
+}
+
+/* The launch lc of the instance in, whose argument is written with the tokens at: what of its seven numbers is a
+   constant once the instance's value stands for the argument ("CONV[j].nbo", "CONV[j].nch > 1 ? a : b" with j of
+   the run: constants of the row). A grid or block written dim3(x, y, z) is read number by number. */
+static void ms_subst(MsInst *in, Ms *m, struct Launch *lc, const Token *at, u32 nat)
+{
+    static u32 dim3;
+    u32 e;
+    u64 c;
+    if (!lc->on || !nat)
+        return;
+    if (!dim3)
+        dim3 = intern("dim3", 4);
+    for (e = 0; e < 2; e++) {
+        const Token *t = lc->xt[e];
+        u32 n = lc->xn[e], j, depth = 0, from = 2, x = 0;
+        if (n >= 3 && t[0].kind == T_IDENT && t[0].v == dim3 && t[1].kind == T_LPAREN && t[n - 1].kind == T_RPAREN) {
+            for (j = 2; j < n; j++) {
+                int kd = t[j].kind;
+                if ((kd == T_COMMA && !depth) || j == n - 1) {
+                    if (depth)
+                        break; /* (not one dim3(...): "dim3(a).x + f(b)") */
+                    if (x < 3 && !((lc->kmask >> (3 * e + x)) & 1) && ms_number(in, m, t + from, j - from, at, nat, ty_uint, &c)) {
+                        lc->kv[3 * e + x] = (u32)c;
+                        lc->kmask |= (u8)(1 << (3 * e + x));
+                    }
+                    x++;
+                    from = j + 1;
+                } else if (kd == T_LPAREN || kd == T_LBRACK || kd == T_LBRACE) {
+                    depth++;
+                } else if ((kd == T_RPAREN || kd == T_RBRACK || kd == T_RBRACE) && depth) {
+                    depth--;
+                }
+            }
+            if (j == n)
+                for (; x && x < 3; x++) {
+                    lc->kv[3 * e + x] = 1; /* dim3(a) is (a, 1, 1) */
+                    lc->kmask |= (u8)(1 << (3 * e + x));
+                }
+        } else if (!((lc->kmask >> (3 * e)) & 1) && ((lc->kmask >> (3 * e + 1)) & 1) && ms_number(in, m, t, n, at, nat, ty_uint, &c)) {
+            /* (an integer: y and z are 1 already) */
+            lc->kv[3 * e] = (u32)c;
+            lc->kmask |= (u8)(1 << (3 * e));
+        }
+    }
+    if (!(lc->kmask & 64) && lc->xn[2] && ms_number(in, m, lc->xt[2], lc->xn[2], at, nat, ty_ulong, &c) && c <= 0xffffffffUL) {
+        lc->kv[6] = (u32)c;
+        lc->kmask |= 64;
+    }
+}
+
+static const Token *ms_at; /* the tokens of the [[mcc::static]] argument of the call being read (0: not kept) */
+static u32 ms_nat;
+
+/* ms_site with the launch as it is for this instance */
+static void ms_launched(Ms *m, MsInst *in, const struct Launch *lc)
+{
+    struct Launch l;
+    if (!lc || !lc->on)
+        return;
+    l = *lc;
+    if (ms_at)
+        ms_subst(in, m, &l, ms_at, ms_nat);
+    ms_site(in, &l);
+}
+
 /* The members of an object of type t at off, in the order they are declared: their bytes go to key (if it is
    one) from the object at p; 0 if the type has something a static parameter cannot be (a pointer). */
 static int ms_walk(Type *t, u64 off, const u8 *p, Buf *key)
@@ -4081,7 +4217,7 @@ static MsInst *ms_arg(Ms *m, Expr *a, u32 loc, u32 *tab, u32 *idx, const struct 
             u32 target;
             sprintf(row, " %.40s[%lu]", O->syms[bsym].name ? intern_str(O->syms[bsym].name) : "(table)", (unsigned long)k);
             buf_put(&in->rows, row, strlen(row));
-            ms_site(in, lc);
+            ms_launched(m, in, lc);
             if (lc && lc->on) {
                 const char *kn = intern_str(in->fn->asmname);
                 target = string_sym((const u8 *)kn, strlen(kn) + 1);
@@ -4333,7 +4469,8 @@ static void call(Expr *e)
     if (ms_all && F->ins[callee].op == OP_ADDR && !F->ins[callee].b && (msm = ms_of(F->ins[callee].a)) != 0) {
         /* the function has a [[mcc::static]] parameter: its first argument chooses the instance that is called */
         MsInst *in;
-        u32 tab = 0, idx = 0;
+        u32 tab = 0, idx = 0, nat = 0;
+        const Token *at = 0;
         if (!msm->body)
             error_at(loc, "'%s' has a [[mcc::static]] parameter: its definition must stand in this unit, before the call", intern_str(msm->s->name));
         if (pre) {
@@ -4343,12 +4480,44 @@ static void call(Expr *e)
         } else {
             if (tok.kind == T_RPAREN)
                 error_at(loc, "too few arguments to function");
+            if (lc.on) {
+                /* a launch: the argument's tokens are kept, for its launch parameters to be read with each
+                   instance's value where they name it as the argument does (ms_subst) */
+                Token *buf = 0, *ct;
+                u32 nb = 0, cap = 0, depth = 0;
+                for (;;) {
+                    int kd = tok.kind;
+                    if (kd == T_EOF)
+                        error_at(loc, "unexpected end of file in the arguments of a call");
+                    if (!depth && (kd == T_COMMA || kd == T_RPAREN))
+                        break;
+                    if (nb == cap) {
+                        cap = cap ? cap * 2 : 16;
+                        buf = (Token *)xrealloc(buf, cap * sizeof(Token));
+                    }
+                    buf[nb++] = tok;
+                    if (kd == T_LPAREN || kd == T_LBRACK || kd == T_LBRACE)
+                        depth++;
+                    else if (kd == T_RPAREN || kd == T_RBRACK || kd == T_RBRACE)
+                        depth--;
+                    next();
+                }
+                ct = (Token *)arena_alloc(&A, (nb ? nb : 1) * sizeof(Token));
+                memcpy(ct, buf, nb * sizeof(Token));
+                free(buf);
+                replay(ct, nb);
+                at = ct;
+                nat = nb;
+            }
             assign_expr(&a);
             accept(T_COMMA);
         }
+        ms_at = at;
+        ms_nat = nat;
         in = ms_arg(msm, &a, loc, &tab, &idx, &lc);
+        ms_at = 0;
         if (in) {
-            ms_site(in, &lc);
+            ms_launched(msm, in, &lc);
             ft = in->fn->ty;
             callee = ir_addr(F, sym_obj(in->fn), 0);
         } else {
@@ -8058,6 +8227,48 @@ static void launch_config(u32 loc)
     saved_stop = launch_stop;
     launch_stop = 2; /* only the closing >>> ends an expression */
     launch.kmask = 0;
+    {
+        /* the tokens up to the closing >>>, kept (and put back to be read now) */
+        Token *buf = 0, *ct;
+        u32 nb = 0, cap = 0, depth = 0, x = 0, from = 0, j;
+        for (;;) {
+            int kd = tok.kind;
+            if (kd == T_EOF)
+                error_at(loc, "unexpected end of file in the parameters of a launch");
+            if (!depth && kd == T_GT && nb && buf[nb - 1].kind == T_SHR)
+                break;
+            if (nb == cap) {
+                cap = cap ? cap * 2 : 32;
+                buf = (Token *)xrealloc(buf, cap * sizeof(Token));
+            }
+            buf[nb++] = tok;
+            if (kd == T_LPAREN || kd == T_LBRACK || kd == T_LBRACE)
+                depth++;
+            else if ((kd == T_RPAREN || kd == T_RBRACK || kd == T_RBRACE) && depth)
+                depth--;
+            next();
+        }
+        ct = (Token *)arena_alloc(&A, (nb ? nb : 1) * sizeof(Token));
+        memcpy(ct, buf, nb * sizeof(Token));
+        free(buf);
+        launch.xn[0] = launch.xn[1] = launch.xn[2] = 0;
+        for (j = 0, depth = 0; j < nb; j++) {
+            int kd = ct[j].kind;
+            if (kd == T_LPAREN || kd == T_LBRACK || kd == T_LBRACE)
+                depth++;
+            else if ((kd == T_RPAREN || kd == T_RBRACK || kd == T_RBRACE) && depth)
+                depth--;
+            if (!depth && (kd == T_COMMA || j == nb - 1)) { /* (the last is the >> of the closing >>>) */
+                if (x < 3) {
+                    launch.xt[x] = ct + from;
+                    launch.xn[x] = j - from;
+                }
+                x++;
+                from = j + 1;
+            }
+        }
+        replay(ct, nb);
+    }
     for (;;) {
         if (n == 4)
             error_at(loc, "too many launch parameters");

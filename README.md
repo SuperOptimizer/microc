@@ -1263,7 +1263,12 @@ What depends on the standard:
   would want its address): mcudahw's launch raises that limit itself. Of each kernel instance's launches the
   compiler notes what they all have in common where it is written as a constant (grid x, y, z, block x, y, z,
   shared bytes: `conv_s<<<g, 256, 64>>>(...)` at every site gives block 256, 1, 1 and 64 bytes), for the PTX back
-  end (`--static-map` shows it in a fourth column, `?` where the sites differ or the number is the run's).
+  end (`--static-map` shows it in a fourth column, `?` where the sites differ or the number is the run's). A launch
+  parameter that names the value with the argument's own tokens is read again for each instance with that
+  instance's value in their place: `conv_s<<<dim3(nt, CONV[j].nbo), 256, CONV[j].nch > 1 ? 1152 : 640>>>(CONV[j],
+  ...)` with `j` of the run gives each row's kernel its own grid y and shared bytes (a `dim3(x, y, z)` written out
+  is read number by number). The tokens must be the same (`CONV[j]` and `CONV[j]`, not `CONV[j]` and `CONV[i]`
+  with `i == j`, nor a pointer to the row), and the argument must give the same row each time it is evaluated.
 - **the standard alone (`cNN`):** `__STRICT_ANSI__` is defined (the GNU C library's headers then declare only what
   that standard has, unless `_GNU_SOURCE` or the like is defined); trigraphs are read (before C23, which has none;
   `-trigraphs` and `-fno-trigraphs` say so for any mode); `unix` and `linux` are not macros.

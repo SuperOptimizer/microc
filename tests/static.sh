@@ -7,6 +7,7 @@
 #                            constexpr function with a value of the run compiles
 #   cx_choice.c, cx_choice.cu  "c ? x : y" among a call's arguments with c a call: one arm is worked out; an operand
 #                            never evaluated may hold a call that is no constant
+#   ms_launch.cu             launch parameters that name the row as the argument does are constants of each instance
 #   cx_fn_split.c            compiles in under a second (a search of 512 x 512 box shapes, nine times over)
 #   tests/static/neg/NAME.c  must be refused with the message of its first line (/* error: TEXT */), and with the
 #                            note of its second line if that is one (/* note: TEXT */)
@@ -46,6 +47,8 @@ is "ms.c: --static-map" "$("$MCC" --static-map -c -o $T/ms.o $D/ms.c 2>&1 | grep
    "conv\$S22fbdc191824dc5c|{.ci = 8, .co = 8, .relu = false, .k = {1, 2}}| OLD[0] conv\$S2845193a13470f1f|{.ci = 64, .co = 64, .relu = false, .k = {1, 1}}| TAB[1] conv\$S300549fc26f7c12f|{.ci = 16, .co = 32, .relu = true, .k = {1, 2}}| conv\$S3594ecdb7f7e31a5|{.ci = 8, .co = 16, .relu = false, .k = {5, 7}}| TAB[3] conv\$S39a845f2149180ac|{.ci = 32, .co = 64, .relu = true, .k = {3, 3}}| TAB[0] TAB[2] conv\$S60769026f5064a14|{.ci = 16, .co = 8, .relu = true, .k = {2, 2}}| OLD[1] "
 is "ms.cu: what the launches of each instance have in common" "$("$MCC" -isystem cuda/devinc -include cuda/devinc/mcuda_device.h -O2 --static-map -c -o $T/msm.o $D/ms.cu 2>&1 | grep conv_s | cut -f2,4 | sort | tr '\t\n' '| ')" \
    "{.ci = 32, .co = 64, .relu = true, .k = {3, 3}}|grid ?,1,1 block 256,1,1 shared 0 {.ci = 64, .co = 64, .relu = false, .k = {1, 1}}|grid ?,1,1 block 256,1,1 shared 0 {.ci = 8, .co = 16, .relu = false, .k = {5, 7}}|grid ?,1,1 block 256,1,1 shared ? "
+is "ms_launch.cu: launch parameters read with each row's value" "$("$MCC" -isystem cuda/devinc -include cuda/devinc/mcuda_device.h -O2 --static-map -c -o $T/msl.o $D/ms_launch.cu 2>&1 | cut -f1,2,4 | sed 's/^_Z6\(conv_.\)[^$]*\$S[0-9a-f]*/\1/; s/{.nch = \([0-9]\)[^}]*}/\1/' | sort | tr '\t\n' ' |')" \
+   "conv_s 1 grid ?,4,1 block 256,1,1 shared 640|conv_s 2 grid ?,8,1 block 256,1,1 shared 1152|conv_s 3 grid ?,2,1 block 256,1,1 shared 2176|conv_t 1 grid ?,1,1 block 128,1,1 shared 640|conv_t 2 grid ?,1,1 block 256,1,1 shared 1152|conv_t 3 grid ?,1,1 block 64,1,1 shared ?|"
 if "$MCC" -isystem cuda/devinc -include cuda/devinc/mcuda_device.h -O2 --ptx-out=$T/ms.ptx -c -o $T/msc.o $D/ms.cu 2> $T/err; then
     is "ms.cu: the kernels" "$(grep -c '^\.visible \.entry _Z6conv_s3rowPfPKfi\$S[0-9a-f]*(.*)$' $T/ms.ptx)" 3
     is "ms.cu: a device function's instance is its number" "$(grep -c 'mov.b32 %r[0-9]*, 35;' $T/ms.ptx)" 1

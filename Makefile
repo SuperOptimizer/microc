@@ -220,6 +220,12 @@ endif
 bootstrap-linux: x64
 	@sh tests/lxboot.sh build/stage$(STAGE)
 
+# The tests with a compiler that checks itself (tests/asan.sh): stage 0 built by the system's compiler with the address
+# and undefined-behaviour sanitizers and with every growing table moving on each addition, in a copy of the tree under
+# build/asan; make test and test-x64 there. Several times the time of the tests themselves: not part of `make test`.
+test-asan:
+	@sh tests/asan.sh
+
 STAGE = 0
 clean:
 	rm -rf build

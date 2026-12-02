@@ -1,0 +1,26 @@
+#!/bin/sh
+# asan.sh [TARGETS...]: the tests with a compiler that checks itself. A copy of the tracked sources is made in
+# build/asan/tree and stage 0 is built there by the system's compiler with the address and undefined-behaviour
+# sanitizers and -DMCC_MOVE_TABLES (mcc.h: every table that grows moves each time something is added, so a pointer
+# into it held across the addition is a use after free that is seen wherever the tests go). Then `make TARGETS` there
+# (default: all x64 test test-x64, the last with X64_SSH=local): any complaint of a sanitizer ends that compilation
+# with an error, which the tests count as a failure. Not in `make test`: it takes several times as long.
+#   CC=cc   the system's compiler (gcc or clang with -fsanitize=address,undefined)
+set -e
+[ -f src/parse.c ] || { echo "tests/asan.sh: run in the top directory of the tree"; exit 2; }
+T=build/asan/tree
+mkdir -p $T
+if git rev-parse --git-dir > /dev/null 2>&1; then
+    git ls-files -z | tar -c --null -T - -f - | tar -x -f - -C $T
+else
+    tar -c --exclude=./build -f - . | tar -x -f - -C $T
+fi
+ASAN_OPTIONS=detect_leaks=0:${ASAN_OPTIONS:-}; UBSAN_OPTIONS=print_stacktrace=1:${UBSAN_OPTIONS:-}
+export ASAN_OPTIONS UBSAN_OPTIONS
+S="${CC:-cc} -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer -g"
+[ $# -gt 0 ] || set -- all x64 test test-x64
+t0=$(date +%s)
+# (stage 0 by itself: CC and CFLAGS given to make would also reach the test scripts, which have variables of those names)
+make -C $T CC="$S" CFLAGS="-std=gnu99 -O1 -w -DMCC_MOVE_TABLES" build/stage0/mcc
+X64_SSH=${X64_SSH:-local} make -C $T "$@"
+echo "asan: make $* without a complaint, $(( $(date +%s) - t0 )) s"

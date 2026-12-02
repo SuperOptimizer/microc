@@ -104,6 +104,15 @@ void buf_reserve(Buf *b, size_t extra)
         b->p = (u8 *)xrealloc(b->p, cap);
         b->cap = cap;
     }
+#ifdef MCC_MOVE_TABLES
+    if (extra && b->p && b->len < 65536) {
+        /* (a section's or any other buffer's bytes: a pointer into them held while more is put) */
+        u8 *moved = (u8 *)xmalloc(b->cap);
+        memcpy(moved, b->p, b->len);
+        free(b->p);
+        b->p = moved;
+    }
+#endif
 }
 
 void buf_put(Buf *b, const void *src, size_t n)

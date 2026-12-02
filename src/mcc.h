@@ -31,6 +31,9 @@ char *mcc_getenv(const char *name);
 #define getenv mcc_getenv
 void *xmalloc(size_t n);
 void *xrealloc(void *p, size_t n);
+/* MCC_MOVE_TABLES (make test-asan): a table that grows is put somewhere else every time something is added to it (every
+   64th time once it is large), so that a pointer or an lvalue into it held across the addition is a use after free that
+   the address sanitizer sees wherever the tests go, not only when the table happened to be full. */
 
 typedef struct ArenaChunk ArenaChunk;
 typedef struct Arena {

@@ -62,6 +62,14 @@ u32 ir_raw(Func *f, int op, int ty, u32 a, u32 b)
         f->capins *= 2;
         f->ins = (Ins *)xrealloc(f->ins, f->capins * sizeof(Ins));
     }
+#ifdef MCC_MOVE_TABLES
+    if (f->nins < 4096 || f->nins % 64 == 0) {
+        Ins *moved = (Ins *)xmalloc(f->capins * sizeof(Ins));
+        memcpy(moved, f->ins, f->nins * sizeof(Ins));
+        free(f->ins);
+        f->ins = moved;
+    }
+#endif
     i = &f->ins[f->nins];
     i->op = (u8)op;
     i->ty = (u8)ty;
@@ -230,6 +238,14 @@ u32 ir_new_slot(Func *f, u64 size, u32 align)
         f->capslots = f->capslots ? f->capslots * 2 : 64;
         f->slots = (Slot *)xrealloc(f->slots, f->capslots * sizeof(Slot));
     }
+#ifdef MCC_MOVE_TABLES
+    {
+        Slot *moved = (Slot *)xmalloc(f->capslots * sizeof(Slot));
+        memcpy(moved, f->slots, f->nslots * sizeof(Slot));
+        free(f->slots);
+        f->slots = moved;
+    }
+#endif
     s = &f->slots[f->nslots];
     s->size = (u32)size;
     s->align = align;
@@ -1568,6 +1584,14 @@ static u32 xalloc(Func *f, u32 n)
             f->capxargs *= 2;
         f->xargs = (u32 *)xrealloc(f->xargs, f->capxargs * sizeof(u32));
     }
+#ifdef MCC_MOVE_TABLES
+    if (f->xargs && (f->nxargs < 16384 || f->nxargs % 64 == 0)) {
+        u32 *moved = (u32 *)xmalloc(f->capxargs * sizeof(u32));
+        memcpy(moved, f->xargs, f->nxargs * sizeof(u32));
+        free(f->xargs);
+        f->xargs = moved;
+    }
+#endif
     f->nxargs += n;
     return at;
 }
@@ -1638,6 +1662,14 @@ u32 ir_new_block(Func *f)
         f->capblk *= 2;
         f->blk = (Block *)xrealloc(f->blk, f->capblk * sizeof(Block));
     }
+#ifdef MCC_MOVE_TABLES
+    if (f->nblk < 4096 || f->nblk % 64 == 0) {
+        Block *moved = (Block *)xmalloc(f->capblk * sizeof(Block));
+        memcpy(moved, f->blk, f->nblk * sizeof(Block));
+        free(f->blk);
+        f->blk = moved;
+    }
+#endif
     memset(&f->blk[f->nblk], 0, sizeof(Block));
     return f->nblk++;
 }

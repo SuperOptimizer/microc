@@ -1,5 +1,6 @@
 /* In-memory relocatable object: sections, symbols, relocations. */
 #include "mcc.h"
+#include <stdlib.h>
 #include <string.h>
 
 #if defined(__linux__) && defined(__x86_64__)
@@ -83,6 +84,14 @@ u32 obj_add_sym(Obj *o, u32 name, int sec, u64 value, int global)
         o->capsyms = o->capsyms ? o->capsyms * 2 : 64;
         o->syms = (ObjSym *)xrealloc(o->syms, o->capsyms * sizeof(ObjSym));
     }
+#ifdef MCC_MOVE_TABLES
+    if (o->nsyms < 4096 || o->nsyms % 64 == 0) {
+        ObjSym *moved = (ObjSym *)xmalloc(o->capsyms * sizeof(ObjSym));
+        memcpy(moved, o->syms, o->nsyms * sizeof(ObjSym));
+        free(o->syms);
+        o->syms = moved;
+    }
+#endif
     s = &o->syms[o->nsyms];
     memset(s, 0, sizeof *s);
     s->value = value;

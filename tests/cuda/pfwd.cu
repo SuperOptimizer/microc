@@ -59,8 +59,8 @@ int main(void) {
     enum { N = 32 };
     int *out, *p, bad = 0;
     long long sum = 0;
-    cudaMallocManaged(&out, N * 4); cudaMallocManaged(&p, 16);
-    for (int i = 0; i < 4; i++) p[i] = 100 + i * i;
+    cudaMallocManaged(&out, N * 4); cudaMallocManaged(&p, 32);
+    for (int i = 0; i < 8; i++) p[i] = i < 4 ? 100 + i * i : 0; /* (r2 has p + 1 and reads its [3]: p[4]) */
     rec_t r1 = {p, -5, -300, 200, 123456, 2.75f, -1234567LL, 0, 60000};
     rec_t r2 = {p + 1, 7, 1234, 9, -77, -1.5f, 99999LL, 3, 5};
     outer_t o = {{p, 1, 2, 3, 4, 5.f, 6LL, 7, 8}, 42};

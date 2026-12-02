@@ -234,7 +234,7 @@ static int is_vec(u32 x)
 static int mem_size(int mem)
 {
     static const u8 sizes[] = { 1, 1, 2, 2, 4, 8, 4, 8 };
-    return sizes[mem];
+    return (unsigned)mem < sizeof sizes ? sizes[mem] : 0; /* (0: not a scalar: a vector an earlier loop made) */
 }
 
 /* one element size for the whole loop */
@@ -1274,7 +1274,7 @@ static int try_loop(u32 l, u32 n0)
                 nvec++;
                 break;
             }
-            if (!walks(i->a, (u32)mem_size(i->mem), &key))
+            if (!mem_size(i->mem) || !walks(i->a, (u32)mem_size(i->mem), &key))
                 MISS("a memory access that does not move by one element each time round");
             if (!set_lane(i->mem)) {
                 if (opt_arch != ARCH_X64)

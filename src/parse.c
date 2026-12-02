@@ -2170,6 +2170,27 @@ static void qual_keep(const Expr *e, Type *to, u32 loc, const char *what)
     }
 }
 
+/* C (6.5.16.1, which initializers, arguments and returns follow): an integer does not become a pointer, nor a pointer an
+   integer, without a cast. A null pointer constant is the exception, and a pointer may become a bool (a comparison with
+   null). gcc 14 and clang make both errors (int-conversion); before this mcc said nothing, and `int x = ptr;` hid a
+   bug in recon's h5.c. what: as qual_keep's. (C++ has its own rules: not here.) */
+static void int_ptr(Expr *e, Type *to, u32 loc, const char *what)
+{
+    const char *m = 0;
+    if (opt_cxx || !to || !e->ty)
+        return;
+    if (to->kind == TY_PTR && type_is_int(e->ty) && !is_null_const(e))
+        m = "makes a pointer from an integer without a cast";
+    else if ((e->ty->kind == TY_PTR || e->ty->kind == TY_ARRAY || e->ty->kind == TY_FUNC) && type_is_int(to) && to->kind != TY_BOOL)
+        m = "makes an integer from a pointer without a cast";
+    if (!m)
+        return;
+    if (!(opt_permissive & PERM_INT_CONV))
+        error_at(loc, "%s %s", what, m);
+    if (!(opt_permissive & PERM_INT_CONV_QUIET))
+        warn_at(loc, "%s %s", what, m);
+}
+
 /* lhs = rhs; leaves the assigned value in *lhs as an rvalue. */
 static void binop(int op, Expr *l, Expr *r, u32 loc);
 static void cx_binop(int op, Expr *l, Expr *r, u32 loc);
@@ -2179,6 +2200,7 @@ static void assign(Expr *lhs, Expr *rhs)
 {
     need_lvalue(lhs);
     qual_keep(rhs, lhs->ty, tok.loc, "assignment");
+    int_ptr(rhs, lhs->ty, tok.loc, "assignment");
     if (special_pair(lhs->ty, rhs->ty))
         convert(rhs, lhs->ty);
     if (type_is_record(lhs->ty)) {
@@ -4599,6 +4621,7 @@ static void call(Expr *e)
             if (type_is_record(pt) != type_is_record(a.ty))
                 error_at(loc, "incompatible type for argument %u", np + 1);
             qual_keep(&a, pt, loc, "argument");
+            int_ptr(&a, pt, loc, "argument");
             convert(&a, pt);
         } else {
             if (!ft->oldstyle && !ft->variadic)
@@ -10476,6 +10499,7 @@ static void init_scalar(Init *in, Type *ty, u64 off, Field *bf)
         }
     }
     qual_keep(&e, ty, loc, "initializer");
+    int_ptr(&e, ty, loc, "initializer");
     if (special_pair(ty, e.ty))
         convert(&e, ty);
     if (type_is_record(ty) != type_is_record(e.ty))
@@ -13903,6 +13927,8 @@ static void statement1(void)
                 expr(&e);
             rvalue(&e);
             qual_keep(&e, cur_ret, loc, "return");
+            if (cur_ret->kind != TY_VOID)
+                int_ptr(&e, cur_ret, loc, "return");
             if (cur_ret->kind != TY_VOID && special_pair(cur_ret, e.ty))
                 convert(&e, cur_ret);
             if (cur_ret->kind == TY_VOID) {

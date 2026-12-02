@@ -1269,7 +1269,7 @@ static int cc_main(const char *argv0, int argc, char **argv)
            unless asked back for, and then each use still gets a warning: ufsm's phasecmp.c called floor / llround without
            <math.h> under -std=c23, they came back as int and every box mapped to 0,0,0 with no diagnostic */
         else if (strcmp(a, "-fpermissive") == 0)
-            opt_permissive = PERM_IMPLICIT_FN | PERM_IMPLICIT_INT;
+            opt_permissive = PERM_IMPLICIT_FN | PERM_IMPLICIT_INT | PERM_INT_CONV;   /* (gcc 14's -fpermissive: these three) */
         else if (strcmp(a, "-pedantic") == 0 || strcmp(a, "-pedantic-errors") == 0)
             ; /* (gcc's: diagnostics for what the standard does not have; mcc gives none of them) */
         else if (strcmp(a, "-Wno-error=implicit-function-declaration") == 0)
@@ -1280,6 +1280,10 @@ static int cc_main(const char *argv0, int argc, char **argv)
             opt_permissive |= PERM_DISCARD_QUAL;
         else if (strcmp(a, "-Wno-discarded-qualifiers") == 0)
             opt_permissive |= PERM_DISCARD_QUAL | PERM_DISCARD_QUIET;
+        else if (strcmp(a, "-Wno-error=int-conversion") == 0)
+            opt_permissive |= PERM_INT_CONV;
+        else if (strcmp(a, "-Wno-int-conversion") == 0)
+            opt_permissive |= PERM_INT_CONV | PERM_INT_CONV_QUIET;
         else if (strncmp(a, "-W", 2) == 0 || strncmp(a, "-f", 2) == 0 || strncmp(a, "-m", 2) == 0 ||
                  strncmp(a, "-g", 2) == 0 || strncmp(a, "-O", 2) == 0 || strncmp(a, "-Q", 2) == 0 ||
                  strcmp(a, "-pipe") == 0 || strcmp(a, "-w") == 0)

@@ -250,7 +250,9 @@ extern int opt_c99;         /* -std=c99 or later (C or C++): no implicit functio
 extern int opt_permissive;  /* PERM_*: what C99 removed, accepted again on request (with a warning at each use) */
 enum { PERM_IMPLICIT_FN = 1, PERM_IMPLICIT_INT = 2,
        PERM_DISCARD_QUAL = 4, /* -Wno-error=discarded-qualifiers: const dropped from a pointer's target is a warning, */
-       PERM_DISCARD_QUIET = 8 /* -Wno-discarded-qualifiers: or nothing (for sources that are not ours) */ };
+       PERM_DISCARD_QUIET = 8, /* -Wno-discarded-qualifiers: or nothing (for sources that are not ours) */
+       PERM_INT_CONV = 16,     /* -Wno-error=int-conversion (and -fpermissive): pointer <-> integer without a cast is a warning, */
+       PERM_INT_CONV_QUIET = 32 /* -Wno-int-conversion: or nothing */ };
 extern int opt_syntax_only; /* parse and check, generate nothing */
 extern int opt_skip_asm;    /* debugging aid: inline assembly generates nothing */
 int lex_keyword(u32 name);  /* token kind of a keyword or one of its aliases, else 0 */

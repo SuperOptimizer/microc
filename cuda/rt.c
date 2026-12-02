@@ -1297,6 +1297,11 @@ void __mcuda_register(struct __mcuda_module *m)
 }
 
 #ifdef __linux__
+/* A unit compiled with --cuda-sass=own names this (src/ptx.c): the run time on NVIDIA's driver makes its
+   kernels with our own code generator, and one that would not must not link. Here the kernels' PTX runs on
+   the CPU and no machine code is made by anyone. */
+void __mcuda_sass_own(void) {}
+
 /* mcc puts the address of every translation unit's module record into the section mcuda_modules */
 extern struct __mcuda_module *__start_mcuda_modules[] __attribute__((weak));
 extern struct __mcuda_module *__stop_mcuda_modules[] __attribute__((weak));

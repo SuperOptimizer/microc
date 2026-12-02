@@ -1701,6 +1701,10 @@ typedef struct {
    MCUDA_SASS=own / MCUDA_SASS=driver says so for every kernel of the program; without it, a kernel of a unit that
    mcc compiled with --cuda-sass=own, which writes the line below into the head of its PTX. A kernel our code
    refuses stops the program with the instruction named: nothing is left to the other compiler unasked. */
+/* (what a unit compiled with --cuda-sass=own names, so that it does not link with a run time that would not
+   read its line: src/ptx.c) */
+void __mcuda_sass_own(void) {}
+
 static int job_own(const Job *J)
 {
     static int env = -1;

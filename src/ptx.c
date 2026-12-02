@@ -7136,6 +7136,16 @@ void ptx_finish(Obj *o)
         if (px_cubin(&tx, 1, &code, &ncode, 0, why) < 0 && !strstr(why, "not defined here"))
             die("--cuda-sass=own: no code of our own for a kernel of this unit: %s (--cuda-sass=driver: the driver's compiler)", why);
         free(code);
+        if (opt_target == TARGET_LINUX) {
+            /* A run time from before it knew "// sass: own" would give the text to the driver's compiler and say
+               nothing: the unit names __mcuda_sass_own, which only a run time that reads the line defines, so
+               the program does not link against an older one. */
+            int ss = obj_section(o, intern_cstr("mcuda_sassown"), SF_ALLOC | SF_WRITE);
+            u64 at = obj_reserve(o, ss, 8, 8);
+            static const unsigned char z8[8];
+            buf_put(&o->sec[ss], z8, 8);
+            obj_add_reloc(o, ss, (u32)at, R_ABS64, obj_add_sym(o, intern_cstr("__mcuda_sass_own"), SEC_UNDEF, 0, 1), 0);
+        }
     }
     if (opt_ptx_out) {
         FILE *fp = fopen(opt_ptx_out, "w");

@@ -3184,6 +3184,7 @@ typedef struct {
     unsigned maxdyn;
     unsigned long calls; /* MCUDA_PROFILE: launches, and the seconds they ran */
     double secs;
+    double least;        /* the shortest launch after the first (a card shared with other programs: the sum is theirs too) */
     double first;        /* the first launch, which loads the code: not in secs */
     void *spec;          /* MCUDA_SPEC: its SpecSt */
 } Fn;
@@ -3677,8 +3678,9 @@ static void profile_print(void)
     qsort(v, n, sizeof *v, by_secs);
     fprintf(stderr, "mcuda: %.3f s in %u kernels, and %.3f s in the first launch of each\n", all, n, first);
     for (i = 0; i < n && i < 60; i++)
-        fprintf(stderr, "mcuda: %9.3f ms %5.1f%% %8lu x %8.1f us first %7.2f ms  %s\n", v[i].secs * 1e3, all > 0 ? 100.0 * v[i].secs / all : 0.0,
-                v[i].calls, v[i].calls > 1 ? v[i].secs * 1e6 / (double)(v[i].calls - 1) : 0.0, v[i].first * 1e3, v[i].kernel);
+        fprintf(stderr, "mcuda: %9.3f ms %5.1f%% %8lu x %8.1f us least %8.1f us first %7.2f ms  %s\n", v[i].secs * 1e3,
+                all > 0 ? 100.0 * v[i].secs / all : 0.0, v[i].calls, v[i].calls > 1 ? v[i].secs * 1e6 / (double)(v[i].calls - 1) : 0.0,
+                v[i].least * 1e6, v[i].first * 1e3, v[i].kernel);
     free(v);
 }
 
@@ -3754,9 +3756,11 @@ int __mcuda_launch(struct __mcuda_module *m, const char *kernel, const unsigned 
             }
         }
         if (f && profiling()) {
-            if (f->calls++)
+            if (f->calls++) {
                 f->secs += t0;
-            else
+                if (f->least <= 0 || t0 < f->least)
+                    f->least = t0;
+            } else
                 f->first = t0;
         }
         if (!registered && profiling()) {

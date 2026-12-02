@@ -722,7 +722,7 @@ static u32 gmin(u32 P, u32 a, u32 b, int max)
 /* the least and the most x (gmono said yes) can be over the loop's count (i64) iterations, in the preheader P */
 static void grange(u32 x, u32 P, u32 count, u32 *lo, u32 *hi)
 {
-    Ins *i = &f->ins[x];
+    Ins copy = f->ins[x], *i = &copy; /* (a copy: what is made below may move the table) */
     u32 alo, ahi, blo, bhi;
     if (INV(x)) {
         *lo = *hi = outside(x);

@@ -1964,8 +1964,9 @@ int opt_param_fwd(Func *f)
                     x = pf_extract(f, v, sa, oa, i->mem, i->ty);
                 } else if (a < nsel && f->ins[a].op == OP_SELECT && sel[a] == 2 &&
                            pf_place(f, f->ins[a].b, &sa, &oa) && pf_place(f, f->ins[a].c, &sb2, &ob)) {
-                    x = pf_extract(f, v, sa, oa, i->mem, i->ty);
-                    y = x ? pf_extract(f, v, sb2, ob, i->mem, i->ty) : 0;
+                    int mem = i->mem, ty = i->ty; /* (read first: the first extraction may move the table) */
+                    x = pf_extract(f, v, sa, oa, mem, ty);
+                    y = x ? pf_extract(f, v, sb2, ob, mem, ty) : 0;
                     if (x && y) {
                         u32 c = ir_raw(f, OP_SELECT, f->ins[v].ty, f->ins[a].a, x);
                         f->ins[c].c = y;

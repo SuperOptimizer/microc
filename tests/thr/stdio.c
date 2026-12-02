@@ -68,6 +68,10 @@ int main(void)
     long i, id, seen[NT + 1], bad = 0, total = 0;
     int n, hex;
     double d;
+    /* (mktime reads its argument as local time: the test's sums are right only where that is UTC, and the
+       library takes the machine's zone from /etc/localtime) */
+    setenv("TZ", "UTC0", 1);
+    tzset();
     out = fopen("/tmp/lines", "w");
     if (!out) {
         printf("cannot write /tmp/lines\n");

@@ -707,8 +707,11 @@ int inline_calls(Func *fn)
             if (c->op != OP_ADDR || c->b != 0 || c->a >= nbodies || !bodies[c->a] || c->a == f->sym)
                 continue;
             y = bodies[c->a];
-            if (y->fp != f->fp)
-                continue; /* a strict function's arithmetic stays strict, a fast one's fast: each keeps its own body */
+            if (y->fp != f->fp && !(opt_dev_fn && opt_fastmath))
+                continue; /* a strict function's arithmetic stays strict, a fast one's fast: each keeps its own body
+                             (device code under --cuda-fast-math is fast as a whole: what a kernel calls from a header,
+                             host code as well and so with the host's bits, goes into it and takes its rule. Nothing
+                             marks a device function strict yet: when something does, that one stays out here) */
             if (i->ty != y->ret_ty || (f->nins > MAX_CALLER_INS && !y->always && !(opt_dev_fn && y->size <= 16 + y->nparams)))
                 continue;
             {

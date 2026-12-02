@@ -640,8 +640,11 @@ does not, and the code generator therefore observes:
 - memory of the host is not the device's: a structure too large for registers is passed to a kernel by
   value (`.param .align 8 .b8 p[n]`, copied into the kernel's frame), not as the address of the caller's
   copy as between host functions;
-- `-use_fast_math` is honoured as nvcc does it: single precision operations flush to zero (`.ftz`), divide
-  and take square roots with the approximate instructions.
+- `-use_fast_math` (`--cuda-fast-math`) is honoured as nvcc does it: single precision operations flush to
+  zero (`.ftz`), divide and take square roots with the approximate instructions. It goes further than nvcc:
+  a device function (not one that is host code as well) is compiled as with `-ffast-math`, every liberty
+  taken (no NaN or infinity, the two zeros alike, sums reordered, reciprocals), so `x < y ? x : y` is
+  `min.f32`; the host code of the unit keeps what `-ffast-math` and its parts say.
 
 ufsm (ARCH=120, sm_120a block-scaled tensor cores included) built this way on an RTX PRO 4000 Blackwell
 trains, resumes and predicts: its `tests/test_pipeline_cli.py` passes, a prediction from a given checkpoint

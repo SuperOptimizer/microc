@@ -12783,6 +12783,8 @@ static void func_def(Sym *s, Type *ty, u32 loc)
     cur_fn_kernel = cur_fn_dev && (s->aflags & AT_GLOBAL) != 0;
     cur_fn_maxntid = cur_fn_kernel ? s->maxntid & 0xffff : 0;
     opt_dev_parse = cur_fn_dev && ((s->aflags & AT_GLOBAL) || !(s->aflags & AT_HOST)); /* (not what is host code as well) */
+    if (opt_dev_parse && opt_fastmath)
+        F->fp = FP_FAST; /* --cuda-fast-math: device code takes every liberty (host code of the unit: -ffast-math, as ever) */
     cur_ret = ty->base;
     labels = 0;
     ncleanup = 0;

@@ -2465,10 +2465,12 @@ static void emit_ins(u32 v)
         Ins *ci = &PF->ins[RV(i->a)];
         u32 x = RV(ci->a), y = RV(ci->b), sb = RV(i->b), sc = RV(i->c);
         if (ci->blk && ((sb == x && sc == y) || (sb == y && sc == x)) && x != y && !opt_nominmax) {
-            /* min.f32 / max.f32 give the other operand for a NaN where the select gives b: only when no NaN can come
-               (-ffinite-math-only). nvcc's -use_fast_math does not promise that, and code that guards against NaN
-               (x < lo ? lo : x) must keep its select */
-            int isf = ci->op >= OP_FLT && ci->op <= OP_FGE && opt_finite_math;
+            /* min.f32 / max.f32 give the other operand for a NaN where the select gives b, and of +0 and -0 the one
+               their order has and not the one the select carries: only when this function's arithmetic may take its
+               operands for finite and the two zeros for each other (Func.fp: FP_FINITE and FP_NSZ, -ffinite-math-only
+               -fno-signed-zeros or -ffast-math when it was parsed). nvcc's -use_fast_math promises neither, and code
+               that guards against NaN (x < lo ? lo : x) must keep its select */
+            int isf = ci->op >= OP_FLT && ci->op <= OP_FGE && (PF->fp & FP_FINITE) && (PF->fp & FP_NSZ);
             int lt = ci->op == OP_SLT || ci->op == OP_SLE || ci->op == OP_ULT || ci->op == OP_ULE || (isf && (ci->op == OP_FLT || ci->op == OP_FLE));
             int gt = ci->op == OP_SGT || ci->op == OP_SGE || ci->op == OP_UGT || ci->op == OP_UGE || (isf && (ci->op == OP_FGT || ci->op == OP_FGE));
             if (lt || gt) {

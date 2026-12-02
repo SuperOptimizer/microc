@@ -4732,16 +4732,33 @@ static int cl_reach(const struct px_mfunc *o, int a)
    themselves; anything else ends the stretch. PX_SCHEDV=1 is the first form of it (places for cycles, 40
    ahead: 4% off the stem kernel's time, 12% onto the fp4 wgrad kernel's); the default, 3, goes by the
    scheduler's distances and looks 3 ahead (5% and 2% off); PX_NOSCHEDV: the order as selected. */
+static int cl_ismma(const struct px_minsn *mi)
+{
+    const char *p = mi->text;
+    return (!strncmp(p, "OMMA.", 5) || !strncmp(p, "QMMA.", 5) || !strncmp(p, "HMMA.", 5) || !strncmp(p, "IMMA.", 5)) && mi->guard < 0 && !strchr(p, '[');
+}
+
 static int cl_rokind(const struct px_minsn *mi)
 {
     static const char *const mem[] = {"LDS", "STS", "LDG", "STG", "LD", "ST", "LDC", 0};
     char m[40];
     int k, n = 0;
     const char *p = mi->text;
-    if (!*p || mi->target >= 0 || mi->label >= 0 || mi->nop > 9 || strchr(mi->text, '%') || strstr(mi->text, "RZ, [RZ]"))
+    if (!*p || mi->target >= 0 || mi->label >= 0 || mi->nop > (getenv("PX_SCHEDM") && cl_ismma(mi) ? 24 : 9) || strchr(mi->text, '%') ||
+        strstr(mi->text, "RZ, [RZ]"))
         return 0;
     if (plain(mi))
         return 1;
+    /* (PX_SCHEDM: a matrix product only computes, from registers of several words each taken whole, and the
+       matrix load is a load: both ended the stretch, and the products of a k-step stood back to back with
+       the addresses and loads of the next step behind them, where ptxas has those between the products -
+       the matrix unit takes one product every 11 cycles, cl_reorder's clock knows it) */
+    if (getenv("PX_SCHEDM")) {
+        if (cl_ismma(mi))
+            return 3;
+        if (!strncmp(p, "LDSM.", 5) && mi->guard < 0)
+            return 2;
+    }
     /* (one that only computes with registers of 64 bits - IADD.64, IMAD.WIDE, SEL.64, MOV.64 - is placed
        like the others, each such register as a whole: they ended the stretch, and what makes addresses - a
        64-bit product is three instructions that wait for each other - stood in the order selected, four
@@ -4778,6 +4795,56 @@ static int cl_clash(const struct cl_ru *a, const struct cl_ru *b)
     return 0;
 }
 
+/* The registers alive in a stretch as cl_reorder places it (with products in it, PX_SCHEDM): a unit is alive
+   from its first writer placed - or from the start, if the stretch reads it first - until its last reader
+   in the stretch is placed, and to the end if the stretch's last word on it is a write. */
+struct cl_lv {
+    int *u, n;          /* the units of the stretch, sorted */
+    int *rr0, *rr;      /* readers in the stretch: all, still to be placed */
+    unsigned char *fl;  /* 1 read first, 2 written last, 4 begun */
+    int live;
+};
+static int cmp_int(const void *x, const void *y) { return *(const int *)x < *(const int *)y ? -1 : *(const int *)x > *(const int *)y; }
+static int lv_ix(const struct cl_lv *l, int u)
+{
+    int lo = 0, hi = l->n - 1;
+    while (lo <= hi) {
+        int m = (lo + hi) / 2;
+        if (l->u[m] == u) return m;
+        if (l->u[m] < u) lo = m + 1; else hi = m - 1;
+    }
+    return -1;
+}
+static void lv_reset(struct cl_lv *l)
+{
+    int k;
+    l->live = 0;
+    for (k = 0; k < l->n; k++) {
+        l->rr[k] = l->rr0[k];
+        l->fl[k] &= 3;
+        if ((l->fl[k] & 1) && (l->rr[k] > 0 || (l->fl[k] & 2))) l->fl[k] |= 4, l->live++;
+    }
+}
+/* what placing an instruction does to the count; with go, done */
+static int lv_place(struct cl_lv *l, const struct cl_ru *r, int go)
+{
+    int x, d = 0;
+    for (x = 0; x < r->n; x++) {
+        int k = lv_ix(l, r->u[x]), was, now, rr;
+        if (k < 0) continue;
+        was = (l->fl[k] & 4) != 0;
+        rr = l->rr[k] - ((r->d[x] & 1) != 0);
+        now = (was || (r->d[x] & 2)) && (rr > 0 || (l->fl[k] & 2));
+        d += now - was;
+        if (go) {
+            l->rr[k] = rr;
+            l->fl[k] = (unsigned char)((l->fl[k] & 3) | (now ? 4 : 0));
+        }
+    }
+    if (go) l->live += d;
+    return d;
+}
+
 static void cl_reorder(struct px_mfunc *o, const struct cl *c)
 {
     int ni = o->ni, a, b, i, j, k;
@@ -4793,6 +4860,7 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
     struct sass_insn *si = 0;
     unsigned char *sok = 0;
     int *hgt = 0, *eto = 0, *ew = 0, *e0 = 0, ne = 0, cape = 0;
+    int *greads = 0;
     if (getenv("PX_NOSCHEDV") || mode <= 0 || ni < 3)
         return;
     memset(nwin, 0, sizeof nwin);
@@ -4831,6 +4899,7 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
         int pl;
         kind[i] = (unsigned char)cl_rokind(mi);
         pl = kind[i] == 1;
+        if (getenv("PX_KLOG")) fprintf(stderr, "K%d n%d g%d t%d l%d %s\n", kind[i], mi->nop, mi->guard, mi->target, mi->label, mi->text);
         for (k = 0; k < mi->nop && kind[i]; k++) {
             int u0, n, use, def, u;
             cl_op(c, mi, pl, k, &u0, &n, &use, &def);
@@ -4841,6 +4910,14 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                 n = cl_width(o->vkind[mi->op[k].v]);
             }
             for (u = u0; u < u0 + n; u++) {
+                int x;
+                /* (a product names each word of its fragments: every unit once) */
+                for (x = 0; x < ru[i].n && ru[i].u[x] != u; x++)
+                    ;
+                if (x < ru[i].n) {
+                    ru[i].d[x] |= (unsigned char)(use ? 1 : def == 2 ? 2 : 3);
+                    continue;
+                }
                 if (ru[i].n == 40) {
                     kind[i] = 0;
                     break;
@@ -4857,6 +4934,24 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                 ru[i].u[ru[i].n] = c->ub[mi->guard];
                 ru[i].d[ru[i].n++] = 1;
             }
+        }
+    }
+    if (getenv("PX_SCHEDM")) {
+        /* (how often each unit is read in the whole function: one read outside a stretch is alive to its end) */
+        greads = (int *)calloc((size_t)c->nu + 1, sizeof(int));
+        for (i = 0; i < ni; i++) {
+            const struct px_minsn *mi = &o->i[i];
+            for (k = 0; k < mi->nop; k++) {
+                int u0, n2, use, def, u;
+                cl_op(c, mi, 0, k, &u0, &n2, &use, &def);
+                if (cl_width(o->vkind[mi->op[k].v]) > 1) {
+                    u0 = c->ub[mi->op[k].v];
+                    n2 = cl_width(o->vkind[mi->op[k].v]);
+                }
+                for (u = u0; u < u0 + n2 && u < c->nu; u++)
+                    if (use || def != 2) greads[u]++;
+            }
+            if (mi->guard >= 0 && c->ub[mi->guard] < c->nu) greads[c->ub[mi->guard]]++;
         }
     }
     for (a = 0; a < ni; a = b) {
@@ -4888,9 +4983,57 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
             /* the readers of each one's result within 80 places, with their distances; the longest way on */
             int clk = 0, nout = 0, outp[16], npo = 0, po[16], plim = getenv("PX_SCHEDVP") ? atoi(getenv("PX_SCHEDVP")) : 3;
             int blim = getenv("PX_SCHEDVB") ? atoi(getenv("PX_SCHEDVB")) : 3;
-            /* (how far ahead of the first one not placed a candidate may stand: 3. More opens more values at
-               once and the frame takes them: the fp4 wgrad kernel is 17% slower with 40, 2% faster with 3) */
+            int mmagap = getenv("PX_SCHEDM") ? (atoi(getenv("PX_SCHEDM")) > 1 ? atoi(getenv("PX_SCHEDM")) : 11) : 0, mmaclk = -1000;
+            int winm = getenv("PX_SCHEDVWM") ? atoi(getenv("PX_SCHEDVWM")) : 64, winm2 = getenv("PX_SCHEDVWM2") != 0;
+            /* (with products in the stretch: no more registers written and still to be read at once than in
+               the order selected, and PX_SCHEDVSL more, 4 - the kernels of 64 accumulator registers have no
+               room for the fragments of two steps) */
+            int slack = getenv("PX_SCHEDVSL") ? atoi(getenv("PX_SCHEDVSL")) : 0, peak0 = 0;
+            int nopk = getenv("PX_SCHEDVNP") ? atoi(getenv("PX_SCHEDVNP")) : 0;
             int win = cl_reach(o, a);
+            struct cl_lv lv;
+            int *rem = 0;
+            memset(&lv, 0, sizeof lv);
+            if (mmagap) {
+                int x, cnt = 0;
+                for (i = a; i < b; i++) cnt += ru[i].n;
+                lv.u = (int *)malloc((size_t)(cnt + 1) * 3 * sizeof(int));
+                for (cnt = 0, i = a; i < b; i++)
+                    for (x = 0; x < ru[i].n; x++) lv.u[cnt++] = ru[i].u[x];
+                qsort(lv.u, (size_t)cnt, sizeof(int), cmp_int);
+                for (lv.n = 0, x = 0; x < cnt; x++)
+                    if (!x || lv.u[x] != lv.u[x - 1]) lv.u[lv.n++] = lv.u[x];
+                lv.rr0 = lv.u + cnt + 1;
+                lv.rr = lv.rr0 + cnt + 1;
+                lv.fl = (unsigned char *)calloc((size_t)lv.n + 1, 1);
+                for (x = 0; x < lv.n; x++) lv.rr0[x] = 0;
+                {
+                    unsigned char *seen = (unsigned char *)calloc((size_t)lv.n + 1, 1);
+                    for (i = a; i < b; i++)
+                        for (x = 0; x < ru[i].n; x++) {
+                            int k2 = lv_ix(&lv, ru[i].u[x]);
+                            if (ru[i].d[x] & 1) lv.rr0[k2]++;
+                            if (!seen[k2]) {
+                                seen[k2] = 1;
+                                if (ru[i].d[x] & 1) lv.fl[k2] |= 1;
+                            }
+                            /* (the last word: a write that is not also a read of the old value) */
+                            lv.fl[k2] = (unsigned char)((lv.fl[k2] & 1) | ((ru[i].d[x] & 2) ? 2 : 0));
+                        }
+                    free(seen);
+                }
+                /* (read outside the stretch as well: alive to the end. An instruction that names a unit twice
+                   counts twice in both, an overcount that only keeps more alive) */
+                for (x = 0; x < lv.n; x++)
+                    if (greads && lv.u[x] < c->nu && greads[lv.u[x]] > lv.rr0[x]) lv.fl[x] |= 2;
+                lv_reset(&lv);
+                peak0 = lv.live;
+                for (i = a; i < b; i++) {
+                    lv_place(&lv, &ru[i], 1);
+                    if (lv.live > peak0) peak0 = lv.live;
+                }
+                rem = lv.u;
+            }
             ne = 0;
             if (blim > 15)
                 blim = 15;
@@ -4959,10 +5102,17 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
             clk = 0;
             nout = 0;
             npo = 0;
+            mmaclk = -1000;
+            if (rem)
+                lv_reset(&lv);
             for (t = 0; t < n; t++) {
-                int best = -1, mem1 = -1, e1;
+                int best = -1, mem1 = -1, e1, eb = 0, w2 = win;
                 while (lo < b && done[lo])
                     lo++;
+                /* (the first one not placed is a product the matrix unit is not free for: further ahead for
+                   something to do meanwhile, PX_SCHEDVWM places, 24) */
+                if (mmagap && lo < b && cl_ismma(&o->i[lo]) && mmaclk + mmagap > clk && winm > w2)
+                    w2 = winm;
                 for (i = lo; i < b; i++)
                     if (!done[i] && kind[i] == 2) {
                         mem1 = i;
@@ -4980,12 +5130,27 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                     else
                         po[j] = po[--npo];
                 }
-                for (i = lo; i < b && i - lo <= win; i++) {
-                    int ok = 1, ri, rb;
+                for (i = lo; i < b && i - lo <= w2; i++) {
+                    int ok = 1, ri, rb, ei = est[i];
+                    /* (not beyond the products that follow the ones in turn: what is between the two groups
+                       is the next step's addresses and loads, behind the second group the step after it,
+                       whose fragments would be alive two steps early. PX_SCHEDVWM2: beyond them too) */
+                    if (w2 != win && !winm2 && i > lo && cl_ismma(&o->i[i]) && !cl_ismma(&o->i[i - 1])) {
+                        int q, any = 0;
+                        for (q = lo; q < i && !any; q++)
+                            any = !cl_ismma(&o->i[q]);
+                        if (any)
+                            break;
+                    }
+                    if (mmagap && cl_ismma(&o->i[i]) && mmaclk + mmagap > ei)
+                        ei = mmaclk + mmagap;
                     if (done[i] || (kind[i] == 2 && i != mem1))
                         continue;
                     if (i != lo && npo >= plim && (sok[i] & 4))
                         continue;
+                    if (rem && i != lo && lv.live + lv_place(&lv, &ru[i], 0) > peak0 + slack)
+                        continue;
+                    (void)nopk;
                     for (j = lo; j < i && ok; j++)
                         if (!done[j] && cl_clash(&ru[j], &ru[i]))
                             ok = 0;
@@ -4993,26 +5158,35 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                         continue;
                     if (best < 0) {
                         best = i;
+                        eb = ei;
                         continue;
                     }
                     /* (the scoreboard has six barriers: with blim results behind one and unread, another
                        such producer goes last) */
                     if (nout >= blim && ((sok[i] & 2) != 0) != ((sok[best] & 2) != 0)) {
                         if (!(sok[i] & 2))
-                            best = i;
+                            best = i, eb = ei;
                         continue;
                     }
-                    ri = est[i] <= clk, rb = est[best] <= clk;
-                    if (ri != rb ? ri : ri ? hgt[i] > hgt[best] : est[i] < est[best] || (est[i] == est[best] && hgt[i] > hgt[best]))
-                        best = i;
+                    ri = ei <= clk, rb = eb <= clk;
+                    if (ri != rb ? ri : ri ? hgt[i] > hgt[best] : ei < eb || (ei == eb && hgt[i] > hgt[best]))
+                        best = i, eb = ei;
                 }
-                if (best < 0)
+                if (best < 0) {
                     best = lo;
+                    eb = est[lo];
+                    if (mmagap && cl_ismma(&o->i[lo]) && mmaclk + mmagap > eb)
+                        eb = mmaclk + mmagap;
+                }
                 done[best] = 1;
                 if (last)
                     out[a + t] = o->i[best];
-                if (est[best] > clk)
-                    clk = est[best];
+                if (eb > clk)
+                    clk = eb;
+                if (mmagap && cl_ismma(&o->i[best]))
+                    mmaclk = clk;
+                if (rem)
+                    lv_place(&lv, &ru[best], 1);
                 e1 = best + 1 < b ? e0[best + 1] : 0;
                 /* (edges of best: from e0[best] up to where the one before it in the making - best + 1 - began;
                    made from the back, so best's lie after best + 1's: e0[best + 1] .. ? no: best's begin at
@@ -5048,6 +5222,8 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
             if (bestw >= 0 && bestw < 41)
                 nwin[bestw]++;
             }
+            free(lv.u);
+            free(lv.fl);
             continue;
         }
         for (t = 0; t < n; t++) {
@@ -5095,6 +5271,7 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
     free(out);
     free(ru);
     free(est);
+    free(greads);
     free(kind);
     if (mode >= 3 && getenv("PX_SCHEDVLOG"))
         fprintf(stderr, "reorder: stretches left as selected %d, with reach 3: %d, 8: %d, 20: %d, 40: %d\n", nwin[0], nwin[3], nwin[8], nwin[20], nwin[40]);

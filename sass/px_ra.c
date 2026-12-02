@@ -606,6 +606,8 @@ static double ra_lenw(double len)
     return x;
 }
 
+static int why_[4];
+static int rapk;
 static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nospill, int nns, int **vict, int *nvict)
 {
     static char errbuf[200];
@@ -620,6 +622,8 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
     double cndf = getenv("PX_RACNDF") ? atoi(getenv("PX_RACNDF")) / 100.0 : 0.5;
     unsigned char usedr[NREG + 1], usedp[NPRED];
     int nreg = reg_limit(o->f), *vl = 0, nvl = 0, capvl = 0;
+    memset(why_, 0, sizeof why_);
+    rapk = getenv("PX_RAPK") ? atoi(getenv("PX_RAPK")) : 0;
     *nvict = 0;
     *vict = 0;
     free(o->phys);
@@ -1079,6 +1083,49 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
                    for ragap places before it begins, or else the one free the longest - a register written
                    again right after its last reader makes the scheduler wait for that reader (a matrix
                    product reads late: it drained, 15 cycles each). PX_RAGAP=0: the lowest free one. */
+                /* PX_RAPK (an experiment, off without it; bits): fragments and accumulators need runs of four
+                   registers that begin at a multiple of four, and 56% of the times one finds no place in
+                   ultra's conv kernels there are registers enough and no such run.
+                   1: a single register, or a pair, goes where the group of four it is in is broken already
+                      (another register of the group is held during its life), so that whole groups stay.
+                   2: a run takes the place of the run that became free last (ptxas loads the next fragment
+                      into the registers of the one before). */
+                if (r < 0 && (rapk & 1) && wd < 4) {
+                    int bj = -1, bg = -1;
+                    for (j = from; j + wd <= rhi && j + wd <= nreg; j += step) {
+                        int gp = 1 << 30, g0 = j & ~3, broken = 0;
+                        for (q = 0; q < wd && !sg_any(OCC(j + q), g2, sct[v]); q++)
+                            if (g2[0].s - rlast[j + q] < gp)
+                                gp = g2[0].s - rlast[j + q];
+                        if (q < wd)
+                            continue;
+                        for (q = g0; q < g0 + 4 && q < nreg && !broken; q++)
+                            broken = (q < j || q >= j + wd) && sg_any(OCC(q), g2, sct[v]);
+                        if (!broken)
+                            continue;
+                        if (gp >= 2 * ragap) {
+                            bj = j;
+                            break;
+                        }
+                        if (gp > bg)
+                            bg = gp, bj = j;
+                    }
+                    r = bj;
+                }
+                if (r < 0 && (rapk & 2) && wd >= 2) {
+                    int bj = -1, bg = 1 << 30;
+                    for (j = from; j + wd <= rhi && j + wd <= nreg; j += step) {
+                        int gp = 1 << 30;
+                        for (q = 0; q < wd && !sg_any(OCC(j + q), g2, sct[v]); q++)
+                            if (g2[0].s - rlast[j + q] < gp)
+                                gp = g2[0].s - rlast[j + q];
+                        if (q < wd)
+                            continue;
+                        if (gp < bg)
+                            bg = gp, bj = j;
+                    }
+                    r = bj;
+                }
                 if (r < 0 && ragap > 0) {
                     int bj = -1, bg = -1;
                     for (j = from; j + wd <= rhi && j + wd <= nreg; j += step) {
@@ -1107,6 +1154,14 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
                     /* the place cheapest to clear */
                     int bp = -1;
                     double pd = 0;
+                    if (getenv("PX_RAWHY")) {
+                        /* (why there was no place: fewer registers free over the value's life than it is wide,
+                           or enough of them and no run of them where one must be) */
+                        int nf = 0;
+                        for (j = 2; j < nreg; j++)
+                            nf += !sg_any(OCC(j), g2, sct[v]);
+                        why_[wd > 1 ? (nf >= 2 * wd ? 3 : nf >= wd ? 2 : 1) : 0]++;
+                    }
                     for (j = from; j + wd <= nreg; j += step) {
                         double d = 0;
                         int bad = j <= 1 && j + wd > 1;
@@ -1209,6 +1264,9 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
         free(cost);
         free(labpos);
         free(cnd);
+        if (getenv("PX_RAWHY"))
+            fprintf(stderr, "no place: one register, none free: %d; a run of several: fewer free than wide %d, as many free but no run %d, twice as many free and no run %d; victims %d\n",
+                    why_[0], why_[1], why_[2], why_[3], nvl);
         *vict = vl;
         *nvict = nvl;
         if (fail == 2) {

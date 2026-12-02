@@ -1171,7 +1171,15 @@ int ss_schedule(struct sp_func *f, long *nstalled)
        register; the control flow behind it stays 4 cycles away (ptxas: BSSY S04 in front of a BRA, never
        less) or 8 (WARPSYNC).  ptxas does both: its branches hardly ever wait for a barrier.  Not at
        BSYNC, a branch backwards, WARPSYNC, ENDCOLLECTIVE: there everything is closed as before. */
-    int nocarry = getenv("SASS_SCHED_NOCARRY") != 0, nobssy = getenv("SASS_SCHED_NOBSSY") != 0;
+    /* SASS_SCHED_HYB=letters (an experiment on code that comes with a schedule, ptxas's): the fields the
+       instructions came with are kept in the parts named - P: before the function's first matrix product, M:
+       from the first to the last, E: behind the last - and b: block-wide barriers (BAR, DEPBAR, LDGDEPBAR,
+       WARPSYNC) keep the stall count and yield bit they came with instead of draining, in our parts too.
+       Where the owner changes, in line or by a branch, the instruction before drains and waits for all six
+       barriers. Nothing is carried over a forward branch then. */
+    const char *hyb = getenv("SASS_SCHED_HYB");
+    struct sass_insn *horig = 0;
+    int nocarry = getenv("SASS_SCHED_NOCARRY") != 0 || hyb != 0, nobssy = getenv("SASS_SCHED_NOBSSY") != 0;
     int *ixof;
     struct imp **imps;
     long bssy_t = 0;
@@ -1196,6 +1204,10 @@ int ss_schedule(struct sp_func *f, long *nstalled)
             if (*q == ':')
                 for (rhi = 0, q++; *q >= '0' && *q <= '9'; q++) rhi = rhi * 10 + (*q - '0');
         }
+    }
+    if (hyb) {
+        horig = (struct sass_insn *)malloc(((size_t)f->n + 1) * sizeof *horig);
+        for (j = 0; j < f->n; j++) horig[j] = f->v[j].in;
     }
     oy = getenv("SASS_SCHED_KEEPY") ? (unsigned char *)calloc((size_t)f->nextid + 1, 1) : 0;
     oyn = f->nextid;
@@ -1636,6 +1648,44 @@ int ss_schedule(struct sp_func *f, long *nstalled)
             in->stall = in->stall + n > 15 ? 15 : in->stall + n;
         }
     }
+    /* The barriers of the whole block (BAR.SYNC, BAR.RED, BAR.ARV), DEPBAR and LDGDEPBAR do not drain: they wait
+       by themselves for what they are there to wait for, and ptxas gives them the stall count of an
+       instruction that reads no register - BAR.SYNC 1 in 681 of 1,390, DEPBAR.LE 4 always, LDGDEPBAR 1 - which
+       is the smallest the table has for each. Drained, the instruction stops the warp for a round of the
+       pipeline at every k-step of ultra's weight-gradient products and at every chunk of a convolution: the
+       driver's code under this scheduler, weight-gradient products 1.108 -> 1.022 of its own time, conv
+       forward 1.138 -> 1.113. SASS_SCHED_BARDRAIN: as before. */
+    if (!getenv("SASS_SCHED_BARDRAIN") && getenv("SASS_SCHED_BARS"))
+        for (j = 0; j < f->n; j++) {
+            struct sass_insn *in = &f->v[j].in;
+            const char *n = in->cls >= 0 ? sass_classes[in->cls].name : "";
+            int what = 0, key;
+            if (in->stall || (strncmp(n, "BAR_", 4) && strncmp(n, "DEPBAR", 6) && strncmp(n, "LDGDEPBAR", 9))) continue;
+            /* (SASS_SCHED_BARS=letters: s BAR, d DEPBAR, l LDGDEPBAR; 1: all) */
+            if (!strchr(getenv("SASS_SCHED_BARS"), '1') && !strchr(getenv("SASS_SCHED_BARS"), !strncmp(n, "BAR_", 4) ? 's' : !strncmp(n, "DEPBAR", 6) ? 'd' : 'l')) continue;
+            key = tab_key(in, &what);
+            in->stall = key >= 0 && ss_tab_keys[key].smin > 1 ? ss_tab_keys[key].smin : 1;
+            /* (LDGDEPBAR sets the barrier DEPBAR.LE SB0 names: ptxas's always has W0, px's came without and
+               drained) */
+            if (!strncmp(n, "LDGDEPBAR", 9) && in->wbar == 7) in->wbar = 0;
+            /* A barrier of the block takes effect some cycles after it is issued: what the warp issues in
+               the cycles after it runs before the other warps have arrived. ptxas has 6 cycles or more from
+               every BAR.SYNC to the next instruction that reads or writes memory or may leave (17 of 17 in
+               ultra's modules exactly 6); with 1 or 2, the loss kernel's tree sum read r[] before the other
+               warps had stored it. SASS_SCHED_BARGAP=n: n cycles, default 6. */
+            if (!strncmp(n, "BAR_", 4)) {
+                int q, sum = (int)in->stall, need = getenv("SASS_SCHED_BARGAP") ? atoi(getenv("SASS_SCHED_BARGAP")) : 6;
+                for (q = j + 1; q < f->n && sum < need; q++) {
+                    const struct sass_insn *nx = &f->v[q].in;
+                    const char *m = nx->cls >= 0 ? sass_classes[nx->cls].name : "";
+                    if (nx->cls < 0 || f->v[q].tgt >= 0 || !strncmp(m, "LD", 2) || !strncmp(m, "ST", 2) || !strncmp(m, "ATOM", 4) || !strncmp(m, "RED", 3) || !strncmp(m, "EXIT", 4) ||
+                        !strncmp(m, "BR", 2) || !strncmp(m, "RET", 3) || !strncmp(m, "CALL", 4) || !strncmp(m, "JM", 2) || !strncmp(m, "BAR", 3) || !strncmp(m, "B2R", 3) || !strncmp(m, "WARPSYNC", 8))
+                        break;
+                    sum += (int)nx->stall;
+                }
+                if (sum < need) in->stall += (unsigned)(need - sum);
+            }
+        }
     /* the form of the yield bit ptxas uses: set for stall counts 1 to 11 */
     {
         const char *e = getenv("SASS_SCHED_YIELD");
@@ -1648,6 +1698,69 @@ int ss_schedule(struct sp_func *f, long *nstalled)
         if (in->cls >= 0 && oy && f->v[j].id >= 0 && f->v[j].id < oyn && (oy[f->v[j].id] & 2) && in->stall >= 1 && in->stall <= 11) in->noyield = oy[f->v[j].id] & 1;
     }
     free(oy);
+    if (hyb) {
+        int m0 = -1, m1 = -1, nown = 0, nb = 0;
+        unsigned char *own = (unsigned char *)calloc((size_t)f->n + 1, 1); /* 1: the fields it came with */
+        for (j = 0; j < f->n; j++)
+            if (f->v[j].in.cls >= 0 && strstr(sass_classes[f->v[j].in.cls].name, "MMA")) {
+                if (m0 < 0) m0 = j;
+                m1 = j;
+            }
+        /* (M: the innermost loops with a product in them, whole, and what lies between them; a function whose
+           products are in no loop: from the first to the last) */
+        {
+            int l0 = -1, l1 = -1, q, t2;
+            for (j = 0; j < f->n; j++) {
+                int t = f->v[j].tgt >= 0 && f->v[j].tgt < f->nextid ? ixof[f->v[j].tgt] : -1, any = 0, inner = 1;
+                if (t < 0 || t > j) continue;
+                for (q = t; q <= j && !any; q++) any = f->v[q].in.cls >= 0 && strstr(sass_classes[f->v[q].in.cls].name, "MMA") != 0;
+                if (!any) continue;
+                for (q = t; q < j && inner; q++) {
+                    int a2 = 0, r;
+                    t2 = f->v[q].tgt >= 0 && f->v[q].tgt < f->nextid ? ixof[f->v[q].tgt] : -1;
+                    if (t2 < t || t2 > q) continue;
+                    for (r = t2; r <= q && !a2; r++) a2 = f->v[r].in.cls >= 0 && strstr(sass_classes[f->v[r].in.cls].name, "MMA") != 0;
+                    if (a2) inner = 0;
+                }
+                if (!inner) continue;
+                if (l0 < 0 || t < l0) l0 = t;
+                if (j > l1) l1 = j;
+            }
+            if (l0 >= 0 && l1 - l0 < f->n / 10 * 8) m0 = l0, m1 = l1; /* (not a loop that is the whole kernel) */
+        }
+        for (j = 0; j < f->n; j++) {
+            char r = m0 < 0 || j < m0 ? 'P' : j <= m1 ? 'M' : 'E';
+            own[j] = strchr(hyb, r) != 0 && horig[j].cls >= 0;
+            if (f->v[j].in.cls < 0) own[j] = (unsigned char)(j ? own[j - 1] : 0);
+        }
+        for (j = 0; j < f->n; j++) {
+            struct sass_insn *in = &f->v[j].in;
+            if (own[j]) {
+                *in = horig[j];
+                nown++;
+            } else if (strchr(hyb, 'b') && in->cls >= 0) {
+                const char *n = sass_classes[in->cls].name;
+                if ((!strncmp(n, "BAR", 3) || !strncmp(n, "DEPBAR", 6) || !strncmp(n, "LDGDEPBAR", 9) || !strncmp(n, "WARPSYNC", 8)) && horig[j].stall >= 1) {
+                    in->stall = horig[j].stall;
+                    in->noyield = horig[j].noyield;
+                    nb++;
+                }
+            }
+        }
+        for (j = 0; j < f->n; j++) {
+            struct sass_insn *in = &f->v[j].in;
+            int t = f->v[j].tgt >= 0 && f->v[j].tgt < f->nextid ? ixof[f->v[j].tgt] : -1;
+            if (in->cls < 0) continue;
+            if ((j + 1 < f->n && own[j + 1] != own[j]) || (t >= 0 && own[t] != own[j])) {
+                in->stall = 0;
+                in->noyield = 0;
+                in->wait = 0x3f;
+            }
+        }
+        if (getenv("SASS_SCHED_LOG")) fprintf(stderr, "hybrid %s: %d of %d instructions keep their fields, %d block barriers their stall\n", hyb, nown, f->n, nb);
+        free(own);
+        free(horig);
+    }
     if (nstalled) *nstalled += ns;
     for (j = 0; j <= f->n; j++) free(imps[j]);
     free(imps);

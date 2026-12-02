@@ -4746,9 +4746,13 @@ static int cl_rokind(const struct px_minsn *mi)
     char m[40];
     int k, n = 0;
     const char *p = mi->text;
-    if (!*p || mi->target >= 0 || mi->label >= 0 || mi->nop > 9 || strchr(mi->text, '%') || strstr(mi->text, "RZ, [RZ]"))
+    /* (a matrix product only computes with registers: it is placed as the others are - it ended the stretch, so
+       the address arithmetic and the loads of scales around each group of products stayed where they were
+       selected. Its operands are the members of its packs, up to 18. PX_NOSCHEDMMA) */
+    int mma = (!strncmp(p, "OMMA", 4) || !strncmp(p, "HMMA", 4) || !strncmp(p, "QMMA", 4) || !strncmp(p, "IMMA", 4)) && !strchr(p, '[') && !getenv("PX_NOSCHEDMMA");
+    if (!*p || mi->target >= 0 || mi->label >= 0 || mi->nop > (mma ? PX_MAXOPS : 9) || strchr(mi->text, '%') || strstr(mi->text, "RZ, [RZ]"))
         return 0;
-    if (plain(mi))
+    if (plain(mi) || mma)
         return 1;
     /* (one that only computes with registers of 64 bits - IADD.64, IMAD.WIDE, SEL.64, MOV.64 - is placed
        like the others, each such register as a whole: they ended the stretch, and what makes addresses - a

@@ -1708,8 +1708,12 @@ static int job_own(const Job *J)
     if (env < 0) {
         const char *e = getenv("MCUDA_SASS");
         env = !e ? 2 : !strcmp(e, "own") ? 1 : 0;
-        if (e && strcmp(e, "own") && strcmp(e, "driver"))
-            fprintf(stderr, "mcuda: MCUDA_SASS=%s: own or driver; taken as driver\n", e);
+        if (e && strcmp(e, "own") && strcmp(e, "driver")) {
+            /* (not "taken as driver": who asks for our code and misspells it would time the other compiler's) */
+            fprintf(stderr, "mcuda: fatal: MCUDA_SASS=%s: it is own or driver\n", e);
+            fflush(stderr);
+            exit(1);
+        }
     }
     if (env != 2)
         return env;
@@ -2690,7 +2694,7 @@ static void kload_x(Kern *K, int mod, int item, const SpecKey *sk, const Kern *g
         } else if (r && r != 2 /* (out of memory: not the text's fault) */)
             built = r;
         else if (verbose())
-            fprintf(stderr, "mcuda: %s: compiled as a whole program (setmaxnreg) in %.2f s\n", J.kname, now() - t0);
+            fprintf(stderr, "mcuda: %s: compiled by the driver's compiler as a whole program (setmaxnreg) in %.2f s\n", J.kname, now() - t0);
     }
     if (!whole && !r && J.have_path) {
         image = cache_read(J.path, &size);
@@ -2705,7 +2709,7 @@ static void kload_x(Kern *K, int mod, int item, const SpecKey *sk, const Kern *g
             remove(J.path);
             r = 0;
         } else if (verbose())
-            fprintf(stderr, "mcuda: %s: from %s\n", J.kname, J.path);
+            fprintf(stderr, "mcuda: %s: from %s (%s)\n", J.kname, J.path, job_own(&J) ? "code of our own" : "the driver's compiler's code");
     }
     if (!r && !image && !whole) {
         t0 = now();
@@ -2719,8 +2723,9 @@ static void kload_x(Kern *K, int mod, int item, const SpecKey *sk, const Kern *g
             if (!r && J.have_path)
                 cache_write(J.path, cubin, size);
             if (!r && verbose())
-                fprintf(stderr, "mcuda: %s: compiled in %.2f s, %lu bytes of PTX in %d texts, %lu of code\n", J.kname, now() - t0,
-                        (unsigned long)J.bytes, J.ntext, (unsigned long)size);
+                fprintf(stderr, "mcuda: %s: compiled %s in %.2f s, %lu bytes of PTX in %d texts, %lu of code\n", J.kname,
+                        job_own(&J) ? "by our own code generator" : "by the driver's compiler", now() - t0, (unsigned long)J.bytes, J.ntext,
+                        (unsigned long)size);
         }
         if (link)
             hw.LinkDestroy(link);

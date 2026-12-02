@@ -5546,8 +5546,13 @@ static int ld_combine(Func *f)
             if (j == 0 || off[j] < omin)
                 omin = off[j], lo = j;
         for (j = 0; j < nl && ok; j++) {
-            u32 w = M_SIZE(f->ins[ld[j]].mem), m = ((1u << w) - 1) << (u32)(off[j] - omin);
-            ok = off[j] - omin < 4 && (i64)sh[j] == 8 * (off[j] - omin) && !(bytes & m);
+            u32 w = M_SIZE(f->ins[ld[j]].mem), m;
+            if (off[j] - omin >= 4) { /* (before the shift by it: loads 120 bytes apart are no one word) */
+                ok = 0;
+                break;
+            }
+            m = ((1u << w) - 1) << (u32)(off[j] - omin);
+            ok = (i64)sh[j] == 8 * (off[j] - omin) && !(bytes & m);
             bytes |= m;
             W += w;
         }

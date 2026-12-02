@@ -34,9 +34,15 @@ typedef struct Free {
     struct Free *next;
 } Free;
 
-#define NKEPT 8
-#define KEEP_MAX 0x1000000 /* mappings above 16MB are always given back */
-static size_t *kept[NKEPT]; /* freed mappings waiting to be reused */
+/* Freed mappings waiting to be reused, up to KEPT_BYTES in all. Threads working side by side each hold a few large
+   blocks (ultra's training: per-line buffers of 400 KB, boxes of a few MB, on every worker): with 8 kept, most frees
+   gave the mapping back and the next malloc faulted it in again page by page (5x glibc's page faults, twice its system
+   time). glibc keeps blocks up to 32 MB in its heap once one has been freed (its dynamic mmap threshold). */
+#define NKEPT 64
+#define KEEP_MAX 0x2000000 /* mappings above 32MB are always given back */
+#define KEPT_BYTES 0x10000000
+static size_t *kept[NKEPT];
+static size_t kept_bytes;
 
 static Free *free_lists[NCLASS];
 static char *chunk_p, *chunk_end;
@@ -100,6 +106,7 @@ void *malloc(size_t n)
         if (best >= 0) {
             h = kept[best];
             kept[best] = 0;
+            kept_bytes -= h[0];
             UNLOCK(heap_lock);
             return (char *)h + HDR;
         }
@@ -220,25 +227,36 @@ void free(void *p)
     if (h[1]) {
         /* keep a few mappings for reuse: mapping and unmapping costs two
            system calls and a page fault for every page touched again */
-        size_t *out = h;
+        size_t *out[NKEPT + 1];
+        int nout = 0, k;
         if (h[0] <= KEEP_MAX) {
             LOCK(heap_lock);
-            for (c = 0; c < NKEPT; c++)
-                if (!kept[c]) {
-                    kept[c] = h;
-                    UNLOCK(heap_lock);
-                    return;
+            for (;;) {
+                int slot = -1, small = -1;
+                for (c = 0; c < NKEPT; c++)
+                    if (!kept[c])
+                        slot = c;
+                    else if (small < 0 || kept[c][0] < kept[small][0])
+                        small = c;
+                if (slot >= 0 && kept_bytes + h[0] <= KEPT_BYTES) {
+                    kept[slot] = h;
+                    kept_bytes += h[0];
+                    h = 0;
+                    break;
                 }
-            /* full: let go of the smallest */
-            for (c = 0; c < NKEPT; c++)
-                if (kept[c][0] < out[0]) {
-                    size_t *t = kept[c];
-                    kept[c] = out;
-                    out = t;
-                }
+                /* full: let go of the smallest, while it is smaller than this one */
+                if (small < 0 || kept[small][0] >= h[0])
+                    break;
+                out[nout++] = kept[small];
+                kept_bytes -= kept[small][0];
+                kept[small] = 0;
+            }
             UNLOCK(heap_lock);
         }
-        __unmap(out, out[0] + HDR);
+        if (h)
+            out[nout++] = h;
+        for (k = 0; k < nout; k++)
+            __unmap(out[k], out[k][0] + HDR);
         return;
     }
     c = size_class(h[0]);

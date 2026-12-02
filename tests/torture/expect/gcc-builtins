@@ -2,61 +2,54 @@
 # name, category, what happens at which level, why; tab separated. The categories (tests/torture/classify.awk):
 # a mcc bug; b missing standard C; c missing GNU extension; d C library gap; e undefined or implementation-defined
 # behaviour, another target or GCC's own workings; f diagnostics only
-gcc.c-torture/execute/builtins/20010124-1.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol memcpy in gcc.c-torture/execute/builtins/20010124-1-lib.c and linux-x64/lib/libc.a(string.o)
-gcc.c-torture/execute/builtins/abs-1.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol abs in gcc.c-torture/execute/builtins/abs-1-lib.c and linux-x64/lib/libc.a(stdlib.o)
-gcc.c-torture/execute/builtins/abs-2.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol abs in gcc.c-torture/execute/builtins/abs-2-lib.c and linux-x64/lib/libc.a(stdlib.o)
+gcc.c-torture/execute/builtins/abs-1.c	c	RFAIL@O0,RFAIL@O3	-fno-builtin-abs: mcc has no way to turn the built-in handling of one library function off
+gcc.c-torture/execute/builtins/abs-2.c	e	CFAIL@O3	expects a call to be optimised away: mcc: undefined symbol: link_error (first needed by gcc.c-torture/execute/builtins/abs-2.c)
 gcc.c-torture/execute/builtins/abs-3.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_imaxabs
 gcc.c-torture/execute/builtins/complex-1.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_conjf
 gcc.c-torture/execute/builtins/fprintf.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_fprintf_unlocked
 gcc.c-torture/execute/builtins/fputs.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_fputs_unlocked
-gcc.c-torture/execute/builtins/memchr.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol memchr in gcc.c-torture/execute/builtins/memchr-lib.c and linux-x64/lib/libc.a(string.o)
-gcc.c-torture/execute/builtins/memcmp.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol memcmp in gcc.c-torture/execute/builtins/memcmp-lib.c and linux-x64/lib/libc.a(string.o)
+gcc.c-torture/execute/builtins/memchr.c	e	RFAIL@O3	expects GCC's inline expansion of the library function: the suite's own definition of it aborts when main calls it while optimising
+gcc.c-torture/execute/builtins/memcmp.c	e	CFAIL@O3	expects a call to be optimised away: mcc: undefined symbol: link_error (first needed by gcc.c-torture/execute/builtins/memcmp.c)
 gcc.c-torture/execute/builtins/memcpy-chk.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_setjmp
-gcc.c-torture/execute/builtins/memmove-2.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol memmove in gcc.c-torture/execute/builtins/memmove-2-lib.c and linux-x64/lib/libc.a(string.o)
+gcc.c-torture/execute/builtins/memmove-2.c	e	RFAIL@O3	expects GCC's inline expansion of the library function: the suite's own definition of it aborts when main calls it while optimising
 gcc.c-torture/execute/builtins/memmove-chk.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_setjmp
 gcc.c-torture/execute/builtins/memmove.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_bcopy
-gcc.c-torture/execute/builtins/memops-asm.c	c	CFAIL@O0,CFAIL@O3	inline assembly: mcc: duplicate symbol memcpy in gcc.c-torture/execute/builtins/memops-asm-lib.c and linux-x64/lib/libc.a(string.o)
-gcc.c-torture/execute/builtins/mempcpy-2.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol mempcpy in gcc.c-torture/execute/builtins/mempcpy-2-lib.c and linux-x64/lib/libc.a(posix.o)
 gcc.c-torture/execute/builtins/mempcpy-chk.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_setjmp
-gcc.c-torture/execute/builtins/mempcpy.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol mempcpy in gcc.c-torture/execute/builtins/mempcpy-lib.c and linux-x64/lib/libc.a(posix.o)
+gcc.c-torture/execute/builtins/mempcpy.c	e	RFAIL@O3	expects GCC's inline expansion of the library function: the suite's own definition of it aborts when main calls it while optimising
 gcc.c-torture/execute/builtins/memset-chk.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_setjmp
-gcc.c-torture/execute/builtins/memset.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol memset in gcc.c-torture/execute/builtins/memset-lib.c and linux-x64/lib/libc.a(string.o)
-gcc.c-torture/execute/builtins/pr22237.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol memcpy in gcc.c-torture/execute/builtins/pr22237-lib.c and linux-x64/lib/libc.a(string.o)
 gcc.c-torture/execute/builtins/pr23484-chk.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_longjmp
 gcc.c-torture/execute/builtins/pr93262-chk.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_setjmp
 gcc.c-torture/execute/builtins/printf.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_printf_unlocked
 gcc.c-torture/execute/builtins/snprintf-chk.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_setjmp
 gcc.c-torture/execute/builtins/sprintf-chk.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_setjmp
-gcc.c-torture/execute/builtins/sprintf.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol sprintf in gcc.c-torture/execute/builtins/sprintf-lib.c and linux-x64/lib/libc.a(stdio.o)
+gcc.c-torture/execute/builtins/sprintf.c	e	RFAIL@O3	expects GCC's inline expansion of the library function: the suite's own definition of it aborts when main calls it while optimising
 gcc.c-torture/execute/builtins/stpcpy-chk.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_setjmp
 gcc.c-torture/execute/builtins/stpncpy-chk.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin___stpncpy_chk
 gcc.c-torture/execute/builtins/strcat-chk.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_setjmp
-gcc.c-torture/execute/builtins/strcat.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol strcat in gcc.c-torture/execute/builtins/strcat-lib.c and linux-x64/lib/libc.a(string.o)
-gcc.c-torture/execute/builtins/strchr.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol strchr in gcc.c-torture/execute/builtins/strchr-lib.c and linux-x64/lib/libc.a(string.o)
-gcc.c-torture/execute/builtins/strcmp.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol strcmp in gcc.c-torture/execute/builtins/strcmp-lib.c and linux-x64/lib/libc.a(string.o)
-gcc.c-torture/execute/builtins/strcpy-2.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol strcpy in gcc.c-torture/execute/builtins/strcpy-2-lib.c and linux-x64/lib/libc.a(string.o)
+gcc.c-torture/execute/builtins/strcat.c	e	RFAIL@O3	expects GCC's inline expansion of the library function: the suite's own definition of it aborts when main calls it while optimising
+gcc.c-torture/execute/builtins/strchr.c	e	RFAIL@O3	expects GCC's inline expansion of the library function: the suite's own definition of it aborts when main calls it while optimising
+gcc.c-torture/execute/builtins/strcmp.c	e	RFAIL@O3	expects GCC's inline expansion of the library function: the suite's own definition of it aborts when main calls it while optimising
+gcc.c-torture/execute/builtins/strcpy-2.c	e	RFAIL@O3	expects GCC's inline expansion of the library function: the suite's own definition of it aborts when main calls it while optimising
 gcc.c-torture/execute/builtins/strcpy-chk.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_setjmp
-gcc.c-torture/execute/builtins/strcpy.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol strcpy in gcc.c-torture/execute/builtins/strcpy-lib.c and linux-x64/lib/libc.a(string.o)
-gcc.c-torture/execute/builtins/strcspn.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol strcspn in gcc.c-torture/execute/builtins/strcspn-lib.c and linux-x64/lib/libc.a(string.o)
-gcc.c-torture/execute/builtins/strlen-2.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol strlen in gcc.c-torture/execute/builtins/strlen-2-lib.c and linux-x64/lib/libc.a(string.o)
-gcc.c-torture/execute/builtins/strlen-3.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol strlen in gcc.c-torture/execute/builtins/strlen-3-lib.c and linux-x64/lib/libc.a(string.o)
-gcc.c-torture/execute/builtins/strlen.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol strlen in gcc.c-torture/execute/builtins/strlen-lib.c and linux-x64/lib/libc.a(string.o)
+gcc.c-torture/execute/builtins/strcpy.c	e	RFAIL@O3	expects GCC's inline expansion of the library function: the suite's own definition of it aborts when main calls it while optimising
+gcc.c-torture/execute/builtins/strcspn.c	e	RFAIL@O3	expects GCC's inline expansion of the library function: the suite's own definition of it aborts when main calls it while optimising
+gcc.c-torture/execute/builtins/strlen-2.c	e	RFAIL@O3	expects GCC's inline expansion of the library function: the suite's own definition of it aborts when main calls it while optimising
+gcc.c-torture/execute/builtins/strlen-3.c	e	RFAIL@O3	expects GCC's inline expansion of the library function: the suite's own definition of it aborts when main calls it while optimising
+gcc.c-torture/execute/builtins/strlen.c	e	RFAIL@O3	expects GCC's inline expansion of the library function: the suite's own definition of it aborts when main calls it while optimising
 gcc.c-torture/execute/builtins/strncat-chk.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_setjmp
-gcc.c-torture/execute/builtins/strncat.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol strncat in gcc.c-torture/execute/builtins/strncat-lib.c and linux-x64/lib/libc.a(string.o)
-gcc.c-torture/execute/builtins/strncmp-2.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol strncmp in gcc.c-torture/execute/builtins/strncmp-2-lib.c and linux-x64/lib/libc.a(string.o)
-gcc.c-torture/execute/builtins/strncmp.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol strncmp in gcc.c-torture/execute/builtins/strncmp-lib.c and linux-x64/lib/libc.a(string.o)
+gcc.c-torture/execute/builtins/strncat.c	e	RFAIL@O3	expects GCC's inline expansion of the library function: the suite's own definition of it aborts when main calls it while optimising
+gcc.c-torture/execute/builtins/strncmp-2.c	e	RFAIL@O3	expects GCC's inline expansion of the library function: the suite's own definition of it aborts when main calls it while optimising
+gcc.c-torture/execute/builtins/strncmp.c	e	RFAIL@O0,RFAIL@O3	expects GCC to fold strncmp of length 0 without optimising: the suite's own strncmp returns what it never set
 gcc.c-torture/execute/builtins/strncpy-chk.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_setjmp
-gcc.c-torture/execute/builtins/strncpy.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol strncpy in gcc.c-torture/execute/builtins/strncpy-lib.c and linux-x64/lib/libc.a(string.o)
-gcc.c-torture/execute/builtins/strnlen.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol strnlen in gcc.c-torture/execute/builtins/strnlen-lib.c and linux-x64/lib/libc.a(posix.o)
-gcc.c-torture/execute/builtins/strpbrk.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol strpbrk in gcc.c-torture/execute/builtins/strpbrk-lib.c and linux-x64/lib/libc.a(string.o)
-gcc.c-torture/execute/builtins/strpcpy-2.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol stpcpy in gcc.c-torture/execute/builtins/strpcpy-2-lib.c and linux-x64/lib/libc.a(posix.o)
-gcc.c-torture/execute/builtins/strpcpy.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol stpcpy in gcc.c-torture/execute/builtins/strpcpy-lib.c and linux-x64/lib/libc.a(posix.o)
-gcc.c-torture/execute/builtins/strrchr.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol strrchr in gcc.c-torture/execute/builtins/strrchr-lib.c and linux-x64/lib/libc.a(string.o)
-gcc.c-torture/execute/builtins/strspn.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol strcspn in gcc.c-torture/execute/builtins/strspn-lib.c and linux-x64/lib/libc.a(string.o)
-gcc.c-torture/execute/builtins/strstr-asm.c	c	CFAIL@O0,CFAIL@O3	inline assembly: mcc: duplicate symbol strstr in gcc.c-torture/execute/builtins/strstr-asm-lib.c and linux-x64/lib/libc.a(string.o)
-gcc.c-torture/execute/builtins/strstr.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol strstr in gcc.c-torture/execute/builtins/strstr-lib.c and linux-x64/lib/libc.a(string.o)
-gcc.c-torture/execute/builtins/uabs-1.c	e	RFAIL@O0,RFAIL@O3	expects uabs not to be taken for a builtin
-gcc.c-torture/execute/builtins/uabs-2.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol abs in gcc.c-torture/execute/builtins/uabs-2-lib.c and linux-x64/lib/libc.a(stdlib.o)
+gcc.c-torture/execute/builtins/strncpy.c	e	RFAIL@O3	expects GCC's inline expansion of the library function: the suite's own definition of it aborts when main calls it while optimising
+gcc.c-torture/execute/builtins/strnlen.c	e	RFAIL@O3	expects GCC's inline expansion of the library function: the suite's own definition of it aborts when main calls it while optimising
+gcc.c-torture/execute/builtins/strpbrk.c	e	RFAIL@O3	expects GCC's inline expansion of the library function: the suite's own definition of it aborts when main calls it while optimising
+gcc.c-torture/execute/builtins/strpcpy.c	e	RFAIL@O3	expects GCC's inline expansion of the library function: the suite's own definition of it aborts when main calls it while optimising
+gcc.c-torture/execute/builtins/strrchr.c	e	RFAIL@O3	expects GCC's inline expansion of the library function: the suite's own definition of it aborts when main calls it while optimising
+gcc.c-torture/execute/builtins/strstr-asm.c	e	RFAIL@O3	expects GCC's inline expansion of the library function: the suite's own definition of it aborts when main calls it while optimising
+gcc.c-torture/execute/builtins/strstr.c	e	RFAIL@O3	expects GCC's inline expansion of the library function: the suite's own definition of it aborts when main calls it while optimising
+gcc.c-torture/execute/builtins/uabs-1.c	c	RFAIL@O0,RFAIL@O3	-fno-builtin-abs: mcc has no way to turn the built-in handling of one library function off
+gcc.c-torture/execute/builtins/uabs-2.c	e	CFAIL@O3	expects a call to be optimised away: mcc: undefined symbol: link_error (first needed by gcc.c-torture/execute/builtins/uabs-2.c)
 gcc.c-torture/execute/builtins/uabs-3.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_uabs
 gcc.c-torture/execute/builtins/vsnprintf-chk.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_setjmp
 gcc.c-torture/execute/builtins/vsprintf-chk.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_setjmp

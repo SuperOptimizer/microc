@@ -6,6 +6,12 @@
 # compared with tests/torture/expect/<suite>: every test that does not pass at every level is listed there
 # with a category and a reason, and anything that differs from the list (a new failure, or a listed test
 # that passes now) is reported and fails the run.
+# Scope. The lists are not a to-do list. mcc is to be correct, and complete for what its own programs are written in
+# (C23 and CUDA C, optimised, with fast math) and for what the root file system is built from; a failure of category a
+# is a bug to fix. What is left out on purpose stays listed, by intent: nested functions, _Complex integers, asm goto,
+# __builtin_shuffle and the long tail of GCC's builtins (-fno-builtin-NAME among them), _FloatN and decimal types,
+# _BitInt, the attributes hardbool, ms_struct and scalar_storage_order, GNU89 extern inline, the spacing of tcc's -E
+# output, and tests of what GCC's optimiser folds (link_error and friends) or of the floating-point environment.
 #   suites: gcc-execute gcc-ieee gcc-builtins gcc-compile gcc-dg gcc-dg-torture c-testsuite tcc-tests2 tcc-pp
 #           chibicc 8cc lcc llvm-unit llvm-regression llvm-bench llvm-torture
 #   JOBS (8), LEVELS, NIGHTLY, OUT (build/torture), ONLY (a grep pattern on test names), UPDATE=1 (print the

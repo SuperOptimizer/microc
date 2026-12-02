@@ -465,10 +465,11 @@ void opt_promote(Func *f)
                     continue;
                 var = slot_var[o->a];
                 if (i->op == OP_STORE) {
+                    u32 sl = o->a; /* (narrow may make an instruction, and that may move the table o points into) */
                     u32 nv = narrow(v, ir_resolve(f, i->b), i->mem);
                     def_set(b, var, nv);
-                    if (opt_debug && dslot[o->a])
-                        ir_dbg_var(f, nv, o->a + 1); /* -g: the value the variable now has */
+                    if (opt_debug && dslot[sl])
+                        ir_dbg_var(f, nv, sl + 1); /* -g: the value the variable now has */
                     ir_remove(f, v);
                     f->ins[v].op = OP_NOP;
                 } else {
@@ -1293,9 +1294,12 @@ static int carve_one(Func *f, u32 s)
                         } else {
                             for (r = 0; r < nreg && !(ro[r] == (u32)off && re[r] == i->c); r++)
                                 ;
-                            ops[k] = ir_slot_addr(f, to[r], 0);
-                            i = &f->ins[v];
-                            IR_OPS(f, i, ops, n);
+                            {
+                                u32 na = ir_slot_addr(f, to[r], 0); /* (first: it may move the table ops points into) */
+                                i = &f->ins[v];
+                                IR_OPS(f, i, ops, n);
+                                ops[k] = na;
+                            }
                         }
                         continue;
                     }
@@ -1322,9 +1326,12 @@ static int carve_one(Func *f, u32 s)
                             if ((u32)off >= ro[r] && (u32)off + sz <= ro[r] + re[r])
                                 break;
                         if (r < nreg) {
-                            ops[k] = ir_slot_addr(f, to[r], (i64)off - ro[r]);
-                            i = &f->ins[v];
-                            IR_OPS(f, i, ops, n);
+                            {
+                                u32 na = ir_slot_addr(f, to[r], (i64)off - ro[r]);
+                                i = &f->ins[v];
+                                IR_OPS(f, i, ops, n);
+                                ops[k] = na;
+                            }
                         } else {
                             u32 q;
                             for (q = 0; q < nreg; q++)

@@ -1211,7 +1211,8 @@ static void gvn(void)
                         xc = ac->a;
                     if (xb == xc && kb != kc) {
                         int ty = i->ty;
-                        u32 sel = ir_raw(f, OP_SELECT, ty, i->a, ir_const(f, ty, kb - kc)), sum;
+                        u32 ia = i->a, kd = ir_const(f, ty, kb - kc); /* (i->a read first: see range_apply) */
+                        u32 sel = ir_raw(f, OP_SELECT, ty, ia, kd), sum;
                         {
                             u32 z0 = ir_const(f, ty, 0);
                             f->ins[sel].c = z0;
@@ -4947,7 +4948,9 @@ static u32 unswitch_one(u32 room, u32 minbr, u32 per, int *slots, u32 peel_h)
     } while (0)
 #define UNSW_LOAD(x, ld) \
     do { \
-        (ld) = ir_raw(f, OP_LOAD, f->ins[x].ty, ir_slot_addr(f, sl[x] - 1, 0), 0); \
+        int lty_ = f->ins[x].ty; /* (read before ir_slot_addr makes an instruction: one at a time) */ \
+        u32 lad_ = ir_slot_addr(f, sl[x] - 1, 0); \
+        (ld) = ir_raw(f, OP_LOAD, lty_, lad_, 0); \
         f->ins[ld].mem = (u8)unsw_mem(f->ins[x].ty); \
     } while (0)
         for (b = 1; b < nb0; b++) {
@@ -6152,7 +6155,13 @@ static int range_apply(void)
                             i->op = OP_SHR;
                             i->b = t;
                         } else {
-                            t = ir_raw(f, OP_ADD, i->ty, y, ir_const(f, i->ty, i->ty == IT_I32 ? 0xffffffffUL : ~(u64)0));
+                            {
+                                /* (one at a time: with both in one list of arguments the compiler chooses whether
+                                   i->ty is read before or after ir_const has moved the table) */
+                                int ity = i->ty;
+                                u32 ones = ir_const(f, ity, ity == IT_I32 ? 0xffffffffUL : ~(u64)0);
+                                t = ir_raw(f, OP_ADD, ity, y, ones);
+                            }
                             ir_insert_before(f, v, t);
                             i = &f->ins[v];
                             i->op = OP_AND;

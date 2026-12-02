@@ -308,7 +308,13 @@ static u32 vec_operand(u32 x, u32 P)
         ;
     if (j == nsplat) {
         splat_of[j] = x;
-        splat[j] = mk(P, OP_VSPLAT, vt_of(f->ins[x].ty), outside(x), 0);
+        {
+            /* (one at a time: in one list of arguments the compiler chooses whether the table is read before or
+               after outside() has made an instruction and moved it) */
+            int vt = vt_of(f->ins[x].ty);
+            u32 o = outside(x);
+            splat[j] = mk(P, OP_VSPLAT, vt, o, 0);
+        }
         f->ins[splat[j]].mem = (u8)lane_kind(f->ins[x].ty);
         nsplat++;
     }

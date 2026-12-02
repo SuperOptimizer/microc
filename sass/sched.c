@@ -946,7 +946,7 @@ static int late_writer_res(const struct sp_func *f, int j, const struct sass_ru 
                 st[ns][0] = t, st[ns++][1] = rem - 1;
                 continue;
             }
-            if (!strncmp(nm, "BSYNC", 5) && !getenv("SASS_SCHED_BSYNCOPEN")) break;
+            if (!strncmp(nm, "BSYNC", 5) && getenv("SASS_SCHED_BSYNCCLOSE")) break;
             if (!strncmp(nm, "BSSY", 4) || !strncmp(nm, "NOP", 3)) continue;
             if (ctls[i]) return 1;
         }
@@ -1438,7 +1438,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
             /* (BSYNC waits for none of them, with SASS_SCHED_BSYNCOPEN: what a load before it brings is waited
                for by who reads it, as behind a forward branch's target - ptxas has a barrier held across 115
                of the 223 BSYNC of ufsm's forward kernel and two of them wait for one) */
-            if (!(isp || isb) && !carry && !(getenv("SASS_SCHED_BSYNCOPEN") && !strncmp(sass_classes[in->cls].name, "BSYNC", 5))) w |= pending;
+            if (!(isp || isb) && !carry && !(!getenv("SASS_SCHED_BSYNCCLOSE") && !strncmp(sass_classes[in->cls].name, "BSYNC", 5))) w |= pending;
             if (!nobar && !isp && !isb && !nop && !keep[j] && ru.nu && j >= rlo && j < rhi &&
                 (!ctl || !strncmp(sass_classes[in->cls].name, "BAR", 3)) && late_writer(f, j, rus, ctls))
                 need[nneed++] = 1; /* (what drains reads late too: a barrier named by a register, a sum of doubles) */

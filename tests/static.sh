@@ -3,7 +3,11 @@
 #   tests/static/NAME.c      built as C23 and run: NAME.expect
 #   cx_obj.c, cx_obj.cu      and the IR of f (and of the kernel k): the numbers, no read of the table; cx_obj.c
 #                            with -DSC (static const tables, -O1): the same
-#   tests/static/neg/NAME.c  must be refused with the message of its first line (/* error: TEXT */)
+#   cx_fn.c, cx_fn.cu        and the IR of g / f and of the kernel: the number wpack_woff(3) is; a kernel that calls a
+#                            constexpr function with a value of the run compiles
+#   cx_fn_split.c            compiles in under a second (a search of 512 x 512 box shapes, nine times over)
+#   tests/static/neg/NAME.c  must be refused with the message of its first line (/* error: TEXT */), and with the
+#                            note of its second line if that is one (/* note: TEXT */)
 MCC=$1
 D=tests/static
 T=${TMPDIR:-/tmp}/mccstatic.$$
@@ -27,10 +31,19 @@ is "cx_obj.c with static const tables at -O1: f is a number" "$(fn f $T/ir)" "b1
 "$MCC" -isystem cuda/devinc -include cuda/devinc/mcuda_device.h -O2 --ir $D/cx_obj.cu > $T/ir 2>&1
 is "cx_obj.cu: the host function" "$(fn f $T/ir)" "b1: ret 264 "
 is "cx_obj.cu: the kernel" "$(fn k $T/ir | sed 's/v[0-9]*/v/g')" "b1: v = param i64 0 store m32 v, 264 v = add i64 v, 4 store m32 v, 8 ret "
+"$MCC" -std=c23 -O0 --ir $D/cx_fn.c > $T/ir 2>&1
+is "cx_fn.c: g is a number at -O0" "$(fn g $T/ir)" "b1: ret 639744 "
+"$MCC" -isystem cuda/devinc -include cuda/devinc/mcuda_device.h -O2 --ir $D/cx_fn.cu > $T/ir 2>&1
+is "cx_fn.cu: the host function" "$(fn f $T/ir)" "b1: ret 639744 "
+is "cx_fn.cu: the kernel" "$(fn k $T/ir | sed 's/v[0-9]*/v/g')" "b1: v = param i64 0 store m32 v, 152320 v = add i64 v, 4 store m32 v, 80 ret "
+if "$MCC" -isystem cuda/devinc -include cuda/devinc/mcuda_device.h -O2 --ptx-out=$T/k.ptx -c -o $T/k.o $D/cx_fn.cu 2> $T/err && grep -q 'entry _Z2kvPi' $T/k.ptx; then ok; else bad "cx_fn.cu: a constexpr function called with a value of the run in a kernel: $(head -n 1 $T/err)"; fi
+t0=$(date +%s%N); "$MCC" -std=c23 -O2 -c -o $T/split.o $D/cx_fn_split.c 2> $T/err; t1=$(date +%s%N)
+if [ $(( (t1 - t0) / 1000000 )) -lt 1000 ]; then ok; else bad "cx_fn_split.c took $(( (t1 - t0) / 1000000 )) ms to compile"; fi
 for src in $D/neg/*.c; do
     n=$(basename $src .c); want=$(sed -n '1s|^/\* \(.*\) \*/$|\1|p' $src)
     "$MCC" -std=c23 -fsyntax-only $src > $T/err 2>&1; rc=$?
-    if [ $rc != 0 ] && [ -n "$want" ] && grep -qF "$want" $T/err; then ok; else bad "neg/$n: wanted '$want' (status $rc): $(head -n 1 $T/err)"; fi
+    note=$(sed -n '2s|^/\* \(note: .*\) \*/$|\1|p' $src)
+    if [ $rc != 0 ] && [ -n "$want" ] && grep -qF "$want" $T/err && { [ -z "$note" ] || grep -qF "$note" $T/err; }; then ok; else bad "neg/$n: wanted '$want' (status $rc): $(head -n 1 $T/err)"; fi
 done
 rm -rf $T
 echo "static: $pass passed, $fail failed"

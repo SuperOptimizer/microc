@@ -295,6 +295,7 @@ void loc_decode(u32 loc, const char **file, u32 *line, u32 *col);
 void loc_line(u32 loc, const char **file, u32 *line, u32 *col); /* the same, quickly: for line tables (-g) */
 void error_at(u32 loc, const char *fmt, ...);
 void warn_at(u32 loc, const char *fmt, ...);
+void error_note(u32 loc, u32 nloc, const char *note, const char *fmt, ...);
 void lex_start(Lexer *lx, SrcFile *f);
 void lex_raw(Lexer *lx, Token *t);
 void tok_spell(const Token *t, Buf *b);

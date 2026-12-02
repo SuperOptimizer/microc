@@ -232,6 +232,12 @@ int ir_nonneg(Func *f, u32 v);              /* is the I32 v known not to be nega
 void ir_func_reset(Func *f);
 void ir_dbg_var(Func *f, u32 v, u32 var); /* -g: value v is (also) variable var's (1 + its slot) */
 
+int ir_fold_int(int op, int w64, u64 x, u64 y, u64 *out);
+/* cx.c: compile-time evaluation of constexpr functions */
+extern u64 cx_max_steps;
+void cx_register(Func *f, const u32 *sgn, u32 nsgn);
+int cx_is_fn(u32 sym);
+int cx_eval(Func *caller, u32 first, u32 nslots0, u32 call, u64 ret_size, u64 *val, u8 **bytes, const char **reason, u32 *loc);
 u32 ir_const(Func *f, int ty, u64 v);
 u32 ir_fconst(Func *f, int ty, double v);
 u32 ir_fconst_bits(Func *f, int ty, u64 bits);

@@ -1216,6 +1216,22 @@ What depends on the standard:
   widths, other `constexpr` initializers) and is the number itself in the generated code at every level. The
   initializer must be constant and hold the object's value exactly (`constexpr unsigned char c = 300;`,
   `constexpr float f = 0.1;` are errors); a pointer must be null. `tests/static.sh` (in `make test`).
+- **`constexpr` functions** (an extension in C, under `-std=c23`; and in `.cu` units, for host and device code):
+  `constexpr size_t woff(int i) { ... }` is this unit's own, like `static inline`. A call with constant arguments
+  is worked out by the compiler (`src/cx.c`, an interpreter of the function's IR as it was read): it must be
+  where C wants a constant (array lengths, `static_assert`, `case`, enumerators, the initializer of a `constexpr`
+  object, also a whole structure: `constexpr tiling T = tiles_of(64, 64, 64);`), and is anywhere else it can be;
+  with values of the run it is an ordinary call of the compiled function, which gives the same. The body may have
+  loops, locals, arrays and structures, pointers into what the evaluation made and into `constexpr` objects and
+  strings, calls of other `constexpr` functions (recursion too), `memcpy` / `memset`, bit counts, `[[assume]]`
+  (checked). Integers are computed by the optimiser's own folding, `float` / `double` (`+ - * /`, comparisons,
+  conversions) in IEEE round to nearest. Everything undefined ends the evaluation and is said, with its place and
+  the chain of calls: `error: call of 'layout' is not a constant expression` / `note: a read of 'g_nsm', which is
+  no constexpr object; in layout` (signed overflow, division by zero, shifts, a read or write outside an object,
+  of an object without a value, through a null pointer, after its function returned, a call of another function,
+  an address in the result). Limits: 2^26 steps (`-fconstexpr-steps=N`), calls 256 deep, 16 MiB of objects, 1 MiB
+  of result. Not yet: a call among the arguments that chooses between two structure results (`c ? f(1) : f(2)`)
+  is an ordinary call.
 - **the standard alone (`cNN`):** `__STRICT_ANSI__` is defined (the GNU C library's headers then declare only what
   that standard has, unless `_GNU_SOURCE` or the like is defined); trigraphs are read (before C23, which has none;
   `-trigraphs` and `-fno-trigraphs` say so for any mode); `unix` and `linux` are not macros.

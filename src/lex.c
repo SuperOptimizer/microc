@@ -309,6 +309,24 @@ void error_at(u32 loc, const char *fmt, ...)
     exit(1);
 }
 
+/* An error with a note after it (the note has a place of its own, or none: nloc 0). */
+void error_note(u32 loc, u32 nloc, const char *note, const char *fmt, ...)
+{
+    va_list ap;
+    const char *file;
+    u32 line, col;
+    va_start(ap, fmt);
+    vreport(loc, "error", fmt, ap);
+    va_end(ap);
+    if (nloc) {
+        loc_decode(nloc, &file, &line, &col);
+        fprintf(stderr, "%s:%u:%u: note: %s\n", file, line, col, note);
+    } else {
+        fprintf(stderr, "note: %s\n", note);
+    }
+    exit(1);
+}
+
 void warn_at(u32 loc, const char *fmt, ...)
 {
     va_list ap;

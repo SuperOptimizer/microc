@@ -1784,6 +1784,45 @@ static void cx_exact(const Expr *e, Type *to, u32 loc)
     }
 }
 
+/* ---- constexpr functions (cx.c works their calls out) ----
+   cx_sgn: while the body of one is read, the signed sums, differences, products and negations the program wrote
+   (cx.c takes an overflow in one of them for what it is). cx_pass: a call of one is being read with nothing placed,
+   for cx.c to work out; cx_last_call is its instruction. cx_required: what is read is where C wants a constant. */
+static u32 *cx_sgn, cx_nsgn, cx_capsgn;
+static int cx_fn_parse, cx_pass, cx_required, cx_quiet;
+static u32 cx_last_call;
+
+static void cx_signed(u32 v)
+{
+    if (cx_nsgn == cx_capsgn) {
+        cx_capsgn = cx_capsgn ? cx_capsgn * 2 : 64;
+        cx_sgn = (u32 *)xrealloc(cx_sgn, cx_capsgn * sizeof(u32));
+    }
+    cx_sgn[cx_nsgn++] = v;
+}
+
+/* for cx.c: the bytes of the unit's read-only object sym, if an evaluation may read it: a constexpr object, or
+   one without a name (a string literal) */
+const u8 *cx_object(u32 sym, u64 *size, int *is_cx)
+{
+    const ObjSym *os;
+    if (sym >= O->nsyms)
+        return 0;
+    os = &O->syms[sym];
+    *is_cx = sym < cx_nobjs && cx_objs[sym];
+    if (os->sec != SEC_CONST || os->kind == 1 || (!*is_cx && os->name))
+        return 0;
+    *size = os->size ? os->size : os->dsize;
+    if (!*size || os->value + *size > O->sec[SEC_CONST].len)
+        return 0;
+    return O->sec[SEC_CONST].p + os->value;
+}
+
+const char *cx_sym_name(u32 sym)
+{
+    return sym < O->nsyms && O->syms[sym].name ? intern_str(O->syms[sym].name) : "(an object without a name)";
+}
+
 static void rvalue(Expr *e)
 {
     Type *t = e->ty;
@@ -2361,6 +2400,9 @@ static void binop(int op, Expr *l, Expr *r, u32 loc)
             u32 nins0 = F->nins;
             l->v = ir_ins(F, irop, it, l->v, r->v);
             ni = &F->ins[l->v];
+            if (cx_fn_parse && l->v >= nins0 && ni->blk && (irop == OP_ADD || irop == OP_SUB || irop == OP_MUL) &&
+                type_is_int(t) && !type_is_unsigned(t) && t->kind != TY_BOOL && !type_is_128(t))
+                cx_signed(l->v);
             if ((irop == OP_ADD || irop == OP_SUB) && t->kind == TY_INT &&
                 ((ni->op == irop && ((ni->a == la && ni->b == rb) || (irop == OP_ADD && ni->a == rb && ni->b == la))) ||
                  (irop == OP_SUB && ni->op == OP_ADD && ni->a == la && ir_is_const(F, rb, &c1) && ir_is_const(F, ni->b, &c2) &&
@@ -3616,6 +3658,127 @@ static int pure_math(const char *n)
     return pure_math_in(base);
 }
 
+static void call(Expr *e);
+
+/* A call of the constexpr function *e (the token after its '(' is the current one). The arguments are read once with
+   nothing placed and the call is handed to cx.c. 1: it is a constant, and *e is that: a number, or the address of a
+   new read-only object with the bytes of the structure (whose members are constants in turn). 0: it is not, and the
+   tokens are back for it to be read as the call it is; where C wants a constant that is an error, with the reason. */
+static int cx_call(Expr *e, u32 loc, Expr *pre, u32 npre, Sym *csym)
+{
+    Token *buf = 0, *ct = 0;
+    u32 n = 0, cap = 0, depth = 0, saved = F->cur, wloc = 0, sym = F->ins[e->v].a, nins0 = F->nins, nslots0 = F->nslots;
+    Type *ret = e->ty->base->base;
+    Expr r = *e;
+    u64 val = 0;
+    u8 *bytes = 0;
+    const char *why = "";
+    /* (C++: an initializer at file scope that is not constant is run when the program starts) */
+    int ok, need = !cx_quiet && (cx_required || cx_init_name || (F == const_func && !opt_cxx));
+    if (!pre) {
+        for (;;) {
+            int k = tok.kind;
+            if (k == T_EOF)
+                error_at(loc, "unexpected end of file in the arguments of a call");
+            if (n == cap) {
+                cap = cap ? cap * 2 : 32;
+                buf = (Token *)xrealloc(buf, cap * sizeof(Token));
+            }
+            buf[n++] = tok;
+            if (k == T_LPAREN || k == T_LBRACK || k == T_LBRACE)
+                depth++;
+            else if (k == T_RPAREN || k == T_RBRACK || k == T_RBRACE) {
+                if (!depth)
+                    break; /* the call's own ')' */
+                depth--;
+            }
+            next();
+        }
+        next();
+        ct = (Token *)arena_alloc(&A, n * sizeof(Token));
+        memcpy(ct, buf, n * sizeof(Token));
+        free(buf);
+        replay(ct, n);
+    } else {
+        /* (C++: the arguments were read to choose the function; they are used again as they are) */
+        call_pre = pre;
+        call_npre = npre;
+    }
+    call_sym = csym;
+    F->cur = 0;
+    cx_pass = 1;
+    cx_last_call = 0;
+    call(&r);
+    cx_pass = 0;
+    dead_close();
+    F->cur = saved;
+    ok = cx_last_call && F->ins[cx_last_call].op == OP_CALL &&
+         cx_eval(F, nins0, nslots0, cx_last_call, type_is_record(ret) && type_complete(ret) ? type_size(ret) : 0, &val, &bytes, &why, &wloc);
+    if (!ok) {
+        if (need)
+            error_note(loc, wloc, why[0] ? why : "its arguments are not constant expressions", "call of '%s' is not a constant expression",
+                       cx_sym_name(sym));
+        if (ct)
+            replay(ct, n);
+        return 0;
+    }
+    if (type_is_record(ret)) {
+        u64 size = type_size(ret), off;
+        u32 os;
+        for (off = 0; bytes && off + 8 <= size; off += 8)
+            if (ptr_word(ret, off) && memcmp(bytes + off, "\0\0\0\0\0\0\0\0", 8) != 0)
+                why = "an address in its result (a result holds numbers; only the null pointer is one)";
+        if (size > ((u64)1 << 20))
+            why = "a result of more than 1 MiB";
+        if (!bytes)
+            why = "its result could not be read";
+        if (why[0]) {
+            free(bytes);
+            if (need)
+                error_note(loc, 0, why, "call of '%s' is not a constant expression", cx_sym_name(sym));
+            if (ct)
+                replay(ct, n);
+            return 0;
+        }
+        off = obj_reserve(O, SEC_CONST, size, type_align(ret) < 8 && size >= 8 ? 8 : type_align(ret));
+        buf_put(&O->sec[SEC_CONST], bytes, (size_t)size);
+        free(bytes);
+        os = obj_add_sym(O, 0, SEC_CONST, off, 0);
+        O->syms[os].size = O->syms[os].dsize = size;
+        O->syms[os].kind = 2;
+        cx_mark(os);
+        set_expr(e, ret, ir_addr(F, os, 0), 0);
+        return 1;
+    }
+    if (ret->kind == TY_VOID) {
+        set_expr(e, ret, 0, 0);
+        return 1;
+    }
+    if (ret->kind == TY_PTR && val) {
+        /* an address the evaluation made is nothing the program has */
+        if (need)
+            error_note(loc, 0, "its result is an address (a result holds numbers; only the null pointer is one)",
+                       "call of '%s' is not a constant expression", cx_sym_name(sym));
+        if (ct)
+            replay(ct, n);
+        return 0;
+    }
+    if (type_is_float(ret)) {
+        set_expr(e, ret, ir_fconst_bits(F, type_ir(ret), val), 0);
+        return 1;
+    }
+    if (type_is_int(ret) && type_size(ret) < 4) {
+        /* (what the function leaves above a narrow result is nothing: abi_extend) */
+        u32 w = (u32)type_size(ret) * 8;
+        val &= ((u64)1 << w) - 1;
+        if (!type_is_unsigned(ret) && ret->kind != TY_BOOL && (val >> (w - 1)) & 1)
+            val |= ~(u64)0 << w;
+    }
+    set_expr(e, ret, ir_const(F, type_ir(ret), val), 0);
+    e->konst = type_is_int(ret);
+    return 1;
+}
+
 static void call(Expr *e)
 {
     Type *ft = e->ty, *ret;
@@ -3636,6 +3799,9 @@ static void call(Expr *e)
     ft = e->ty->base;
     ret = ft->base;
     callee = e->v;
+    if (!cx_pass && !lc.on && F->ins[callee].op == OP_ADDR && !F->ins[callee].b && cx_is_fn(F->ins[callee].a) &&
+        cx_call(e, loc, pre, npre, csym))
+        return;
     if (type_is_record(ret) && !vec_abi(ret)) {
         if (!type_complete(ret))
             error_at(loc, "function returns an incomplete type");
@@ -3944,6 +4110,7 @@ static void call(Expr *e)
     /* (x86-64: a function without a prototype may be variadic too, and is called like one) */
     v = ir_call(F, flags ? IT_VOID : vec_abi(ret) ? vec_ity(vec_abi(ret)) : type_ir(ret), callee, args, nargs,
                 ft->variadic ? ft->nparams + (flags ? 1 : 0) : opt_arch == ARCH_X64 && ft->oldstyle ? nargs : 0xffffffffU, flags);
+    cx_last_call = v;
     if (!flags && F->cur && !cur_fn_dev && opt_arch == ARCH_X64 && type_is_float(ret) && F->ins[callee].op == OP_ADDR &&
         !F->ins[callee].b && O->syms[F->ins[callee].a].name && pure_math(intern_str(O->syms[F->ins[callee].a].name)))
         F->ins[v].flags |= IF_PURE;
@@ -7222,6 +7389,20 @@ fcall:
             launch.on = 0;
             n = parse_args(av, 64);
             f = overload_pick(s, has_given ? &given : 0, av, n, loc);
+            if (!lc.on && f->is_cx && f->objsym != NOSYM && cx_is_fn(f->objsym)) {
+                /* a constexpr function whose code is known: cx.c runs it (loops, locals, structures); what it
+                   cannot do is left to the reading of the body in place below, and then to the call */
+                Expr r;
+                set_expr(&r, f->ty, ir_addr(F, sym_obj(f), 0), 0);
+                rvalue(&r);
+                cx_quiet++;
+                if (cx_call(&r, loc, av, n, f)) {
+                    cx_quiet--;
+                    *e = r;
+                    return 1;
+                }
+                cx_quiet--;
+            }
             if (!lc.on && cx_try(e, f, av, n))
                 return 1;
             if (!lc.on && lam_try(e, f, av, n))
@@ -7867,8 +8048,12 @@ static void unary(Expr *e)
             return;
         }
         it = type_ir(e->ty);
-        if (op == T_MINUS)
+        if (op == T_MINUS) {
+            u32 nins0 = F->nins;
             e->v = ir_ins(F, type_is_float(e->ty) ? OP_FNEG : OP_NEG, it, e->v, 0);
+            if (cx_fn_parse && e->v >= nins0 && F->ins[e->v].blk && type_is_int(e->ty) && !type_is_unsigned(e->ty))
+                cx_signed(e->v);
+        }
         else if (op == T_TILDE)
             e->v = ir_ins(F, OP_NOT, it, e->v, 0);
         return;
@@ -8370,8 +8555,10 @@ static i64 const_int_expr(void)
     u64 v = 0;
     u32 loc = tok.loc, saved = F->cur;
     F->cur = 0;
+    cx_required++;
     cond_expr(&e);
     rvalue(&e);
+    cx_required--;
     dead_close();
     F->cur = saved;
     if (!type_is_int(e.ty) || !ir_is_const(F, e.v, &v))
@@ -9625,6 +9812,16 @@ static void init_clear(Init *in, Type *ty, u64 off)
         emit_mem(OP_MEMZERO, ir_slot_addr(F, in->slot, (i64)off), 0, size, 1);
 }
 
+/* is the token the name of a constexpr function? Its call may be the whole value of a constant structure */
+static int cx_fn_name(const Token *t)
+{
+    Sym *s;
+    if (t->kind != T_IDENT)
+        return 0;
+    s = lookup(t->v);
+    return s && s->is_cx && s->ty && s->ty->kind == TY_FUNC;
+}
+
 static void init_elem(Init *in, Type *ty, u64 off, Field *bf)
 {
     if ((ty->kind != TY_ARRAY && !type_is_record(ty)) || (VK(ty) == 2 && (in->has_pending || tok.kind != T_LBRACE))) {
@@ -9650,7 +9847,7 @@ static void init_elem(Init *in, Type *ty, u64 off, Field *bf)
             init_list(in, ty, off, 1, 0);
             return;
         }
-        if (type_is_record(ty) && (!in->is_static || tok.kind == T_LPAREN) && !(tok.kind == T_STR && leads_with_chars(ty))) {
+        if (type_is_record(ty) && (!in->is_static || tok.kind == T_LPAREN || cx_fn_name(&tok)) && !(tok.kind == T_STR && leads_with_chars(ty))) {
             /* either a whole structure value or its first member */
             assign_expr(&in->pending);
             rvalue(&in->pending);
@@ -11187,6 +11384,12 @@ static int declaration(int file_scope)
                 }
                 if (is_cx)
                     s->is_cx = 1;
+            }
+            if (!opt_cxx && is_cx && ty->kind == TY_FUNC) {
+                /* a constexpr function (an extension: C23 has constexpr objects only): this unit's own */
+                s->is_cx = 1;
+                if (s->objsym == NOSYM && !s->defined)
+                    s->is_static = 1;
             }
             sym_attrs(s, &at, is_inline, storage);
             if (tls && ty->kind != TY_FUNC)
@@ -13403,6 +13606,8 @@ static void func_def(Sym *s, Type *ty, u32 loc)
         }
     }
     expect(T_LBRACE);
+    cx_fn_parse = s->is_cx;
+    cx_nsgn = 0;
     compound(0);
     pop_scope();
     dw_fn_level = dw_fn_save;
@@ -13438,6 +13643,11 @@ static void func_def(Sym *s, Type *ty, u32 loc)
         }
     }
 
+    if (cx_fn_parse) {
+        /* as it was read, before anything is done to it: cx.c runs this */
+        cx_register(F, cx_sgn, cx_nsgn);
+        cx_fn_parse = 0;
+    }
     if (opt_prof_gen)
         prof_instrument(F);
     else if (opt_prof_use)

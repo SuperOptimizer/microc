@@ -1259,6 +1259,8 @@ static int cc_main(const char *argv0, int argc, char **argv)
             opt_debug = 1; /* -g, -g3, -ggdb, -gdwarf-5, -gline-tables-only ...: all the same here */
         else if (strcmp(a, "-g0") == 0)
             opt_debug = 0;
+        else if (strncmp(a, "-fconstexpr-steps=", 18) == 0)
+            cx_max_steps = strtoul(a + 18, 0, 10); /* how long a constexpr call may run at compile time (cx.c) */
         else if (strcmp(a, "-fwrapv") == 0 || strcmp(a, "-fno-strict-overflow") == 0)
             opt_wrapv = 1; /* signed sums wrap: nothing is concluded from an int's sum not wrapping */
         /* C99 removed implicit int f() and implicit int; under -std=c99 and later they are errors (as in clang and gcc 14)

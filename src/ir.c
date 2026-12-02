@@ -414,6 +414,10 @@ static int invert_cmp(int op)
     return 0;
 }
 
+static int fold_int(int op, int w64, u64 x, u64 y, u64 *out);
+/* (for cx.c: constant evaluation works integers out with the folder's own definition of each operation) */
+int ir_fold_int(int op, int w64, u64 x, u64 y, u64 *out) { return fold_int(op, w64, x, y, out); }
+
 static int fold_int(int op, int w64, u64 x, u64 y, u64 *out)
 {
     i64 sx = (i64)x, sy = (i64)y;

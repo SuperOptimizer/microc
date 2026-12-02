@@ -4562,6 +4562,7 @@ static int unselect_calls(void);
 static void addr_shape(Func *fn);
 static void iv_widen(Func *fn);
 static void unswitch(Func *fn);
+static void peel_loops(Func *fn);
 
 /* x86-64 host, before selection: a branch on whether a flag is still set that several tests may have cleared,
        int inside = 1; for (d = 0; d < 3; d++) if (v[d] < 0 || v[d] > P - 1) inside = 0; ... if (!inside) continue;
@@ -4690,7 +4691,7 @@ static int unsw_cmp_u32(const void *a, const void *b)
     return x < y ? -1 : x > y;
 }
 
-static u32 unswitch_one(u32 room, u32 minbr, u32 per, int *slots)
+static u32 unswitch_one(u32 room, u32 minbr, u32 per, int *slots, u32 peel_h)
 {
     u32 *mark, *stack, *vmap, *bmap, *lblk, nl, k, p, v, sp, n0, nb0, q;
     u32 best_h = 0, best_c = 0, best_n = 0, best_size = 0, h, c, pre, N, done = 0;
@@ -4706,7 +4707,7 @@ static u32 unswitch_one(u32 room, u32 minbr, u32 per, int *slots)
        a generated program, took 35 G instructions here, six rounds of it) */
     for (p = 0; p < nb0; p++)
         mark[p] = 0;
-    for (k = nrpo; k-- > 0;) {
+    for (k = peel_h ? 0 : nrpo; k-- > 0;) {
         u32 size = 0, cand[16], cnt[16], nc = 0, nout = 0;
         Block *hb;
         int ok = 1;
@@ -4810,6 +4811,8 @@ static u32 unswitch_one(u32 room, u32 minbr, u32 per, int *slots)
                 best_size = size;
             }
     }
+    if (peel_h)
+        best_h = peel_h; /* (peel_loops: this loop, a copy of it run once in front of it) */
     if (!best_h) {
         free(mark);
         return 0;
@@ -5028,6 +5031,37 @@ static u32 unswitch_one(u32 room, u32 minbr, u32 per, int *slots)
             }
         }
     }
+    if (peel_h) {
+        /* the copy is the first trip: come to from N alone, and its ways back go to the loop, which is come to from
+           them alone (with the values the copy made where the loop's own next trip would have made them) */
+        u32 hc = bmap[h], np0 = f->blk[h].npreds, j;
+        f->blk[N].term = TERM_JMP;
+        f->blk[N].arg = 0;
+        f->blk[N].succ[0] = hc;
+        f->blk[N].succ[1] = 0;
+        for (p = 0; p < np0; p++) {
+            u32 lc;
+            q = f->blk[h].preds[p];
+            if (q == N)
+                continue;
+            lc = bmap[q];
+            for (j = 0; j < nsuccs(&f->blk[lc]); j++)
+                if (f->blk[lc].succ[j] == hc)
+                    f->blk[lc].succ[j] = h;
+            ir_add_pred(f, h, lc);
+            for (v = f->blk[h].phis; v; v = f->ins[v].next) {
+                u32 x = ir_resolve(f, f->xargs[f->ins[v].a + p]);
+                ir_phi_add_arg(f, v, UNSW_MAP(x));
+            }
+        }
+        for (p = f->blk[hc].npreds; p-- > 0;)
+            if (f->blk[hc].preds[p] != N)
+                remove_pred(hc, p);
+        remove_pred(h, pred_index(h, N));
+        free(vmap);
+        free(mark);
+        return done ? done : 1;
+    }
     /* the test, and each loop's own side of the branches */
     f->blk[N].term = TERM_BR;
     f->blk[N].arg = c;
@@ -5069,6 +5103,255 @@ static u32 unswitch_one(u32 room, u32 minbr, u32 per, int *slots)
 #undef UNSW_LOAD
 #undef UNSW_MAP
 
+/* ---- a loop that runs a known number of times, as that many copies ----
+   x86-64 host, -O3. The parser unrolls a loop whose count it can read (UNROLL_HOST_N); a count that became a constant
+   later (a function with the count as an argument, now part of its caller; a bound read from a constant table) left
+   a loop. Here: a loop with one way in and one way back, a counter from a constant by a constant step, and a way
+   out on a comparison of the counter with a constant. The first trip that leaves is worked out (trip k: the counter
+   is first + k * step), and so many copies of the loop are put in front of it, each run once (unswitch_one's copy).
+   Nothing rests on the count: the copies keep their tests, which gvn and simplify_cfg then fold with the counter
+   a constant in each, and the loop itself is no longer reached. At most PEEL_N copies, PEEL_INS instructions
+   (more where all of it will fold), in functions of at most PEEL_FN instructions: 1% on ultra's compile time.
+   MCC_NOPEEL: off; MCC_PEELLOG; MCC_PEELFN, MCC_PEELWORK: the limits. */
+#define PEEL_N 16
+#define PEEL_INS 200 /* (the copies stay as code unless they fold, and the register allocator's time grows faster than
+                        the function: 600 here was 2.5% on ultra's compile time for nothing measured in its run time) */
+#define PEEL_INS_PURE 600
+#define PEEL_N_PURE 64 /* ... where the loop writes nothing and reads only constant tables: all of it folds */
+#define PEEL_TOTAL 2400
+#define PEEL_FN 4000 /* not in a function of more instructions than this: the folding afterwards reads all of it several times */
+#define PEEL_WORK 60000 /* copies times the function's instructions (each copy reads the function through: a function of
+                           30000 instructions, ultra's tests, took 20% longer to compile for five small loops) */
+
+static int peel_cmp(int op, int ty, u64 a, u64 b)
+{
+    i64 sa = ty == IT_I32 ? (i64)(i32)(u32)a : (i64)a, sb = ty == IT_I32 ? (i64)(i32)(u32)b : (i64)b;
+    if (ty == IT_I32)
+        a = (u32)a, b = (u32)b;
+    switch (op) {
+    case OP_EQ: return a == b;
+    case OP_NE: return a != b;
+    case OP_SLT: return sa < sb;
+    case OP_SLE: return sa <= sb;
+    case OP_SGT: return sa > sb;
+    case OP_SGE: return sa >= sb;
+    case OP_ULT: return a < b;
+    case OP_ULE: return a <= b;
+    case OP_UGT: return a > b;
+    }
+    return a >= b;
+}
+
+static u32 peel_find(u32 room, u32 work, u32 *trips)
+{
+    u32 nb = f->nblk, *mark, *stack, *lblk, nl, li, k, p, q, v, sp, h;
+    compute_dom();
+    mark = (u32 *)xmalloc((size_t)nb * 3 * sizeof(u32));
+    stack = mark + nb;
+    lblk = stack + nb; /* (the loop's blocks: what is done per loop is by its size) */
+    memset(mark, 0, (size_t)nb * sizeof(u32));
+    for (k = nrpo; k-- > 0;) {
+        u32 size = 0, pre = 0, lat = 0, nback = 0, nout = 0, best = 0xffffffffU, x;
+        Block *hb;
+        int ok = 1, pure = 1;
+        h = rpo[k];
+        hb = &f->blk[h];
+        if (h == 1 || hb->nounroll)
+            continue;
+        for (p = 0; p < hb->npreds; p++) {
+            q = hb->preds[p];
+            if (rpo_num[q] != 0xffffffffU && dominates(h, q))
+                lat = q, nback++;
+            else
+                pre = q, nout++;
+        }
+        if (nback != 1 || nout != 1 || rpo_num[pre] == 0xffffffffU)
+            continue;
+        if (f->blk[lat].term == TERM_BR && f->blk[lat].succ[0] == f->blk[lat].succ[1])
+            continue;
+        sp = 0;
+        mark[h] = h;
+        nl = 0;
+        lblk[nl++] = h;
+        if (lat != h)
+            stack[sp++] = lat;
+        while (sp && ok) {
+            x = stack[--sp];
+            if (mark[x] == h)
+                continue;
+            mark[x] = h;
+            lblk[nl++] = x;
+            for (p = 0; p < f->blk[x].npreds; p++) {
+                q = f->blk[x].preds[p];
+                if (rpo_num[q] == 0xffffffffU)
+                    ok = 0;
+                else if (mark[q] != h && sp < nb)
+                    stack[sp++] = q;
+                else if (mark[q] != h)
+                    ok = 0;
+            }
+        }
+        for (li = 0; li < nl && ok; li++) {
+            Block *bb = &f->blk[p = lblk[li]];
+            if (rpo_num[p] == 0xffffffffU || (bb->term != TERM_JMP && bb->term != TERM_BR) || !dominates(h, p)) {
+                ok = 0;
+                break;
+            }
+            for (v = bb->phis; v; v = f->ins[v].next)
+                size++;
+            for (v = bb->first; v && ok; v = f->ins[v].next) {
+                Ins *i = &f->ins[v];
+                size++;
+                if ((i->op == OP_CALL && (i->flags & (IF_ALLOCA | IF_ASM))) ||
+                    (ir_opcount_tab[i->op] == 255 && i->op != OP_CALL && i->op != OP_XI) || i->op == OP_COPY || i->op == OP_NOP)
+                    ok = 0;
+                if (i->op == OP_CALL || i->op == OP_XI || i->op == OP_STORE || i->op == OP_VSTORE || i->op == OP_MEMCPY ||
+                    i->op == OP_MEMZERO || i->op == OP_VLOAD ||
+                    (i->ty != IT_I32 && i->ty != IT_I64 && i->ty != IT_F32 && i->ty != IT_F64 && i->ty != IT_VOID))
+                    pure = 0;
+                if (i->op == OP_LOAD && pure) {
+                    const Ins *r = &f->ins[root_of(ir_resolve(f, i->a), 0)];
+                    if (r->op != OP_ADDR || !opt_obj || r->a >= opt_obj->nsyms || opt_obj->syms[r->a].sec != SEC_CONST ||
+                        opt_obj->syms[r->a].weak)
+                        pure = 0;
+                }
+            }
+        }
+        if (!ok || !size)
+            continue;
+        /* the first trip on which a test of a counter leaves */
+        for (li = 0; li < nl; li++) {
+            Block *bb = &f->blk[p = lblk[li]];
+            u32 c, cx, ph;
+            int inv, out0, out1, sw = 0;
+            u64 kc, c0, st;
+            Ins *ci, *pi_, *ni;
+            if (bb->term != TERM_BR || !bb->arg || bb->succ[0] == bb->succ[1])
+                continue;
+            out0 = mark[bb->succ[0]] != h;
+            out1 = mark[bb->succ[1]] != h;
+            if (out0 == out1)
+                continue;
+            c = unsw_base(bb->arg, &inv);
+            ci = &f->ins[c];
+            if (ci->op < OP_EQ || ci->op > OP_UGE)
+                continue;
+            cx = ir_resolve(f, ci->a);
+            if (!ir_is_const(f, ir_resolve(f, ci->b), &kc)) {
+                if (!ir_is_const(f, cx, &kc))
+                    continue;
+                cx = ir_resolve(f, ci->b);
+                sw = 1;
+            }
+            /* cx: a counter of this loop, or its next value */
+            for (ph = hb->phis; ph; ph = f->ins[ph].next) {
+                u32 next, init, sx, lp = hb->preds[0] == lat ? 0 : 1;
+                int isnext;
+                pi_ = &f->ins[ph];
+                if ((pi_->ty != IT_I32 && pi_->ty != IT_I64) || pi_->b != 2)
+                    continue;
+                next = ir_resolve(f, f->xargs[pi_->a + lp]);
+                init = ir_resolve(f, f->xargs[pi_->a + 1 - lp]);
+                if (cx != ph && cx != next)
+                    continue;
+                isnext = cx == next;
+                ni = &f->ins[next];
+                if (ni->op != OP_ADD || ni->ty != pi_->ty || !ir_is_const(f, init, &c0))
+                    break;
+                sx = ir_resolve(f, ni->a) == ph ? ir_resolve(f, ni->b) : ir_resolve(f, ni->b) == ph ? ir_resolve(f, ni->a) : 0;
+                if (!sx || !ir_is_const(f, sx, &st) || !st)
+                    break;
+                for (q = 0; q < PEEL_N_PURE && q < best; q++) {
+                    u64 val = c0 + (u64)(q + (u32)isnext) * st;
+                    int r = sw ? peel_cmp(ci->op, pi_->ty, kc, val) : peel_cmp(ci->op, pi_->ty, val, kc);
+                    if (((r != 0) != (inv != 0)) == (out0 != 0)) {
+                        best = q;
+                        break;
+                    }
+                }
+                break;
+            }
+        }
+        if (best == 0xffffffffU || best + 1 > (pure ? PEEL_N_PURE : PEEL_N) || (u64)(best + 1) * size > (pure ? PEEL_INS_PURE : PEEL_INS) ||
+            (u64)(best + 1) * size > room || (u64)(best + 1) * f->nins > work)
+            continue;
+        *trips = best + 1;
+        if (getenv("MCC_PEELLOG"))
+            fprintf(stderr, "peel %s: loop at b%lu, %lu instructions, %lu copies%s\n", f->name ? f->name : "?", (unsigned long)h,
+                    (unsigned long)size, (unsigned long)(best + 1), pure ? " (reads constants only)" : "");
+        free(mark);
+        return h;
+    }
+    free(mark);
+    return 0;
+}
+
+static int const_loads(void);
+static void peel_loops(Func *fn)
+{
+    static int off = -1;
+    u32 room = PEEL_TOTAL, work = PEEL_WORK, h, t, k, n;
+    int slots = 0, rounds = 0;
+    if (off < 0)
+        off = getenv("MCC_NOPEEL") != 0;
+    if (off || fn->nins > (getenv("MCC_PEELFN") ? (u32)atoi(getenv("MCC_PEELFN")) : PEEL_FN))
+        return;
+    if (getenv("MCC_PEELWORK"))
+        work = (u32)atoi(getenv("MCC_PEELWORK"));
+    f = fn;
+    ir_resolve_all(f);
+    while (rounds++ < 4 && (h = peel_find(room, work, &t)) != 0) {
+        /* every loop that can be found now, then the folding once for all of them (a function of tests with eight
+           such loops was read through eight times); a loop inside a copy is found in the next round */
+        u32 nloops = 0;
+        do {
+            u32 used = 0;
+            for (k = 0; k < t; k++) {
+                work = work > f->nins ? work - f->nins : 0;
+                n = unswitch_one(0, 0, 0, &slots, h);
+                if (!n)
+                    break;
+                used += n;
+                f->copies = 1;
+                ir_resolve_all(f);
+                f = fn;
+            }
+            room = used < room ? room - used : 0;
+        } while (++nloops < 16 && (h = peel_find(room, work, &t)) != 0);
+        if (slots) {
+            opt_promote(f);
+            f->copies = 1;
+            ir_resolve_all(f);
+            f = fn;
+            slots = 0;
+        }
+        gvn();
+        ir_resolve_all(f);
+        /* the copies' tests fold, then what they read from constant tables, then what that decides */
+        for (k = 0; k < 6; k++) {
+            int more;
+            compute_dom();
+            more = simplify_cfg();
+            if (more) {
+                ir_resolve_all(f);
+                gvn();
+                ir_resolve_all(f);
+            }
+            if (const_loads()) {
+                ir_resolve_all(f);
+                gvn();
+                ir_resolve_all(f);
+                more = 1;
+            }
+            if (!more)
+                break;
+        }
+        opt_dce(f);
+        if (getenv("MCC_PEELLOG") && atoi(getenv("MCC_PEELLOG")) > 1)
+            ir_dump(f);
+    }
+}
+
 static void unswitch(Func *fn)
 {
     static int off = -1, minbr = 2, per = UNSW_PER;
@@ -5089,7 +5372,7 @@ static void unswitch(Func *fn)
     if (getenv("MCC_UNSWSKIP") && f->name && strstr(getenv("MCC_UNSWSKIP"), f->name))
         return; /* (debugging: not in the functions named) */
     ir_resolve_all(f);
-    while (rounds++ < 6 && (n = unswitch_one(room, (u32)minbr, (u32)per, &slots)) != 0) {
+    while (rounds++ < 6 && (n = unswitch_one(room, (u32)minbr, (u32)per, &slots, 0)) != 0) {
         any = 1;
         room = n < room ? room - n : 0;
         if (getenv("MCC_UNSWLOG") && atoi(getenv("MCC_UNSWLOG")) > 3)
@@ -6591,6 +6874,10 @@ static const u8 *const_bytes(u32 a, u32 sz)
     a = ir_resolve(f, a);
     for (k = 0; k < 8; k++) { /* (address + constant) chains */
         Ins *ai = &f->ins[a];
+        if (ai->op == OP_PIN) { /* (the address kept in a register for a loop that is perhaps no longer one) */
+            a = ir_resolve(f, ai->a);
+            continue;
+        }
         if (ai->op != OP_ADD || ai->ty != IT_I64)
             break;
         if (ir_is_const(f, ir_resolve(f, ai->b), &c))
@@ -6787,6 +7074,10 @@ static void run_passes(Func *fn)
             gvn();
         } while (simplify_cfg() && --rounds);
         ir_resolve_all(f);
+    }
+    if (!opt_dev_fn && !opt_cuda && opt_arch == ARCH_X64 && opt_level >= 3 && !opt_size) {
+        peel_loops(fn);
+        f = fn;
     }
     if (!opt_dev_fn && !opt_cuda && opt_arch == ARCH_X64 && opt_level >= 2)
         unselect_calls();

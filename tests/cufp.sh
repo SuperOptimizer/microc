@@ -20,5 +20,11 @@ done <<'LIST'
 0 --cuda-fast-math -DKSTRICT
 0 -ffast-math -DKSTRICT
 LIST
-[ $fail = 0 ] && echo "cufp: device min / max by the function's floating-point bits, 7 option sets"
+# tests/cufp/strictcall.cu: under --cuda-fast-math the kernel qf takes its helper's select as min.f32 (the helper
+# goes into it), and nowhere does the select of sm, which asked for IEEE arithmetic, become one
+$D/mcc ${MCC_FLAGS:--mglibc} -O3 -isystem cuda/devinc -include cuda/devinc/mcuda_device.h --cuda-arch=1200 --cuda-fast-math \
+    -c tests/cufp/strictcall.cu -o $T/strictcall.o --ptx-out=$T/strictcall.ptx || { echo "FAIL cufp strictcall: does not compile"; fail=1; }
+got=$(awk '/^\.visible \.entry/ { on = /_Z2qfPfS_i/ } /\tmin\.f32 / { if (on) f++; else s++ } END { print f + 0, s + 0 }' $T/strictcall.ptx)
+[ "$got" = "1 0" ] || { echo "FAIL cufp strictcall: min.f32 in qf and elsewhere: $got, want 1 0"; fail=1; }
+[ $fail = 0 ] && echo "cufp: device min / max by the function's floating-point bits, 7 option sets; a strict callee stays strict"
 exit $fail

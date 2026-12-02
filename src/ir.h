@@ -217,6 +217,9 @@ typedef struct Func {
 #define FP_RN 32       /* the rounding mode may be taken for round-to-nearest and the exception flags for unread (not under
                           -frounding-math or #pragma STDC FENV_ACCESS ON): an operation on constants that is not exact is done
                           at compile time, an operation is shared with an equal one, moved out of a loop, dropped if unused */
+#define FP_OWN 64      /* the function asked for its mode itself (a pragma in force where it stands, an attribute): it is not
+                          put in line into a function that takes more liberties, also where device code otherwise is
+                          (opt_inline.c) */
 int ir_fp_mode(void); /* the bits the command line's options give */
 int ir_is_fconst_bits(Func *f, u32 v, u64 *bits);
 Func *ir_func_new(void);

@@ -12866,6 +12866,8 @@ static void func_def(Sym *s, Type *ty, u32 loc)
             m &= ~FP_CONTRACT;
         if (opt_rounding_math)
             m &= ~FP_RN;
+        if (pp_fp_set || pp_fp_clear || (s->aflags & (AT_FPFAST | AT_FPSTRICT | AT_FPNOCONTRACT)))
+            m |= FP_OWN;
         F->fp = (u8)m;
     }
     cur_fn_kernel = cur_fn_dev && (s->aflags & AT_GLOBAL) != 0;

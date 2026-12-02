@@ -3072,6 +3072,59 @@ static void ra_ldlup(struct px_mfunc *o)
    run was given up) */
 static int ra_umdcheap, ra_umdframe;
 
+/* A store to a place in the frame that a later store in the same straight line overwrites whole, with nothing
+   between that reads the frame there (nor a label, a branch, a call or a load from the frame by another base),
+   goes: "MOV t, 0x7f; STL [s], t; @P0 LDG t; STL [s], t" stored the default and then what the guard left in t,
+   in each of the five arms of the staging of ultra's conv kernels. PX_NOFRAMEDSE; PX_FRAMEDSELOG. */
+static int fd_place(const char *t, long *off, long *sz)
+{
+    const char *p = strstr(t, "[R1");
+    if (!p || (p[3] != '+' && p[3] != ']'))
+        return 0;
+    *off = p[3] == '+' ? strtol(p + 4, 0, 16) : 0;
+    *sz = strstr(t, ".128") ? 16 : strstr(t, ".64") ? 8 : 4;
+    return 1;
+}
+
+static void ra_framedse(struct px_mfunc *o)
+{
+    int i, j, n = 0, gone = 0;
+    if (getenv("PX_NOFRAMEDSE"))
+        return;
+    for (i = 0; i < o->ni; i++) {
+        struct px_minsn *a = &o->i[i];
+        long off, sz, o2, s2;
+        if (strncmp(a->text, "STL", 3) || !fd_place(a->text, &off, &sz))
+            continue;
+        for (j = i + 1; j < o->ni; j++) {
+            const struct px_minsn *b = &o->i[j];
+            int fp;
+            if (b->label >= 0 || b->target >= 0 || strstr(b->text, "CALL") || !strncmp(b->text, "RET", 3) || !strncmp(b->text, "EXIT", 4) ||
+                !strncmp(b->text, "BSYNC", 5) || !strncmp(b->text, "BSSY", 4) || !strncmp(b->text, "WARPSYNC", 8) || !strncmp(b->text, "BAR", 3))
+                break;
+            fp = (!strncmp(b->text, "LDL", 3) || !strncmp(b->text, "STL", 3)) ? fd_place(b->text, &o2, &s2) : 0;
+            if ((!strncmp(b->text, "LDL", 3) || !strncmp(b->text, "STL", 3) || !strncmp(b->text, "LD.", 3) || !strncmp(b->text, "ST.", 3)) && !fp) {
+                if (!strncmp(b->text, "LD", 2))
+                    break; /* (another base: anywhere) */
+                continue;
+            }
+            if (fp && !strncmp(b->text, "LDL", 3) && o2 < off + sz && off < o2 + s2)
+                break;
+            if (fp && !strncmp(b->text, "STL", 3) && b->guard < 0 && o2 <= off && off + sz <= o2 + s2) {
+                a->text[0] = 0; /* (overwritten whole: it goes) */
+                gone++;
+                break;
+            }
+        }
+    }
+    for (i = 0; i < o->ni; i++)
+        if (o->i[i].text[0] || o->i[i].label >= 0)
+            o->i[n++] = o->i[i];
+    o->ni = n;
+    if (getenv("PX_FRAMEDSELOG"))
+        fprintf(stderr, "framedse: %s: %d stores to the frame went\n", o->f->name, gone);
+}
+
 static int ra_run(struct px_mfunc *o, const char **err, int ncache)
 {
     unsigned char *nospill = 0;
@@ -3117,6 +3170,7 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
             ra_hoist(o, &capv, &top);
             ra_urfold(o);
             ra_ldlup(o);
+            ra_framedse(o);
             ra_xcall(o, &top);
             if (getenv("PX_DBGODD"))
                 for (j = 0; j < o->ni; j++) {
@@ -3416,6 +3470,18 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
                                 ct[k] = ct[--nc];
                                 break;
                             }
+                        /* (a register of its own made here holds what was stored: what reads d next in this
+                           straight line reads it there - "MOV d, 0x7f" in front of "@P0 LDG d" was a store,
+                           a load of the same and the load under the guard. PX_NOMOVCACHE) */
+                        if (ncache > 0 && src.v >= nv0 && !all && !cur.op[0].half && width(o->vkind[d]) == 1 && !getenv("PX_NOMOVCACHE")) {
+                            if (nc == ncache) {
+                                memmove(cv, cv + 1, (size_t)(nc - 1) * sizeof *cv);
+                                memmove(ct, ct + 1, (size_t)(nc - 1) * sizeof *ct);
+                                nc--;
+                            }
+                            cv[nc] = d;
+                            ct[nc++] = src.v;
+                        }
                     }
                     continue;
                 }

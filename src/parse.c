@@ -5925,8 +5925,12 @@ static int builtin(Expr *e)
         }
     }
     if (strcmp(b, "trap") == 0) {
-        /* ends the program abnormally: abort does */
+        /* ends the program abnormally: abort does. Device code: the PTX instruction trap (mcuda_device.h's
+           __mcuda_trap), which ends the kernel and with it the context: the launch fails (error 719) and nothing
+           on the card can be read afterwards. */
         tok.v = intern_cstr("abort");
+        if (cur_fn_dev && lookup(intern_cstr("__mcuda_trap")))
+            tok.v = intern_cstr("__mcuda_trap");
         if (!lookup(tok.v))
             implicit_func(tok.v, ty_void);
         return 0;

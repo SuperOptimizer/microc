@@ -751,6 +751,11 @@ and how much of its state stays in memory, so device code is treated differently
   run), as nvcc does; a loop that starts at `threadIdx` is unrolled as guarded copies whether or not the pragma stands before it (with the
   pragma it used to stay a loop, silently: ultra's `mm_k`), and device code is told when a `#pragma unroll` leaves a loop
   (`tests/cuda/tidunroll.cu`);
+- `__builtin_assume(e)` is accepted (host C, C++ and device code; `e` is not evaluated, and nothing is concluded
+  from it yet), and `__builtin_trap()` in device code is the PTX instruction `trap` (it was a call of `abort`,
+  which no device code defines). A trap ends the kernel and with it the context: on a card the launch and every
+  later call return error 719 and nothing on the device can be read afterwards, so it is no way to report
+  anything (`tests/cuda/assume.cu`, `tests/cuda/trap.cu`);
 - local arrays and structures that are only read and written at constant places are split into one local
   per place (`opt_split` in `src/opt_ssa.c`), which the ordinary promotion then turns into values; a place
   read as a float and written as an integer is converted with a move between register classes (`OP_BITCAST`);

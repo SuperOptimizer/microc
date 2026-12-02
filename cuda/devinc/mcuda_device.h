@@ -35,6 +35,8 @@ __host__ __device__ static __forceinline__ uint2 make_uint2(unsigned x, unsigned
 __host__ __device__ static __forceinline__ uint4 make_uint4(unsigned x, unsigned y, unsigned z, unsigned w) { uint4 r = {x, y, z, w}; return r; }
 
 /* barriers */
+/* __builtin_trap() in device code. A trap ends the context: the launch and every later call return error 719. */
+__device__ static __forceinline__ void __mcuda_trap(void) { asm volatile("trap;"); }
 __device__ static __forceinline__ void __syncthreads(void) { asm volatile("bar.sync 0;"); }
 __device__ static __forceinline__ void __syncwarp(unsigned mask = 0xffffffffu) { asm volatile("bar.warp.sync %0;" : : "r"(mask)); }
 __device__ static __forceinline__ int __syncthreads_count(int p) { int r; asm volatile("{ .reg .pred q; setp.ne.b32 q, %1, 0; bar.red.popc.u32 %0, 0, q; }" : "=r"(r) : "r"(p)); return r; }

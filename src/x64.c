@@ -879,6 +879,9 @@ static void sel_atomic(u32 v)
 }
 
 static MIns *emit_vex(u32 enc, int form, u32 d, u32 s0, u32 s1, u32 s2, int imm8);
+/* (as below, for sel_math) */
+#define VE(opc, map, pp, w) ((u32)(opc) | (u32)(map) << 8 | (u32)(pp) << 10 | (u32)(w) << 12)
+#define XF_FMA 17
 int opt_x64_fma;
 int opt_x64_xmm16; /* AVX-512 F, VL, BW and DQ (-march=native / x86-64-v4): xmm16-xmm31 hold the floating and vector values
                       that xmm0-xmm12 have no room for, where every instruction on them has an EVEX form (MCC_NOXMM16: off;
@@ -909,7 +912,7 @@ static int sel_math(u32 v)
     size_t bl;
     int isf;
     MIns *m;
-    if (f->ins[i->c].op != OP_ADDR || f->ins[i->c].b || (i->b != 1 && i->b != 2) ||
+    if (f->ins[i->c].op != OP_ADDR || f->ins[i->c].b || i->b < 1 || i->b > 3 ||
         (i->flags & (IF_SRET | IF_ASM | IF_ATOMIC | IF_ALLOCA)))
         return 0;
     sym = f->ins[i->c].a;
@@ -921,6 +924,20 @@ static int sel_math(u32 v)
     isf = bl > 1 && nm[bl - 1] == 'f';
     if (f->ins[x].ty != (isf ? IT_F32 : IT_F64))
         return 0;
+    if (i->b == 3) {
+        /* fma (x, y, z), fmaf: with FMA (-mfma, -march=native / x86-64-v3) the instruction, x * y + z rounded once
+           (it was a call: the C library's fma is that instruction behind a test of the processor, and the call
+           spilled every live floating register around it). MCC_NOFMACALL: the call. */
+        u32 y = f->xargs[i->a + 1], z = f->xargs[i->a + 2];
+        static int off = -1;
+        if (off < 0)
+            off = getenv("MCC_NOFMACALL") != 0;
+        if (off || !opt_x64_fma || strcmp(nm, isf ? "fmaf" : "fma") != 0 || i->ty != f->ins[x].ty ||
+            f->ins[y].ty != i->ty || f->ins[z].ty != i->ty)
+            return 0;
+        emit_vex(VE(0xa9, 2, 1, !isf), XF_FMA, VREG0 + v, reg_of(x), reg_of(y), reg_of(z), -1);
+        return 1;
+    }
     if (i->b == 2) {
         /* ldexp (x, n), scalbn (x, n) with AVX-512: n made floating (any int is far past where the result is 0 or
            infinite before its conversion rounds), then vscalefss / vscalefsd, x * 2^n rounded once as the

@@ -1171,6 +1171,8 @@ static int is_declstart(const Token *t)
     case T_IDENT:
         if (opt_cxx && (t->v == id_constexpr || t->v == id_using) && !lookup(t->v))
             return 1;
+        if (opt_c23 && t->v == id_constexpr)
+            return 1;
     }
     return is_typename(t);
 }
@@ -1637,6 +1639,151 @@ static u32 bit_extract(Type *ty, u32 unit, int bitoff, int bitwidth)
 /* Lvalue conversion and array/function decay. */
 static int strlit_byte(u32 sym, i64 off, u32 *byte);
 
+/* ---- constexpr objects (C23 6.7.1; C++ tables alike) ----
+   A constexpr object is const, has an initializer made of constant expressions, and is a named constant: so is a
+   member of one, and (beyond C23) an element at a constant subscript, to any depth: NET[2].ci, TRAIN.a[7]. Its bytes
+   are in the unit's read-only section as soon as its declaration has been read, and a read of a scalar at a known
+   place in it is the number that stands there, here in the front end: what C wants a constant for (the length of
+   an array, static_assert, case, an enumerator, the width of a bit-field, another constexpr object's initializer)
+   is worked out from it like from a literal. cx_objs: by object symbol, 1 for a constexpr object. */
+static u8 *cx_objs;
+static u32 cx_nobjs;
+static u32 cx_init_name; /* the constexpr object whose initializer is being read (C), or 0 */
+
+static void cx_mark(u32 sym)
+{
+    if (sym >= cx_nobjs) {
+        u32 n = sym + 256;
+        cx_objs = (u8 *)xrealloc(cx_objs, n);
+        memset(cx_objs + cx_nobjs, 0, n - cx_nobjs);
+        cx_nobjs = n;
+    }
+    cx_objs[sym] = 1;
+}
+
+/* the lvalue e of scalar type t is a place in a constexpr object: e becomes the value there */
+static int cx_load(Expr *e, Type *t)
+{
+    u32 a = e->v, sym, k, sz;
+    i64 at = 0;
+    u64 c, bits = 0;
+    const ObjSym *os;
+    const u8 *p;
+    if (!cx_nobjs)
+        return 0;
+    for (k = 0; k < 16; k++) { /* (address + constant) chains */
+        const Ins *ai = &F->ins[a];
+        if (ai->op != OP_ADD || ai->ty != IT_I64)
+            break;
+        if (ir_is_const(F, ai->b, &c))
+            a = ai->a;
+        else if (ir_is_const(F, ai->a, &c))
+            a = ai->b;
+        else
+            break;
+        at += (i64)c;
+    }
+    if (F->ins[a].op != OP_ADDR)
+        return 0;
+    sym = F->ins[a].a;
+    at += (i64)(i32)F->ins[a].b;
+    if (sym >= cx_nobjs || !cx_objs[sym])
+        return 0;
+    os = &O->syms[sym];
+    sz = (u32)type_size(t);
+    if (os->sec != SEC_CONST || sz > 8 || !(type_is_int(t) || type_is_float(t) || t->kind == TY_PTR))
+        return 0;
+    if (at < 0 || (u64)at + sz > os->size)
+        error_at(tok.loc, "a read outside the constexpr object '%s' (%ld bytes from its start; it has %lu)",
+                 os->name ? intern_str(os->name) : "", (long)at, (unsigned long)os->size);
+    p = O->sec[SEC_CONST].p + os->value + (u64)at;
+    for (k = 0; k < sz; k++)
+        bits |= (u64)p[k] << (8 * k);
+    if (type_is_float(t)) {
+        if (type_ir(t) != IT_F32 && type_ir(t) != IT_F64)
+            return 0;
+        e->v = ir_fconst_bits(F, type_ir(t), bits);
+    } else {
+        if (sz < 8 && !type_is_unsigned(t) && t->kind != TY_PTR && (bits >> (8 * sz - 1)) & 1)
+            bits |= ~(u64)0 << (8 * sz);
+        e->v = ir_const(F, type_ir(t), bits);
+        e->konst = type_is_int(t);
+    }
+    e->ty = unqual(t);
+    return 1;
+}
+
+/* C23 6.7.1: the value of a constexpr object's initializer is the object's value, exactly: a constant, and one the
+   type holds without change (no 300 for an unsigned char, no 0.1 for a float, no 2 for a bool, no 1.5 for an int);
+   a pointer is null. e is the initializer before its conversion to the type to. */
+static void cx_exact(const Expr *e, Type *to, u32 loc)
+{
+    const char *name = intern_str(cx_init_name);
+    const Ins *i = &F->ins[e->v];
+    u64 v = (u64)i->a | ((u64)i->b << 32), fb = 0;
+    int isf = ir_is_fconst_bits(F, e->v, &fb);
+    if (i->op == OP_ADDR && to->kind == TY_PTR)
+        error_at(loc, "the initializer of the constexpr pointer '%s' is not null", name);
+    if (i->op != OP_CONST && !isf)
+        error_at(loc, "the initializer of the constexpr object '%s' is not a constant expression", name);
+    if (to->kind == TY_PTR) {
+        if (isf || v)
+            error_at(loc, "the initializer of the constexpr pointer '%s' is not null", name);
+        return;
+    }
+    if (type_is_int(to) && !type_is_128(to)) {
+        u32 fw = (u32)type_size(e->ty) * 8, tw = (u32)type_size(to) * 8;
+        int fneg, ok;
+        if (isf || !type_is_int(e->ty))
+            error_at(loc, "the initializer of the constexpr object '%s' is not an integer constant expression", name);
+        if (type_is_128(e->ty))
+            return;
+        if (fw < 64)
+            v &= ((u64)1 << fw) - 1;
+        fneg = !type_is_unsigned(e->ty) && e->ty->kind != TY_BOOL && ((v >> (fw - 1)) & 1);
+        if (fneg && fw < 64)
+            v |= ~(u64)0 << fw; /* as a 64-bit two's complement number */
+        if (to->kind == TY_BOOL)
+            ok = v <= 1;
+        else if (type_is_unsigned(to))
+            ok = !fneg && (tw == 64 || v >> tw == 0);
+        else if (fneg)
+            ok = tw == 64 || (i64)v >= -((i64)1 << (tw - 1));
+        else
+            ok = v >> (tw - 1) == 0;
+        if (!ok)
+            error_at(loc, "the value of the initializer of the constexpr object '%s' does not fit its type (C23 allows no "
+                          "change of value there)", name);
+        return;
+    }
+    if (type_is_float(to) && (type_ir(to) == IT_F32 || type_ir(to) == IT_F64)) {
+        int ok = 1;
+        if (isf) {
+            if (i->ty == IT_F64 && type_ir(to) == IT_F32 && !sf_isnan(fb, 1))
+                ok = sf_widen(sf_narrow(fb)) == fb;
+        } else if (type_is_int(e->ty) && !type_is_128(e->ty)) {
+            /* an integer: its digits from the first 1 to the last must fit the mantissa */
+            u32 fw = (u32)type_size(e->ty) * 8, hi = 0, lo = 0, k;
+            int seen = 0;
+            if (fw < 64)
+                v &= ((u64)1 << fw) - 1;
+            if (!type_is_unsigned(e->ty) && ((v >> (fw - 1)) & 1))
+                v = (~v + 1) & (fw < 64 ? ((u64)1 << fw) - 1 : ~(u64)0);
+            for (k = 0; k < 64; k++)
+                if ((v >> k) & 1) {
+                    hi = k;
+                    if (!seen)
+                        lo = k;
+                    seen = 1;
+                }
+            ok = !v || hi - lo < (type_ir(to) == IT_F32 ? 24u : 53u);
+        }
+        if (!ok)
+            error_at(loc, "the value of the initializer of the constexpr object '%s' does not fit its type (C23 allows no "
+                          "change of value there)", name);
+    }
+}
+
 static void rvalue(Expr *e)
 {
     Type *t = e->ty;
@@ -1672,6 +1819,8 @@ static void rvalue(Expr *e)
         e->ty = unqual(t);
         return;
     }
+    if (!e->bitwidth && cx_load(e, t))
+        return;
     e->v = load_val(t, e->v);
     e->ty = unqual(t);
     if (e->bitwidth) {
@@ -8801,13 +8950,13 @@ static Type *declspec(int *storage)
                     at.align = al;
                 continue;
             }
+            if ((opt_c23 || opt_cxx) && !s && tok.v == id_constexpr) {
+                is_cx = 1;
+                quals |= Q_CONST;
+                next();
+                continue;
+            }
             if (opt_cxx && !s) {
-                if (tok.v == id_constexpr) {
-                    is_cx = 1;
-                    quals |= Q_CONST;
-                    next();
-                    continue;
-                }
                 if (tok.v == id_mutable || tok.v == id_explicit || tok.v == id_friend || tok.v == id_virtual) {
                     next();
                     continue;
@@ -9338,6 +9487,8 @@ static void init_scalar(Init *in, Type *ty, u64 off, Field *bf)
         store_expr(&lv, &e);
         return;
     }
+    if (cx_init_name)
+        cx_exact(&e, ty, loc);
     convert(&e, ty);
     {
         Ins *i = &F->ins[e.v];
@@ -10961,6 +11112,21 @@ static int declaration(int file_scope)
                 ((ty->quals & Q_CONST) || (ty->kind == TY_ARRAY && (ty->base->quals & Q_CONST))))
                 storage = KW(KW_STATIC); /* constants have internal linkage */
         }
+        if (!opt_cxx && is_cx && storage != KW(KW_TYPEDEF) && ty->kind != TY_FUNC) {
+            /* C23: a constexpr object. It is const, a static object of the unit whatever the scope (a block's would be
+               the same bytes at each entry), and every expression of its initializer is a constant (cx_exact). */
+            if (storage == KW(KW_EXTERN) || tls)
+                error_at(loc, "the constexpr object '%s' cannot be extern or thread_local", intern_str(name));
+            if ((ty->quals | base->quals) & (Q_VOLATILE | Q_ATOMIC))
+                error_at(loc, "the constexpr object '%s' cannot be volatile or _Atomic", intern_str(name));
+            if (tok.kind != T_ASSIGN)
+                error_at(loc, "the constexpr object '%s' has no initializer", intern_str(name));
+            if (vla)
+                error_at(loc, "the constexpr object '%s' is an array of a length that is not constant", intern_str(name));
+            if (ty->kind == TY_PTR)
+                ty = type_qual(ty, Q_CONST);
+            storage = KW(KW_STATIC);
+        }
         if (opt_cuda && (at.flags & AT_SHARED) && storage != KW(KW_TYPEDEF) && ty->kind != TY_FUNC) {
             /* CUDA: one object for each block of threads, declared in the PTX module */
             char nm[300];
@@ -11062,7 +11228,11 @@ static int declaration(int file_scope)
                    (tcc tests2 36_array_initialisers.c: a was two elements long and a[2] ... a[9] other objects) */
                 if (!(ty->kind == TY_ARRAY && !ty->complete && s->ty->kind == TY_ARRAY && s->ty->complete))
                     s->ty = ty;
+                cx_init_name = is_cx && !opt_cxx ? name : 0;
                 static_init(s);
+                cx_init_name = 0;
+                if (is_cx)
+                    cx_mark(sym_obj(s));
             } else if (storage != KW(KW_EXTERN) && !s->tentative && !s->defined && !(s->aflags & AT_REGISTER)) {
                 s->tentative = 1;
                 s->tent_next = tentatives;
@@ -11077,7 +11247,11 @@ static int declaration(int file_scope)
             sym_align(s->objsym, ty);
             bind(s);
             if (accept(T_ASSIGN)) {
+                cx_init_name = is_cx && !opt_cxx ? name : 0;
                 static_init(s);
+                cx_init_name = 0;
+                if (is_cx)
+                    cx_mark(s->objsym);
             } else {
                 if (!type_complete(ty))
                     error_at(loc, "variable has an incomplete type");

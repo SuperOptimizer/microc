@@ -1205,6 +1205,12 @@ What depends on the standard:
 - **C11 on:** `u"..."`, `U"..."`, `u8"..."`; before C11 they are GNU's.
 - **C23:** `f()` declares a function of no arguments, a K&R definition is an error, `true` and `false` are of type
   `bool`, `1'000'000`, `u8'a'`, `auto x = ...`.
+- **C23 `constexpr` objects** (and in `.cu` units): `constexpr cvd NET[3] = {...};` is const, internal to the unit,
+  and a named constant: `NET[1].ci` (a member; and, beyond C23, an element at a constant subscript, to any depth) is
+  a constant expression wherever C wants one (array lengths, `static_assert`, `case`, enumerators, bit-field
+  widths, other `constexpr` initializers) and is the number itself in the generated code at every level. The
+  initializer must be constant and hold the object's value exactly (`constexpr unsigned char c = 300;`,
+  `constexpr float f = 0.1;` are errors); a pointer must be null. `tests/static.sh` (in `make test`).
 - **the standard alone (`cNN`):** `__STRICT_ANSI__` is defined (the GNU C library's headers then declare only what
   that standard has, unless `_GNU_SOURCE` or the like is defined); trigraphs are read (before C23, which has none;
   `-trigraphs` and `-fno-trigraphs` say so for any mode); `unix` and `linux` are not macros.

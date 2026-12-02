@@ -78,7 +78,8 @@ fi
 
 if want blosc; then
     Z=$E/c-blosc-1.21.6/blosc; objs=
-    fl="-DHAVE_LZ4 -DHAVE_ZLIB -DHAVE_ZSTD -I$I -I$Z"
+    # (-std=gnu17: shuffle.c has "typedef _Bool bool;", which C23, mcc's default, does not allow)
+    fl="-std=gnu17 -DHAVE_LZ4 -DHAVE_ZLIB -DHAVE_ZSTD -I$I -I$Z"
     cc_all blosc "$fl" $Z blosclz fastcopy shuffle shuffle-generic bitshuffle-generic
     mkdir -p $O/blosc/src
     if [ $THREADS = 1 ]; then

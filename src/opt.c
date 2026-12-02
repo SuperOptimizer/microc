@@ -6159,27 +6159,6 @@ void opt_range_end(void)
 }
 
 
-/* is a fact known of v, or of an operand of it, or of theirs (two levels down)? */
-static int range_near(u32 v, u32 nins0, int depth)
-{
-    Ins *i;
-    u32 n;
-    v = ir_resolve(f, v);
-    if (v >= nins0)
-        return 0;
-    if (rf_head[v])
-        return 1;
-    i = &f->ins[v];
-    if (depth >= 2 || !i->blk || i->op == OP_PHI || i->op == OP_CALL || i->op == OP_XI)
-        return i->op == OP_PHI && depth < 2; /* (a phi: perhaps a counter with a bound on the way round) */
-    n = ir_opcount_tab[i->op];
-    if (n == 255 || n == 0)
-        return 0;
-    if (range_near(i->a, nins0, depth + 1))
-        return 1;
-    return n >= 2 && range_near(i->b, nins0, depth + 1);
-}
-
 /* x86-64 host: what follows from the ranges (SPEC section 4, "what must follow"):
    - an operand known to be one number where it is read is that number (x == C assumed or tested; then the folder:
      a division by it is the constant's sequence), one known to be another value is that value;
@@ -6251,9 +6230,13 @@ static int range_apply(void)
                 }
             }
             i = &f->ins[v];
-            /* (the rest only where something is known of an operand, or of what an operand is made of: the ranges
-               of everything else were the folder's to use when the instruction was made) */
-            if ((i->ty == IT_I32 || i->ty == IT_I64) && i->op != OP_PHI && i->op != OP_CALL && i->op != OP_XI && range_near(v, nins0, 0)) {
+            /* (every instruction, not only those with a fact of an operand two levels down or a phi one level down:
+               a fact deeper, up to RF_DEPTH, decides comparisons in ultra's targets, and a range made of the
+               instructions alone - a byte load, a mask, a shift - knows more than the folder did. Ultra's host tests
+               without that test: emul2 1.29 -> 1.26 G instructions run, refmx 3.19 -> 3.12, targets 9.44 -> 9.27;
+               compile time of ultra's host sources +0.01%, of mcc itself -0.1%, of libc and tests/c, x64c +0.14%:
+               what the test saved in range_of is about what the code it removes cost the later passes) */
+            if ((i->ty == IT_I32 || i->ty == IT_I64) && i->op != OP_PHI && i->op != OP_CALL && i->op != OP_XI) {
                 if (ir_opcount_tab[i->op] != 1 && ir_opcount_tab[i->op] != 2)
                     goto fold;
                 x = ir_resolve(f, i->a);

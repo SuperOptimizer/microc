@@ -1193,7 +1193,7 @@ A plain `inline` definition is an external definition in every mode (GNU89's rul
 rule, under which it is not, is not implemented.
 
 `tests/std.sh` (in `make test`): what a program sees under each of the 30 names, the words that are identifiers
-under each standard, and 20 programs that a standard brought or took away, each as gcc 15 and clang 22 have it.
+under each standard, and 23 programs that a standard brought or took away, each as gcc 15 and clang 22 have it.
 
 ## Known gaps
 

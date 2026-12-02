@@ -148,7 +148,7 @@ static Buf predef;
 static u32 pp_unit; /* the number of the translation unit being read, from 1 */
 static u32 id_elifdef, id_elifndef; /* C23's #elifdef NAME and #elifndef NAME: #elif defined NAME, #elif !defined NAME */
 static u32 id_define, id_undef, id_include, id_ifdef, id_ifndef, id_elif, id_endif, id_line, id_error, id_pragma,
-    id_defined, id_once, id_push_macro, id_pop_macro;
+    id_defined, id_once, id_push_macro, id_pop_macro, id_true;
 /* #pragma push_macro("NAME"): the definitions put aside, the last one first for pop_macro */
 static struct MacroSave { u32 name; Macro *m; } *msave;
 static u32 nmsave, msave_cap;
@@ -798,6 +798,8 @@ static void ev_primary(Val *r, int eval)
         r->v = lex_char(t);
         break;
     case T_IDENT:
+        if (opt_c23 && !opt_cxx && t->v == id_true)
+            r->v = 1; /* (C23: true is 1 in #if) */
         break; /* remaining identifiers are 0 */
     case T_LPAREN:
         ev_cond(r, eval);
@@ -1334,6 +1336,15 @@ static void directive(u32 loc)
         const char *name = 0;
         if (n < 1 || ts[start].kind != T_NUM || lex_number(&ts[start], &iv, &fv, &flags))
             error_at(d.loc, "#line requires a line number");
+        {
+            /* (a sequence of digits, read as decimal whatever it starts with: #line 0123 is line 123) */
+            u32 k;
+            for (iv = 0, k = 0; k < ts[start].v; k++)
+                if (ts[start].p[k] >= '0' && ts[start].p[k] <= '9')
+                    iv = iv * 10 + (u64)(ts[start].p[k] - '0');
+                else if (ts[start].p[k] != '\'')
+                    error_at(d.loc, "#line requires a line number");
+        }
         if (n >= 2 && ts[start + 1].kind == T_STR)
             name = perm_copy(ts[start + 1].p + 1, ts[start + 1].v - 2);
         ts_n = start;
@@ -1556,6 +1567,7 @@ void pp_init(void)
     id_error = intern_cstr("error");
     id_pragma = intern_cstr("pragma");
     id_defined = intern_cstr("defined");
+    id_true = intern_cstr("true");
     id_once = intern_cstr("once");
     id_push_macro = intern_cstr("push_macro");
     id_pop_macro = intern_cstr("pop_macro");
@@ -1588,6 +1600,7 @@ void pp_open(const char *path)
     if (opt_gnu || opt_std > STD_C89) {
         builtin("__has_attribute", BI_HAS_ATTR);
         builtin("__has_c_attribute", BI_HAS_C_ATTR);
+        builtin("__has_cpp_attribute", BI_HAS_C_ATTR);
         builtin("__has_include", BI_HAS_INCLUDE);
         builtin("_Pragma", BI_PRAGMA);
     }

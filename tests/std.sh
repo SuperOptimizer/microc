@@ -43,7 +43,7 @@ is "keywords with no -std (gnu89)" "gnu89:$(kw) thread_local" "$(grep '^gnu89:' 
 is "keywords -ansi (c89)" "c89:$(kw -ansi)" "$(grep '^c89:' $D/keywords.expect)"
 
 while read -r n m want; do
-    if "$MCC" -std=$m -w -o $T/acc $D/$n.c > /dev/null 2>&1; then $T/acc; got=$?; [ $got = 0 ] && got=ok; else got=err; fi
+    if "$MCC" -std=$m -w -o $T/acc $D/$n.c > /dev/null 2>&1; then $T/acc > /dev/null; got=$?; [ $got = 0 ] && got=ok; else got=err; fi
     is "$n.c -std=$m" "$got" "$want"
 done < $D/accept.expect
 

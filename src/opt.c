@@ -893,6 +893,90 @@ static void pure_add(u32 v)
 
 static int opt_noselcse = -1;
 
+/* ---- a load made of the constants stored there ----
+   A record of constants handed over by value: its fields are stored one by one (or eight bytes at a time, as a copy
+   of a constant table's row is) and the function, once it is part of its caller, reads them back in other widths
+   (two i32 stores and an i64 load; an i64 store and a load of the byte at +10). Each byte of the load is looked up
+   in what gvn knows was stored last (mem_tab: an entry there has not been written over since); all found, in
+   constants, the load is that number. MCC_NOCFWD: off. */
+static int cf_key(u32 a, u32 *base, i64 *off)
+{
+    i64 o;
+    Ins *i;
+    a = addr_base(ir_resolve(f, a), &o);
+    a = ir_resolve(f, a);
+    i = &f->ins[a];
+    *off = o;
+    *base = a;
+    if (i->op == OP_SLOT || i->op == OP_ADDR) {
+        *off += (i64)(i32)i->b;
+        *base = i->a;
+        return i->op == OP_SLOT ? 1 : 2;
+    }
+    return 0;
+}
+
+/* the value a load v of the little-endian bytes `bits` gives, or 0 */
+static u32 load_of_bits(u32 v, u64 bits)
+{
+    Ins *i = &f->ins[v];
+    switch (i->mem) {
+    case M_8S: bits = (u64)(i64)(i8)bits; break;
+    case M_16S: bits = (u64)(i64)(i16)bits; break;
+    case M_32: if (i->ty == IT_I64) bits = (u64)(i64)(i32)bits; break;
+    default: break;
+    }
+    if (i->ty == IT_F32 || i->ty == IT_F64) {
+        if ((i->ty == IT_F32) != (i->mem == M_F32) || (i->ty == IT_F64) != (i->mem == M_F64))
+            return 0;
+        return ir_fconst_bits(f, i->ty, bits);
+    }
+    if (i->ty == IT_I32 || i->ty == IT_I64) {
+        if (i->mem == M_F32 || i->mem == M_F64)
+            return 0;
+        return ir_const(f, i->ty, i->ty == IT_I32 ? (u64)(u32)bits : bits);
+    }
+    return 0;
+}
+
+static u32 const_forward(u32 v)
+{
+    static int off = -1;
+    Ins *i = &f->ins[v];
+    u32 base, sz, k, j;
+    i64 at;
+    u64 bits = 0;
+    int kind;
+    if (off < 0)
+        off = getenv("MCC_NOCFWD") != 0;
+    if (off || i->mem > M_F64 || !nmem || (i->flags & 0x80))
+        return 0;
+    sz = M_SIZE(i->mem);
+    kind = cf_key(i->a, &base, &at);
+    for (k = 0; k < sz; k++) {
+        for (j = nmem; j-- > 0;) {
+            const MemEntry *e = &mem_tab[j];
+            u32 eb, es;
+            i64 eo;
+            u64 c;
+            int em = e->mem & ~M_PUN;
+            if (em > M_F64 || cf_key(e->addr, &eb, &eo) != kind || eb != base)
+                continue;
+            es = M_SIZE(em);
+            if (at + (i64)k < eo || at + (i64)k >= eo + (i64)es)
+                continue;
+            /* the last thing known of this byte */
+            if (!e->from_store || e->join || !ir_is_const(f, ir_resolve(f, e->val), &c))
+                return 0;
+            bits |= ((c >> (8 * (u32)(at + (i64)k - eo))) & 0xff) << (8 * k);
+            break;
+        }
+        if (j == 0xffffffffU)
+            return 0;
+    }
+    return load_of_bits(v, bits);
+}
+
 static void gvn(void)
 {
     u32 k, v, nx, n, j, mask;
@@ -1008,6 +1092,14 @@ static void gvn(void)
                         v = 0;
                     }
                     break;
+                }
+                if (v) {
+                    u32 cv = const_forward(v);
+                    if (cv) {
+                        ir_replace(f, v, cv);
+                        continue;
+                    }
+                    i = &f->ins[v];
                 }
                 if (v)
                     mem_add(i->a, AMEM(i), v, 0);
@@ -6489,78 +6581,107 @@ static void addr_shape(Func *fn)
    globals and a generic load each time (ufsm's fstem_fwd_k: 78 LD.E and 32 more table reads in its MMA loop; nvcc folds them).
    The object's bytes are those of the unit's read-only section, with no relocation in the bytes read (an address stays a
    load). MCC_NOCLOAD: off. */
+/* the sz bytes at address a, if they are bytes of a read-only object of this unit that no relocation touches; else 0 */
+static const u8 *const_bytes(u32 a, u32 sz)
+{
+    u32 k, sym;
+    i64 at = 0;
+    u64 c, base;
+    ObjSym *os;
+    a = ir_resolve(f, a);
+    for (k = 0; k < 8; k++) { /* (address + constant) chains */
+        Ins *ai = &f->ins[a];
+        if (ai->op != OP_ADD || ai->ty != IT_I64)
+            break;
+        if (ir_is_const(f, ir_resolve(f, ai->b), &c))
+            a = ir_resolve(f, ai->a);
+        else if (ir_is_const(f, ir_resolve(f, ai->a), &c))
+            a = ir_resolve(f, ai->b);
+        else
+            break;
+        at += (i64)c;
+    }
+    if (f->ins[a].op != OP_ADDR)
+        return 0;
+    sym = f->ins[a].a;
+    at += (i64)(i32)f->ins[a].b;
+    if (sym >= opt_obj->nsyms)
+        return 0;
+    os = &opt_obj->syms[sym];
+    if (os->sec != SEC_CONST || os->kind == 1 || os->weak || !os->size || at < 0 || (u64)at + sz > os->size)
+        return 0;
+    base = os->value + (u64)at;
+    if (base + sz > opt_obj->sec[SEC_CONST].len)
+        return 0;
+    for (k = 0; k < opt_obj->nrel[SEC_CONST]; k++) {
+        const ObjReloc *r = &opt_obj->rel[SEC_CONST][k];
+        if (r->off + 8 > base && r->off < base + sz)
+            return 0;
+    }
+    return opt_obj->sec[SEC_CONST].p + base;
+}
+
+#define CLOAD_COPY 64 /* a copy of so many bytes of a constant object into a local, at most, is made stores of numbers */
 static int const_loads(void)
 {
-    static int off = -1;
+    static int off = -1, hoff = -1, nocopy;
     u32 b, v, nx, n = 0;
-    if (off < 0)
+    if (off < 0) {
         off = getenv("MCC_NOCLOAD") != 0;
-    if (off || !opt_dev_fn || !opt_obj)
+        nocopy = getenv("MCC_NOCLOADCOPY") != 0;
+    }
+    /* x86-64 host too (-O1 and up): `static const cvd NET[44] = {...}`; NET[2].ci is the number, and what is worked
+       out from it folds on (a model's shapes kept in one table). MCC_NOHCLOAD: device code only */
+    if (hoff < 0)
+        hoff = getenv("MCC_NOHCLOAD") != 0;
+    if (off || !opt_obj || (!opt_dev_fn && (hoff || opt_cuda || opt_arch != ARCH_X64 || opt_level < 1)))
         return 0;
     for (b = 1; b < f->nblk; b++) {
         for (v = f->blk[b].first; v; v = nx) {
             Ins *i = &f->ins[v];
-            u32 a, sz, k, sym;
-            i64 at = 0;
-            u64 c, bits = 0, base;
-            ObjSym *os;
+            u32 sz, k, cv;
+            u64 bits = 0;
             const u8 *p;
             nx = i->next;
+            if (i->op == OP_MEMCPY && !nocopy && !opt_dev_fn && i->c && i->c <= CLOAD_COPY &&
+                f->ins[root_of(ir_resolve(f, i->a), 0)].op == OP_SLOT && (p = const_bytes(i->b, i->c)) != 0) {
+                /* `cvd c = NET[2];`, a row handed to a function by value: the local gets the row's numbers (stores
+                   that gvn reads back in whatever widths the fields are read, const_forward), not a copy that hides them */
+                u32 dst = ir_resolve(f, i->a), left = i->c, at = 0;
+                while (left) {
+                    u32 w = left >= 8 ? 8 : left >= 4 ? 4 : left >= 2 ? 2 : 1, st, ad;
+                    u64 x = 0;
+                    for (k = 0; k < w; k++)
+                        x |= (u64)p[at + k] << (8 * k);
+                    ad = dst;
+                    if (at) {
+                        ad = ir_raw(f, OP_ADD, IT_I64, dst, ir_const(f, IT_I64, at));
+                        ir_insert_before(f, v, ad);
+                    }
+                    st = ir_raw(f, OP_STORE, IT_VOID, ad, ir_const(f, w == 8 ? IT_I64 : IT_I32, x));
+                    f->ins[st].mem = (u8)(w == 8 ? M_64 : w == 4 ? M_32 : w == 2 ? M_16U : M_8U);
+                    f->ins[st].flags = IF_PUN;
+                    f->ins[st].loc = f->ins[v].loc;
+                    ir_insert_before(f, v, st);
+                    at += w;
+                    left -= w;
+                }
+                ir_remove(f, v);
+                n++;
+                continue;
+            }
             if (i->op != OP_LOAD || i->mem > M_F64)
                 continue;
-            a = ir_resolve(f, i->a);
-            for (k = 0; k < 8; k++) { /* (address + constant) chains */
-                Ins *ai = &f->ins[a];
-                if (ai->op != OP_ADD || ai->ty != IT_I64)
-                    break;
-                if (ir_is_const(f, ir_resolve(f, ai->b), &c))
-                    a = ir_resolve(f, ai->a);
-                else if (ir_is_const(f, ir_resolve(f, ai->a), &c))
-                    a = ir_resolve(f, ai->b);
-                else
-                    break;
-                at += (i64)c;
-            }
-            if (f->ins[a].op != OP_ADDR)
-                continue;
-            sym = f->ins[a].a;
-            at += (i64)(i32)f->ins[a].b;
-            if (sym >= opt_obj->nsyms)
-                continue;
-            os = &opt_obj->syms[sym];
             sz = M_SIZE(i->mem);
-            if (os->sec != SEC_CONST || os->kind == 1 || !os->size || at < 0 || (u64)at + sz > os->size)
+            p = const_bytes(i->a, sz);
+            if (!p)
                 continue;
-            base = os->value + (u64)at;
-            if (base + sz > opt_obj->sec[SEC_CONST].len)
-                continue;
-            for (k = 0; k < opt_obj->nrel[SEC_CONST]; k++) {
-                const ObjReloc *r = &opt_obj->rel[SEC_CONST][k];
-                if (r->off + 8 > base && r->off < base + sz)
-                    break;
-            }
-            if (k < opt_obj->nrel[SEC_CONST])
-                continue;
-            p = opt_obj->sec[SEC_CONST].p + base;
             for (k = 0; k < sz; k++)
                 bits |= (u64)p[k] << (8 * k);
-            switch (i->mem) {
-            case M_8S: bits = (u64)(i64)(i8)bits; break;
-            case M_16S: bits = (u64)(i64)(i16)bits; break;
-            case M_32: if (i->ty == IT_I64) bits = (u64)(i64)(i32)bits; break;
-            default: break;
-            }
-            if (i->ty == IT_F32 || i->ty == IT_F64) {
-                if ((i->ty == IT_F32) != (i->mem == M_F32) || (i->ty == IT_F64) != (i->mem == M_F64))
-                    continue;
-                ir_replace(f, v, ir_fconst_bits(f, i->ty, bits));
-            } else if (i->ty == IT_I32 || i->ty == IT_I64) {
-                if (i->mem == M_F32 || i->mem == M_F64)
-                    continue;
-                ir_replace(f, v, ir_const(f, i->ty, i->ty == IT_I32 ? (u64)(u32)bits : bits));
-            } else {
+            cv = load_of_bits(v, bits);
+            if (!cv)
                 continue;
-            }
+            ir_replace(f, v, cv);
             n++;
         }
     }

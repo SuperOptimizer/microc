@@ -727,8 +727,11 @@ int inline_calls(Func *fn)
                     a = ir_resolve(f, f->xargs[i->a + ak]);
                     f->xargs[i->a + ak] = a;
                     if (y->param_ty[pk] & 0x80) {
-                        /* a block of memory: in device code, where the copy can become values */
-                        if (!opt_dev_fn || f->ins[a].op != OP_BYVAL || !f->ins[a].blk)
+                        /* a block of memory: in device code, where the copy can become values; and on the x86-64
+                           host from -O2 (a row of a constant table handed over by value: the copy is then stores
+                           of its numbers, opt.c const_loads, and the fields fold. MCC_NOHBYVAL: device code only) */
+                        if ((!opt_dev_fn && (opt_cuda || opt_arch != ARCH_X64 || opt_level < 2 || getenv("MCC_NOHBYVAL"))) ||
+                            f->ins[a].op != OP_BYVAL || !f->ins[a].blk)
                             ok = 0;
                     } else if (f->ins[a].ty != y->param_ty[pk] || f->ins[a].op == OP_BYVAL) {
                         ok = 0;

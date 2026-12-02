@@ -67,7 +67,8 @@ void cx_register(Func *f, const u32 *sgn, u32 nsgn)
         np += f->blk[b].npreds;
     c->preds = (u32 *)xmalloc((np + 1) * sizeof(u32));
     for (b = 1; b < f->nblk; b++) {
-        memcpy(c->preds + at, f->blk[b].preds, f->blk[b].npreds * sizeof(u32));
+        if (f->blk[b].npreds)
+            memcpy(c->preds + at, f->blk[b].preds, f->blk[b].npreds * sizeof(u32));
         c->f.blk[b].preds = c->preds + at;
         at += f->blk[b].npreds;
     }

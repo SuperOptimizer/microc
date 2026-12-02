@@ -113,7 +113,8 @@ static Body *body_copy(Func *f)
         Block *bb = &y->blk[b];
         if (bb->term == TERM_NONE)
             continue;
-        memcpy(y->preds + at, f->blk[b].preds, bb->npreds * sizeof(u32));
+        if (bb->npreds)
+            memcpy(y->preds + at, f->blk[b].preds, bb->npreds * sizeof(u32));
         bb->preds = y->preds + at;
         at += bb->npreds;
     }

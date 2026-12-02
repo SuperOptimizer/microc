@@ -5765,7 +5765,7 @@ static void rf_learn(u32 c, int truth, u32 blk, u32 after, int depth)
             u64 ac;
             u32 w = ir_resolve(f, xi->a);
             if (ir_is_const(f, ir_resolve(f, xi->b), &ac) && !(op == OP_ULT && !uk)) {
-                i64 lo = -(ty == IT_I32 ? (i64)(i32)(u32)ac : (i64)ac), hi;
+                i64 lo = (i64)(0 - (u64)(ty == IT_I32 ? (i64)(i32)(u32)ac : (i64)ac)), hi;
                 u64 span = uk - (u64)(op == OP_ULT);
                 if (span <= (u64)fl.smax && lo > fl.smin && add_ok(lo, (i64)span, &hi) && hi <= fl.smax) {
                     Range z = fl;

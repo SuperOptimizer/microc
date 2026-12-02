@@ -117,7 +117,8 @@ void buf_put(Buf *b, const void *src, size_t n)
 void buf_zero(Buf *b, size_t n)
 {
     buf_reserve(b, n);
-    memset(b->p + b->len, 0, n);
+    if (n)
+        memset(b->p + b->len, 0, n);
     b->len += n;
 }
 

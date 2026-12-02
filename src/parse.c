@@ -656,7 +656,8 @@ static void replay(const Token *t, u32 n)
        will be given these again); recordings started later take it */
     for (j = 0; j < k; j++)
         g[j] = rec_ids;
-    memcpy(b + k, play + iplay, rest * sizeof(Token));
+    if (rest)
+        memcpy(b + k, play + iplay, rest * sizeof(Token));
     if (rest)
         memcpy(g + k, playgen + iplay, rest * sizeof(u32));
     k += rest;
@@ -12216,7 +12217,7 @@ static void switch_dispatch(u32 v, int it, int uns, Case *c, u32 lo, u32 hi, u32
                 ir_br(F, ir_ins(F, OP_EQ, IT_I32, v, ir_const(F, it, (u64)c[k].val)), c[k].blk, nb);
             else
                 {
-                    u32 sq78_ = ir_const(F, it, (u64)(c[k].hi - c[k].val));
+                    u32 sq78_ = ir_const(F, it, (u64)c[k].hi - (u64)c[k].val);
                     u32 sq79_ = ir_ins(F, OP_SUB, it, v, ir_const(F, it, (u64)c[k].val));
                     ir_br(F, ir_ins(F, OP_ULE, IT_I32, sq79_, sq78_), c[k].blk, nb);
                 }
@@ -13534,7 +13535,8 @@ static void statement1(void)
         /* in the order of the type: the search below compares as the type does (an unsigned long's cases from
            2^63 up were sorted as negative, before the others, and the search then missed them) */
         case_uns = type_is_unsigned(sw.ty);
-        qsort(cases + sw.first_case, n, sizeof(Case), case_cmp);
+        if (n)
+            qsort(cases + sw.first_case, n, sizeof(Case), case_cmp);
         {
             u32 k;
             for (k = 1; k < n; k++)

@@ -888,6 +888,19 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
             cost[o->i[i].guard] += wt;
         for (k = 0; k < o->i[i].nop; k++)
             cost[o->i[i].op[k].v] += wt;
+        /* A register a load from global memory writes, put in memory, is stored there right behind the load:
+           the store waits for the load's result, where a load from the frame only waits as long as a hit in
+           L1. On the dev machine's RTX 5060 Ti such a store cost 6 times the stall of a load from the frame
+           with its reader (ncu, ultra's conv kernel: 0.105 samples per execution against 0.0175), so the write
+           counts 6 times (PX_RALDW=n: n times; 1: as any write). */
+        if (!strncmp(o->i[i].text, "LDG", 3) || !strncmp(o->i[i].text, "LD.", 3)) {
+            static int ldw = -1;
+            if (ldw < 0)
+                ldw = getenv("PX_RALDW") ? atoi(getenv("PX_RALDW")) : 6;
+            for (k = 0; k < o->i[i].nop; k++)
+                if (o->i[i].op[k].def)
+                    cost[o->i[i].op[k].v] += (ldw - 1) * wt;
+        }
     }
     if (!getenv("PX_RAHULL") && !getenv("PX_RA0")) {
         /* Each register in the stretches it is alive in, and a machine register taken only for those: two
@@ -3128,6 +3141,94 @@ static void ra_ldlup(struct px_mfunc *o)
 /* (ra_umdcheap: a uniform register that is written more than once goes out of the machine's registers as
    readily as one written once - see px_ra; ra_umdframe: one of them got a place in the frame so, and the
    run was given up) */
+/* A register put in memory is stored right behind the instruction that writes it; when that is a load (from
+   global or shared memory, or S2R), the store waits for the load's result there and nothing behind it
+   issues: four loads of a tile's corners stored one by one in ultra's conv kernel waited four times as long
+   as one. The store goes down its straight line, past what neither writes its register nor touches the
+   frame where it stores (nor names a machine register in its text, nor is control flow, a barrier or a
+   label), so that the loads behind it are on their way while it waits. PX_NOSINKST; PX_SINKLOG. */
+static int sk_text_reg(const char *t)
+{
+    const char *p;
+    for (p = t; *p; p++)
+        if ((*p == 'R' || *p == 'P') && p[1] >= '0' && p[1] <= '9' && (p == t || !((p[-1] >= 'A' && p[-1] <= 'Z') || (p[-1] >= '0' && p[-1] <= '9'))) &&
+            !(p > t && p[-1] == '[' && p[1] == '1' && (p[2] == '+' || p[2] == ']')))
+            return 1;
+    return 0;
+}
+
+static int sk_frame(const char *t, long *off, long *sz)
+{
+    const char *p = strstr(t, "[R1");
+    if (strncmp(t, "LDL", 3) && strncmp(t, "STL", 3))
+        return 0;
+    if (!p)
+        return -1; /* (another base: anywhere in the frame) */
+    *off = p[3] == '+' ? strtol(p + 4, 0, 16) : 0;
+    *sz = strstr(t, ".128") ? 16 : strstr(t, ".64") ? 8 : 4;
+    return 1;
+}
+
+static void ra_sinkst(struct px_mfunc *o)
+{
+    static const char *const stop[] = {"BAR", "BSSY", "BSYNC", "WARPSYNC", "EXIT", "RET", "CALL", "XCALL", "MEMBAR", "ENDCOLLECTIVE", "BRA", "DEPBAR", "ERRBAR", "FENCE", 0};
+    int ni = o->ni, i, j, k, q, nmv = 0, dist = 0;
+    if (getenv("PX_NOSINKST"))
+        return;
+    for (i = 1; i < ni; i++) {
+        struct px_minsn *st = &o->i[i], *pv = &o->i[i - 1], tmp;
+        long off, sz, o2, s2;
+        int r0, r1, ok = 0, last = i;
+        if (strncmp(st->text, "STL", 3) || st->nop != 1 || st->op[0].def || st->label >= 0 || st->guard >= 0 || sk_frame(st->text, &off, &sz) != 1 ||
+            o->vkind[st->op[0].v] == PX_R_PRED || o->phys[st->op[0].v] < 0)
+            continue;
+        r0 = o->phys[st->op[0].v], r1 = r0 + width(o->vkind[st->op[0].v]);
+        /* (behind a load or S2R that writes the register) */
+        if (strncmp(pv->text, "LD", 2) && strncmp(pv->text, "S2R", 3))
+            continue;
+        if (!strncmp(pv->text, "LDC", 3) || !strncmp(pv->text, "LDL", 3) || pv->target >= 0)
+            continue;
+        for (k = 0; k < pv->nop && !ok; k++)
+            if (pv->op[k].def && o->vkind[pv->op[k].v] != PX_R_PRED && o->phys[pv->op[k].v] >= 0 && o->phys[pv->op[k].v] < r1 &&
+                o->phys[pv->op[k].v] + width(o->vkind[pv->op[k].v]) > r0)
+                ok = 1;
+        if (!ok)
+            continue;
+        for (j = i + 1; j < ni; j++) {
+            const struct px_minsn *mi = &o->i[j];
+            int bad = mi->label >= 0 || mi->target >= 0 || mi->fall || !mi->text[0] || sk_text_reg(mi->text), f;
+            for (q = 0; stop[q] && !bad; q++)
+                if (!strncmp(mi->text, stop[q], strlen(stop[q])))
+                    bad = 1;
+            if (!bad && (f = sk_frame(mi->text, &o2, &s2)) != 0)
+                bad = f < 0 || (o2 < off + sz && off < o2 + s2);
+            for (k = 0; k < mi->nop && !bad; k++) {
+                int v = mi->op[k].v, p;
+                if (!mi->op[k].def || o->vkind[v] == PX_R_PRED)
+                    continue;
+                p = o->phys[v];
+                if (p < 0 || (p < r1 && p + width(o->vkind[v]) > r0))
+                    bad = 1;
+            }
+            if (bad)
+                break;
+            last = j;
+        }
+        if (last == i)
+            continue;
+        tmp = *st;
+        memmove(&o->i[i], &o->i[i + 1], (size_t)(last - i) * sizeof *o->i);
+        o->i[last] = tmp;
+        nmv++;
+        dist += last - i;
+        i--; /* (what came up into its place is looked at too) */
+        if (i < 0)
+            i = 0;
+    }
+    if (getenv("PX_SINKLOG"))
+        fprintf(stderr, "sinkst: %s: %d stores moved down, %d places in all\n", o->f->name, nmv, dist);
+}
+
 static int ra_umdcheap, ra_umdframe;
 
 static int ra_run(struct px_mfunc *o, const char **err, int ncache)
@@ -3176,6 +3277,7 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
             ra_urfold(o);
             ra_ldlup(o);
             ra_xcall(o, &top);
+            ra_sinkst(o);
             if (getenv("PX_DBGODD"))
                 for (j = 0; j < o->ni; j++) {
                     int q_;

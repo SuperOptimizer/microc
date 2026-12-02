@@ -577,10 +577,15 @@ static u32 live_mask(Blk *b, u32 warp)
 #define CHK(ea)       \
     if ((ea) < 4096) \
         goto badaddr
-#define SEA(ea)                \
-    if ((ea) < shsz)           \
-        (ea) += (u64)sh;       \
-    else if ((ea) < 4096)      \
+/* An address of shared memory is 32 bits wide on the device: a register that went below the block's memory and
+   an offset that brings it back ([%r+60] with r = sR - 10 in a 32-bit register, which mcc writes for sR[(i - 1) * 5 + 30])
+   are a place in it there, and here a number just above 2^32. */
+#define SEA(ea)                                         \
+    if ((ea) < shsz)                                    \
+        (ea) += (u64)sh;                                \
+    else if ((ea) - ((u64)1 << 32) < shsz)              \
+        (ea) += (u64)sh - ((u64)1 << 32);               \
+    else if ((ea) < 4096)                               \
         goto badaddr
 #define FTZ32(x) (((x) & 0x7f800000U) ? (x) : (x) & 0x80000000U)
 #define ICMP(base, fld)                 \

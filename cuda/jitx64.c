@@ -729,6 +729,17 @@ static void addr(X *x, Ins *ip, int sh, u32 i)
         b1(x, 0x3d); /* cmp rax, 4096 */
         b4(x, 4096);
         jcc_stub(x, CC_B, i);
+        /* 2^32 and a little: a 32-bit address of shared memory that wrapped (ptxexec.c's SEA): the interpreter's */
+        rr(x, 0, 1, 0x89, RAX, RDX); /* mov rdx, rax */
+        b1(x, 0x48);
+        b1(x, 0xc1);
+        b1(x, 0xea);
+        b1(x, 32); /* shr rdx, 32 */
+        b1(x, 0x48);
+        b1(x, 0x83);
+        b1(x, 0xfa);
+        b1(x, 1); /* cmp rdx, 1 */
+        jcc_stub(x, CC_E, i);
         if (j2 < x->cap)
             x->p[j2] = (u8)(x->n - (j2 + 1));
     } else {

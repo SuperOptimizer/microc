@@ -814,6 +814,10 @@ static int addr(J *j, Ins *ip, int sh, int size, u32 *disp)
         emit(j, RRR(0x8b000000U, 0, b, 16));
     }
     if (sh) {
+        /* 2^32 and a little: a 32-bit address of shared memory that wrapped (ptxexec.c's SEA): the interpreter's */
+        emit(j, 0xd360fc10U); /* lsr x16, x0, #32 */
+        emit(j, 0xf100061fU); /* cmp x16, #1 */
+        slow(j, 0x54000000U | EQ);
         emit(j, CMPR(1, 0, 21));
         emit(j, RRR(0x8b000000U, 1, 0, 20));
         emit(j, CSEL(1, 0, 1, 0, LO));

@@ -862,6 +862,13 @@ void *__map(size_t n)
 
 void __unmap(void *p, size_t n) { munmap(p, n); }
 
+/* A mapping of oldn bytes made n bytes long, moved if need be (the pages go with it, nothing is copied); NULL on failure. */
+void *__remap(void *p, size_t oldn, size_t n)
+{
+    void *q = mremap(p, oldn, n, MREMAP_MAYMOVE);
+    return q == MAP_FAILED ? 0 : q;
+}
+
 /* ---- time ---- */
 
 int clock_gettime(clockid_t id, struct timespec *ts) { return (int)S2(113, id, ts); }

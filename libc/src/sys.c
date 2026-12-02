@@ -91,6 +91,13 @@ void __unmap(void *p, size_t n)
     __syscall(73, (long)p, (long)n, 0, 0, 0, 0);
 }
 
+/* (Linux only: a mapping moved and made longer or shorter; here the allocator copies) */
+void *__remap(void *p, size_t oldn, size_t n)
+{
+    (void)p, (void)oldn, (void)n;
+    return (void *)0;
+}
+
 int __fork(void);
 int __pipe(int fd[2]);
 

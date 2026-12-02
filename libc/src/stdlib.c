@@ -8,6 +8,7 @@
 
 void *__map(size_t n);
 void __unmap(void *p, size_t n);
+void *__remap(void *p, size_t oldn, size_t n);
 void _exit(int status);
 int __getpid(void);
 int __kill(int pid, int sig);
@@ -81,6 +82,40 @@ static unsigned cache_max(int c)
 }
 #endif
 
+/* A block above BIG: a mapping of its own, a recently freed one that fits without wasting much if there is one.
+   With zero (calloc) a kept one is cleared; a new one comes zeroed from the kernel, and only the pages that are written
+   cost anything (calloc cleared all of it: 8,000 page faults and a pass over 32 MB for a calloc of 32 MB of which a
+   few pages were used). A kept one is taken first all the same: its pages are in memory, and clearing them costs less
+   than faulting them in again where the block is filled (ultra's windows, 1.7x). */
+static void *big_alloc(size_t n, int zero)
+{
+    size_t *h, size = (n + HDR + 0x3fff) & ~(size_t)0x3fff;
+    int c, best = -1;
+    LOCK(heap_lock);
+    for (c = 0; c < NKEPT; c++)
+        if (kept[c] && kept[c][0] + HDR >= size && kept[c][0] + HDR <= size * 4 &&
+            (best < 0 || kept[c][0] < kept[best][0]))
+            best = c;
+    if (best >= 0) {
+        h = kept[best];
+        kept[best] = 0;
+        kept_bytes -= h[0];
+        UNLOCK(heap_lock);
+        if (zero)
+            memset((char *)h + HDR, 0, n);
+        return (char *)h + HDR;
+    }
+    UNLOCK(heap_lock);
+    h = __map(size);
+    if (!h) {
+        errno = ENOMEM;
+        return 0;
+    }
+    h[0] = size - HDR;
+    h[1] = 1; /* mapped */
+    return (char *)h + HDR;
+}
+
 void *malloc(size_t n)
 {
     size_t *h;
@@ -94,32 +129,8 @@ void *malloc(size_t n)
         errno = ENOMEM;
         return 0;
     }
-    if (n > BIG) {
-        int best = -1;
-        size = (n + HDR + 0x3fff) & ~(size_t)0x3fff;
-        /* a recently freed mapping that fits without wasting much */
-        LOCK(heap_lock);
-        for (c = 0; c < NKEPT; c++)
-            if (kept[c] && kept[c][0] + HDR >= size && kept[c][0] + HDR <= size * 4 &&
-                (best < 0 || kept[c][0] < kept[best][0]))
-                best = c;
-        if (best >= 0) {
-            h = kept[best];
-            kept[best] = 0;
-            kept_bytes -= h[0];
-            UNLOCK(heap_lock);
-            return (char *)h + HDR;
-        }
-        UNLOCK(heap_lock);
-        h = __map(size);
-        if (!h) {
-            errno = ENOMEM;
-            return 0;
-        }
-        h[0] = size - HDR;
-        h[1] = 1; /* mapped */
-        return (char *)h + HDR;
-    }
+    if (n > BIG)
+        return big_alloc(n, 0);
     c = size_class(n);
     /* (blocks are carved as multiples of 16 and go back to the class of what was carved: the class of 24 bytes is
        that of 32. Looked up as its own it was always empty, its blocks went to the list of 32 when freed, and a
@@ -279,8 +290,12 @@ void *calloc(size_t count, size_t size)
 {
     size_t n = count * size;
     void *p;
-    if (size && n / size != count)
+    if (size && n / size != count) {
+        errno = ENOMEM;
         return 0;
+    }
+    if (n > BIG && n <= (size_t)-1 / 2)
+        return big_alloc(n, 1);
     p = malloc(n);
     if (p)
         memset(p, 0, n);
@@ -296,6 +311,16 @@ void *realloc(void *p, size_t n)
     h = (size_t *)((char *)p - HDR);
     if (n <= h[0] && (!h[1] || n > h[0] / 2))
         return p;
+    if (h[1] == 1 && n > BIG && n <= (size_t)-1 / 2) {
+        /* a mapping stays one: moved and made longer or shorter by the kernel, its pages kept, nothing copied (a buffer
+           grown 1.5x at a time to 512 MB copied 1.5 GB and faulted every page in afresh each time: 3,800x glibc) */
+        size_t size = (n + HDR + 0x3fff) & ~(size_t)0x3fff;
+        size_t *g = __remap(h, h[0] + HDR, size);
+        if (g) {
+            g[0] = size - HDR;
+            return (char *)g + HDR;
+        }
+    }
     q = malloc(n);
     if (!q)
         return 0;

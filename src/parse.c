@@ -14151,8 +14151,9 @@ static void func_def(Sym *s, Type *ty, u32 loc)
             ir_store(F, M_F32, ir_slot_addr(F, p->slot, 0), ir_ins(F, OP_FTRUNC, IT_F32, v, 0));
         } else {
             v = abi_extend(pt, ir_add_param(F, type_ir(pt)));
-            /* x86-64 host: a pointer parameter is the root of the addresses made from it (opt.c, roots_apart) */
-            if (!cur_fn_dev && !cur_fn_kernel && opt_alias_roots() && pt->kind == TY_PTR && F->ins[v].op == OP_PARAM)
+            /* a pointer parameter is the root of the addresses made from it (opt.c, roots_apart): x86-64 host code, and
+               device code compiled there (a kernel's or a device function's __restrict__; MCC_NODEVRESTRICT: not) */
+            if (opt_alias_roots() && pt->kind == TY_PTR && F->ins[v].op == OP_PARAM)
                 F->ins[v].flags = (u8)(PARAM_PTR | (pt->restr ? PARAM_RESTRICT : 0));
             if (cur_fn_kernel && pt->kind == TY_PTR && F->ins[v].op == OP_PARAM)
                 F->ins[v].mem = pt->restr && (pt->base->quals & Q_CONST) ? PARAM_GLOBAL_NC : PARAM_GLOBAL;

@@ -751,6 +751,10 @@ and how much of its state stays in memory, so device code is treated differently
   run), as nvcc does; a loop that starts at `threadIdx` is unrolled as guarded copies whether or not the pragma stands before it (with the
   pragma it used to stay a loop, silently: ultra's `mm_k`), and device code is told when a `#pragma unroll` leaves a loop
   (`tests/cuda/tidunroll.cu`);
+- `__restrict__` on the pointer parameters of kernels and device functions is honoured as on the x86-64 host (the
+  optimiser's object roots, `alias_prepare` in `src/opt.c`): a store through another pointer does not make what
+  was read or written through a restrict parameter be read again (`tests/cuda/restrict.cu`; `MCC_NODEVRESTRICT`:
+  off). On ultra's kernels as they stand it changes next to nothing (conv.cu: 10 instructions of 46,867);
 - `__builtin_assume(e)` is accepted (host C, C++ and device code; `e` is not evaluated, and nothing is concluded
   from it yet), and `__builtin_trap()` in device code is the PTX instruction `trap` (it was a call of `abort`,
   which no device code defines). A trap ends the kernel and with it the context: on a card the launch and every

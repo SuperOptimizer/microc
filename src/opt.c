@@ -318,8 +318,15 @@ static void alias_prepare(void)
     u32 b, v, k, n;
     al_on = 0;
     al_n = 0;
-    if (!opt_alias_roots() || opt_dev_fn || opt_cuda || opt_level < 2)
+    if (!opt_alias_roots() || (opt_cuda && !opt_dev_fn) || opt_level < 2)
         return;
+    if (opt_dev_fn) { /* device code: since SPEC 5.3 (restrict was not looked at there) */
+        static int off = -1;
+        if (off < 0)
+            off = getenv("MCC_NODEVRESTRICT") != 0;
+        if (off)
+            return;
+    }
     if (al_cap < f->nins) {
         al_cap = f->nins * 2;
         al_root = (u32 *)xrealloc(al_root, al_cap * sizeof(u32));

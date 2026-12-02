@@ -6,6 +6,7 @@ typedef unsigned int H;
 #define HIGHS 0x8080808080808080ul
 #define HASZERO(x) (((x) - ONES) & ~(x) & HIGHS)
 
+#if !(defined(__linux__) && defined(__x86_64__)) /* x86-64 Linux: libc/linux/sys/x86_64/string_x64.c */
 /* Unaligned word access is fine on every target so far. Short and
    trailing pieces are done with two overlapping moves, all loads first. */
 void *memcpy(void *dst, const void *src, size_t n)
@@ -146,6 +147,9 @@ int memcmp(const void *a, const void *b, size_t n)
     return 0;
 }
 
+#endif
+
+#if !(defined(__linux__) && defined(__x86_64__)) /* x86-64 Linux: libc/linux/sys/x86_64/string_x64.c */
 void *memchr(const void *s, int c, size_t n)
 {
     const unsigned char *p = s;
@@ -155,6 +159,9 @@ void *memchr(const void *s, int c, size_t n)
     return 0;
 }
 
+#endif
+
+#if !(defined(__linux__) && defined(__x86_64__)) /* x86-64 Linux: libc/linux/sys/x86_64/string_x64.c */
 /* Whole aligned words never cross a page, so reading past the
    terminator inside one is harmless. */
 size_t strlen(const char *s)
@@ -170,6 +177,8 @@ size_t strlen(const char *s)
         ;
     return (size_t)(p - s);
 }
+
+#endif
 
 char *strcpy(char *dst, const char *src)
 {

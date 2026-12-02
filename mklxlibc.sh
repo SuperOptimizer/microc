@@ -13,7 +13,7 @@ if [ "$3" = x86_64 ]; then
     D=$2/linux-x64; T=$D/obj
     CC="$MCC --target=x86_64-linux-gnu -mno-glibc $FP" # (an mcc built on glibc defaults to its headers)
     SYS=libc/linux/sys/x86_64
-    ARCHSRC="$SYS/arch_x64.c $SYS/math_x64.c $SYS/math99_x64.c"
+    ARCHSRC="$SYS/arch_x64.c $SYS/math_x64.c $SYS/math99_x64.c $SYS/string_x64.c"
     # the compiler's own headers for use with the GNU C library (--sysroot, -mglibc)
     rm -rf $2/glibc && mkdir -p $2/glibc && cp -R libc/glibc/include $2/glibc/include
     # glibc/lib/libmcc.a: what compiled code calls unasked in glibc mode (the 16-bit float conversions, 128-bit division);

@@ -121,4 +121,13 @@ void px_free(struct px_module *m);
 #define PX_MAXLINE 4096
 int px_print(const struct px_func *f, const struct px_stmt *s, char *buf);
 
+/* The switches of the environment are asked for in inner loops (4% of the time on ultra's conv kernels went
+   into getenv): px_getenv keeps the answer by the address of the name, which is a string literal at every
+   call, and the sources that include this read the environment through it. */
+#include <stdlib.h>
+const char *px_getenv(const char *name);
+#ifndef PX_GETENV_ITSELF
+#define getenv px_getenv
+#endif
+
 #endif

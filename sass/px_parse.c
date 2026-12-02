@@ -3,7 +3,25 @@
 #include <stdlib.h>
 #include <string.h>
 #include <setjmp.h>
+#define PX_GETENV_ITSELF
 #include "px.h"
+
+const char *px_getenv(const char *name)
+{
+    static struct {
+        const char *name, *val;
+    } t[1024];
+    unsigned long h = ((unsigned long)name >> 3) * 2654435761ul >> 7 & 1023;
+    int n;
+    for (n = 0; n < 1024 && t[h].name; n++, h = (h + 1) & 1023)
+        if (t[h].name == name)
+            return t[h].val;
+    if (n == 1024)
+        return getenv(name);
+    t[h].val = getenv(name);
+    t[h].name = name;
+    return t[h].val;
+}
 
 struct blk {
     struct blk *next;

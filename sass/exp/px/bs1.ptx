@@ -1,0 +1,54 @@
+.version 9.1
+.target sm_120a
+.address_size 64
+/* A block of 512 threads (16 warps; krun reads the _w512 of the name), n rounds: every thread stores a word of
+   its own, all meet at a barrier, every thread loads the word of the thread half a block away, all meet again.
+   The load stands straight behind the barrier, with its address ready before it: a barrier holds the warp only
+   some cycles after it is issued, so code that lets the load go 1 or 2 cycles behind it reads the word of the
+   round before (the scheduler's rule: 6 cycles from a barrier of the block to the next access of memory, or
+   the barrier drained). */
+.shared .align 4 .b8 shs[2048];
+.visible .entry k_bs_w512(.param .u64 p_o, .param .u32 p_n)
+{
+	.reg .b32 %r<24>; .reg .b64 %rd<16>; .reg .pred %p<2>;
+	ld.param.u64 %rd1, [p_o];
+	ld.param.u32 %r1, [p_n];
+	mov.u32 %r2, %tid.x;
+	mov.u32 %r3, %ntid.x;
+	mov.u32 %r4, %ctaid.x;
+	mov.u64 %rd4, shs;
+	cvt.u64.u32 %rd2, %r2;
+	shl.b64 %rd2, %rd2, 2;
+	add.u64 %rd5, %rd4, %rd2;
+	shr.u32 %r5, %r3, 1;
+	add.u32 %r5, %r5, %r2;
+	sub.u32 %r6, %r3, 1;
+	and.b32 %r5, %r5, %r6;
+	cvt.u64.u32 %rd3, %r5;
+	shl.b64 %rd3, %rd3, 2;
+	add.u64 %rd6, %rd4, %rd3;
+	mul.lo.u32 %r7, %r2, 0x9e3779b1;
+	mul.lo.u32 %r20, %r4, 0x85ebca6b;
+	add.u32 %r7, %r20, %r7;
+	mov.u32 %r8, 0;
+	mov.u32 %r9, 0;
+L0:
+	mul.lo.u32 %r20, %r9, 40503;
+	add.u32 %r10, %r20, %r7;
+	st.shared.u32 [%rd5], %r10;
+	bar.sync 0;
+	ld.shared.u32 %r11, [%rd6];
+	mul.lo.u32 %r20, %r8, 31;
+	add.u32 %r8, %r20, %r11;
+	bar.sync 0;
+	add.u32 %r9, %r9, 1;
+	setp.lt.u32 %p0, %r9, %r1;
+	@%p0 bra L0;
+	mul.lo.u32 %r20, %r4, %r3;
+	add.u32 %r12, %r20, %r2;
+	cvt.u64.u32 %rd7, %r12;
+	shl.b64 %rd7, %rd7, 2;
+	add.u64 %rd8, %rd1, %rd7;
+	st.global.u32 [%rd8], %r8;
+	ret;
+}

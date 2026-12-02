@@ -67,6 +67,17 @@ int main(void)
     CHECK("libc-fmemopen-scratch", ok && fgets(b, sizeof b, fp) && !strcmp(b, "line one\n") && fgets(b, sizeof b, fp) && !strcmp(b, "line two\n") && !fgets(b, sizeof b, fp) && !fclose(fp));
     fp = fmemopen("abc def", 7, "r");
     CHECK("libc-fmemopen-read", fp && fread(b, 1, 100, fp) == 7 && !memcmp(b, "abc def", 7) && feof(fp) && !fclose(fp));
+    /* fmemopen over a buffer of the caller's that it writes: the text is there after fflush and fclose, with a
+       null byte after it where there is room, and no more than size bytes */
+    { char wb[32]; memset(wb, 'x', sizeof wb);
+      fp = fmemopen(wb, sizeof wb, "w");
+      ok = fp && wb[0] == 0 && fprintf(fp, "group %d", 7) == 7 && !fflush(fp) && !strcmp(wb, "group 7");
+      ok = ok && fputs("/a", fp) >= 0 && !fclose(fp) && !strcmp(wb, "group 7/a");
+      CHECK("libc-fmemopen-write", ok);
+      memset(wb, 'x', sizeof wb);
+      fp = fmemopen(wb, 4, "w");
+      ok = fp && fputs("abcdef", fp) >= 0 && !fclose(fp) && !memcmp(wb, "abcd", 4) && wb[4] == 'x';
+      CHECK("libc-fmemopen-write-full", ok); }
     CHECK("libc-dlopen-static", dlopen("libcuda.so.1", RTLD_NOW | RTLD_LOCAL) == NULL && dlerror() != NULL && dlerror() == NULL && dlsym(RTLD_DEFAULT, "x") == NULL);
     CHECK("libc-strerror_r", strerror_r(ENOENT, b, sizeof b) == 0 && !strcmp(b, strerror(ENOENT)) && strerror_r(ENOENT, b, 3) == ERANGE);
     fd = open("out/t.dat", O_RDWR | O_CREAT | O_TRUNC, 0644);

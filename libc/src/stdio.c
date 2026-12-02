@@ -128,7 +128,7 @@ static void drop_in(FILE *f)
     f->unget = -1;
 }
 
-/* set by open_memstream: called when a stream has been flushed (closing: and is about to be closed) */
+/* set by open_memstream and fmemopen: called when a stream has been flushed (closing: and is about to be closed) */
 void (*__stdio_sync_hook)(FILE *f, int closing);
 
 int fflush(FILE *f)
@@ -146,6 +146,8 @@ int fflush(FILE *f)
         if (files[i].flags & F_OPEN) {
             FLOCK(&files[i]);
             r |= flush_out(&files[i]);
+            if (__stdio_sync_hook) /* (fmemopen's and open_memstream's buffers too) */
+                __stdio_sync_hook(&files[i], 0);
             FUNLOCK(&files[i]);
         }
     return r;

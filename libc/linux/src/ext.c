@@ -166,6 +166,47 @@ static void memstream_sync(FILE *f, int closing)
         }
 }
 
+/* fmemopen's streams over a buffer of the caller's that they may write: after each flush and at the close the
+   buffer holds what the stream's file holds, up to its size, and a null byte after it where there is room
+   (C and POSIX: "w" leaves the text in buf, NUL-terminated when room is left). */
+static struct fmemstream {
+    FILE *f;
+    char *buf;
+    size_t size;
+} fmemstreams[16];
+
+static void fmem_sync(FILE *f, int closing)
+{
+    int i;
+    for (i = 0; i < 16; i++)
+        if (fmemstreams[i].f == f) {
+            int fd = fileno(f);
+            off_t n = lseek(fd, 0, SEEK_END);
+            size_t want, done = 0;
+            if (n < 0)
+                n = 0;
+            want = (size_t)n < fmemstreams[i].size ? (size_t)n : fmemstreams[i].size;
+            while (done < want) {
+                ssize_t r = pread(fd, fmemstreams[i].buf + done, want - done, (off_t)done);
+                if (r <= 0)
+                    break;
+                done += (size_t)r;
+            }
+            if (done < fmemstreams[i].size)
+                fmemstreams[i].buf[done] = 0;
+            if (closing)
+                fmemstreams[i].f = 0;
+            return;
+        }
+}
+
+/* (the one hook the stream library calls after a flush and at a close: both kinds of stream) */
+static void mem_sync(FILE *f, int closing)
+{
+    memstream_sync(f, closing);
+    fmem_sync(f, closing);
+}
+
 FILE *open_memstream(char **ptr, size_t *sizeloc)
 {
     int i;
@@ -184,13 +225,15 @@ FILE *open_memstream(char **ptr, size_t *sizeloc)
     memstreams[i].ptr = ptr;
     memstreams[i].size = sizeloc;
     memstreams[i].f = f;
-    __stdio_sync_hook = memstream_sync;
+    __stdio_sync_hook = mem_sync;
     return f;
 }
 
 /* A stream over memory. It is a stream over an unnamed file in memory (memfd, or an unlinked file in /tmp
-   where the kernel has none): what is in buf can be read, and with a null buf the stream is a scratch file,
-   which is how programs use it; writes are not copied back into a buf the caller supplied. */
+   where the kernel has none): what is in buf can be read, and with a null buf the stream is a scratch file.
+   With a buf and a mode that writes ("w", "a", "+"), what was written is copied into buf at each flush and at
+   the close (fmem_sync), at most size bytes, a null byte after it where there is room; "w" begins with buf[0]
+   = 0. What is written past size is kept in the file but not in buf (C's fmemopen would refuse the write). */
 FILE *fmemopen(void *buf, size_t size, const char *mode)
 {
     int fd = memfd_create("fmemopen", 0);
@@ -216,8 +259,26 @@ FILE *fmemopen(void *buf, size_t size, const char *mode)
             lseek(fd, 0, SEEK_SET);
     }
     f = fdopen(fd, mode[0] == 'r' && !strchr(mode, '+') ? "r" : mode[0] == 'a' ? "a+" : "r+");
-    if (!f)
+    if (!f) {
         close(fd);
+        return 0;
+    }
+    if (buf && size && (mode[0] != 'r' || strchr(mode, '+'))) {
+        int i;
+        for (i = 0; i < 16 && fmemstreams[i].f; i++)
+            ;
+        if (i == 16) {
+            fclose(f);
+            errno = EMFILE;
+            return 0;
+        }
+        if (mode[0] == 'w')
+            ((char *)buf)[0] = 0;
+        fmemstreams[i].f = f;
+        fmemstreams[i].buf = (char *)buf;
+        fmemstreams[i].size = size;
+        __stdio_sync_hook = mem_sync;
+    }
     return f;
 }
 

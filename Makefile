@@ -226,6 +226,10 @@ bootstrap-linux: x64
 # build/asan; make test and test-x64 there. Several times the time of the tests themselves: not part of `make test`.
 test-asan:
 	@sh tests/asan.sh
+# mcuda (the CUDA run time on the CPU, cuda/) built by the system's compiler with the same sanitizers, against
+# tests/cuda (tests/asanrt.sh; x86-64 Linux with the GNU C library; half a minute). Part of test-asan.
+test-asan-rt:
+	@sh tests/asanrt.sh build/stage$(STAGE)
 
 STAGE = 0
 clean:

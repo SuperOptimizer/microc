@@ -12851,8 +12851,13 @@ static void func_def(Sym *s, Type *ty, u32 loc)
     cur_fn_pun = (s->aflags & AT_MAY_ALIAS) != 0;
     F->avx = (u8)(opt_avx || cur_fn_avx);
     {
-        /* the function's floating-point mode: the options', then the pragmas in force here, then its own attributes */
-        int m = (ir_fp_mode() | pp_fp_set) & ~pp_fp_clear;
+        /* the function's floating-point mode: the options' (--cuda-fast-math: device code takes every liberty; host
+           code of the unit: -ffast-math, as ever), then the pragmas in force here, then its own attributes. A
+           device function that asks for IEEE arithmetic gets it like any other. */
+        int m = ir_fp_mode();
+        if (opt_fastmath && cur_fn_dev && ((s->aflags & AT_GLOBAL) || !(s->aflags & AT_HOST)))
+            m |= FP_FAST;
+        m = (m | pp_fp_set) & ~pp_fp_clear;
         if (s->aflags & AT_FPFAST)
             m |= FP_FAST;
         if (s->aflags & AT_FPSTRICT)
@@ -12866,8 +12871,6 @@ static void func_def(Sym *s, Type *ty, u32 loc)
     cur_fn_kernel = cur_fn_dev && (s->aflags & AT_GLOBAL) != 0;
     cur_fn_maxntid = cur_fn_kernel ? s->maxntid & 0xffff : 0;
     opt_dev_parse = cur_fn_dev && ((s->aflags & AT_GLOBAL) || !(s->aflags & AT_HOST)); /* (not what is host code as well) */
-    if (opt_dev_parse && opt_fastmath)
-        F->fp = FP_FAST; /* --cuda-fast-math: device code takes every liberty (host code of the unit: -ffast-math, as ever) */
     cur_ret = ty->base;
     labels = 0;
     ncleanup = 0;

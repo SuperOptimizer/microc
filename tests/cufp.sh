@@ -17,6 +17,8 @@ done <<'LIST'
 2 -ffinite-math-only -fno-signed-zeros
 2 -ffast-math
 2 --cuda-fast-math
+0 --cuda-fast-math -DKSTRICT
+0 -ffast-math -DKSTRICT
 LIST
-[ $fail = 0 ] && echo "cufp: device min / max by the function's floating-point bits, 5 option sets"
+[ $fail = 0 ] && echo "cufp: device min / max by the function's floating-point bits, 7 option sets"
 exit $fail

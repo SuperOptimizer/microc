@@ -4614,8 +4614,11 @@ u8 *opt_sym_private;
 u32 opt_sym_private_n;
 
 /* (what the passes make has no source location of its own: the line table carries on with the one before) */
-/* the assumptions (OP_ASSUME) go, and what only they read; returns how many there were */
-static int assume_drop(Func *fn)
+/* the assumptions (OP_ASSUME) go, and what only they read; returns how many there were. The x86-64 host drops its own
+   before unswitch and the vectoriser (run_passes) and everything that is not device code at the end of opt_run. A
+   device function keeps them through opt_run, the stash and opt_finish: the PTX back end reads the ranges in ptx_gen
+   and calls this when it has (until it does, parse.c's ptx_one calls it just before ptx_gen) */
+int opt_drop_assumes(Func *fn)
 {
     u32 b, v, nx;
     int n = 0;
@@ -4638,7 +4641,8 @@ void opt_run(Func *fn)
     u32 saved = ir_loc;
     ir_loc = 0;
     run_passes(fn);
-    assume_drop(fn); /* (no back end knows them) */
+    if (!opt_dev_fn)
+        opt_drop_assumes(fn); /* (no back end knows them; device code: see opt_drop_assumes) */
     ir_loc = saved;
 }
 
@@ -5229,6 +5233,7 @@ static u32 nrf, caprf, *rf_head, *rf_ord, rf_n;
 static struct RSeed { u32 val; Range r; } *rf_seed;
 static u32 rf_nseed, rf_capseed;
 static int rf_built;
+int (*opt_range_hook)(Func *fn, u32 v, i64 *smin, i64 *smax, int *zero_low);
 static u32 rf_lim; /* rf_learn inside a phi: only of values made above this block */
 /* What is worked out of a value from its instruction alone - no fact of it or of anything it is made of, no phi (which
    reads its operands as they come in), not cut short by RF_DEPTH - is the same wherever it is asked: kept by value */
@@ -5392,6 +5397,19 @@ static Range range_of1(u32 v, u32 blk, u32 ord, int depth)
         case OP_SEXT8: r.smin = -128, r.smax = 127; break;
         case OP_SEXT16: r.smin = -32768, r.smax = 32767; break;
         case OP_LOAD:
+            if (opt_range_hook) {
+                /* (a class of loads known from outside: device code's threadIdx, blockIdx, blockDim, gridDim) */
+                i64 lo = r.smin, hi = r.smax;
+                int z = 0;
+                if (opt_range_hook(f, v, &lo, &hi, &z)) {
+                    if (lo > r.smin)
+                        r.smin = lo;
+                    if (hi < r.smax)
+                        r.smax = hi;
+                    r.tz = (u8)(z < 0 ? 0 : z > 63 ? 63 : z);
+                    break;
+                }
+            }
             if (i->mem == M_8U)
                 r.smin = 0, r.smax = 255;
             else if (i->mem == M_16U)
@@ -8372,7 +8390,7 @@ static void run_passes(Func *fn)
         ir_resolve_all(f);
     /* (the host has read its assumptions, range_apply: they go before the loops are copied and made vectors) */
     if (!opt_dev_fn && !opt_cuda && opt_arch == ARCH_X64)
-        assume_drop(f);
+        opt_drop_assumes(f);
     /* (before the vectoriser: the scalar passes that tidy up after it do not know vector code) */
     if (!opt_dev_fn && !opt_cuda && opt_arch == ARCH_X64 && opt_level >= 2 && !opt_size) {
         unswitch(fn);

@@ -3658,6 +3658,8 @@ void arm64_gen(Func *fn, Obj *o)
     u32 wrap_ret = NOREG, wrap_other = 0, wrap_br = 0; /* shrink-wrapping: see below */
     int wrap_invert = 0;
 
+    if (ir_assumes)
+        opt_drop_assumes(fn); /* (a device function compiled for the host kept its assumptions for the PTX back end) */
     if (opt_arch == ARCH_X64) {
         x64_gen(fn, o);
         return;

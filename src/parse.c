@@ -14160,6 +14160,7 @@ static void ptx_one(u32 sym, int entry)
     ptx_maxntid = entry ? lazy[sym].maxntid : 0;
     ptx_cluster = entry ? lazy[sym].cluster : 0;
     ptx_maxnreg = entry ? lazy[sym].maxnreg : 0;
+    opt_drop_assumes(fn_func); /* (until ptx_gen reads the ranges and drops them itself) */
     ptx_gen(fn_func, O, entry);
 }
 

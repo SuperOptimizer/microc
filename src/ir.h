@@ -278,6 +278,13 @@ void opt_range(Func *fn, u32 v, u32 at_block, OptRange *out);
 void opt_range_at(Func *fn, u32 v, u32 at_ins, OptRange *out);
 void opt_range_seed(Func *fn, u32 v, i64 smin, i64 smax, u32 zero_bits);
 void opt_range_end(void);
+/* ... or for a class of values: asked for every integer OP_LOAD v the analysis meets; returns 1 with the signed bounds
+   and the number of low bits known 0 (the bounds come in as the type's own), 0 if it knows nothing. Relations between
+   two values (threadIdx.x < blockDim.x) are not held: only bounds that are numbers */
+extern int (*opt_range_hook)(Func *fn, u32 v, i64 *smin, i64 *smax, int *zero_low);
+/* removes every OP_ASSUME and what only they read; returns how many. Device functions keep theirs past opt_run and
+   opt_finish: ptx_gen calls this when it has read the ranges */
+int opt_drop_assumes(Func *fn);
 extern u8 ir_mem_flags; /* flags for the loads and stores made while it is set (IF_PUN) */
 u32 ir_call(Func *f, int ty, u32 callee, const u32 *args, u32 nargs, u32 nfixed, int flags);
 u32 ir_phi(Func *f, u32 blk, int ty); /* arguments filled in later */

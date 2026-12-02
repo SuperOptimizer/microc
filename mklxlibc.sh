@@ -53,7 +53,9 @@ if [ "$3" = x86_64 ]; then
         pobjs="$pobjs $o"
     done
     rm -f $D/lib/libc.so $D/lib/ld-mcc-x86_64.so.1
-    $MCC elf ld -shared -Bsymbolic-functions -soname libc.so -e _dlstart -o $D/lib/libc.so $pobjs
+    # (the allocator stays the program's to replace: what the library allocates for the program, the program frees)
+    pre=; for n in malloc free calloc realloc reallocarray memalign aligned_alloc posix_memalign valloc malloc_usable_size; do pre="$pre --export-dynamic-symbol=$n"; done
+    $MCC elf ld -shared -Bsymbolic-functions $pre -soname libc.so -e _dlstart -o $D/lib/libc.so $pobjs
     chmod 755 $D/lib/libc.so
     ln -s libc.so $D/lib/ld-mcc-x86_64.so.1
 fi

@@ -112,6 +112,11 @@ for t in basic weak data; do run $t; done
 is "-static-pie: a position-independent executable without an interpreter" "$(od -An -tx1 -j16 -N1 $W/data | tr -d ' ') $(grep -c ld-mcc $W/data)" "03 0"
 $MCC -fPIC -static-pie -o $W/tls_static $S/tls_lib.c $S/tlsmain.c -lpthread 2>> $W/err
 is "-static-pie, thread-local" "$($W/tls_static)" "ok 4"
+# a program with its own allocator: libc.so calls it, and what strdup gives is the program's to free
+for how in -dynamic "-dynamic -pie" "-fPIC -dynamic -pie" -static-pie; do
+    $MCC $how -o $W/ownalloc tests/x64c/ownalloc.c 2>> $W/err
+    is "a program with its own malloc and free ($how)" "$($W/ownalloc 2>&1)" "$(cat tests/x64c/ownalloc.expect)"
+done
 
 # ---- by mcc alone ----
 W=$HERE/$T/dynamic; P=$HERE/$T/pie

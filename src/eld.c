@@ -64,6 +64,7 @@ struct File {
     const char *strtab;
     u32 nsyms, first_global;
     Sym **gsyms; /* by symbol table index, from first_global on */
+    int member;  /* taken out of an archive because something in it was wanted (not with --whole-archive) */
     u32 *lgottp, *ltlsgd; /* local symbols' thread-local slots, by symbol table index (1 + offset), or 0 */
     File *next;
 };
@@ -154,6 +155,13 @@ static u32 machine(void)
     return eld_machine ? eld_machine : opt_arch == ARCH_X64 ? 62 : 183;
 }
 
+/* A member of an archive is taken for one name and brings whatever else its source file defines. If the program
+   defines one of those itself, its definition is the one: with a member for each function, the usual way to build
+   a C library, the member would not have been looked at (a program with its own strlen, abs or malloc, linked
+   against a libc.a whose string.o holds every string function, was "duplicate symbol"). References by name from
+   inside the member go to the program's too. Two members that define one name are still an error. */
+static int loading_member;
+
 static void load_object(const char *name, const u8 *d, size_t len)
 {
     File *f;
@@ -172,6 +180,7 @@ static void load_object(const char *name, const u8 *d, size_t len)
     f->name = name;
     f->d = d;
     f->len = len;
+    f->member = loading_member;
     shoff = r64(d + 0x28);
     shnum = r16(d + 0x3c);
     shstrndx = r16(d + 0x3e);
@@ -230,8 +239,12 @@ static void load_object(const char *name, const u8 *d, size_t len)
         if (s->def == DEFINED || s->def == ABSOLUTE) {
             if (weak || shndx == 0xfff2)
                 continue;
-            if (!s->weak)
-                die("duplicate symbol %s in %s and %s", s->name, s->f ? s->f->name : "?", name);
+            if (!s->weak) {
+                if (f->member && s->f && !s->f->member)
+                    continue; /* the program's own, see loading_member */
+                if (f->member || !s->f || !s->f->member)
+                    die("duplicate symbol %s in %s and %s", s->name, s->f ? s->f->name : "?", name);
+            }
         } else if (s->def == COMMON && shndx == 0xfff2) {
             if (r64(e + 16) > s->size)
                 s->size = r64(e + 16);
@@ -439,8 +452,11 @@ static void each_member(Archive *a, int whole)
                     for (f = files; f; f = f->next)
                         if (strcmp(f->name, full) == 0 && (a->thin || f->d == md))
                             break; /* (by its place too: an archive may hold two members of one name, as `ar rcs lib.a fsck.o refs/fsck.o` makes) */
-                    if (!f)
+                    if (!f) {
+                        loading_member = !whole;
                         load_object(full, md, mlen);
+                        loading_member = 0;
+                    }
                 }
             }
         }
@@ -3190,6 +3206,21 @@ void eld_link_script(const char *out_path, const char *script_path, const char *
 /* Is the symbol found only when the program is loaded? One that a shared object given to the link defines; and
    in a shared object, one that is not defined here at all, or is defined and exported and so may be defined again
    by the program or an object loaded before this one (unless -Bsymbolic says our own definition is meant). */
+/* --export-dynamic-symbol=PATTERN, in a shared object: these names stay the program's to define again, whatever
+   -Bsymbolic says (the C library is linked -Bsymbolic-functions, and the allocator is named so: a program with its
+   own malloc and free gets from strdup or getline what its free can take). */
+static const char **ld_preempt;
+static u32 ld_npreempt;
+
+static int preempt_match(const char *name)
+{
+    u32 k;
+    for (k = 0; k < ld_npreempt; k++)
+        if (glob_match(ld_preempt[k], name))
+            return 1;
+    return 0;
+}
+
 static int dyn_ext(Sym *s)
 {
     if (!dyn_out)
@@ -3202,7 +3233,7 @@ static int dyn_ext(Sym *s)
         return !s->lds && s->vis != 2;
     if (s->def != DEFINED || s->vis || !s->exported)
         return 0;
-    return !(ld_symbolic || (ld_symbolic_functions && s->type == 2));
+    return !(ld_symbolic || (ld_symbolic_functions && s->type == 2)) || preempt_match(s->name);
 }
 
 static int dyn_addr_like(File *f, u32 idx, Sym *gs)
@@ -4393,7 +4424,10 @@ int elf_ld_main(int argc, char **argv)
             ld_export_file(argv[++i]);
         else if ((strcmp(a, "-rpath-link") == 0 || strcmp(a, "--rpath-link") == 0) && i + 1 < argc)
             i++;
-        else if (strcmp(a, "-Bsymbolic") == 0)
+        else if (strncmp(a, "--export-dynamic-symbol=", 24) == 0 || (strcmp(a, "--export-dynamic-symbol") == 0 && i + 1 < argc)) {
+            ld_preempt = (const char **)xrealloc((void *)ld_preempt, (ld_npreempt + 1) * sizeof(char *));
+            ld_preempt[ld_npreempt++] = a[23] ? a + 24 : argv[++i];
+        } else if (strcmp(a, "-Bsymbolic") == 0)
             ld_symbolic = 1;
         else if (strcmp(a, "--no-apply-dynamic-relocs") == 0)
             ld_apply_dyn = 0;

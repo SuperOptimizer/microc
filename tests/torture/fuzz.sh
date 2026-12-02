@@ -42,7 +42,8 @@ done_() { # status text; keeps the directory only for a BUG
     BUG) echo "$*" > "$d/verdict" ;;
     *)
         for f in t.c driver.c func.c init.h ref1 ref2 san ref1.out ref2.out san.out san.err gen.err cc.err verdict \
-            m.O0 m.O1 m.O2 m.O3 m.O3n m.Os out.O0 out.O1 out.O2 out.O3 out.O3n out.Os cc.O0 cc.O1 cc.O2 cc.O3 cc.O3n cc.Os; do
+            m.O0 m.O1 m.O2 m.O3 m.O3n m.Os out.O0 out.O1 out.O2 out.O3 out.O3n out.Os cc.O0 cc.O1 cc.O2 cc.O3 cc.O3n cc.Os \
+            m.O2f m.O3f m.O3nf out.O2f out.O3f out.O3nf cc.O2f cc.O3f cc.O3nf; do
             rm -f "$d/$f"
         done
         rmdir "$d" 2>/dev/null
@@ -78,6 +79,8 @@ fi
 for lv in $LEVELS; do
     case $lv in
     O3n) fl="-O3 -march=native" ;;
+    O3nf) fl="-O3 -march=native -ffast-math" ;;
+    O[0123s]f) fl="-${lv%f} -ffast-math" ;; # (the programs are integer ones: fast math must change nothing)
     *) fl="-$lv" ;;
     esac
     # shellcheck disable=SC2086

@@ -3,7 +3,6 @@
 # a mcc bug; b missing standard C; c missing GNU extension; d C library gap; e undefined or implementation-defined
 # behaviour, another target or GCC's own workings; f diagnostics only
 Benchmarks/BenchmarkGame/Large/fasta.c	d	CFAIL@O0,CFAIL@O3	Benchmarks/BenchmarkGame/Large/fasta.c:11:2: error: cannot find include file 'err.h'
-Benchmarks/BenchmarkGame/puzzle.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol rand in Benchmarks/BenchmarkGame/puzzle.c and linux-x64/lib/libc.a(stdlib.o)
 Benchmarks/CoyoteBench/huffbench.c	d	CFAIL@O0,CFAIL@O3	Benchmarks/CoyoteBench/huffbench.c:35:2: error: cannot find include file 'memory.h'
 Benchmarks/McGill/misr.c	e	CFAIL@O0,CFAIL@O3	pre-C99 code under a C99+ -std, or a type mcc does not have: Benchmarks/McGill/misr.c:126:9: warning: implicit declaration of function 'seed48' as int seed48()
 Benchmarks/Misc/aarch64-init-cpu-features.c	e	CFAIL@O0,CFAIL@O3	for another target

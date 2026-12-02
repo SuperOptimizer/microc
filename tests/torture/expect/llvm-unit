@@ -33,7 +33,6 @@ UnitTests/Integer/reduce_xor.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_bit_xor_red
 UnitTests/Integer/reductions.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_bit_or_reduce
 UnitTests/Integer/sign.c	e	OUTDIFF@O0,OUTDIFF@O3	attribute bitwidth of the old llvm-gcc (no compiler has it today)
 UnitTests/Integer/sign2.c	e	OUTDIFF@O0,OUTDIFF@O3	attribute bitwidth of the old llvm-gcc (no compiler has it today)
-UnitTests/Integer/structInit.c	e	CFAIL@O0,CFAIL@O3	attribute bitwidth of the old llvm-gcc (no compiler has it today)
 UnitTests/Integer/switch.c	e	OUTDIFF@O0,OUTDIFF@O3	attribute bitwidth of the old llvm-gcc (no compiler has it today)
 UnitTests/Integer/test4.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_bit_concat
 UnitTests/Integer/test_part_set.c	e	CFAIL@O0,CFAIL@O3	builtins of the old llvm-gcc

@@ -37,8 +37,6 @@ gcc.dg/torture/builtin-cproj-2.c	c	CFAIL@O3	builtin __builtin_cprojf
 gcc.dg/torture/builtin-ctype-1.c	e	CFAIL@O3	expects a call to be optimised away: mcc: undefined symbol: link_failure_isalnum (first needed by gcc.dg/torture/builtin-ctype-1.c)
 gcc.dg/torture/builtin-ctype-2.c	e	CFAIL@O3	expects a call to be optimised away: mcc: undefined symbol: link_failure_isdigit_cst_true (first needed by gcc.dg/torture/builtin-ctype-2.c)
 gcc.dg/torture/builtin-explog-1.c	e	CFAIL@O0,CFAIL@O3	expects a call to be optimised away: mcc: undefined symbol: link_failure_expXexp (first needed by gcc.dg/torture/builtin-explog-1.c)
-gcc.dg/torture/builtin-fp-int-inexact-c23.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol floorl in gcc.dg/torture/builtin-fp-int-inexact-c23.c and linux-x64/lib/libc.a(math99_x64.o)
-gcc.dg/torture/builtin-fp-int-inexact.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol floorl in gcc.dg/torture/builtin-fp-int-inexact.c and linux-x64/lib/libc.a(math99_x64.o)
 gcc.dg/torture/builtin-frexp-1.c	e	CFAIL@O0,CFAIL@O3	expects a call to be optimised away: mcc: undefined symbol: link_error (first needed by gcc.dg/torture/builtin-frexp-1.c)
 gcc.dg/torture/builtin-integral-1.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_lceil
 gcc.dg/torture/builtin-iseqsig-1.c	e	RFAIL@O0,RFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
@@ -59,8 +57,8 @@ gcc.dg/torture/builtin-math-8.c	e	CFAIL@O0,CFAIL@O3	expects a call to be optimis
 gcc.dg/torture/builtin-minmax-1.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_lceilf
 gcc.dg/torture/builtin-modf-1.c	e	CFAIL@O0,CFAIL@O3	expects a call to be optimised away: mcc: undefined symbol: link_error (first needed by gcc.dg/torture/builtin-modf-1.c)
 gcc.dg/torture/builtin-nonneg-1.c	c	CFAIL@O0,CFAIL@O3	builtin mcc: undefined symbol: __builtin_llfloorl (first needed by gcc.dg/torture/builtin-nonneg-1.c)
-gcc.dg/torture/builtin-noret-1.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol _exit in gcc.dg/torture/builtin-noret-1.c and linux-x64/lib/libc.a(lxsys.o)
-gcc.dg/torture/builtin-noret-2.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol _exit in gcc.dg/torture/builtin-noret-2.c and linux-x64/lib/libc.a(lxsys.o)
+gcc.dg/torture/builtin-noret-1.c	e	CFAIL@O0,CFAIL@O3	expects a call to be optimised away: mcc: undefined symbol: link_failure (first needed by gcc.dg/torture/builtin-noret-1.c)
+gcc.dg/torture/builtin-noret-2.c	e	CFAIL@O0,CFAIL@O3	expects a call to be optimised away: mcc: undefined symbol: link_failure (first needed by gcc.dg/torture/builtin-noret-2.c)
 gcc.dg/torture/builtin-power-1.c	e	CFAIL@O0,CFAIL@O3	expects a call to be optimised away: mcc: undefined symbol: link_failure_pow_x_pow (first needed by gcc.dg/torture/builtin-power-1.c)
 gcc.dg/torture/builtin-round-roundeven.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_roundeven
 gcc.dg/torture/builtin-rounding-1.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_lfloor
@@ -144,7 +142,6 @@ gcc.dg/torture/float64x-tg-2.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constant
 gcc.dg/torture/float64x-tg-3.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
 gcc.dg/torture/float64x-tg.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
 gcc.dg/torture/floatn-convert.c	b	CFAIL@O0,CFAIL@O3	_FloatN types, their constants and functions (C23 Annex H)
-gcc.dg/torture/fp-double-convert-float-1.c	e	RFAIL@O0,RFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
 gcc.dg/torture/fp-int-convert-2.c	e	CFAIL@O0,CFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
 gcc.dg/torture/fp-int-convert-double.c	e	CFAIL@O0,CFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
 gcc.dg/torture/fp-int-convert-float.c	e	CFAIL@O0,CFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
@@ -171,8 +168,6 @@ gcc.dg/torture/fp-int-convert-timode-2.c	e	CFAIL@O0,CFAIL@O3	needs the floating-
 gcc.dg/torture/fp-int-convert-timode-3.c	e	CFAIL@O0,CFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
 gcc.dg/torture/fp-int-convert-timode-4.c	e	CFAIL@O0,CFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
 gcc.dg/torture/fp-int-convert-timode.c	e	CFAIL@O0,CFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
-gcc.dg/torture/fp-uint64-convert-double-1.c	e	RFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
-gcc.dg/torture/fp-uint64-convert-double-2.c	e	RFAIL@O3	needs the floating-point environment (exception flags, rounding modes, errno of the math functions): mcc compiles with fast math
 gcc.dg/torture/hardbool-5a.c	c	RFAIL@O0,RFAIL@O3	attribute hardbool
 gcc.dg/torture/hardbool-i-5a.c	c	RFAIL@O0,RFAIL@O3	attribute hardbool
 gcc.dg/torture/hardbool-i.c	c	RFAIL@O0,RFAIL@O3	attribute hardbool
@@ -245,7 +240,6 @@ gcc.dg/torture/pr53589.c	c	CFAIL@O0,CFAIL@O3	asm goto
 gcc.dg/torture/pr54127.c	c	CFAIL@O0,CFAIL@O3	asm goto
 gcc.dg/torture/pr57147-2.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_longjmp
 gcc.dg/torture/pr58670.c	c	CFAIL@O0,CFAIL@O3	asm goto
-gcc.dg/torture/pr59330.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol free in gcc.dg/torture/pr59330.c and linux-x64/lib/libc.a(stdlib.o)
 gcc.dg/torture/pr61772.c	c	CFAIL@O0,CFAIL@O3	asm goto
 gcc.dg/torture/pr67609.c	c	CFAIL@O0,CFAIL@O3	GNU vectors (conversions, comparisons, vector with scalar, subscripts): gcc.dg/torture/pr67609.c:18:21: error: incompatible types in assignment
 gcc.dg/torture/pr67619.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_unwind_init

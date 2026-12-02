@@ -25,6 +25,8 @@ function is(c, why) { cat = c; if (why != "") $4 = why }
     else if (n ~ /cdivchk/) is("d", "complex division without the scaling of C Annex G")
     else if (n ~ /builtin-types-compatible-p/) is("a", "two enumerated types are compatible: an enumeration is its integer type in mcc")
     else if (n ~ /-chk-1\.c|chk\.c/ && $3 !~ /@O0/) is("e", "expects GCC to replace the checking call by a simpler one (puts, putchar, fputs) when optimising")
+    else if (n ~ /limits-caselabels/) is("a", "a switch of 100000 labels on one statement: the optimiser takes minutes (simplify_cfg, a block of that many ways in); compiles at -O0")
+    else if (n ~ /tst\/paranoia/) is("e", "lcc's expected output is of x87 extended arithmetic: mcc prints what gcc prints on x86-64")
     else if (n ~ /execute\/builtins\/u?abs-1\.c/) is("c", "-fno-builtin-abs: mcc has no way to turn the built-in handling of one library function off")
     else if (n ~ /execute\/builtins\/strncmp\.c/) is("e", "expects GCC to fold strncmp of length 0 without optimising: the suite's own strncmp returns what it never set")
     else if (n ~ /execute\/builtins\// && $3 ~ /RFAIL/ && $3 !~ /@O0/) is("e", "expects GCC's inline expansion of the library function: the suite's own definition of it aborts when main calls it while optimising")

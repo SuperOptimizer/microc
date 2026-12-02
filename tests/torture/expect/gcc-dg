@@ -2,18 +2,13 @@
 # name, category, what happens at which level, why; tab separated. The categories (tests/torture/classify.awk):
 # a mcc bug; b missing standard C; c missing GNU extension; d C library gap; e undefined or implementation-defined
 # behaviour, another target or GCC's own workings; f diagnostics only
-gcc.dg/c11-attr-syntax-3.c	e	CFAIL@O0,CFAIL@O3	pre-C99 code under a C99+ -std, or a type mcc does not have: gcc.dg/c11-attr-syntax-3.c:6:1: error: type specifier missing, defaults to 'int'; ISO C99 and later do not support implicit int
 gcc.dg/c11-complex-1.c	c	CFAIL@O0,CFAIL@O3	complex: gcc.dg/c11-complex-1.c:15:33: error: initializer is not a constant
 gcc.dg/c11-complit-3.c	b	CFAIL@O0,CFAIL@O3	gcc.dg/c11-complit-3.c:6:13: error: expected expression before 'static'
-gcc.dg/c11-typeof-1.c	b	CFAIL@O0,CFAIL@O3	gcc.dg/c11-typeof-1.c:5:5: error: invalid type specifier
 gcc.dg/c11-typeof-2.c	e	CFAIL@O0,CFAIL@O3	pre-C99 code under a C99+ -std, or a type mcc does not have: gcc.dg/c11-typeof-2.c:8:1: error: type specifier missing, defaults to 'int'; ISO C99 and later do not support implicit int
 gcc.dg/c11-uni-string-1.c	b	CFAIL@O0,CFAIL@O3	gcc.dg/c11-uni-string-1.c:56:2: error: #error "__STDC_UTF_16__ not defined"
 gcc.dg/c23-attr-reproducible-5.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_has_attribute
-gcc.dg/c23-attr-syntax-8.c	e	CFAIL@O0,CFAIL@O3	pre-C99 code under a C99+ -std, or a type mcc does not have: gcc.dg/c23-attr-syntax-8.c:6:1: error: type specifier missing, defaults to 'int'; ISO C99 and later do not support implicit int
 gcc.dg/c23-attr-unsequenced-5.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_has_attribute
 gcc.dg/c23-auto-2.c	b	CFAIL@O0,CFAIL@O3	C23: gcc.dg/c23-auto-2.c:12:8: error: unexpected storage class
-gcc.dg/c23-bool-1.c	b	CFAIL@O0,CFAIL@O3	C23: gcc.dg/c23-bool-1.c:33:7: error: no association matches the type
-gcc.dg/c23-bool-2.c	b	CFAIL@O0,CFAIL@O3	C23: gcc.dg/c23-bool-2.c:21:2: error: #error "true not 1 in #if"
 gcc.dg/c23-bool-limits-1.c	b	CFAIL@O0,CFAIL@O3	C23: gcc.dg/c23-bool-limits-1.c:8:3: error: #error "missing BOOL_MAX"
 gcc.dg/c23-complex-3.c	c	CFAIL@O0,CFAIL@O3	complex: gcc.dg/c23-complex-3.c:11:4: error: invalid operand to increment
 gcc.dg/c23-complex-4.c	c	CFAIL@O0,CFAIL@O3	complex: gcc.dg/c23-complex-4.c:11:4: error: invalid operand to increment
@@ -25,7 +20,6 @@ gcc.dg/c23-constexpr-2b.c	e	CFAIL@O0,CFAIL@O3	pre-C99 code under a C99+ -std, or
 gcc.dg/c23-constexpr-4.c	e	CFAIL@O0,CFAIL@O3	pre-C99 code under a C99+ -std, or a type mcc does not have: gcc.dg/c23-constexpr-4.c:5:1: error: type specifier missing, defaults to 'int'; ISO C99 and later do not support implicit int
 gcc.dg/c23-constexpr-5.c	e	CFAIL@O0,CFAIL@O3	pre-C99 code under a C99+ -std, or a type mcc does not have: gcc.dg/c23-constexpr-5.c:5:1: error: type specifier missing, defaults to 'int'; ISO C99 and later do not support implicit int
 gcc.dg/c23-constexpr-8.c	e	CFAIL@O0,CFAIL@O3	pre-C99 code under a C99+ -std, or a type mcc does not have: gcc.dg/c23-constexpr-8.c:7:1: error: type specifier missing, defaults to 'int'; ISO C99 and later do not support implicit int
-gcc.dg/c23-digit-separators-1.c	b	CFAIL@O0,CFAIL@O3	C23: gcc.dg/c23-digit-separators-1.c:5:20: error: expected ')' before ''45''
 gcc.dg/c23-empty-init-1.c	b	CFAIL@O0,CFAIL@O3	C23: gcc.dg/c23-empty-init-1.c:10:10: error: expected expression before '}'
 gcc.dg/c23-enum-1.c	b	CFAIL@O0,CFAIL@O3	C23: gcc.dg/c23-enum-1.c:18:24: error: conflicting types for 'e1v'
 gcc.dg/c23-float-1.c	b	CFAIL@O0,CFAIL@O3	C23: gcc.dg/c23-float-1.c:8:2: error: #error "FLT_NORM_MAX undefined"
@@ -65,16 +59,11 @@ gcc.dg/c23-tag-composite-6.c	b	CFAIL@O0,CFAIL@O3	C23: gcc.dg/c23-tag-composite-6
 gcc.dg/c23-tag-enum-7.c	b	CFAIL@O0,CFAIL@O3	C23: gcc.dg/c23-tag-enum-7.c:15:23: error: 'UINT_WIDTH' undeclared
 gcc.dg/c23-tag-incomplete-2.c	b	CFAIL@O0,CFAIL@O3	C23: gcc.dg/c23-tag-incomplete-2.c:11:28: error: conflicting types for 't'
 gcc.dg/c23-typeof-1.c	b	CFAIL@O0,CFAIL@O3	C23: gcc.dg/c23-typeof-1.c:104:33: error: integer constant expression required
-gcc.dg/c23-unproto-3.c	b	CFAIL@O0,CFAIL@O3	C23: gcc.dg/c23-unproto-3.c:17:1: error: static assertion failed
 gcc.dg/c23-unreachable-1.c	b	CFAIL@O0,CFAIL@O3	C23: gcc.dg/c23-unreachable-1.c:8:2: error: #error "unreachable not defined"
 gcc.dg/c23-utf8char-1.c	b	CFAIL@O0,CFAIL@O3	C23: gcc.dg/c23-utf8char-1.c:28:2: error: #error "UTF-8 constants not unsigned in preprocessor"
 gcc.dg/c23-utf8str-type.c	b	CFAIL@O0,CFAIL@O3	C23: gcc.dg/c23-utf8str-type.c:5:1: error: static assertion failed: UTF-8 string literals have an unexpected type
-gcc.dg/c2y-align-1.c	e	CFAIL@O0,CFAIL@O3	pre-C99 code under a C99+ -std, or a type mcc does not have: gcc.dg/c2y-align-1.c:5:9: error: call to undeclared function 'alignof'; ISO C99 and later do not support implicit function declarations
-gcc.dg/c2y-byte-alias-1.c	e	CFAIL@O0,CFAIL@O3	pre-C99 code under a C99+ -std, or a type mcc does not have: gcc.dg/c2y-byte-alias-1.c:8:1: error: type specifier missing, defaults to 'int'; ISO C99 and later do not support implicit int
-gcc.dg/c2y-byte-alias-2.c	e	CFAIL@O0,CFAIL@O3	pre-C99 code under a C99+ -std, or a type mcc does not have: gcc.dg/c2y-byte-alias-2.c:11:1: error: type specifier missing, defaults to 'int'; ISO C99 and later do not support implicit int
-gcc.dg/c2y-byte-alias-3.c	e	CFAIL@O0,CFAIL@O3	pre-C99 code under a C99+ -std, or a type mcc does not have: gcc.dg/c2y-byte-alias-3.c:9:1: error: type specifier missing, defaults to 'int'; ISO C99 and later do not support implicit int
 gcc.dg/c2y-complex-1.c	c	CFAIL@O0,CFAIL@O3	complex: gcc.dg/c2y-complex-1.c:15:9: error: invalid operand to increment
-gcc.dg/c2y-digit-separators-1.c	b	CFAIL@O0,CFAIL@O3	C2y: gcc.dg/c2y-digit-separators-1.c:5:17: error: invalid integer constant '0o3'
+gcc.dg/c2y-digit-separators-1.c	b	CFAIL@O0,CFAIL@O3	C2y: gcc.dg/c2y-digit-separators-1.c:5:17: error: invalid integer constant '0o3'703'
 gcc.dg/c2y-generic-1.c	b	CFAIL@O0,CFAIL@O3	C2y: gcc.dg/c2y-generic-1.c:5:27: error: expected expression before 'const'
 gcc.dg/c2y-if-decls-5.c	b	CFAIL@O0,CFAIL@O3	C2y: gcc.dg/c2y-if-decls-5.c:14:7: error: expected expression before 'auto'
 gcc.dg/c2y-if-decls-6.c	b	CFAIL@O0,CFAIL@O3	C2y: gcc.dg/c2y-if-decls-6.c:14:7: error: expected expression before 'int'
@@ -86,9 +75,7 @@ gcc.dg/c2y-named-loops-6.c	b	CFAIL@O0,CFAIL@O3	C2y: gcc.dg/c2y-named-loops-6.c:2
 gcc.dg/c2y-octal-constants-1.c	b	CFAIL@O0,CFAIL@O3	C2y: gcc.dg/octal-constants-1.c:144:6: error: invalid integer constant '0o1307'
 gcc.dg/c90-digraph-1.c	e	RFAIL@O0,RFAIL@O3	C90 before the 1994 amendment: digraphs and p+ are no tokens there
 gcc.dg/c90-float-1.c	b	CFAIL@O0,CFAIL@O3	gcc.dg/c90-float-1.c:128:2: error: #error "FLT_EVAL_METHOD defined"
-gcc.dg/c90-hexfloat-2.c	e	RFAIL@O0,RFAIL@O3	C90 before the 1994 amendment: digraphs and p+ are no tokens there
 gcc.dg/c99-complit-1.c	e	RFAIL@O3	compares the addresses of compound literals of a loop body across iterations: their lifetime has ended
-gcc.dg/c99-const-expr-13.c	b	CFAIL@O0,CFAIL@O3	gcc.dg/c99-const-expr-13.c:14:25: error: array size is negative
 gcc.dg/c99-float-1.c	b	CFAIL@O0,CFAIL@O3	gcc.dg/c99-float-1.c:136:2: error: #error "FLT_DECIMAL_DIG defined"
 gcc.dg/c99-func-3.c	e	RFAIL@O0,RFAIL@O3	expects __func__ and a string literal of the same text at different addresses
 gcc.dg/c99-stdint-7.c	b	CFAIL@O0,CFAIL@O3	gcc.dg/c99-stdint-7.c:57:2: error: #error "INT8_MIN not usable in #if or wrong value"

@@ -9,8 +9,6 @@ gcc.c-torture/execute/20010605-1.c	c	CFAIL@O0,CFAIL@O3	nested function
 gcc.c-torture/execute/20020411-1.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_conjf
 gcc.c-torture/execute/20020412-1.c	c	RFAIL@O0,RFAIL@O3	a variable length array as a member of a structure; alignment of a function by attribute
 gcc.c-torture/execute/20020720-1.c	e	CFAIL@O3	expects a call to be optimised away: mcc: undefined symbol: link_error (first needed by gcc.c-torture/execute/20020720-1.c)
-gcc.c-torture/execute/20021127-1.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol llabs in gcc.c-torture/execute/20021127-1.c and linux-x64/lib/libc.a(posix.o)
-gcc.c-torture/execute/20030216-1.c	e	CFAIL@O3	expects a call to be optimised away: mcc: undefined symbol: link_error (first needed by gcc.c-torture/execute/20030216-1.c)
 gcc.c-torture/execute/20030323-1.c	c	CFAIL@O0,CFAIL@O3	gcc.c-torture/execute/20030323-1.c:8:18: error: only the current frame can be asked for
 gcc.c-torture/execute/20030501-1.c	c	CFAIL@O0,CFAIL@O3	nested function
 gcc.c-torture/execute/20031003-1.c	e	RFAIL@O0,RFAIL@O3	a float converted to an int that cannot hold it: undefined
@@ -29,7 +27,6 @@ gcc.c-torture/execute/20061220-1.c	c	CFAIL@O0,CFAIL@O3	nested function
 gcc.c-torture/execute/20070614-1.c	c	CFAIL@O0,CFAIL@O3	_Complex of an integer type
 gcc.c-torture/execute/20070919-1.c	c	RFAIL@O0,RFAIL@O3	a variable length array as a member of a structure; alignment of a function by attribute
 gcc.c-torture/execute/20090219-1.c	c	CFAIL@O0,CFAIL@O3	nested function
-gcc.c-torture/execute/20090711-1.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol div in gcc.c-torture/execute/20090711-1.c and linux-x64/lib/libc.a(stdlib.o)
 gcc.c-torture/execute/20230630-2.c	c	RFAIL@O0,RFAIL@O3	attribute scalar_storage_order
 gcc.c-torture/execute/20230630-4.c	c	RFAIL@O0,RFAIL@O3	attribute scalar_storage_order
 gcc.c-torture/execute/920415-1.c	c	CFAIL@O0,CFAIL@O3	nested function
@@ -41,7 +38,6 @@ gcc.c-torture/execute/921017-1.c	c	CFAIL@O0,CFAIL@O3	nested function
 gcc.c-torture/execute/921215-1.c	c	CFAIL@O0,CFAIL@O3	nested function
 gcc.c-torture/execute/931002-1.c	c	CFAIL@O0,CFAIL@O3	nested function
 gcc.c-torture/execute/960512-1.c	c	CFAIL@O0,CFAIL@O3	GNU vectors (conversions, comparisons, vector with scalar, subscripts): gcc.c-torture/execute/960512-1.c:21:5: error: scalar value required
-gcc.c-torture/execute/960909-1.c	d	CFAIL@O0,CFAIL@O3	mcc: duplicate symbol ffs in gcc.c-torture/execute/960909-1.c and linux-x64/lib/libc.a(posix.o)
 gcc.c-torture/execute/990208-1.c	e	RFAIL@O3	expects what GCC's optimiser does with label addresses and __builtin_constant_p
 gcc.c-torture/execute/990413-2.c	c	CFAIL@O0,CFAIL@O3	inline assembly: gcc.c-torture/execute/990413-2.c:19:9: error: unsupported asm output operand
 gcc.c-torture/execute/991014-1.c	e	RFAIL@O0,RFAIL@O3	an object larger than half the address space

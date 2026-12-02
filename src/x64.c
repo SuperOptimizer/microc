@@ -6791,6 +6791,65 @@ static void jt_plan(void)
     free(seen);
 }
 
+/* A block that ends "jcc T" and falls into a block that is nothing but "jmp L", L the top of the loop the two are in
+   (at or above them; T further up, or below): the way back was two branches a trip. Made "jncc L" and "jmp T" (no
+   jump where T follows). The block of the jump is one an edge was split into (copies that came to nothing); only
+   where nothing else jumps to it. A dot product loop whose exit stood above it: 9 instructions an element, now 8.
+   MCC_NOBRBACK: off. */
+static void br_back(void)
+{
+    static int off = -1;
+    u32 *refs, k, i;
+    if (off < 0)
+        off = getenv("MCC_NOBRBACK") != 0;
+    if (off || mf.nblk < 2)
+        return;
+    refs = (u32 *)xmalloc(mf.nblk * sizeof(u32));
+    memset(refs, 0, mf.nblk * sizeof(u32));
+    for (k = 0; k < mf.nblk; k++) {
+        for (i = 0; i < mf.blk[k].nsucc; i++)
+            if (mf.blk[k].succ[i] < mf.nblk && mf.blk[k].succ[i] != k + 1)
+                refs[mf.blk[k].succ[i]]++;
+        for (i = mf.blk[k].first; i < mf.blk[k].first + mf.blk[k].n; i++)
+            if ((mf.ins[i].op == X_JCC || mf.ins[i].op == X_JMP) && (u32)mf.ins[i].imm < mf.nblk)
+                refs[(u32)mf.ins[i].imm]++;
+    }
+    for (k = 0; k + 1 < mf.nblk; k++) {
+        MBlock *x = &mf.blk[k], *y = &mf.blk[k + 1];
+        MIns *jc, *jm;
+        u32 t, l, e = y->first + y->n;
+        if (!x->n || !y->n || refs[k + 1])
+            continue;
+        jc = &mf.ins[x->first + x->n - 1];
+        jm = &mf.ins[e - 1];
+        if (jc->op != X_JCC || jm->op != X_JMP)
+            continue;
+        for (i = y->first; i + 1 < e; i++) {
+            const MIns *m = &mf.ins[i];
+            if (!(m->op == X_MOV && m->d != NOREG && m->s0 != NOREG && loc_of(m->d) == loc_of(m->s0)))
+                break;
+        }
+        if (i + 1 < e)
+            continue;
+        t = (u32)jc->imm;
+        l = (u32)jm->imm;
+        if (l > k || t == k + 1 || l == k + 1 || t == l || !(t > k || t < l))
+            continue;
+        jc->cc ^= 1;
+        jc->imm = l;
+        jm->imm = t;
+        for (i = 0; i < x->nsucc; i++)
+            if (x->succ[i] == t)
+                x->succ[i] = l;
+        for (i = 0; i < y->nsucc; i++)
+            if (y->succ[i] == l)
+                y->succ[i] = t;
+        if (t == k + 2)
+            y->n--; /* (it falls into T) */
+    }
+    free(refs);
+}
+
 /* The end of a root: the value less the least constant as an index, the values outside sent where the tree sent
    them, and the jump. r10 and r11 are free here (no instruction is under way). */
 static void jt_emit(JTab *jt)
@@ -8548,6 +8607,7 @@ void x64_gen(Func *fn, Obj *o)
         }
     } else if (mf.cs_n)
         qsort(mf.cs_list, mf.cs_n / 3, 3 * sizeof(u32), cs_cmp);
+    br_back();
     jt_plan();
     for (k = 0; k < mf.nblk; k++) {
         MBlock *mb = &mf.blk[k];

@@ -2174,6 +2174,13 @@ static void binop(int op, Expr *l, Expr *r, u32 loc)
                 nsw_fns[nsw_at % NNSW] = F;
                 nsw_blks[nsw_at++ % NNSW] = F->cur;
             }
+            /* an int product of the program's did not wrap either (x86-64 host; it may stand as a shift: i * 16):
+               opt.c's iv_widen carries a sign extension through it, (long)((j * 256 + k) * 16) */
+            if (irop == OP_MUL && t->kind == TY_INT && it == IT_I32 && l->v >= nins0 && ni->blk && opt_arch == ARCH_X64 &&
+                !cur_fn_dev && !opt_dev_parse && !opt_cuda && !opt_wrapv &&
+                ((ni->op == OP_MUL && ((ni->a == la && ni->b == rb) || (ni->a == rb && ni->b == la))) ||
+                 (ni->op == OP_SHL && (ni->a == la || ni->a == rb) && ir_is_const(F, ni->b, &c1) && c1 < 31)))
+                ni->flags |= IF_NSW;
         }
         if (t->kind == TY_FLOAT16)
             l->v = h_round(l->v);

@@ -5565,19 +5565,134 @@ static int ivw_fits(int rel, u32 o, i64 c)
     return rel == 4 && konst && kv + c >= -0x7fffffffL - 1;
 }
 
+/* ---- a sign extension carried through sums and products that did not wrap ----
+   (long)((j * 256 + k) * 16), an index worked out in ints: where the program added and multiplied ints (IF_NSW, the
+   instructions standing where it did) nothing wrapped, so the extension of the result is the same sums and products
+   of the extended operands, in 64 bits. With a counter that iv_widen makes 64 bits wide among them the extension
+   of the counter is gone and what is left is linear in it (iv_reduce: a counter of its own). The copy of a block
+   with such indices (ultra's gemm_task: pb + (jj * KC + k) * 16) was 14 instructions a vector, now 5.
+   ivw_tree: is e such an expression, with a counter in it (*has)? role: iv_widen's (0: not a counter's value).
+   Only sums and products used once (ivw_uses): one used as an int too would be worked out twice, in 32 bits and in
+   64 (bounds tests on z + a, y + b beside the index made of them: 3% more instructions, not fewer).
+   MCC_NOIVWTREE: off. */
+#define IVW_DEPTH 5
+static u32 *ivw_uses;
+static int ivw_tree(u32 e, const u32 *role, u32 nins0, const u8 *live, int depth, int *has)
+{
+    Ins *i;
+    u64 c;
+    e = ir_resolve(f, e);
+    i = &f->ins[e];
+    if (i->ty != IT_I32)
+        return 0;
+    if (e < nins0 && role[e]) {
+        if (!live[role[e] / 2 - 1])
+            return 0;
+        *has = 1;
+        return 1;
+    }
+    if (ir_is_const(f, e, &c))
+        return 1;
+    if (depth < IVW_DEPTH && i->blk && (i->flags & IF_NSW) && !opt_wrapv && e < nins0 && ivw_uses[e] == 1 &&
+        (i->op == OP_ADD || i->op == OP_SUB || i->op == OP_MUL || (i->op == OP_SHL && ir_is_const(f, ir_resolve(f, i->b), &c) && c < 31))) {
+        int ha = 0, hb = 0;
+        if (!ivw_tree(i->a, role, nins0, live, depth + 1, &ha))
+            return 0;
+        if (i->op != OP_SHL && !ivw_tree(i->b, role, nins0, live, depth + 1, &hb))
+            return 0;
+        if (ha || hb) {
+            *has = 1;
+            return 1;
+        }
+    }
+    return i->blk != 0; /* any other int: extended as it is */
+}
+
+/* the counters the tree e is widened for: tuse[k]++ */
+static void ivw_mark(u32 e, const u32 *role, u32 nins0, const u8 *live, u32 *tuse, int depth)
+{
+    Ins *i;
+    u64 c;
+    int has = 0;
+    e = ir_resolve(f, e);
+    if (e < nins0 && role[e] && live[role[e] / 2 - 1]) {
+        tuse[role[e] / 2 - 1]++;
+        return;
+    }
+    i = &f->ins[e];
+    if (ir_is_const(f, e, &c) || !(depth < IVW_DEPTH && i->blk && (i->flags & IF_NSW) && !opt_wrapv && e < nins0 && ivw_uses[e] == 1 &&
+        (i->op == OP_ADD || i->op == OP_SUB || i->op == OP_MUL || (i->op == OP_SHL && ir_is_const(f, ir_resolve(f, i->b), &c) && c < 31)) &&
+        ivw_tree(e, role, nins0, live, depth, &has) && has))
+        return;
+    ivw_mark(i->a, role, nins0, live, tuse, depth + 1);
+    if (i->op != OP_SHL)
+        ivw_mark(i->b, role, nins0, live, tuse, depth + 1);
+}
+
+/* (the extensions made of values that are no counters, so that each is made once) */
+#define IVW_LEAVES 64
+static u32 ivw_leaf[IVW_LEAVES], ivw_leafx[IVW_LEAVES], ivw_nleaf;
+
+/* the 64-bit value of the tree e, its new instructions put in front of pos; wide[r]: the 64-bit value of role r */
+static u32 ivw_build(u32 e, const u32 *role, u32 nins0, const u8 *live, const u32 *wide, u32 pos, int depth)
+{
+    Ins *i;
+    u64 c;
+    u32 a, b, n;
+    int has = 0;
+    e = ir_resolve(f, e);
+    if (e < nins0 && role[e] && live[role[e] / 2 - 1])
+        return wide[role[e]];
+    if (ir_is_const(f, e, &c))
+        return ir_const(f, IT_I64, (u64)(i64)(i32)(u32)c);
+    i = &f->ins[e];
+    if (depth < IVW_DEPTH && i->blk && (i->flags & IF_NSW) && !opt_wrapv && e < nins0 && ivw_uses[e] == 1 &&
+        (i->op == OP_ADD || i->op == OP_SUB || i->op == OP_MUL || (i->op == OP_SHL && ir_is_const(f, ir_resolve(f, i->b), &c) && c < 31)) &&
+        ivw_tree(e, role, nins0, live, depth, &has) && has) {
+        int op = i->op;
+        u32 ea = i->a, eb = i->b;
+        a = ivw_build(ea, role, nins0, live, wide, pos, depth + 1);
+        b = op == OP_SHL ? ir_const(f, IT_I64, c) : ivw_build(eb, role, nins0, live, wide, pos, depth + 1);
+        n = ir_raw(f, op, IT_I64, a, b);
+        ir_insert_before(f, pos, n);
+        return n;
+    }
+    /* a value of its own: extended where it is made (in front of the loop, if it is made there), once */
+    for (a = 0; a < ivw_nleaf; a++)
+        if (ivw_leaf[a] == e)
+            return ivw_leafx[a];
+    i = &f->ins[e];
+    n = ir_raw(f, OP_SEXT32, IT_I64, e, 0);
+    b = i->op == OP_PHI ? f->blk[i->blk].first : i->next;
+    while (b && f->ins[b].op == OP_PARAM)
+        b = f->ins[b].next; /* (the parameters stay together) */
+    if (b)
+        ir_insert_before(f, b, n);
+    else
+        ir_append(f, i->blk, n);
+    if (ivw_nleaf < IVW_LEAVES) {
+        ivw_leaf[ivw_nleaf] = e;
+        ivw_leafx[ivw_nleaf++] = n;
+    }
+    return n;
+}
+
 static void iv_widen(Func *fn)
 {
-    static int off = -1, log, nonsw;
+    static int off = -1, log, nonsw, notree;
     struct Cand {
         u32 h, phi, next, pre, lat, uses, w, wn, li; /* li: which of the header's predecessors is the way back */
         i64 c;
         int nonneg;
     } cand[IVW_MAX];
     u32 nc = 0, k, b, v, nx, *role, *hit, *hitk, *hitr, nhit = 0, nins0, done = 0;
+    u32 tuse[IVW_MAX], wide[2 * IVW_MAX + 4];
+    u8 live[IVW_MAX];
     if (off < 0) {
         off = getenv("MCC_NOIVWIDEN") != 0;
         log = getenv("MCC_IVWLOG") != 0;
         nonsw = getenv("MCC_NONSWIV") != 0;
+        notree = getenv("MCC_NOIVWTREE") != 0;
     }
     if (off || fn->nins > 400000)
         return;
@@ -5702,6 +5817,12 @@ static void iv_widen(Func *fn)
         else
             role[cand[k].phi] = 2 * k + 2, role[cand[k].next] = 2 * k + 3;
     }
+    for (k = 0; k < nc; k++) {
+        live[k] = cand[k].h != 0;
+        tuse[k] = 0;
+    }
+    ivw_nleaf = 0;
+    ivw_uses = count_uses(&nx);
     for (b = 1; b < f->nblk; b++) {
         if (f->blk[b].term == TERM_NONE)
             continue;
@@ -5717,16 +5838,25 @@ static void iv_widen(Func *fn)
                 u32 x = ir_resolve(f, f->ins[a].a);
                 u64 kv, iv;
                 struct Cand *cd;
-                if (x >= nins0 || !role[x] || !ir_is_const(f, ir_resolve(f, f->ins[a].b), &kv) || !((u32)kv >> 31))
+                if (x < nins0 && role[x] && ir_is_const(f, ir_resolve(f, f->ins[a].b), &kv) && ((u32)kv >> 31) &&
+                    (cd = &cand[role[x] / 2 - 1])->h && cd->c >= 0 &&
+                    (cd->nonneg || (cd->lat != 0xffffffffU && ir_is_const(f, ir_resolve(f, f->xargs[f->ins[cd->phi].a + cd->lat]), &iv) &&
+                                    (i64)(i32)(u32)iv + (i64)(i32)(u32)kv >= -0x7fffffffL - 1))) {
+                    hitk[nhit] = (u32)kv;
+                    a = x;
+                } else if (notree) {
                     continue;
-                cd = &cand[role[x] / 2 - 1];
-                if (!cd->h || cd->c < 0)
-                    continue;
-                if (!cd->nonneg && !(cd->lat != 0xffffffffU && ir_is_const(f, ir_resolve(f, f->xargs[f->ins[cd->phi].a + cd->lat]), &iv) &&
-                                     (i64)(i32)(u32)iv + (i64)(i32)(u32)kv >= -0x7fffffffL - 1))
-                    continue;
-                hitk[nhit] = (u32)kv;
-                a = x;
+                }
+            }
+            if (!notree && i->op == OP_SEXT32 && !hitk[nhit] && a < nins0 && !role[a]) {
+                /* (long)(an int expression with a counter in it) */
+                int has = 0;
+                if (ivw_tree(a, role, nins0, live, 0, &has) && has) {
+                    ivw_mark(a, role, nins0, live, tuse, 0);
+                    hitr[nhit] = 0xffffffffU;
+                    hit[nhit++] = v;
+                }
+                continue;
             }
             if (a >= nins0 || !role[a] || !cand[role[a] / 2 - 1].h || (i->op == OP_ZEXT32 && !cand[role[a] / 2 - 1].nonneg))
                 continue;
@@ -5735,9 +5865,12 @@ static void iv_widen(Func *fn)
             hit[nhit++] = v;
         }
     }
+    for (k = 0; k < nc; k++)
+        cand[k].uses += tuse[k];
     for (k = 0; k < nc; k++) {
         u32 h = cand[k].h, w, wn, s, t, tn, init, pj;
         u64 iv;
+        live[k] = 0;
         if (!h || !cand[k].uses)
             continue;
         if (getenv("MCC_IVWMAX")) { /* (debugging: the first so many only) */
@@ -5773,6 +5906,9 @@ static void iv_widen(Func *fn)
             ir_append(f, h, t);
         cand[k].w = w;
         cand[k].wn = wn;
+        live[k] = 1;
+        wide[2 * k + 2] = w;
+        wide[2 * k + 3] = wn;
         cand[k].pre = t;  /* (from here on: the two low halves) */
         cand[k].lat = tn;
         done++;
@@ -5782,6 +5918,13 @@ static void iv_widen(Func *fn)
     }
     for (k = 0; k < nhit; k++) {
         u32 r = hitr[k], with;
+        if (r == 0xffffffffU) {
+            int has = 0;
+            u32 e = ir_resolve(f, f->ins[hit[k]].a);
+            if (ivw_tree(e, role, nins0, live, 0, &has) && has)
+                ir_replace(f, hit[k], ivw_build(e, role, nins0, live, wide, hit[k], 0));
+            continue;
+        }
         if (!cand[r / 2 - 1].uses)
             continue;
         with = r & 1 ? cand[r / 2 - 1].wn : cand[r / 2 - 1].w;
@@ -5799,6 +5942,7 @@ static void iv_widen(Func *fn)
         unlink_phi(cand[k].h, nx, cand[k].pre);
     }
     free(role);
+    free(ivw_uses);
     if (done) {
         ir_resolve_all(f);
         opt_dce(f);

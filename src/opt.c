@@ -173,6 +173,8 @@ typedef struct MemEntry {
     u32 join; /* nonzero: the ways into block join left different values here; val is not set (see mem_phi) */
     u8 mem;
     u8 from_store;
+    u8 typed; /* a store of another type has been met since that could be at this address but for the rule that
+                 objects are accessed through their own type: what is known holds for loads of this type only */
 } MemEntry;
 
 #define MEM_CAP 32
@@ -441,8 +443,8 @@ static int call_spares(u32 addr)
 /* the kind of a load or store as may_alias and the table of known memory take it: with M_PUN if it is through a union */
 #define AMEM(i) ((i)->mem | ((i)->flags & IF_PUN ? M_PUN : 0))
 
-/* May an access of kind ma at address a overlap one of kind mb at b? */
-static int may_alias(u32 a, int ma, u32 b, int mb)
+/* May an access of kind ma at address a overlap one of kind mb at b? 2: no, but by the rule of types alone. */
+static int may_alias2(u32 a, int ma, u32 b, int mb)
 {
     Ins *ia = &f->ins[a], *ib = &f->ins[b];
     int fa = ia->op == OP_SLOT || ia->op == OP_ADDR, fb = ib->op == OP_SLOT || ib->op == OP_ADDR;
@@ -469,16 +471,27 @@ static int may_alias(u32 a, int ma, u32 b, int mb)
     /* unrelated addresses: the language says objects are accessed through
        their own type (or as characters) */
     if (opt_strict_aliasing && !pun && mem_class(ma) != mem_class(mb) && mem_class(ma) && mem_class(mb))
-        return 0;
+        return 2;
     return 1;
+}
+
+static int may_alias(u32 a, int ma, u32 b, int mb)
+{
+    return may_alias2(a, ma, b, mb) == 1;
 }
 
 static void mem_kill(u32 addr, int mem)
 {
     u32 k, n = 0;
-    for (k = 0; k < nmem; k++)
-        if (!may_alias(mem_tab[k].addr, mem_tab[k].mem, addr, mem))
-            mem_tab[n++] = mem_tab[k];
+    for (k = 0; k < nmem; k++) {
+        int r = may_alias2(mem_tab[k].addr, mem_tab[k].mem, addr, mem);
+        if (r == 1)
+            continue;
+        mem_tab[n] = mem_tab[k];
+        if (r == 2)
+            mem_tab[n].typed = 1;
+        n++;
+    }
     nmem = n;
 }
 
@@ -544,6 +557,7 @@ static void mem_add(u32 addr, int mem, u32 val, int from_store)
     e->addr = addr;
     e->val = val;
     e->join = 0;
+    e->typed = 0;
     e->mem = (u8)mem;
     e->from_store = (u8)from_store;
 }
@@ -589,10 +603,14 @@ static void mem_kill_used(u32 addr, int mem, int how, u8 *used)
     u32 j, n = 0;
     for (j = 0; j < nmem; j++) {
         const MemEntry *e = &mem_tab[j];
-        if (how == 0 ? may_alias(e->addr, e->mem, addr, mem) : how == 1 ? !call_spares(e->addr) : how == 3 ? !nowrite_spares(e->addr) : !roots_apart(e->addr, addr))
+        int r = how == 0 ? may_alias2(e->addr, e->mem, addr, mem) : 0;
+        if (how == 0 ? r == 1 : how == 1 ? !call_spares(e->addr) : how == 3 ? !nowrite_spares(e->addr) : !roots_apart(e->addr, addr))
             continue;
         used[n] = used[j];
-        mem_tab[n++] = *e;
+        mem_tab[n] = *e;
+        if (r == 2)
+            mem_tab[n].typed = 1;
+        n++;
     }
     nmem = n;
 }
@@ -629,6 +647,7 @@ static void mem_enter_loop(u32 b, u32 k)
             o = out_find(bb->preds[p], e.addr, e.mem);
             if (!o || o->val != e.val || o->join != e.join || o->from_store != e.from_store)
                 break;
+            e.typed |= o->typed;
         }
         if (p == bb->npreds)
             mem_tab[nmem++] = e;
@@ -764,6 +783,7 @@ static void mem_enter(u32 b, u32 k)
                 differ = 1;
             }
             e.from_store |= o->from_store;
+            e.typed |= o->typed;
         }
         if (p < bb->npreds || (differ && e.from_store && (e.mem & ~M_PUN) < M_32))
             continue;
@@ -968,6 +988,11 @@ static u32 const_forward(u32 v)
             /* the last thing known of this byte */
             if (!e->from_store || e->join || !ir_is_const(f, ir_resolve(f, e->val), &c))
                 return 0;
+            /* ("*pi = 1; *pl = 0; return *(char *)pi;": the store through the long * is no store to an int, and
+               the int is still known to be 1; the char that is read may be of either, and is the long's 0 when
+               they are one place: gcc.dg/torture pr70484.c returned 1 at -O1 and up) */
+            if (e->typed && (em != i->mem || (i->flags & IF_PUN)))
+                return 0;
             bits |= ((c >> (8 * (u32)(at + (i64)k - eo))) & 0xff) << (8 * k);
             break;
         }
@@ -1077,7 +1102,7 @@ static void gvn(void)
                     MemEntry *e = &mem_tab[j];
                     if (e->addr != i->a)
                         continue;
-                    if ((e->mem & ~M_PUN) != i->mem)
+                    if ((e->mem & ~M_PUN) != i->mem || (e->typed && (i->flags & IF_PUN)))
                         break;
                     if (e->join) {
                         u32 phi = mem_phi(e, i->ty);

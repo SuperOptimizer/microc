@@ -3546,7 +3546,12 @@ static void call(Expr *e)
                 /* one scalar: a load and a store (x86-64 takes them unaligned), so that a local on either side
                    is a value at once, as the w of memcpy(&w, p, 8) in a bit reader */
                 int m = n == 1 ? M_8U : n == 2 ? M_16U : n == 4 ? M_32 : M_64;
+                u8 mf = ir_mem_flags;
+                /* (bytes of whatever type is there, not an int or a long: IF_PUN, or a store of a float before
+                   it was taken not to reach what the memcpy reads) */
+                ir_mem_flags = IF_PUN;
                 ir_store(F, m, args[0], ir_load(F, n == 8 ? IT_I64 : IT_I32, m, args[1]));
+                ir_mem_flags = mf;
                 set_expr(e, ret, args[0], 0);
                 return;
             }

@@ -58,7 +58,7 @@ gcc.c-torture/execute/complex-5.c	c	CFAIL@O0,CFAIL@O3	complex: gcc.c-torture/exe
 gcc.c-torture/execute/complex-6.c	c	CFAIL@O0,CFAIL@O3	complex: gcc.c-torture/execute/complex-6.c:39:1: error: invalid operand to unary '~'
 gcc.c-torture/execute/complex-7.c	c	CFAIL@O0,CFAIL@O3	complex: gcc.c-torture/execute/complex-7.c:5:30: error: initializer is not a constant
 gcc.c-torture/execute/eeprof-1.c	c	RFAIL@O0,RFAIL@O3	-finstrument-functions
-gcc.c-torture/execute/fprintf-chk-1.c	e	RFAIL@O3	expects the call of the checking function to stay a call when optimising
+gcc.c-torture/execute/fprintf-chk-1.c	e	RFAIL@O3	expects GCC to replace the checking call by a simpler one (puts, putchar, fputs) when optimising
 gcc.c-torture/execute/nest-align-1.c	c	CFAIL@O0,CFAIL@O3	nested function
 gcc.c-torture/execute/nest-stdar-1.c	c	CFAIL@O0,CFAIL@O3	nested function
 gcc.c-torture/execute/nestfunc-1.c	c	CFAIL@O0,CFAIL@O3	nested function
@@ -92,9 +92,9 @@ gcc.c-torture/execute/pr84169.c	c	CFAIL@O0,CFAIL@O3	gcc.c-torture/execute/pr8416
 gcc.c-torture/execute/pr84521.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_longjmp
 gcc.c-torture/execute/pr85331.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_shuffle
 gcc.c-torture/execute/pr94591.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_shuffle
-gcc.c-torture/execute/printf-chk-1.c	e	RFAIL@O3	expects the call of the checking function to stay a call when optimising
+gcc.c-torture/execute/printf-chk-1.c	e	RFAIL@O3	expects GCC to replace the checking call by a simpler one (puts, putchar, fputs) when optimising
 gcc.c-torture/execute/shiftopt-1.c	e	CFAIL@O3	expects a call to be optimised away: mcc: undefined symbol: link_error (first needed by gcc.c-torture/execute/shiftopt-1.c)
 gcc.c-torture/execute/simd-4.c	c	CFAIL@O0,CFAIL@O3	GNU vectors (conversions, comparisons, vector with scalar, subscripts): gcc.c-torture/execute/simd-4.c:12:10: error: invalid cast
 gcc.c-torture/execute/va-arg-pack-1.c	c	CFAIL@O0,CFAIL@O3	builtin __builtin_va_arg_pack
-gcc.c-torture/execute/vfprintf-chk-1.c	e	RFAIL@O3	expects the call of the checking function to stay a call when optimising
-gcc.c-torture/execute/vprintf-chk-1.c	e	RFAIL@O3	expects the call of the checking function to stay a call when optimising
+gcc.c-torture/execute/vfprintf-chk-1.c	e	RFAIL@O3	expects GCC to replace the checking call by a simpler one (puts, putchar, fputs) when optimising
+gcc.c-torture/execute/vprintf-chk-1.c	e	RFAIL@O3	expects GCC to replace the checking call by a simpler one (puts, putchar, fputs) when optimising

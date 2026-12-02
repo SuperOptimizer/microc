@@ -2154,15 +2154,22 @@ static void need_modifiable(const Expr *e, u32 loc, const char *what)
 static void qual_keep(const Expr *e, Type *to, u32 loc, const char *what)
 {
     Type *fb, *tb;
+    unsigned fq = 0, tq = 0;
     if (opt_cxx || !to || to->kind != TY_PTR || !e->ty || (e->ty->kind != TY_PTR && e->ty->kind != TY_ARRAY))
         return;
     fb = e->ty->base;
     tb = to->base;
-    while (fb && tb && fb->kind == TY_ARRAY && tb->kind == TY_ARRAY && !(fb->quals & Q_CONST)) {
+    /* a qualifier of an array type is its element's (C23 6.7.4): the member m[3][4] of a const struct is const double [3][4]
+       whichever level the type carries it on, and decays to const double (*)[4] (unwrap's `const double (*m)[4] = a->m;`) */
+    while (fb && fb->kind == TY_ARRAY) {
+        fq |= fb->quals;
         fb = fb->base;
+    }
+    while (tb && tb->kind == TY_ARRAY) {
+        tq |= tb->quals;
         tb = tb->base;
     }
-    if (fb && tb && (fb->quals & Q_CONST) && !(tb->quals & Q_CONST)) {
+    if (fb && tb && ((fq | fb->quals) & Q_CONST) && !((tq | tb->quals) & Q_CONST)) {
         if (!(opt_permissive & PERM_DISCARD_QUAL))
             error_at(loc, "%s discards 'const' from what the pointer points to (a cast says that it is meant)", what);
         if (!(opt_permissive & PERM_DISCARD_QUIET))

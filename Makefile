@@ -200,11 +200,11 @@ THREADS = 1
 
 # Self-hosting check: each stage is built by the previous one, against the
 # C library the previous stage built. Stages 2 and 3 must be identical.
-# On x86-64 Linux: the same three stages there, static, with mcc's C library for Linux (tests/selfhost.sh, in
-# build/selfhost).
+# On x86-64 Linux: the same three stages there, static, with mcc's C library for Linux (tests/lxboot.sh, in
+# build/lxboot; also under the name bootstrap-linux).
 ifeq ($(shell uname -s)-$(shell uname -m),Linux-x86_64)
 bootstrap: x64
-	@sh tests/selfhost.sh build/stage$(STAGE)
+	@sh tests/lxboot.sh build/stage$(STAGE)
 else
 bootstrap: $(MCC) $(LIBC)
 	@for n in 1 2 3; do \

@@ -1777,7 +1777,7 @@ L106:
 	and.b32 %r241, %r240, 8;
 	or.b32 %r242, %r238, %r241;
 	shl.b32 %r243, %r242, 28;
-	or.b32 %r0, %r233, %r243;
+	or.b32 %r1, %r233, %r243;
 	add.s64 %rd28, %rd25, 1;
 	cvt.u32.u64 %r244, %rd28;
 	mul.lo.s32 %r245, %r244, -1640531535;
@@ -1991,7 +1991,7 @@ L106:
 	and.b32 %r364, %r363, 8;
 	or.b32 %r365, %r361, %r364;
 	shl.b32 %r366, %r365, 28;
-	or.b32 %r1, %r356, %r366;
+	or.b32 %r0, %r356, %r366;
 	bra.uni L108;
 L107:
 	{ .reg .b8 t; cvt.rn.satfinite.e2m1x2.f32 t, %f150, %f149; cvt.u16.u8 %h1, t; }
@@ -2011,7 +2011,7 @@ L107:
 	cvt.u32.u16 %r377, %h1;
 	and.b32 %r378, %r377, 65535;
 	shl.b32 %r379, %r378, 24;
-	or.b32 %r0, %r376, %r379;
+	or.b32 %r1, %r376, %r379;
 	{ .reg .b8 t; cvt.rn.satfinite.e2m1x2.f32 t, %f158, %f157; cvt.u16.u8 %h1, t; }
 	cvt.u32.u16 %r380, %h1;
 	and.b32 %r381, %r380, 65535;
@@ -2029,14 +2029,14 @@ L107:
 	cvt.u32.u16 %r390, %h1;
 	and.b32 %r391, %r390, 65535;
 	shl.b32 %r392, %r391, 24;
-	or.b32 %r1, %r389, %r392;
+	or.b32 %r0, %r389, %r392;
 L108:
 	add.s64 %rd30, %rd4, %rd10;
 	shl.b32 %r393, %r6, 3;
 	cvt.s64.s32 %rd31, %r393;
 	add.s64 %rd32, %rd30, %rd31;
-	st.global.u32 [%rd32], %r0;
-	st.global.u32 [%rd32+4], %r1;
+	st.global.u32 [%rd32], %r1;
+	st.global.u32 [%rd32+4], %r0;
 	setp.eq.s32 %p0, %r6, 0;
 	@%p0 bra L55;
 	bra.uni L56;

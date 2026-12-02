@@ -285,6 +285,8 @@ void loc_line(u32 loc, const char **file, u32 *line, u32 *col)
     }
 }
 
+const char *diag_note; /* said after every message while it is set: what is being read (an instance and its value) */
+
 static void vreport(u32 loc, const char *kind, const char *fmt, va_list ap)
 {
     const char *file;
@@ -298,6 +300,8 @@ static void vreport(u32 loc, const char *kind, const char *fmt, va_list ap)
     fprintf(stderr, "%s: ", kind);
     vfprintf(stderr, fmt, ap);
     fputc('\n', stderr);
+    if (diag_note)
+        fprintf(stderr, "note: %s\n", diag_note);
 }
 
 void error_at(u32 loc, const char *fmt, ...)

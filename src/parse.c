@@ -42,6 +42,7 @@ enum {
     ATB_PROTECTED,
     ATB_VISDEFAULT,
     ATB_CHECK_ASSUME,
+    ATB_MSTATIC,
     ATB_COUNT
 };
 typedef char at_bits_fit[ATB_COUNT <= 32 ? 1 : -1];
@@ -73,6 +74,7 @@ typedef char at_bits_fit[ATB_COUNT <= 32 ? 1 : -1];
 #define AT_HIDDEN ((u32)1 << ATB_HIDDEN) /* visibility("hidden"): the symbol is this program's or shared object's own */
 #define AT_PROTECTED ((u32)1 << ATB_PROTECTED) /* visibility("protected"): seen from outside, but our own references mean ours */
 #define AT_VISDEFAULT ((u32)1 << ATB_VISDEFAULT) /* visibility("default"), said */
+#define AT_MSTATIC ((u32)1 << ATB_MSTATIC) /* [[mcc::static]] on a parameter: the function is made anew for each value of it */
 #define AT_CHECK_ASSUME ((u32)1 << ATB_CHECK_ASSUME) /* [[mcc::check_assume]]: the function's assumptions are tested where they stand (-fcheck-assume) */
 
 enum { SK_VAR, SK_TYPEDEF, SK_ENUM, SK_TEMPLATE };
@@ -119,6 +121,7 @@ typedef struct Sym {
     u32 *npdef;
     Token *body;         /* constexpr function: its tokens from '{' to '}' */
     u32 nbody;
+    struct Ms *ms;       /* a function with a [[mcc::static]] parameter: its instances */
 } Sym;
 
 typedef struct Tag {
@@ -475,7 +478,12 @@ static void fetch(Token *t)
                     start = 0;
                     if (gnu == 1 && (t->kind == T_COLON || t->kind == T_SCOPE))
                         continue;
-                    if (gnu && ours && !(t->kind == T_IDENT && strcmp(intern_str(t->v), "check_assume") == 0))
+                    if (gnu && ours && (t->kind == T_KEYWORD + KW_STATIC || (t->kind == T_IDENT && strcmp(intern_str(t->v), "static") == 0))) {
+                        /* mcc::static: the attribute mcc_static */
+                        t->kind = T_IDENT;
+                        t->v = intern_cstr("mcc_static");
+                    }
+                    if (gnu && ours && !(t->kind == T_IDENT && (strcmp(intern_str(t->v), "check_assume") == 0 || strcmp(intern_str(t->v), "mcc_static") == 0)))
                         continue;
                     if (gnu) {
                         if (gnu == 1 && any)
@@ -975,6 +983,8 @@ static void attributes(Attr *a)
                 a->flags |= AT_NOINLINE;
             else if (strcmp(name, "check_assume") == 0)
                 a->flags |= AT_CHECK_ASSUME;
+            else if (strcmp(name, "mcc_static") == 0)
+                a->flags |= AT_MSTATIC;
             else if (strcmp(name, "used") == 0)
                 a->flags |= AT_USED;
             else if (strcmp(name, "constructor") == 0)
@@ -3708,6 +3718,404 @@ static int pure_math(const char *n)
     return pure_math_in(base);
 }
 
+/* ---- [[mcc::static]]: a function made anew for each value of its first parameter ----
+   The definition is kept as its tokens. A call or launch names the value: a constant (a constexpr object, the
+   result of a constexpr call, an element of a constant table at a constant index), or an element of a constant
+   table at an index of the run. For each different value the body is read once more, as an ordinary function
+   without that parameter, in which the parameter's name is a constexpr object of the value: every read of it
+   is a number in the parser (array sizes, static_assert, case, unroll counts). An instance is named after the
+   function, "$S" and the 64-bit FNV-1a hash of the value's members; equal values share one. With an index of
+   the run there is an instance for every row of the table, and the site takes its function (a kernel: its name)
+   from a table beside it. */
+typedef struct MsInst {
+    u8 *key;     /* the bytes of the value's members in the order they are declared (no padding) */
+    u32 nkey;
+    u64 hash;
+    Sym *fn;
+    u32 val;     /* the constexpr object with the value */
+    Buf rows;    /* --static-map: the table rows that have this value */
+    struct MsInst *next;
+} MsInst;
+
+typedef struct Ms {
+    Sym *s;
+    Type *ty;    /* the function's type as it is written */
+    Token *body;
+    u32 nbody;
+    u32 loc;
+    MsInst *insts;
+    u32 ninsts;
+    struct Ms *next;
+} Ms;
+
+static Ms *ms_all;
+static MsInst *ms_cur; /* the instance whose body is being read */
+static int param_mstatic; /* the parameter list just read has a [[mcc::static]] parameter */
+int opt_static_map;
+static void ms_pend(Ms *m, MsInst *in);
+
+/* The members of an object of type t at off, in the order they are declared: their bytes go to key (if it is
+   one) from the object at p; 0 if the type has something a static parameter cannot be (a pointer). */
+static int ms_walk(Type *t, u64 off, const u8 *p, Buf *key)
+{
+    Field *fl;
+    u64 k;
+    if (t->kind == TY_PTR || t->kind == TY_REF || t->kind == TY_FUNC || !type_complete(t))
+        return 0;
+    if (type_is_record(t) && !VK(t)) {
+        Type *c = t->canon ? t->canon : t;
+        if (t->kind == TY_UNION) {
+            if (key)
+                buf_put(key, p + off, (size_t)type_size(t)); /* (a union: all of it) */
+            for (fl = c->fields; fl; fl = fl->next)
+                if (!ms_walk(fl->ty, off + fl->off, p, 0))
+                    return 0;
+            return 1;
+        }
+        for (fl = c->fields; fl; fl = fl->next) {
+            if (fl->bitwidth) {
+                u64 v = 0, b0 = fl->bitoff / 8, nb = (fl->bitoff % 8 + fl->bitwidth + 7) / 8;
+                u8 out[8];
+                if (!key)
+                    continue;
+                for (k = 0; k < nb && k < 8; k++)
+                    v |= (u64)p[off + fl->off + b0 + k] << (8 * k);
+                v = (v >> (fl->bitoff % 8)) & (fl->bitwidth >= 64 ? ~(u64)0 : ((u64)1 << fl->bitwidth) - 1);
+                for (k = 0; k < 8; k++)
+                    out[k] = (u8)(v >> (8 * k));
+                buf_put(key, out, (size_t)((fl->bitwidth + 7) / 8));
+                continue;
+            }
+            if (!ms_walk(fl->ty, off + fl->off, p, key))
+                return 0;
+        }
+        return 1;
+    }
+    if (t->kind == TY_ARRAY) {
+        for (k = 0; k < t->len; k++)
+            if (!ms_walk(t->base, off + k * type_size(t->base), p, key))
+                return 0;
+        return 1;
+    }
+    if (key)
+        buf_put(key, p + off, (size_t)type_size(t));
+    return 1;
+}
+
+/* the value at p as a C initializer, for messages and --static-map */
+static void ms_text(Type *t, u64 off, const u8 *p, Buf *b)
+{
+    Field *fl;
+    u64 k, v = 0;
+    char tmp[64];
+    if (type_is_record(t) && !VK(t)) {
+        Type *c = t->canon ? t->canon : t;
+        int first = 1;
+        buf_put(b, "{", 1);
+        for (fl = c->fields; fl; fl = fl->next) {
+            if (!fl->name && !type_is_record(fl->ty))
+                continue;
+            if (!first)
+                buf_put(b, ", ", 2);
+            first = 0;
+            if (fl->name) {
+                buf_put(b, ".", 1);
+                buf_put(b, intern_str(fl->name), strlen(intern_str(fl->name)));
+                buf_put(b, " = ", 3);
+            }
+            if (fl->bitwidth) {
+                u64 b0 = fl->bitoff / 8, nb = (fl->bitoff % 8 + fl->bitwidth + 7) / 8;
+                for (v = 0, k = 0; k < nb && k < 8; k++)
+                    v |= (u64)p[off + fl->off + b0 + k] << (8 * k);
+                v = (v >> (fl->bitoff % 8)) & (fl->bitwidth >= 64 ? ~(u64)0 : ((u64)1 << fl->bitwidth) - 1);
+                sprintf(tmp, "%lu", (unsigned long)v);
+                buf_put(b, tmp, strlen(tmp));
+            } else {
+                ms_text(fl->ty, off + fl->off, p, b);
+            }
+            if (t->kind == TY_UNION)
+                break;
+        }
+        buf_put(b, "}", 1);
+        return;
+    }
+    if (t->kind == TY_ARRAY) {
+        buf_put(b, "{", 1);
+        for (k = 0; k < t->len; k++) {
+            if (k)
+                buf_put(b, ", ", 2);
+            ms_text(t->base, off + k * type_size(t->base), p, b);
+        }
+        buf_put(b, "}", 1);
+        return;
+    }
+    for (k = 0; k < type_size(t) && k < 8; k++)
+        v |= (u64)p[off + k] << (8 * k);
+    if (t->kind == TY_BOOL)
+        sprintf(tmp, "%s", v ? "true" : "false");
+    else if (type_is_float(t))
+        sprintf(tmp, type_size(t) == 4 ? "0x%lxf (the bits)" : "0x%lx (the bits)", (unsigned long)v);
+    else if (type_is_unsigned(t) || type_size(t) > 8)
+        sprintf(tmp, "%lu", (unsigned long)v);
+    else {
+        u32 w = (u32)type_size(t) * 8;
+        if (w < 64 && ((v >> (w - 1)) & 1))
+            v |= ~(u64)0 << w;
+        sprintf(tmp, "%ld", (long)(i64)v);
+    }
+    buf_put(b, tmp, strlen(tmp));
+}
+
+static Ms *ms_of(u32 objsym)
+{
+    Ms *m;
+    for (m = ms_all; m; m = m->next)
+        if (m->s->objsym == objsym)
+            return m;
+    return 0;
+}
+
+/* The instance of m for the value in the object at p (of the parameter's type); made if it is new. */
+static MsInst *ms_instance(Ms *m, const u8 *p, u32 loc)
+{
+    Type *pt = m->ty->params[0], *fty;
+    Buf key;
+    MsInst *in;
+    u64 h = ((u64)0xcbf29ce4 << 32) | 0x84222325, size = type_size(pt), off;
+    u32 k, os;
+    char name[40];
+    const char *base;
+    Sym *fn;
+    Buf nb, canon;
+    memset(&key, 0, sizeof key);
+    ms_walk(pt, 0, p, &key);
+    for (in = m->insts; in; in = in->next)
+        if (in->nkey == key.len && memcmp(in->key, key.p, key.len) == 0) {
+            free(key.p);
+            return in;
+        }
+    for (k = 0; k < key.len; k++) {
+        h ^= key.p[k];
+        h *= ((u64)0x100 << 32) | 0x1b3;
+    }
+    for (in = m->insts; in; in = in->next)
+        if (in->hash == h)
+            error_at(loc, "two values of the [[mcc::static]] parameter of '%s' have the same name (hash %08lx%08lx)", intern_str(m->s->name),
+                     (unsigned long)(h >> 32), (unsigned long)(h & 0xffffffffUL));
+    in = (MsInst *)arena_alloc(&A, sizeof(MsInst));
+    memset(in, 0, sizeof *in);
+    in->key = (u8 *)arena_alloc(&A, key.len ? key.len : 1);
+    memcpy(in->key, key.p, key.len);
+    in->nkey = (u32)key.len;
+    in->hash = h;
+    free(key.p);
+    /* the value as an object (what lies between the members is whatever the first value seen had there: nothing
+       reads it) */
+    memset(&canon, 0, sizeof canon);
+    buf_put(&canon, p, (size_t)size);
+    off = obj_reserve(O, SEC_CONST, size, type_align(pt));
+    buf_put(&O->sec[SEC_CONST], canon.p, (size_t)size);
+    free(canon.p);
+    os = obj_add_sym(O, 0, SEC_CONST, off, 0);
+    O->syms[os].size = O->syms[os].dsize = size;
+    O->syms[os].kind = 2;
+    cx_mark(os);
+    in->val = os;
+    /* the function: the one written, without its first parameter, under the instance's name */
+    fn = (Sym *)arena_alloc(&A, sizeof(Sym));
+    *fn = *m->s;
+    fty = type_func(m->ty->base, m->ty->params + 1, m->ty->pnames ? m->ty->pnames + 1 : 0, m->ty->nparams - 1, m->ty->variadic, 0);
+    fn->ty = fty;
+    sprintf(name, "$S%08lx%08lx", (unsigned long)(h >> 32), (unsigned long)(h & 0xffffffffUL));
+    memset(&nb, 0, sizeof nb);
+    base = intern_str(m->s->name);
+    buf_put(&nb, base, strlen(base));
+    buf_put(&nb, name, strlen(name));
+    fn->name = intern((const char *)nb.p, nb.len);
+    nb.len = 0;
+    base = intern_str(m->s->asmname ? m->s->asmname : m->s->name);
+    buf_put(&nb, base, strlen(base));
+    buf_put(&nb, name, strlen(name));
+    fn->asmname = intern((const char *)nb.p, nb.len);
+    free(nb.p);
+    fn->objsym = NOSYM;
+    fn->defined = 0;
+    fn->ms = 0;
+    fn->shadow = fn->scope_next = fn->real = fn->tent_next = fn->over = fn->cs_next = 0;
+    fn->pdef = 0;
+    fn->npdef = 0;
+    in->fn = fn;
+    in->next = m->insts;
+    m->insts = in;
+    if (++m->ninsts == 257)
+        warn_at(loc, "more than 256 instances of '%s' (one for each value of its [[mcc::static]] parameter)", intern_str(m->s->name));
+    ms_pend(m, in);
+    return in;
+}
+
+/* The base of the address v: the object symbol it is an offset from (constant: *off, *rest 0; else *rest 1), or
+   NOSYM. */
+static u32 ms_base(u32 v, i64 *off, int *rest)
+{
+    *off = 0;
+    *rest = 0;
+    for (;;) {
+        Ins *i = &F->ins[v];
+        u64 c;
+        if (i->op == OP_ADDR) {
+            *off += (i64)(i32)i->b;
+            return i->a;
+        }
+        if (i->op != OP_ADD)
+            return NOSYM;
+        if (ir_is_const(F, i->b, &c)) {
+            *off += (i64)c;
+            v = i->a;
+        } else if (F->ins[i->a].op == OP_ADDR || F->ins[i->a].op == OP_ADD) {
+            *rest = 1;
+            v = i->a;
+        } else if (F->ins[i->b].op == OP_ADDR || F->ins[i->b].op == OP_ADD) {
+            *rest = 1;
+            v = i->b;
+        } else {
+            return NOSYM;
+        }
+    }
+}
+
+/* The argument *a for the static parameter of m at a call or launch. A constant value: returns its instance
+   (*idx 0). An element of a constant table at an index of the run: an instance for every row; returns 0, *tab is
+   a new table of the rows' functions (kernels: of their names) and *idx the index as a value. */
+static MsInst *ms_arg(Ms *m, Expr *a, u32 loc, u32 *tab, u32 *idx, int kernel)
+{
+    Type *pt = m->ty->params[0];
+    u64 size = type_size(pt), n, k;
+    i64 off = 0;
+    int rest = 0;
+    u32 base = NOSYM;
+    const ObjSym *os;
+    *tab = 0;
+    *idx = 0;
+    if (type_is_record(pt) != type_is_record(a->ty) || (type_is_record(pt) && (pt->canon ? pt->canon : pt) != (a->ty->canon ? a->ty->canon : a->ty)))
+        error_at(loc, "the argument of the [[mcc::static]] parameter of '%s' has another type", intern_str(m->s->name));
+    if (a->lval || type_is_record(a->ty))
+        base = ms_base(a->v, &off, &rest);
+    os = base != NOSYM ? &O->syms[base] : 0;
+    if (os && !(os->sec == SEC_CONST && os->kind != 1 && (os->size ? os->size : os->dsize) >= size &&
+                os->value + (os->size ? os->size : os->dsize) <= O->sec[SEC_CONST].len && !a->bitwidth))
+        os = 0;
+    if (os && !rest) {
+        if (off < 0 || (u64)off + size > (os->size ? os->size : os->dsize))
+            error_at(loc, "the argument of the [[mcc::static]] parameter of '%s' is outside its table", intern_str(m->s->name));
+        return ms_instance(m, O->sec[SEC_CONST].p + os->value + off, loc);
+    }
+    if (os && rest && !type_is_record(pt) && type_size(a->ty) != size)
+        os = 0;
+    if (os && rest && off == 0) {
+        /* T[i]: an instance for every row, and the table of them */
+        u64 tsize = os->size ? os->size : os->dsize, toff;
+        u32 ts, bsym = base;
+        n = tsize / size;
+        toff = obj_reserve(O, opt_target == TARGET_LINUX ? SEC_DATA : SEC_DATA, 8 * n, 8);
+        for (k = 0; k < 8 * n; k++)
+            buf_put(&O->sec[SEC_DATA], "", 1);
+        ts = obj_add_sym(O, 0, SEC_DATA, toff, 0);
+        O->syms[ts].size = O->syms[ts].dsize = 8 * n;
+        O->syms[ts].kind = 2;
+        for (k = 0; k < n; k++) {
+            MsInst *in = ms_instance(m, O->sec[SEC_CONST].p + O->syms[bsym].value + k * size, loc);
+            char row[80];
+            u32 target;
+            sprintf(row, " %.40s[%lu]", O->syms[bsym].name ? intern_str(O->syms[bsym].name) : "(table)", (unsigned long)k);
+            buf_put(&in->rows, row, strlen(row));
+            if (kernel) {
+                const char *kn = intern_str(in->fn->asmname);
+                target = string_sym((const u8 *)kn, strlen(kn) + 1);
+            } else {
+                target = sym_obj(in->fn);
+            }
+            obj_add_reloc(O, SEC_DATA, (u32)(toff + 8 * k), R_ABS64, target, 0);
+        }
+        *tab = ts;
+        *idx = ir_ins(F, OP_UDIV, IT_I64, ir_ins(F, OP_SUB, IT_I64, a->v, ir_addr(F, bsym, 0)), ir_const(F, IT_I64, size));
+        return 0;
+    }
+    if (!type_is_record(pt)) {
+        /* a number: a constant expression */
+        Expr x = *a;
+        u64 v;
+        u8 bytes[8];
+        rvalue(&x);
+        convert(&x, pt);
+        if (F->ins[x.v].op == OP_CONST || F->ins[x.v].op == OP_FCONST) {
+            v = (u64)F->ins[x.v].a | ((u64)F->ins[x.v].b << 32);
+            for (k = 0; k < 8; k++)
+                bytes[k] = (u8)(v >> (8 * k));
+            if (pt->kind == TY_BOOL)
+                bytes[0] = v != 0;
+            return ms_instance(m, bytes, loc);
+        }
+    }
+    error_at(loc, "argument of [[mcc::static]] parameter '%s' of '%s' is neither a constant expression nor an element of a constexpr array",
+             m->ty->pnames && m->ty->pnames[0] ? intern_str(m->ty->pnames[0]) : "(unnamed)", intern_str(m->s->name));
+    return 0;
+}
+
+/* --static-map: every instance of the unit: its name, its value, the table rows that have the value */
+static void ms_map(void)
+{
+    Ms *m;
+    MsInst *in;
+    for (m = ms_all; m; m = m->next)
+        for (in = m->insts; in; in = in->next) {
+            Buf b;
+            memset(&b, 0, sizeof b);
+            ms_text(m->ty->params[0], 0, O->sec[SEC_CONST].p + O->syms[in->val].value, &b);
+            buf_put(&b, "", 1);
+            printf("%s\t%s\t%.*s\n", intern_str(in->fn->asmname), (const char *)b.p, (int)in->rows.len, in->rows.len ? (const char *)in->rows.p : "");
+            free(b.p);
+        }
+    ms_all = 0;
+}
+
+/* The definition of s, a function whose first parameter is [[mcc::static]]: kept, not compiled. The token is its '{'. */
+static void ms_define(Sym *s, Type *ty, u32 loc)
+{
+    Ms *m = s->ms;
+    Type *pt;
+    u32 os;
+    if (m && m->body)
+        error_at(loc, "redefinition of '%s'", intern_str(s->name));
+    if (ty->nparams < 1 || ty->oldstyle)
+        error_at(loc, "[[mcc::static]] is for the first parameter of a function");
+    pt = ty->params[0];
+    if (!ms_walk(pt, 0, 0, 0) || !type_size(pt) || type_size(pt) > ((u64)1 << 20))
+        error_at(loc, "the [[mcc::static]] parameter of '%s' must be a number, or a structure or array of numbers, passed by value (no pointers)",
+                 intern_str(s->name));
+    if (!m) {
+        m = (Ms *)arena_alloc(&A, sizeof(Ms));
+        memset(m, 0, sizeof *m);
+        m->next = ms_all;
+        ms_all = m;
+    }
+    m->s = s;
+    m->ty = ty;
+    m->loc = loc;
+    s->ms = m;
+    s->is_static = 1;
+    if (tok.kind != T_LBRACE) {
+        /* only declared (so far): a call needs the definition before it */
+        os = sym_obj(s);
+        O->syms[os].global = 0;
+        return;
+    }
+    m->body = grab_balanced(&m->nbody);
+    s->defined = 1;
+    /* (the function as written has no code: a use of its name that is not a call or launch has nothing to refer to) */
+    os = sym_obj(s);
+    O->syms[os].global = 0;
+}
+
 static void call(Expr *e);
 
 /* A call of the constexpr function *e (the token after its '(' is the current one). The arguments are read once with
@@ -3836,8 +4244,9 @@ static void call(Expr *e)
     int flags = 0, lx = opt_target == TARGET_LINUX, saved_stop = launch_stop, more;
     struct Launch lc = launch;
     Expr a, *pre = call_pre;
-    u32 npre = call_npre, pi = 0;
+    u32 npre = call_npre, pi = 0, ms_sel = 0;
     Sym *csym = call_sym;
+    Ms *msm = 0;
 
     call_pre = 0;
     call_sym = 0;
@@ -3852,6 +4261,33 @@ static void call(Expr *e)
     if (!cx_pass && !lc.on && F->ins[callee].op == OP_ADDR && !F->ins[callee].b && cx_is_fn(F->ins[callee].a) &&
         cx_call(e, loc, pre, npre, csym))
         return;
+    if (ms_all && F->ins[callee].op == OP_ADDR && !F->ins[callee].b && (msm = ms_of(F->ins[callee].a)) != 0) {
+        /* the function has a [[mcc::static]] parameter: its first argument chooses the instance that is called */
+        MsInst *in;
+        u32 tab = 0, idx = 0;
+        if (!msm->body)
+            error_at(loc, "'%s' has a [[mcc::static]] parameter: its definition must stand in this unit, before the call", intern_str(msm->s->name));
+        if (pre) {
+            if (!npre)
+                error_at(loc, "too few arguments to function");
+            a = pre[pi++];
+        } else {
+            if (tok.kind == T_RPAREN)
+                error_at(loc, "too few arguments to function");
+            assign_expr(&a);
+            accept(T_COMMA);
+        }
+        in = ms_arg(msm, &a, loc, &tab, &idx, lc.on);
+        if (in) {
+            ft = in->fn->ty;
+            callee = ir_addr(F, sym_obj(in->fn), 0);
+        } else {
+            ft = msm->insts->fn->ty;
+            ms_sel = ir_load(F, IT_I64, M_64, ir_ins(F, OP_ADD, IT_I64, ir_addr(F, tab, 0), ir_ins(F, OP_SHL, IT_I64, idx, ir_const(F, IT_I32, 3))));
+            callee = ms_sel;
+        }
+        csym = 0;
+    }
     if (type_is_record(ret) && !vec_abi(ret)) {
         if (!type_complete(ret))
             error_at(loc, "function returns an incomplete type");
@@ -3959,9 +4395,9 @@ static void call(Expr *e)
         u32 la[7], arr, k, nm;
         const char *kn;
         Ins *ci = &F->ins[callee];
-        if (flags || ci->op != OP_ADDR || ci->b)
+        if (flags || (!ms_sel && (ci->op != OP_ADDR || ci->b)))
             error_at(loc, "a launch needs the name of a kernel that returns nothing");
-        kn = O->syms[ci->a].name ? intern_str(O->syms[ci->a].name) : "";
+        kn = ms_sel ? "" : O->syms[ci->a].name ? intern_str(O->syms[ci->a].name) : "";
         if (opt_target != TARGET_LINUX && kn[0] == '_')
             kn++;
         nm = string_sym((const u8 *)kn, strlen(kn) + 1);
@@ -3984,7 +4420,7 @@ static void call(Expr *e)
             ir_store(F, M_64, ir_ins(F, OP_ADD, IT_I64, arr, ir_const(F, IT_I64, 8 * k)), cell);
         }
         la[0] = ir_addr(F, ptx_module(O), 0);
-        la[1] = ir_addr(F, nm, 0);
+        la[1] = ms_sel ? ms_sel : ir_addr(F, nm, 0); /* (a [[mcc::static]] kernel at an index of the run: the name from the rows' table) */
         la[2] = lc.grid;
         la[3] = lc.block;
         la[4] = lc.shm;
@@ -6519,6 +6955,8 @@ typedef struct Pend {
     u32 nraw;
     Token *mbody; /* or: the body of fn, a member function of a class (an instance ti of t, if t) */
     u32 nmbody;
+    Ms *msm;      /* or: the instance msi of a function with a [[mcc::static]] parameter */
+    MsInst *msi;
     struct Pend *next;
 } Pend;
 
@@ -6537,6 +6975,13 @@ static Pend *pend_add(Tmpl *t, TInst *ti, Lambda *lam, Sym *fn)
     *pend_tail = p;
     pend_tail = &p->next;
     return p;
+}
+
+static void ms_pend(Ms *m, MsInst *in)
+{
+    Pend *p = pend_add(0, 0, 0, in->fn);
+    p->msm = m;
+    p->msi = in;
 }
 
 /* Brings the members of a class into the current scope, as its member functions see them. */
@@ -7432,6 +7877,9 @@ fcall:
             }
             if (!f)
                 error_at(loc, "cannot tell which '%s' is meant", intern_str(s->name));
+            if (f->ms)
+                error_at(loc, "'%s' has a [[mcc::static]] parameter: it can be called or launched, but has no address (each value is another function)",
+                         intern_str(f->name));
             set_expr(e, f->ty, ir_addr(F, sym_obj(f), 0), 0);
             return 1;
         }
@@ -7888,6 +8336,9 @@ static void primary(Expr *e)
         if (s->alias && s->ty->kind != TY_FUNC && !(s->aflags & AT_WEAK) && s->alias < names_cap && gsyms[s->alias] &&
             gsyms[s->alias]->kind == SK_VAR && gsyms[s->alias]->ty && gsyms[s->alias]->ty->kind != TY_FUNC && !gsyms[s->alias]->alias)
             o = gsyms[s->alias];
+        if (s->ms && tok.kind != T_LPAREN && tok.kind != T_SHL)
+            error_at(tok.loc, "'%s' has a [[mcc::static]] parameter: it can be called or launched, but has no address (each value is another function)",
+                     intern_str(s->name));
         set_expr(e, s->ty, ir_addr(F, sym_obj(o), 0), s->ty->kind != TY_FUNC);
     }
     }
@@ -9393,6 +9844,11 @@ static void param_list(DOp *op)
                 Attr pa;
                 memset(&pa, 0, sizeof pa);
                 decl_suffix(&pa);
+                if (pa.flags & AT_MSTATIC) {
+                    if (n)
+                        error_at(tok.loc, "[[mcc::static]] is for the first parameter of a function");
+                    param_mstatic = 1;
+                }
             }
             if (t->kind == TY_ARRAY)
                 t = type_ptr(t->base);
@@ -11270,6 +11726,7 @@ static void sym_attrs(Sym *s, const Attr *a, int is_inline, int storage)
 
 static int declaration(int file_scope)
 {
+    int ms_here = 0;
     int storage, is_inline, is_auto, is_cx = 0, targs_here, tls;
     Sym *mem_here;
     Type *base;
@@ -11333,7 +11790,10 @@ static int declaration(int file_scope)
                 ty = type_qual(ty, base->quals);
             vla_len = 0;
         } else {
+            param_mstatic = 0;
             ty = declarator(base, &name);
+            ms_here = param_mstatic && ty->kind == TY_FUNC;
+            param_mstatic = 0;
         }
         targs_here = has_decl_targs;
         has_decl_targs = 0;
@@ -11449,6 +11909,8 @@ static int declaration(int file_scope)
                     s->is_static = 1;
             }
             sym_attrs(s, &at, is_inline, storage);
+            if (ms_here && file_scope && tok.kind != T_LBRACE && !s->ms)
+                ms_define(s, ty, loc);
             if (tls && ty->kind != TY_FUNC)
                 s->is_tls = 1;
             cur = lookup(name);
@@ -11468,6 +11930,11 @@ static int declaration(int file_scope)
             }
             if (ty->kind == TY_FUNC) {
                 if (file_scope && (tok.kind == T_LBRACE || (ty->oldstyle && ty->nparams && is_declstart(&tok)))) {
+                    if ((ms_here || s->ms) && tok.kind == T_LBRACE) {
+                        /* its first parameter is [[mcc::static]]: kept, and made for each value it is called with */
+                        ms_define(s, ty, loc);
+                        return 1;
+                    }
                     def_extern_inline = is_inline && storage == KW(KW_EXTERN) && !opt_cxx;
                     if (opt_cxx && s->is_cx && !s->body && tok.kind == T_LBRACE) {
                         /* a constexpr function is also kept as tokens, to be worked out where constants are wanted */
@@ -13662,6 +14129,24 @@ static void func_def(Sym *s, Type *ty, u32 loc)
                 break;
         }
     }
+    if (ms_cur && ms_cur->fn == s) {
+        /* an instance: the static parameter's name is a constexpr object of its value */
+        Ms *m = 0, *q;
+        Sym *v;
+        for (q = ms_all; q; q = q->next) {
+            MsInst *in;
+            for (in = q->insts; in; in = in->next)
+                if (in == ms_cur)
+                    m = q;
+        }
+        if (m && m->ty->pnames && m->ty->pnames[0]) {
+            v = new_sym(m->ty->pnames[0], SK_VAR, type_qual(m->ty->params[0], Q_CONST));
+            v->is_static = 1;
+            v->defined = 1;
+            v->objsym = ms_cur->val;
+            bind(v);
+        }
+    }
     expect(T_LBRACE);
     cx_fn_parse = s->is_cx;
     cx_nsgn = 0;
@@ -13845,7 +14330,28 @@ static void cxx_flush(void)
         pend_head = p->next;
         if (!pend_head)
             pend_tail = &pend_head;
-        if (p->raw) {
+        if (p->msi) {
+            /* an instance of a function with a [[mcc::static]] parameter: the body read with the parameter's name
+               a constexpr object of the value (func_def binds it) */
+            Buf b;
+            const char *pn = p->msm->ty->pnames && p->msm->ty->pnames[0] ? intern_str(p->msm->ty->pnames[0]) : "(unnamed)";
+            memset(&b, 0, sizeof b);
+            buf_put(&b, "in the instance of '", 20);
+            buf_put(&b, intern_str(p->msm->s->name), strlen(intern_str(p->msm->s->name)));
+            buf_put(&b, "' for ", 6);
+            buf_put(&b, pn, strlen(pn));
+            buf_put(&b, " = ", 3);
+            ms_text(p->msm->ty->params[0], 0, O->sec[SEC_CONST].p + O->syms[p->msi->val].value, &b);
+            buf_put(&b, "", 1);
+            diag_note = (const char *)b.p;
+            ms_cur = p->msi;
+            replay(p->msm->body, p->msm->nbody);
+            def_extern_inline = 0;
+            func_def(p->fn, p->fn->ty, p->msm->loc);
+            ms_cur = 0;
+            diag_note = 0;
+            free(b.p);
+        } else if (p->raw) {
             replay(p->raw, p->nraw);
             declaration(1);
         } else if (p->mbody) {
@@ -13910,7 +14416,7 @@ static void top_item(void)
         return;
     }
     declaration(1);
-    if (opt_cxx)
+    if (opt_cxx || pend_head)
         cxx_flush();
 }
 
@@ -14065,6 +14571,10 @@ void cc_compile(const char *path, Obj *o, int dump_ir)
             continue; /* unused */
         define_data(s, 0);
     }
+    if (opt_static_map)
+        ms_map();
+    ms_all = 0;
+    ms_cur = 0;
     emit_deferred();
     if (opt_cuda && !opt_syntax_only && !opt_dump_ir)
         emit_ptx();

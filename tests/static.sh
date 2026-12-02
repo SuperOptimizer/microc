@@ -37,6 +37,13 @@ is "cx_fn.c: g is a number at -O0" "$(fn g $T/ir)" "b1: ret 639744 "
 is "cx_fn.cu: the host function" "$(fn f $T/ir)" "b1: ret 639744 "
 is "cx_fn.cu: the kernel" "$(fn k $T/ir | sed 's/v[0-9]*/v/g')" "b1: v = param i64 0 store m32 v, 152320 v = add i64 v, 4 store m32 v, 80 ret "
 if "$MCC" -isystem cuda/devinc -include cuda/devinc/mcuda_device.h -O2 --ptx-out=$T/k.ptx -c -o $T/k.o $D/cx_fn.cu 2> $T/err && grep -q 'entry _Z2kvPi' $T/k.ptx; then ok; else bad "cx_fn.cu: a constexpr function called with a value of the run in a kernel: $(head -n 1 $T/err)"; fi
+# [[mcc::static]]: ms.c above; its instances by name and value; ms.cu: three kernels for four rows, the launches
+is "ms.c: --static-map" "$("$MCC" --static-map -c -o $T/ms.o $D/ms.c 2>&1 | grep '^conv' | sort | tr '\t\n' '| ')" \
+   "conv\$S22fbdc191824dc5c|{.ci = 8, .co = 8, .relu = false, .k = {1, 2}}| OLD[0] conv\$S2845193a13470f1f|{.ci = 64, .co = 64, .relu = false, .k = {1, 1}}| TAB[1] conv\$S300549fc26f7c12f|{.ci = 16, .co = 32, .relu = true, .k = {1, 2}}| conv\$S3594ecdb7f7e31a5|{.ci = 8, .co = 16, .relu = false, .k = {5, 7}}| TAB[3] conv\$S39a845f2149180ac|{.ci = 32, .co = 64, .relu = true, .k = {3, 3}}| TAB[0] TAB[2] conv\$S60769026f5064a14|{.ci = 16, .co = 8, .relu = true, .k = {2, 2}}| OLD[1] "
+if "$MCC" -isystem cuda/devinc -include cuda/devinc/mcuda_device.h -O2 --ptx-out=$T/ms.ptx -c -o $T/msc.o $D/ms.cu 2> $T/err; then
+    is "ms.cu: the kernels" "$(grep -c '^\.visible \.entry _Z6conv_s3rowPfPKfi\$S[0-9a-f]*(.*)$' $T/ms.ptx)" 3
+    is "ms.cu: a device function's instance is its number" "$(grep -c 'mov.b32 %r[0-9]*, 35;' $T/ms.ptx)" 1
+else bad "ms.cu: $(head -n 1 $T/err)"; fi
 t0=$(date +%s%N); "$MCC" -std=c23 -O2 -c -o $T/split.o $D/cx_fn_split.c 2> $T/err; t1=$(date +%s%N)
 if [ $(( (t1 - t0) / 1000000 )) -lt 1000 ]; then ok; else bad "cx_fn_split.c took $(( (t1 - t0) / 1000000 )) ms to compile"; fi
 for src in $D/neg/*.c; do

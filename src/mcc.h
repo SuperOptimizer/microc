@@ -296,6 +296,8 @@ void loc_line(u32 loc, const char **file, u32 *line, u32 *col); /* the same, qui
 void error_at(u32 loc, const char *fmt, ...);
 void warn_at(u32 loc, const char *fmt, ...);
 void error_note(u32 loc, u32 nloc, const char *note, const char *fmt, ...);
+extern const char *diag_note;
+extern int opt_static_map;
 void lex_start(Lexer *lx, SrcFile *f);
 void lex_raw(Lexer *lx, Token *t);
 void tok_spell(const Token *t, Buf *b);

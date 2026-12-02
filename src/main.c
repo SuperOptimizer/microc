@@ -1259,6 +1259,8 @@ static int cc_main(const char *argv0, int argc, char **argv)
             opt_debug = 1; /* -g, -g3, -ggdb, -gdwarf-5, -gline-tables-only ...: all the same here */
         else if (strcmp(a, "-g0") == 0)
             opt_debug = 0;
+        else if (strcmp(a, "--static-map") == 0)
+            opt_static_map = 1; /* the instances of functions with a [[mcc::static]] parameter, on standard output */
         else if (strncmp(a, "-fconstexpr-steps=", 18) == 0)
             cx_max_steps = strtoul(a + 18, 0, 10); /* how long a constexpr call may run at compile time (cx.c) */
         else if (strcmp(a, "-fwrapv") == 0 || strcmp(a, "-fno-strict-overflow") == 0)

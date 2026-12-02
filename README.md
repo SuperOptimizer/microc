@@ -1235,6 +1235,23 @@ What depends on the standard:
   an address in the result). Limits: 2^26 steps (`-fconstexpr-steps=N`), calls 256 deep, 16 MiB of objects, 1 MiB
   of result. Not yet: a call among the arguments that chooses between two structure results (`c ? f(1) : f(2)`)
   is an ordinary call.
+- **`[[mcc::static]]` parameters** (also `__attribute__((mcc_static))`; C and `.cu`, host functions, `__device__`
+  functions and `__global__` kernels): `void conv_s(const cvs s [[mcc::static]], uint8_t *arena, ...) { ... }` is
+  not one function but one for each value of `s` the unit calls or launches it with. The definition is kept as
+  its tokens; for each different value the body is read once more, as an ordinary function without that
+  parameter, in which `s` is a `constexpr` object of the value: `s.k` sizes arrays, stands in `static_assert`,
+  `case` and `#pragma unroll` counts, and every read of it is the number in the code. Each instance is checked on
+  its own (an error says `note: in the instance of 'conv_s' for s = {.ci = 48, ...}`); a body that is wrong for a
+  value never used is not looked at. The parameter is the first one, by value, a number or a structure or array
+  of numbers (no pointers). The argument is a constant (a `constexpr` object, an element of a constant table at
+  a constant index, the result of a `constexpr` call, a constant number) or `T[i]`, a row of a `constexpr` or
+  `static const` table at an index of the run: then there is an instance for every row and the site takes its
+  function (a launch: the kernel's name) from a table of them, one load. Equal values (member by member) share
+  an instance. An instance is named after the function, `$S` and 16 hexadecimal digits, the FNV-1a hash of the
+  value's members in the order they are declared: `conv_s$S39a845f2149180ac`, for a kernel its PTX `.entry` name.
+  `mcc --static-map` prints each instance's name, its value as an initializer, and the table rows that have it.
+  Such a function has no address and is called only in the unit that defines it. More than 256 instances of one
+  function: a warning.
 - **the standard alone (`cNN`):** `__STRICT_ANSI__` is defined (the GNU C library's headers then declare only what
   that standard has, unless `_GNU_SOURCE` or the like is defined); trigraphs are read (before C23, which has none;
   `-trigraphs` and `-fno-trigraphs` say so for any mode); `unix` and `linux` are not macros.

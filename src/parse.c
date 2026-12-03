@@ -2713,6 +2713,38 @@ typedef struct VecType {
 
 static VecType *vectypes;
 
+/* Member names are unique in a structure or union, those of its anonymous structure and union members
+   included (C23 6.7.2.1): two of one name were taken, and a read of either found the first - "int reach;" and
+   "double reach;" aliased. An error that names both places. */
+static void fields_collect(Field *f, Field ***v, int *n, int *cap)
+{
+    for (; f; f = f->next) {
+        if (!f->name && f->ty && type_is_record(f->ty) && f->ty->canon) {
+            fields_collect(f->ty->canon->fields, v, n, cap);
+            continue;
+        }
+        if (!f->name)
+            continue;
+        if (*n == *cap) {
+            *cap = *cap ? 2 * *cap : 32;
+            *v = (Field **)realloc(*v, (size_t)*cap * sizeof **v);
+        }
+        (*v)[(*n)++] = f;
+    }
+}
+
+static void fields_unique(Field *head)
+{
+    Field **v = 0;
+    int n = 0, cap = 0, i, j;
+    fields_collect(head, &v, &n, &cap);
+    for (i = 1; i < n; i++)
+        for (j = 0; j < i; j++)
+            if (v[i]->name == v[j]->name)
+                error_note(v[i]->loc, v[j]->loc, "the first declaration of it is here", "duplicate member '%s'", intern_str(v[i]->name));
+    free(v);
+}
+
 /* The vector (vkind 1) or complex (2) type of n elements: a struct holding an array. */
 static Type *type_vector(Type *elem, u32 n, int vkind)
 {
@@ -9697,6 +9729,7 @@ body:
             u32 fname = 0;
             Type *ft = base;
             Attr fa = fa0;
+            f->loc = tok.loc;
             if (tok.kind != T_COLON && tok.kind != T_SEMI)
                 ft = declarator(base, &fname);
             else if (tok.kind == T_SEMI && !type_is_record(base) && !opt_cxx)
@@ -9739,6 +9772,7 @@ body:
         pop_scope();
     }
     attributes(&at);
+    fields_unique(head);
     type_layout(t, head, (at.flags & AT_PACKED) != 0, at.align);
     if (at.flags & AT_GUARD)
         t->canon->guard = 1;

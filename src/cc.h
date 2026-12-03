@@ -29,6 +29,7 @@ typedef struct Field {
     u8 bitwidth; /* 0: not a bit-field */
     u8 packed;
     u32 align;   /* from an attribute; 0: that of the type */
+    u32 loc;     /* where it is declared (0: made by the compiler) */
     struct Field *next;
 } Field;
 

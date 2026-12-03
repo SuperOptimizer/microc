@@ -6511,7 +6511,11 @@ static void cl_addr(struct px_mfunc *o)
         int ldc = !strncmp(mi->text, "LDC", 3) && strstr(mi->text, "c[0x3][\1") != 0;
         if (mi->label >= 0)
             epoch++;
-        if (br && (ldc || !strncmp(mi->text, "LDS", 3) || !strncmp(mi->text, "STS", 3)) && strncmp(mi->text, "LDSM", 4)) {
+        /* (and the shared-memory place of LDGSTS, its first operand: ultra's weight-gradient kernel added 0x200
+           to 0xe00 and 0x1000 to 0x1180 to a base for each of its 30 copies, where ptxas has [R+0x200] ...;
+           PX_NOCADDRGS) */
+        if (br && (ldc || !strncmp(mi->text, "LDS", 3) || !strncmp(mi->text, "STS", 3) || (!strncmp(mi->text, "LDGSTS", 6) && !getenv("PX_NOCADDRGS"))) &&
+            strncmp(mi->text, "LDSM", 4)) {
             char *end = br + 3, line[PX_MTEXT + 80], tail[PX_MTEXT], nt[2 * PX_MTEXT + 64];
             const char *er;
             struct sass_insn si;

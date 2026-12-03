@@ -127,113 +127,97 @@ int getentropy(void *buf, size_t n)
     return 0;
 }
 
+/* open_memstream and fmemopen: streams over an unnamed file in memory (memfd, or an unlinked file in /tmp where
+   the kernel has none). The stream library calls the stream's sync after each flush and at the close
+   (closing = 1, the last call, which frees ctx). */
+void __stdio_set_sync(FILE *f, void (*fn)(FILE *f, void *ctx, int closing), void *ctx);
+
 /* open_memstream: a stream to write to, whose contents are handed over as an allocated string each time it is
-   flushed and when it is closed. It writes to an unnamed file in memory, like fmemopen below; the stream
-   library calls memstream_sync after a flush. */
-extern void (*__stdio_sync_hook)(FILE *f, int closing);
-static struct memstream {
-    FILE *f;
+   flushed and when it is closed. */
+struct memstream {
     char **ptr;
     size_t *size;
-} memstreams[16];
+};
 
-static void memstream_sync(FILE *f, int closing)
+static void memstream_sync(FILE *f, void *ctx, int closing)
 {
-    int i;
-    for (i = 0; i < 16; i++)
-        if (memstreams[i].f == f) {
-            int fd = fileno(f);
-            off_t n = lseek(fd, 0, SEEK_END);
-            char *p;
-            size_t done = 0;
-            if (n < 0)
-                n = 0;
-            p = realloc(*memstreams[i].ptr, (size_t)n + 1);
-            if (!p)
-                return;
-            while (done < (size_t)n) {
-                ssize_t r = pread(fd, p + done, (size_t)n - done, (off_t)done);
-                if (r <= 0)
-                    break;
-                done += (size_t)r;
-            }
-            p[done] = 0;
-            *memstreams[i].ptr = p;
-            *memstreams[i].size = done;
-            if (closing)
-                memstreams[i].f = 0;
-            return;
+    struct memstream *m = ctx;
+    int fd = fileno(f);
+    off_t n = lseek(fd, 0, SEEK_END);
+    char *p;
+    size_t done = 0;
+    if (n < 0)
+        n = 0;
+    p = realloc(*m->ptr, (size_t)n + 1);
+    if (p) {
+        while (done < (size_t)n) {
+            ssize_t r = pread(fd, p + done, (size_t)n - done, (off_t)done);
+            if (r <= 0)
+                break;
+            done += (size_t)r;
         }
+        p[done] = 0;
+        *m->ptr = p;
+        *m->size = done;
+    }
+    if (closing)
+        free(m);
 }
 
 /* fmemopen's streams over a buffer of the caller's that they may write: after each flush and at the close the
    buffer holds what the stream's file holds, up to its size, and a null byte after it where there is room
    (C and POSIX: "w" leaves the text in buf, NUL-terminated when room is left). */
-static struct fmemstream {
-    FILE *f;
+struct fmemstream {
     char *buf;
     size_t size;
-} fmemstreams[16];
+};
 
-static void fmem_sync(FILE *f, int closing)
+static void fmem_sync(FILE *f, void *ctx, int closing)
 {
-    int i;
-    for (i = 0; i < 16; i++)
-        if (fmemstreams[i].f == f) {
-            int fd = fileno(f);
-            off_t n = lseek(fd, 0, SEEK_END);
-            size_t want, done = 0;
-            if (n < 0)
-                n = 0;
-            want = (size_t)n < fmemstreams[i].size ? (size_t)n : fmemstreams[i].size;
-            while (done < want) {
-                ssize_t r = pread(fd, fmemstreams[i].buf + done, want - done, (off_t)done);
-                if (r <= 0)
-                    break;
-                done += (size_t)r;
-            }
-            if (done < fmemstreams[i].size)
-                fmemstreams[i].buf[done] = 0;
-            if (closing)
-                fmemstreams[i].f = 0;
-            return;
-        }
-}
-
-/* (the one hook the stream library calls after a flush and at a close: both kinds of stream) */
-static void mem_sync(FILE *f, int closing)
-{
-    memstream_sync(f, closing);
-    fmem_sync(f, closing);
+    struct fmemstream *m = ctx;
+    int fd = fileno(f);
+    off_t n = lseek(fd, 0, SEEK_END);
+    size_t want, done = 0;
+    if (n < 0)
+        n = 0;
+    want = (size_t)n < m->size ? (size_t)n : m->size;
+    while (done < want) {
+        ssize_t r = pread(fd, m->buf + done, want - done, (off_t)done);
+        if (r <= 0)
+            break;
+        done += (size_t)r;
+    }
+    if (done < m->size)
+        m->buf[done] = 0;
+    if (closing)
+        free(m);
 }
 
 FILE *open_memstream(char **ptr, size_t *sizeloc)
 {
-    int i;
+    struct memstream *m = malloc(sizeof *m);
     FILE *f;
-    for (i = 0; i < 16 && memstreams[i].f; i++)
-        ;
-    if (i == 16) {
-        errno = EMFILE;
+    if (!m) {
+        errno = ENOMEM;
         return 0;
     }
     f = fmemopen(0, 0, "w+");
-    if (!f)
+    if (!f) {
+        free(m);
         return 0;
+    }
     *ptr = 0;
     *sizeloc = 0;
-    memstreams[i].ptr = ptr;
-    memstreams[i].size = sizeloc;
-    memstreams[i].f = f;
-    __stdio_sync_hook = mem_sync;
+    m->ptr = ptr;
+    m->size = sizeloc;
+    __stdio_set_sync(f, memstream_sync, m);
     return f;
 }
 
-/* A stream over memory. It is a stream over an unnamed file in memory (memfd, or an unlinked file in /tmp
-   where the kernel has none): what is in buf can be read, and with a null buf the stream is a scratch file.
-   With a buf and a mode that writes ("w", "a", "+"), what was written is copied into buf at each flush and at
-   the close (fmem_sync), at most size bytes, a null byte after it where there is room; "w" begins with buf[0]
-   = 0. What is written past size is kept in the file but not in buf (C's fmemopen would refuse the write). */
+/* A stream over memory: what is in buf can be read, and with a null buf the stream is a scratch file. With a
+   buf and a mode that writes ("w", "a", "+"), what was written is copied into buf at each flush and at the
+   close (fmem_sync), at most size bytes, a null byte after it where there is room; "w" begins with buf[0] = 0.
+   What is written past size is kept in the file but not in buf (C's fmemopen would refuse the write). */
 FILE *fmemopen(void *buf, size_t size, const char *mode)
 {
     int fd = memfd_create("fmemopen", 0);
@@ -264,20 +248,17 @@ FILE *fmemopen(void *buf, size_t size, const char *mode)
         return 0;
     }
     if (buf && size && (mode[0] != 'r' || strchr(mode, '+'))) {
-        int i;
-        for (i = 0; i < 16 && fmemstreams[i].f; i++)
-            ;
-        if (i == 16) {
+        struct fmemstream *m = malloc(sizeof *m);
+        if (!m) {
             fclose(f);
-            errno = EMFILE;
+            errno = ENOMEM;
             return 0;
         }
         if (mode[0] == 'w')
             ((char *)buf)[0] = 0;
-        fmemstreams[i].f = f;
-        fmemstreams[i].buf = (char *)buf;
-        fmemstreams[i].size = size;
-        __stdio_sync_hook = mem_sync;
+        m->buf = (char *)buf;
+        m->size = size;
+        __stdio_set_sync(f, fmem_sync, m);
     }
     return f;
 }

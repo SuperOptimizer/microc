@@ -358,8 +358,10 @@ size_t __malloc_size(void *p)
 
 /* ---- process ---- */
 
-static void (*exit_fns[32])(void);
-static int nexit_fns;
+/* C asks for 32 at least; past those the list grows on the heap, as glibc's does */
+static void (*exit_first[32])(void);
+static void (**exit_fns)(void) = exit_first;
+static int nexit_fns, cap_exit_fns = 32;
 LOCK_DECL(exit_lock);
 LOCK_DECL(exiting);
 
@@ -367,7 +369,17 @@ int atexit(void (*fn)(void))
 {
     int r = -1;
     LOCK(exit_lock);
-    if (nexit_fns < 32) {
+    if (nexit_fns == cap_exit_fns) {
+        void (**more)(void) = malloc(2 * (size_t)cap_exit_fns * sizeof *more);
+        if (more) {
+            memcpy(more, exit_fns, (size_t)nexit_fns * sizeof *more);
+            if (exit_fns != exit_first)
+                free(exit_fns);
+            exit_fns = more;
+            cap_exit_fns *= 2;
+        }
+    }
+    if (nexit_fns < cap_exit_fns) {
         exit_fns[nexit_fns++] = fn;
         r = 0;
     }

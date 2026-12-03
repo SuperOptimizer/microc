@@ -33,6 +33,10 @@ struct __file {
     int unget;  /* pushed-back character or -1 */
     char small[1];
     int child;  /* popen: the child's process */
+    /* called after each flush and at the close (closing = 1, the last call): fmemopen's and open_memstream's
+       copies out of their memory file (libc/linux/src/ext.c) */
+    void (*sync)(FILE *f, void *ctx, int closing);
+    void *sync_ctx;
     struct __file *prev, *next; /* the streams opened (not the three standard ones), for fflush(NULL) */
 #ifdef __MCC_THREADS
     struct __rlock lk;
@@ -43,9 +47,9 @@ struct __file {
    closed, as many as the descriptors allow - a table of FOPEN_MAX (64) streams let the 62nd fopen fail
    (ufsm's surfcomp keeps one stream per wrap). */
 static struct __file files[3] = {
-    { 0, F_READ | F_OPEN, 0, 0, 0, 0, -1, { 0 }, 0, 0, 0 },
-    { 1, F_WRITE | F_OPEN, 0, 0, 0, 0, -1, { 0 }, 0, 0, 0 },
-    { 2, F_WRITE | F_UNBUF | F_OPEN, 0, 0, 0, 0, -1, { 0 }, 0, 0, 0 }
+    { .fd = 0, .flags = F_READ | F_OPEN, .unget = -1 },
+    { .fd = 1, .flags = F_WRITE | F_OPEN, .unget = -1 },
+    { .fd = 2, .flags = F_WRITE | F_UNBUF | F_OPEN, .unget = -1 }
 };
 static struct __file *opened; /* the list of the others */
 static int std_ready;
@@ -155,7 +159,11 @@ static void drop_in(FILE *f)
 }
 
 /* set by open_memstream and fmemopen: called when a stream has been flushed (closing: and is about to be closed) */
-void (*__stdio_sync_hook)(FILE *f, int closing);
+void __stdio_set_sync(FILE *f, void (*fn)(FILE *f, void *ctx, int closing), void *ctx)
+{
+    f->sync = fn;
+    f->sync_ctx = ctx;
+}
 
 int fflush(FILE *f)
 {
@@ -163,8 +171,8 @@ int fflush(FILE *f)
     if (f) {
         FLOCK(f);
         r = flush_out(f);
-        if (__stdio_sync_hook)
-            __stdio_sync_hook(f, 0);
+        if (f->sync)
+            f->sync(f, f->sync_ctx, 0);
         FUNLOCK(f);
         return r;
     }
@@ -172,8 +180,8 @@ int fflush(FILE *f)
         if (files[i].flags & F_OPEN) {
             FLOCK(&files[i]);
             r |= flush_out(&files[i]);
-            if (__stdio_sync_hook) /* (fmemopen's and open_memstream's buffers too) */
-                __stdio_sync_hook(&files[i], 0);
+            if (files[i].sync) /* (fmemopen's and open_memstream's buffers too) */
+                files[i].sync(&files[i], files[i].sync_ctx, 0);
             FUNLOCK(&files[i]);
         }
     {
@@ -183,8 +191,8 @@ int fflush(FILE *f)
             if (g->flags & F_OPEN) {
                 FLOCK(g);
                 r |= flush_out(g);
-                if (__stdio_sync_hook)
-                    __stdio_sync_hook(g, 0);
+                if (g->sync)
+                    g->sync(g, g->sync_ctx, 0);
                 FUNLOCK(g);
             }
         UNLOCK(table_lock);
@@ -249,15 +257,23 @@ FILE *fopen(const char *path, const char *mode)
     return f;
 }
 
+/* Closes the stream but keeps its FILE (freopen's first half). */
 static int fclose_nolock(FILE *f)
 {
     int r = flush_out(f);
+    if (f->sync) {
+        f->sync(f, f->sync_ctx, 1);
+        f->sync = 0;
+        f->sync_ctx = 0;
+    }
     if (close(f->fd) < 0)
         r = EOF;
     if (f->flags & F_OWNBUF)
         free(f->buf);
     f->flags = 0;
     f->buf = 0;
+    f->cap = f->pos = f->len = 0;
+    f->unget = -1;
     return r;
 }
 
@@ -265,10 +281,6 @@ int fclose(FILE *f)
 {
     int r;
     FLOCK(f);
-    if (__stdio_sync_hook) {
-        flush_out(f);
-        __stdio_sync_hook(f, 1);
-    }
     r = fclose_nolock(f);
     FUNLOCK(f);
     free_stream(f);
@@ -278,17 +290,32 @@ int fclose(FILE *f)
 FILE *freopen(const char *path, const char *mode, FILE *f)
 {
     /* (the same stream again: closed, not freed) */
+    int was = f->fd, fd = -1, oflags, flags = parse_mode(mode, &oflags);
     FLOCK(f);
-    if (__stdio_sync_hook) {
+    if (!path && flags) {
+        /* the same file in another mode (C23 7.23.5.4p3): opened again through its descriptor before that is
+           closed */
+        char self[40];
         flush_out(f);
-        __stdio_sync_hook(f, 1);
+        sprintf(self, "/proc/self/fd/%d", f->fd);
+        fd = open(self, oflags & ~(O_CREAT | O_TRUNC));
     }
     fclose_nolock(f);
-    FUNLOCK(f);
-    if (!open_into(f, path, mode)) {
+    if (path ? !open_into(f, path, mode) : fd < 0 || !flags) {
+        FUNLOCK(f);
         free_stream(f);
         return 0;
     }
+    if (!path) {
+        f->fd = fd;
+        f->flags = flags | F_OPEN;
+    }
+    /* a standard stream keeps its descriptor: freopen(path, "w", stdout) and then a child writes to 1 */
+    if (f >= files && f < files + 3 && f->fd != was && dup2(f->fd, was) == was) {
+        close(f->fd);
+        f->fd = was;
+    }
+    FUNLOCK(f);
     return f;
 }
 

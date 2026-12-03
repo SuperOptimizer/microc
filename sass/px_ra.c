@@ -123,6 +123,7 @@ static int cmp_ord(const void *x, const void *y)
    shared out among those threads, whole warps of them, and the count the cubin states is two more than are
    named. .maxnreg is a limit by itself. */
 int px_ra_maxreg;
+int px_ra_noregion; /* 1: no region spilling (ra_region; px_compile tries both) */
 int px_ra_s2r; /* 1: SR_CTAID.* is not read again at each place that reads it (rm_ok) */
 
 static int reg_limit(const struct px_func *f)
@@ -606,6 +607,14 @@ static double ra_lenw(double len)
     return x;
 }
 
+/* What ra_try saw of the last function it tried, for ra_region: the places (instructions) where more 32-bit
+   registers are alive than the machine has, counting what is not cheap (uniform, or from the bank), and each
+   register's stretches (places 2i, 2i+1 of instruction i) */
+static unsigned char *ra_over;
+static int ra_nover;
+static struct sg *ra_sg;
+static int ra_nsg;
+
 static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nospill, int nns, int **vict, int *nvict)
 {
     static char errbuf[200];
@@ -987,6 +996,33 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
         for (i = 0; i < nv; i++)
             if (map[i] != i)
                 cost[map[i]] += cost[i];
+        {
+            int *pc = (int *)calloc((size_t)npl + 2, sizeof(int));
+            free(ra_over);
+            free(ra_sg);
+            ra_nover = ni;
+            ra_over = (unsigned char *)calloc((size_t)ni + 1, 1);
+            for (i = 0; i < nsg; i++)
+                if (o->vkind[sg[i].v] != PX_R_PRED && RA_CHEAP(sg[i].v) == 1.0) {
+                    pc[sg[i].s] += width(o->vkind[sg[i].v]);
+                    pc[sg[i].e + 1] -= width(o->vkind[sg[i].v]);
+                }
+            for (i = 1; i <= npl; i++)
+                pc[i] += pc[i - 1];
+            {
+                /* (within 16 registers of the limit counts as over: the packs want runs of four, and the
+                   uniform values that find no uniform register come back - on an RTX PRO 6000 slice ultra's
+                   convab was 164 ms with region spilling at 0 or 4 and 151.8 at 16, 153.1 without it.
+                   PX_REGIONM=m: m) */
+                int mg = getenv("PX_REGIONM") ? atoi(getenv("PX_REGIONM")) : 16;
+                for (i = 0; i < ni; i++)
+                    ra_over[i] = pc[2 * i] > nreg - mg || pc[2 * i + 1] > nreg - mg;
+            }
+            ra_nsg = nsg;
+            ra_sg = (struct sg *)malloc(((size_t)nsg + 1) * sizeof *ra_sg);
+            memcpy(ra_sg, sg, (size_t)nsg * sizeof *sg);
+            free(pc);
+        }
         if (getenv("PX_PRESSLOG")) {
             /* (how many registers are alive at each place, before any goes to memory: the most, and at
                the statement on line PX_PRESSLOG - or where the most are - which, with the uses counted and
@@ -1015,6 +1051,47 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
                             at = 2 * i;
                             break;
                         }
+                if (getenv("PX_PRESSMAP")) {
+                    /* (the stretches over the limit, counting what is not cheap - uniform or from the bank: whether
+                       a label or a branch lies inside each) */
+                    int *pc = (int *)calloc((size_t)npl + 2, sizeof(int)), a = -1, mxr = 0, nlab = 0, nbr = 0;
+                    for (i = 0; i < nsg; i++)
+                        if (o->vkind[sg[i].v] != PX_R_PRED && RA_CHEAP(sg[i].v) == 1.0) {
+                            pc[sg[i].s] += width(o->vkind[sg[i].v]);
+                            pc[sg[i].e + 1] -= width(o->vkind[sg[i].v]);
+                        }
+                    for (i = 1; i <= npl; i++)
+                        pc[i] += pc[i - 1];
+                    for (i = 0; i <= npl; i += 2) {
+                        int over = i < npl && pc[i] > nreg;
+                        if (over) {
+                            if (a < 0)
+                                a = i, mxr = 0, nlab = 0, nbr = 0;
+                            if (pc[i] > mxr)
+                                mxr = pc[i];
+                            if (i / 2 < ni && o->i[i / 2].label >= 0 && i != a)
+                                nlab++;
+                            if (i / 2 < ni && o->i[i / 2].target >= 0)
+                                nbr++;
+                        } else if (a >= 0) {
+                            fprintf(stderr, "over: instructions %d-%d (%d), most %d, labels inside %d, branches %d\n", a / 2, i / 2 - 1, (i - a) / 2, mxr, nlab, nbr);
+                            a = -1;
+                        }
+                    }
+                    if (getenv("PX_PRESSSPAN")) {
+                        int s0 = atoi(getenv("PX_PRESSSPAN")), s1 = atoi(strchr(getenv("PX_PRESSSPAN"), '-') + 1), nl2 = 0, nb2 = 0;
+                        for (i = s0; i <= s1 && i < ni; i++) {
+                            if (o->i[i].label >= 0 && i != s0) {
+                                nl2++;
+                                fprintf(stderr, "span: label at %d\n", i);
+                            }
+                            if (o->i[i].target >= 0)
+                                nb2++, fprintf(stderr, "span: branch at %d: %.40s\n", i, o->i[i].text);
+                        }
+                        fprintf(stderr, "span %d-%d: %d labels, %d branches\n", s0, s1, nl2, nb2);
+                    }
+                    free(pc);
+                }
                 fprintf(stderr, "pressure: limit %d, most %d; instructions with < limit-30: %d, -30..-10: %d, -10..0: %d, 0..10 over: %d, 10..20: %d, 20..40: %d, more: %d\n", nreg, mx, hist[1], hist[2],
                         hist[3], hist[4], hist[5], hist[6], hist[7]);
                 fprintf(stderr, "at instruction %d (%d alive, line %ld):\n", at / 2, pr[at],
@@ -3125,6 +3202,105 @@ static void ra_framedse(struct px_mfunc *o)
         fprintf(stderr, "framedse: %s: %d stores to the frame went\n", o->f->name, gone);
 }
 
+/* Region spilling, first form: a register that goes to the frame and is alive at places where more registers
+   are alive than the machine has (ra_try's ra_over) only within one straight stretch [a, b] - no label after a,
+   no branch, none at b + 1 - that does not name it, is stored once in front of a and loaded once behind b, and
+   keeps its machine register elsewhere, where it was stored behind each write and loaded in front of each
+   read. ultra's forward conv kernel has all its places over the limit (by 1 to 5 registers) in one straight
+   stretch of its products, and the values that went to the frame - the mask bytes of the staging, the tiles'
+   flags - are read only outside it. PX_NOREGION; PX_REGIONLOG. Returns how many were so split (their slot
+   is -1 then). */
+static int ra_region(struct px_mfunc *o, const int *vict, int nvict, long *slot)
+{
+    int x, i, n = 0, nins = 0, ok;
+    int *at = 0, *kind = 0, *vv = 0;
+    struct px_minsn *nw;
+    if (px_ra_noregion || getenv("PX_NOREGION") || !ra_over || ra_nover != o->ni)
+        return 0;
+    at = (int *)malloc((size_t)(2 * nvict + 2) * sizeof(int));
+    kind = (int *)malloc((size_t)(2 * nvict + 2) * sizeof(int));
+    vv = (int *)malloc((size_t)(2 * nvict + 2) * sizeof(int));
+    for (x = 0; x < nvict; x++) {
+        int v = vict[x], a = -1, b = -1, j, k, wd;
+        if (v >= o->nv || slot[v] < 0 || slot[v] >= LDC_BASE || o->vkind[v] == PX_R_PRED)
+            continue;
+        wd = width(o->vkind[v]);
+        if (wd > 2)
+            continue;
+        for (j = 0; j < ra_nsg; j++) {
+            if (ra_sg[j].v != v)
+                continue;
+            for (i = ra_sg[j].s / 2; i <= ra_sg[j].e / 2 && i < o->ni; i++)
+                if (ra_over[i]) {
+                    if (a < 0 || i < a)
+                        a = i;
+                    if (i > b)
+                        b = i;
+                }
+        }
+        if (a < 0 || b + 1 >= o->ni || o->i[b + 1].label >= 0)
+            continue;
+        ok = 1;
+        for (i = a; i <= b && ok; i++) {
+            const struct px_minsn *mi = &o->i[i];
+            if ((i > a && mi->label >= 0) || mi->target >= 0 || mi->guard == v)
+                ok = 0;
+            for (k = 0; k < mi->nop && ok; k++)
+                if (mi->op[k].v == v)
+                    ok = 0;
+        }
+        if (!ok)
+            continue;
+        at[nins] = a, kind[nins] = 0, vv[nins++] = v;
+        at[nins] = b + 1, kind[nins] = 1, vv[nins++] = v;
+        n++;
+        if (getenv("PX_REGIONLOG"))
+            fprintf(stderr, "region: %s: v%d in the frame over %d..%d only\n", o->f->name, v, a, b);
+    }
+    if (nins) {
+        int n2 = 0, z;
+        nw = (struct px_minsn *)malloc(((size_t)o->ni + (size_t)nins + 1) * sizeof *nw);
+        for (i = 0; i < o->ni; i++) {
+            struct px_minsn cur = o->i[i];
+            int lab = cur.label;
+            for (z = 0; z < nins; z++)
+                if (at[z] == i) {
+                    struct px_minsn *m = &nw[n2++];
+                    int v = vv[z];
+                    const char *w6 = width(o->vkind[v]) == 2 ? ".64" : "";
+                    memset(m, 0, sizeof *m);
+                    if (kind[z] == 0) {
+                        if (slot[v])
+                            sprintf(m->text, "STL%s [R1+0x%lx], \1%d", w6, slot[v], 0);
+                        else
+                            sprintf(m->text, "STL%s [R1], \1%d", w6, 0);
+                    } else {
+                        if (slot[v])
+                            sprintf(m->text, "LDL%s \1%d, [R1+0x%lx]", w6, 0, slot[v]);
+                        else
+                            sprintf(m->text, "LDL%s \1%d, [R1]", w6, 0);
+                        m->op[0].def = 1;
+                    }
+                    m->op[0].v = v;
+                    m->nop = 1;
+                    m->guard = m->target = -1;
+                    m->label = lab;
+                    lab = -1;
+                    m->stmt = cur.stmt;
+                }
+            cur.label = lab;
+            nw[n2++] = cur;
+        }
+        free(o->i);
+        o->i = nw;
+        o->ni = n2;
+        for (z = 0; z < nins; z++)
+            slot[vv[z]] = -1;
+    }
+    free(at), free(kind), free(vv);
+    return n;
+}
+
 static int ra_run(struct px_mfunc *o, const char **err, int ncache)
 {
     unsigned char *nospill = 0;
@@ -3359,6 +3535,7 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
             slot[vict[x]] = top;
             top += sz;
         }
+        (void)ra_region(o, vict, nvict, slot); /* (before ra_remat, which adds instructions: ra_over is by place) */
         nvict = ra_remat(o, vict, nvict, slot, nv0, &capv);
         if (ra_umdcheap == 1) {
             for (x = 0; x < nvict; x++)

@@ -26,6 +26,7 @@ void px_code_free(struct px_code *c)
 }
 
 static int cc_ldl, cc_s2r; /* px_compile1's: the loads from the frame and the S2R SR_CTAID.x of what it made */
+static double cc_wfr; /* (and its loads and stores of the frame, each 8 times for every loop around it) */
 
 static int px_compile1(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err)
 {
@@ -279,6 +280,49 @@ static int px_compile1(const struct px_module *m, const struct px_func *f, struc
     cc_ldl = cc_s2r = 0;
     for (j = 0; j < o->ni; j++)
         cc_ldl += !strncmp(o->i[j].text, "LDL", 3), cc_s2r += !strncmp(o->i[j].text, "S2R", 3) && strstr(o->i[j].text, "SR_CTAID") != 0;
+    {
+        /* (how often the frame is read and written as the loops have it: a branch back to a label makes the
+           places between one loop deeper) */
+        int *lp = (int *)malloc((size_t)(o->nlab + 1) * sizeof(int)), *dd = (int *)calloc((size_t)o->ni + 2, sizeof(int)), d = 0, q;
+        for (j = 0; j < o->nlab; j++)
+            lp[j] = -1;
+        for (j = 0; j < o->ni; j++)
+            if (o->i[j].label >= 0 && o->i[j].label < o->nlab)
+                lp[o->i[j].label] = j;
+        for (j = 0; j < o->ni; j++)
+            if (o->i[j].target >= 0 && o->i[j].target < o->nlab && lp[o->i[j].target] >= 0 && lp[o->i[j].target] <= j && strncmp(o->i[j].text, "BSSY", 4)) {
+                dd[lp[o->i[j].target]]++;
+                dd[j + 1]--;
+            }
+        cc_wfr = 0;
+        for (j = 0; j < o->ni; j++) {
+            double wt = 1;
+            d += dd[j];
+            for (q = 0; q < d && q < 4; q++)
+                wt *= 8;
+            if (!strncmp(o->i[j].text, "LDL", 3) || !strncmp(o->i[j].text, "STL", 3)) {
+                /* (a store of what a load from global memory wrote a few instructions before waits for that
+                   load, some 500 cycles where a load from the frame or a store of a register long written
+                   takes a few: 16 times. PX_WFRLD=n: n times) */
+                int b2, ldw = getenv("PX_WFRLD") ? atoi(getenv("PX_WFRLD")) : 16, st = !strncmp(o->i[j].text, "STL", 3) && o->i[j].nop >= 1;
+                double m = 1;
+                for (b2 = j - 1; st && b2 >= 0 && b2 >= j - 8 && o->i[b2].label < 0 && o->i[b2].target < 0; b2--) {
+                    int k2, wr = 0;
+                    for (k2 = 0; k2 < o->i[b2].nop; k2++)
+                        if (o->i[b2].op[k2].def && o->i[b2].op[k2].v == o->i[j].op[0].v)
+                            wr = 1;
+                    if (wr) {
+                        if (!strncmp(o->i[b2].text, "LDG", 3) || !strncmp(o->i[b2].text, "LD.", 3))
+                            m = ldw;
+                        break;
+                    }
+                }
+                cc_wfr += wt * m;
+            }
+        }
+        free(lp);
+        free(dd);
+    }
     pre = 1 + (o->frame != 0) + (o->uses_desc != 0) + o->nselur;
     out->frame = o->frame;
     pos = (int *)malloc((size_t)(o->ni + 1) * sizeof *pos);
@@ -352,13 +396,15 @@ done:
    wgrad kernel has 78 so for 91 and is 116 ms for 129 (bench_wgl0, ptxas 60); its forward kernels, with all
    uniform registers taken, have 20 to 170 more and are 3 to 5% slower. PX_NOS2RTRY; not after PX_REMATS2R or
    PX_NOREMAT; PX_TIGHTLOG. */
-int px_compile(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err)
+static int px_compile2(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err)
 {
     struct px_code o2;
     const char *e2 = 0;
     int r, l1, n1, r2;
+    double w1;
     px_ra_s2r = 0;
     r = px_compile1(m, f, out, err);
+    w1 = cc_wfr;
     if (!r || !cc_ldl || !cc_s2r || getenv("PX_NOS2RTRY") || getenv("PX_REMATS2R") || getenv("PX_NOREMAT"))
         return r;
     l1 = cc_ldl, n1 = out->nregs;
@@ -372,8 +418,40 @@ int px_compile(const struct px_module *m, const struct px_func *f, struct px_cod
     if (r2 && cc_ldl <= l1 + l1 / 32 && o2.nregs <= n1) {
         px_code_free(out);
         *out = o2;
+        w1 = cc_wfr;
     } else if (r2)
         px_code_free(&o2);
+    cc_wfr = w1;
+    return r;
+}
+
+/* Region spilling (px_ra's ra_region) or not: the kernel is made both ways where it keeps registers in the
+   frame, and what reads and writes the frame less often as its loops have it (cc_wfr) is kept, without more
+   registers. ultra's forward conv kernels are 3 to 6% faster with it and some backward-data ones 15 to 20%
+   slower, which the count of frame operations alone did not tell apart. PX_NOREGIONTRY: with it always;
+   PX_NOREGION: never; PX_TIGHTLOG. */
+int px_compile(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err)
+{
+    struct px_code o3;
+    const char *e3 = 0;
+    int r, r3, n1;
+    double w1;
+    px_ra_noregion = 0;
+    r = px_compile2(m, f, out, err);
+    if (!r || !out->frame || getenv("PX_NOREGIONTRY") || getenv("PX_NOREGION"))
+        return r;
+    w1 = cc_wfr, n1 = out->nregs;
+    px_ra_noregion = 1;
+    r3 = px_compile2(m, f, &o3, &e3);
+    px_ra_noregion = 0;
+    if (getenv("PX_TIGHTLOG"))
+        fprintf(stderr, "region: %s: frame operations as the loops run them %.0f with region spilling, %.0f without (%d registers, %d)\n", f->name, w1,
+                r3 ? cc_wfr : -1.0, n1, r3 ? o3.nregs : -1);
+    if (r3 && (cc_wfr <= w1 || o3.nregs < n1)) {
+        px_code_free(out);
+        *out = o3;
+    } else if (r3)
+        px_code_free(&o3);
     return r;
 }
 

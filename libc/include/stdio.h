@@ -4,7 +4,7 @@
 #include <stdarg.h>
 #define EOF (-1)
 #define BUFSIZ 4096
-#define FOPEN_MAX 64
+#define FOPEN_MAX 16 /* (what is promised: streams are as many as the descriptors allow) */
 #define FILENAME_MAX 1024
 #define L_tmpnam 32
 #define TMP_MAX 10000

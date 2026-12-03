@@ -32,43 +32,69 @@ struct __file {
     size_t len; /* bytes of input in the buffer */
     int unget;  /* pushed-back character or -1 */
     char small[1];
+    int child;  /* popen: the child's process */
+    struct __file *prev, *next; /* the streams opened (not the three standard ones), for fflush(NULL) */
+#ifdef __MCC_THREADS
+    struct __rlock lk;
+#endif
 };
 
-static struct __file files[FOPEN_MAX] = {
-    { 0, F_READ | F_OPEN, 0, 0, 0, 0, -1, { 0 } },
-    { 1, F_WRITE | F_OPEN, 0, 0, 0, 0, -1, { 0 } },
-    { 2, F_WRITE | F_UNBUF | F_OPEN, 0, 0, 0, 0, -1, { 0 } }
+/* stdin, stdout and stderr are static; every other stream is allocated when it is opened and freed when it is
+   closed, as many as the descriptors allow - a table of FOPEN_MAX (64) streams let the 62nd fopen fail
+   (ufsm's surfcomp keeps one stream per wrap). */
+static struct __file files[3] = {
+    { 0, F_READ | F_OPEN, 0, 0, 0, 0, -1, { 0 }, 0, 0, 0 },
+    { 1, F_WRITE | F_OPEN, 0, 0, 0, 0, -1, { 0 }, 0, 0, 0 },
+    { 2, F_WRITE | F_UNBUF | F_OPEN, 0, 0, 0, 0, -1, { 0 }, 0, 0, 0 }
 };
+static struct __file *opened; /* the list of the others */
 static int std_ready;
 
 /* With threads, every stream has a lock that the functions below hold from
    start to finish, so that the output of one call stays in one piece; a
    thread may take the lock of a stream again while it holds it. */
 #ifdef __MCC_THREADS
-static struct __rlock stream_locks[FOPEN_MAX];
 LOCK_DECL(table_lock);
-#define FLOCK(f) RLOCK(stream_locks[(f) - files])
-#define FUNLOCK(f) RUNLOCK(stream_locks[(f) - files])
+#define FLOCK(f) RLOCK((f)->lk)
+#define FUNLOCK(f) RUNLOCK((f)->lk)
 #else
 #define FLOCK(f) ((void)0)
 #define FUNLOCK(f) ((void)0)
 #endif
 
-/* A free entry of the table, marked as taken. */
+/* A new stream, marked as taken, on the list. */
 static FILE *new_stream(void)
 {
-    int i;
-    FILE *f = 0;
-    LOCK(table_lock);
-    for (i = 3; i < FOPEN_MAX && !f; i++)
-        if (!(files[i].flags & F_OPEN)) {
-            f = &files[i];
-            f->flags = F_OPEN;
-        }
-    UNLOCK(table_lock);
-    if (!f)
+    FILE *f = (FILE *)calloc(1, sizeof *f);
+    if (!f) {
         errno = ENOMEM;
+        return 0;
+    }
+    f->flags = F_OPEN;
+    f->unget = -1;
+    LOCK(table_lock);
+    f->next = opened;
+    if (opened)
+        opened->prev = f;
+    opened = f;
+    UNLOCK(table_lock);
     return f;
+}
+
+/* (off the list and freed; a standard stream stays) */
+static void free_stream(FILE *f)
+{
+    if (f >= files && f < files + 3)
+        return;
+    LOCK(table_lock);
+    if (f->prev)
+        f->prev->next = f->next;
+    else
+        opened = f->next;
+    if (f->next)
+        f->next->prev = f->prev;
+    UNLOCK(table_lock);
+    free(f);
 }
 
 FILE *__stdin = &files[0];
@@ -142,7 +168,7 @@ int fflush(FILE *f)
         FUNLOCK(f);
         return r;
     }
-    for (i = 0; i < FOPEN_MAX; i++)
+    for (i = 0; i < 3; i++)
         if (files[i].flags & F_OPEN) {
             FLOCK(&files[i]);
             r |= flush_out(&files[i]);
@@ -150,6 +176,19 @@ int fflush(FILE *f)
                 __stdio_sync_hook(&files[i], 0);
             FUNLOCK(&files[i]);
         }
+    {
+        FILE *g;
+        LOCK(table_lock);
+        for (g = opened; g; g = g->next)
+            if (g->flags & F_OPEN) {
+                FLOCK(g);
+                r |= flush_out(g);
+                if (__stdio_sync_hook)
+                    __stdio_sync_hook(g, 0);
+                FUNLOCK(g);
+            }
+        UNLOCK(table_lock);
+    }
     return r;
 }
 
@@ -202,7 +241,9 @@ FILE *fopen(const char *path, const char *mode)
 {
     FILE *f = new_stream();
     if (f && !open_into(f, path, mode)) {
-        f->flags = 0;
+        int e = errno;
+        free_stream(f);
+        errno = e;
         f = 0;
     }
     return f;
@@ -230,13 +271,25 @@ int fclose(FILE *f)
     }
     r = fclose_nolock(f);
     FUNLOCK(f);
+    free_stream(f);
     return r;
 }
 
 FILE *freopen(const char *path, const char *mode, FILE *f)
 {
-    fclose(f);
-    return open_into(f, path, mode);
+    /* (the same stream again: closed, not freed) */
+    FLOCK(f);
+    if (__stdio_sync_hook) {
+        flush_out(f);
+        __stdio_sync_hook(f, 1);
+    }
+    fclose_nolock(f);
+    FUNLOCK(f);
+    if (!open_into(f, path, mode)) {
+        free_stream(f);
+        return 0;
+    }
+    return f;
 }
 
 static int fill(FILE *f)
@@ -1121,7 +1174,6 @@ int scanf(const char *fmt, ...)
 
 #include <sys/wait.h>
 
-static int child_of[FOPEN_MAX]; /* for popen */
 
 int fileno(FILE *f) { return f->fd; }
 
@@ -1363,13 +1415,13 @@ FILE *popen(const char *cmd, const char *mode)
         _exit(127);
     }
     close(p[reading ? 1 : 0]);
-    child_of[f - files] = pid;
+    f->child = pid;
     return f;
 }
 
 int pclose(FILE *f)
 {
-    int pid = child_of[f - files], status;
+    int pid = f->child, status;
     fclose(f);
     while (waitpid(pid, &status, 0) < 0)
         if (errno != EINTR)

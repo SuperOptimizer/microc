@@ -3372,6 +3372,60 @@ static void ra_zero(struct px_mfunc *o, int *capv)
         fprintf(stderr, "zero: %s: %d zeroings by RZ, %d pairs as CS2R\n", o->f->name, nmov, npair);
 }
 
+/* Pipes: a shift left by a number, "SHF.L.U32 d, a, k, RZ", is "IMAD.SHL.U32 d, a, 2^k, RZ" - the same result
+   from the multiply-add pipe - where a straight stretch has more for the integer pipe (SHF, LOP3, IADD, LEA,
+   SEL, ISETP, PRMT, ...) than for the multiply-add one (IMAD, FFMA, FMUL, FADD), until the two are even, as
+   ptxas does: 49 IMAD.SHL.U32 in ultra's wgrad prep kernel, which unpacks fp4 with shifts and masks and has
+   our 214 SHF and 239 LOP3 against ptxas's 150 and 177. PX_NOPIPE; PX_PIPELOG. */
+static int pipe_of(const char *t)
+{
+    static const char *const alu[] = {"SHF", "LOP3", "IADD", "LEA", "SEL", "ISETP", "PRMT", "VIMNMX", "IABS", "FSEL", "FSETP", "FMNMX", "PLOP3", 0};
+    static const char *const fma[] = {"IMAD", "FFMA", "FMUL", "FADD", 0};
+    int k;
+    for (k = 0; fma[k]; k++)
+        if (!strncmp(t, fma[k], strlen(fma[k])))
+            return 2;
+    for (k = 0; alu[k]; k++)
+        if (!strncmp(t, alu[k], strlen(alu[k])))
+            return 1;
+    return 0;
+}
+
+static void ra_pipe(struct px_mfunc *o)
+{
+    int a = 0, b, i, nconv = 0;
+    if (getenv("PX_NOPIPE"))
+        return;
+    while (a < o->ni) {
+        int na = 0, nf = 0;
+        for (b = a; b < o->ni; b++) {
+            if (b > a && o->i[b].label >= 0)
+                break;
+            if (o->i[b].text[0])
+                na += pipe_of(o->i[b].text) == 1, nf += pipe_of(o->i[b].text) == 2;
+            if (o->i[b].target >= 0) {
+                b++;
+                break;
+            }
+        }
+        for (i = a; i < b && na > nf; i++) {
+            struct px_minsn *mi = &o->i[i];
+            char *e;
+            long k;
+            if (strncmp(mi->text, "SHF.L.U32 \1" "0, \1" "1, 0x", 18))
+                continue;
+            k = strtol(mi->text + 18, &e, 16);
+            if (strcmp(e, ", RZ") || k < 1 || k > 30)
+                continue;
+            sprintf(mi->text, "IMAD.SHL.U32 \1" "0, \1" "1, 0x%lx, RZ", 1L << k);
+            na--, nf++, nconv++;
+        }
+        a = b;
+    }
+    if (getenv("PX_PIPELOG"))
+        fprintf(stderr, "pipe: %s: %d shifts on the multiply-add pipe\n", o->f->name, nconv);
+}
+
 static int ra_run(struct px_mfunc *o, const char **err, int ncache)
 {
     unsigned char *nospill = 0;
@@ -3419,6 +3473,7 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
             ra_ldlup(o);
             ra_framedse(o);
             ra_zero(o, &capv);
+            ra_pipe(o);
             ra_xcall(o, &top);
             if (getenv("PX_DBGODD"))
                 for (j = 0; j < o->ni; j++) {

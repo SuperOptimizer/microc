@@ -91,6 +91,7 @@ typedef struct Sym {
     u8 byref;     /* parameter passed by reference: the slot holds its address */
     u8 is_inline, is_extern;
     u8 is_tls;    /* thread-local */
+    u8 ext_said;  /* C: declared at file scope with no storage class (external linkage, so no static may follow) */
     u32 aflags;   /* AT_* from attributes */
     u32 maxntid;  /* CUDA: from launch_bounds, 0 if none */
     u32 cluster;  /* CUDA: __cluster_dims__ x | y << 8 | z << 16, 0 if none */
@@ -101,6 +102,7 @@ typedef struct Sym {
     u32 objsym;
     i64 val; /* enumeration constant */
     u32 level;
+    u32 loc;  /* where it was declared (for the notes of redeclarations) */
     struct Sym *shadow;
     struct Sym *scope_next;
     struct Sym *real;      /* block-scope declaration of a global: the global */
@@ -798,6 +800,7 @@ static Sym *new_sym(u32 name, int kind, Type *ty)
     s->kind = (u8)kind;
     s->ty = ty;
     s->objsym = NOSYM;
+    s->loc = tok.loc;
     return s;
 }
 
@@ -2186,6 +2189,9 @@ static void int_ptr(Expr *e, Type *to, u32 loc, const char *what)
     const char *m = 0;
     if (opt_cxx || !to || !e->ty)
         return;
+    if ((to->kind == TY_PTR && type_is_float(e->ty)) ||
+        ((e->ty->kind == TY_PTR || e->ty->kind == TY_ARRAY || e->ty->kind == TY_FUNC) && type_is_float(to)))
+        error_at(loc, "incompatible types in %s: a pointer and a floating type", what);
     if (to->kind == TY_PTR && type_is_int(e->ty) && !is_null_const(e))
         m = "makes a pointer from an integer without a cast";
     else if ((e->ty->kind == TY_PTR || e->ty->kind == TY_ARRAY || e->ty->kind == TY_FUNC) && type_is_int(to) && to->kind != TY_BOOL)
@@ -8418,6 +8424,8 @@ static void launch_config(u32 loc)
     }
 }
 
+static u32 reg_addr_v; /* the address of the last register variable read by primary (for &: C23 6.5.3.2p1) */
+
 static void primary(Expr *e)
 {
     Sym *s;
@@ -8709,6 +8717,8 @@ static void primary(Expr *e)
         if (s->byref)
             addr = ir_load(F, IT_I64, M_64, addr);
         set_expr(e, s->ty, addr, 1);
+        if (s->aflags & AT_REGISTER)
+            reg_addr_v = addr;
     } else if ((s->aflags & AT_REGISTER) && s->asmname && strcmp(intern_str(s->asmname), "sp") == 0) {
         /* register unsigned long current_stack_pointer asm("sp") */
         u32 v = ir_raw(F, OP_FRAMEADDR, IT_I64, 3, 0);
@@ -8893,6 +8903,7 @@ static void unary(Expr *e)
             if (cs && cs->cv)
                 cv_lvalue = cs; /* a constant with no storage is given some for the occasion */
         }
+        reg_addr_v = 0;
         cast_expr(e);
         cv_lvalue = 0;
         if (e->ty->kind == TY_FUNC) {
@@ -8901,6 +8912,8 @@ static void unary(Expr *e)
         }
         if (!e->lval || e->bitwidth)
             error_at(loc, "cannot take the address of this expression");
+        if (!opt_cxx && reg_addr_v && e->v == reg_addr_v)
+            error_at(loc, "address of a register variable requested");
         e->ty = type_ptr(e->ty);
         e->lval = 0;
         return;
@@ -8997,6 +9010,8 @@ static void unary(Expr *e)
         }
         dead_close();
         F->cur = saved;
+        /* (sizeof of a function is 1 as in GNU C, without a word: gcc and clang say nothing either unless -Wpedantic,
+           and curl's typecheck-gcc.h takes it in every curl_easy_setopt, git's and ultra's under -std=c23) */
         if (t->kind == TY_FUNC || t->kind == TY_VOID) {
             set_int(e, ty_ulong, 1); /* GNU */
             return;
@@ -9634,6 +9649,35 @@ static void class_statics(void *cls, Type *base, int storage)
     expect(T_SEMI);
 }
 
+/* C23 6.7.2.3p4 (tag compatibility): two definitions of one tag in one scope are one type when their members
+   agree one by one in name, type, width and place, and so do the sizes and alignments. */
+static int same_member_type(Type *x, Type *y, Type *a, Type *b)
+{
+    if ((x->quals ^ y->quals) & ~Q_PUN)
+        return 0;
+    if (x->kind == TY_PTR && y->kind == TY_PTR)
+        return same_member_type(x->base, y->base, a, b);
+    if (x->kind == TY_ARRAY && y->kind == TY_ARRAY)
+        return x->len == y->len && x->complete == y->complete && same_member_type(x->base, y->base, a, b);
+    if (type_is_record(x) && type_is_record(y) && (x->canon ? x->canon : x) == a && (y->canon ? y->canon : y) == b)
+        return 1; /* (the second definition's pointers to itself) */
+    return type_compatible(x, y);
+}
+
+static int same_record(Type *a, Type *b)
+{
+    Field *f, *g;
+    a = a->canon ? a->canon : a;
+    b = b->canon ? b->canon : b;
+    if (a->kind != b->kind || a->size != b->size || a->align != b->align)
+        return 0;
+    for (f = a->fields, g = b->fields; f && g; f = f->next, g = g->next)
+        if (f->name != g->name || f->bitwidth != g->bitwidth || f->off != g->off || f->bitoff != g->bitoff ||
+            !same_member_type(f->ty, g->ty, a, b))
+            return 0;
+    return !f && !g;
+}
+
 static Type *record_spec(void)
 {
     int kind = tok.kind == KW(KW_STRUCT) ? TY_STRUCT : TY_UNION;
@@ -9642,6 +9686,8 @@ static Type *record_spec(void)
     Type *t;
     Field *head = 0, **tail = &head;
     Attr at;
+    Type *redef_of = 0; /* C23: the type this second definition of the tag must agree with */
+    u32 redef_tag_loc = 0;
 
     memset(&at, 0, sizeof at);
     if (rec_resume) {
@@ -9684,8 +9730,12 @@ body:
     if (t->complete) {
         /* (the same tokens read again, a loop's condition or body that is read once for each copy made of it:
            "while (sizeof(struct s { int a; }) > n)": the same declaration, a new type each time) */
-        if (!tag || tag->def_loc != loc || opt_cxx)
+        if (!tag || opt_cxx || (tag->def_loc != loc && !opt_c23))
             error_at(loc, "redefinition of '%s'", intern_str(name));
+        if (tag->def_loc != loc) {
+            redef_of = t; /* C23 6.7.2.3: again with the same members, it is the same type */
+            redef_tag_loc = tag->def_loc;
+        }
         tag = bind_tag(name, type_record(kind, name));
         t = tag->ty;
     }
@@ -9744,6 +9794,11 @@ body:
                 i64 w = const_int_expr();
                 if (!type_is_int(ft) || w < 0 || (u64)w > type_size(ft) * 8)
                     error_at(tok.loc, "invalid bit-field");
+                if (unqual(ft)->kind == TY_BOOL && w > 1)
+                    error_at(tok.loc, "width of bit-field '%s' (%d) exceeds the width of its type bool (1)",
+                             fname ? intern_str(fname) : "(unnamed)", (int)w);
+                if (w == 0 && fname)
+                    error_at(tok.loc, "the bit-field '%s' has width 0: only an unnamed one may", intern_str(fname));
                 if (w == 0)
                     f->bitoff = 255;
                 f->bitwidth = (u8)w;
@@ -9772,10 +9827,27 @@ body:
         pop_scope();
     }
     attributes(&at);
+    if (!opt_cxx && kind == TY_STRUCT) {
+        /* a flexible array member is the last member of a structure (C23 6.7.2.1p3; one with no other named member is
+           accepted, as gcc and clang do without -pedantic) */
+        Field *f;
+        for (f = head; f; f = f->next)
+            if (f->ty->kind == TY_ARRAY && !f->ty->complete && !f->bitwidth && f->next)
+                error_at(f->loc, "flexible array member '%s' not at the end of the structure",
+                         f->name ? intern_str(f->name) : "(unnamed)");
+    }
     fields_unique(head);
     type_layout(t, head, (at.flags & AT_PACKED) != 0, at.align);
     if (at.flags & AT_GUARD)
         t->canon->guard = 1;
+    if (redef_of) {
+        if (!same_record(redef_of, t))
+            error_note(loc, redef_tag_loc, "the first definition is here", "redefinition of '%s' with other members",
+                       intern_str(name));
+        tag->ty = redef_of;
+        tag->def_loc = redef_tag_loc;
+        t = redef_of;
+    }
     return t;
 }
 
@@ -9818,10 +9890,22 @@ static Type *enum_spec(void)
     if (!opt_cxx && !fixed)
         base = ty_int; /* (the enumerators are ints; the type itself is settled below) */
     while (tok.kind != T_RBRACE) {
-        Sym *s;
+        Sym *s, *again = 0;
         if (tok.kind != T_IDENT)
             error_at(tok.loc, "expected enumerator name");
         s = new_sym(tok.v, SK_ENUM, base);
+        if (!opt_cxx && !scoped) {
+            /* an identifier declared twice in one scope (C23 6.7p3): another enumerator, a variable, a function or a
+               typedef - but the same enumerator read again (a loop's condition copied: its tokens, its place), and
+               in C23 a tagged enumeration defined again with the same enumerators (6.7.2.3p4: checked by value
+               below) */
+            Sym *old = lookup(tok.v);
+            if (old && old->level == level && old->kind == SK_ENUM && opt_c23 && tag && !fresh && tag->level == level)
+                again = old;
+            else if (old && old->level == level && !(old->kind == SK_ENUM && old->loc == s->loc))
+                error_note(tok.loc, old->loc, "the first declaration of it is here", "redeclaration of '%s'",
+                           intern_str(tok.v));
+        }
         next();
         attributes(&at);
         if (accept(T_ASSIGN))
@@ -9833,7 +9917,11 @@ static Type *enum_spec(void)
         if (val > hi)
             hi = val;
         s->val = val++;
-        if (!scoped)
+        if (again) {
+            if (again->val != s->val)
+                error_note(s->loc, again->loc, "the first declaration of it is here",
+                           "redeclaration of '%s' with another value", intern_str(s->name));
+        } else if (!scoped)
             bind(s);
         if (opt_cxx && tag)
             cs_add(tag, s);
@@ -10194,7 +10282,7 @@ static u32 *last_npdef;
 static void param_list(DOp *op)
 {
     Type *ptypes[1024]; /* (the standard asks for 127 parameters; generated code has more) */
-    u32 pnames[1024], n = 0;
+    u32 pnames[1024], plocs[1024], n = 0;
     Token **pd = 0;
     u32 *npd = 0;
 
@@ -10213,6 +10301,7 @@ static void param_list(DOp *op)
             if (n >= 127)
                 error_at(tok.loc, "too many parameters");
             ptypes[n] = ty_int;
+            plocs[n] = tok.loc;
             pnames[n++] = tok.v;
             next();
             if (!accept(T_COMMA))
@@ -10239,6 +10328,7 @@ static void param_list(DOp *op)
             }
             if (n >= 1023)
                 error_at(tok.loc, "too many parameters");
+            plocs[n] = tok.loc;
             t = declspec(&storage);
             t = declarator(t, &name);
             {
@@ -10299,6 +10389,15 @@ static void param_list(DOp *op)
     if (pd) {
         last_pdef = pd;
         last_npdef = npd;
+    }
+    {
+        /* two parameters of one name (C23 6.7p3) */
+        u32 i, j;
+        for (i = 1; i < n; i++)
+            for (j = 0; pnames[i] && j < i; j++)
+                if (pnames[j] == pnames[i])
+                    error_note(plocs[i], plocs[j], "the first declaration of it is here",
+                               "redefinition of parameter '%s'", intern_str(pnames[i]));
     }
     op->nparams = n;
     if (n) {
@@ -11231,6 +11330,10 @@ static Sym *declare_global(u32 name, Type *ty, int storage, u32 loc)
     if (s) {
         if (!type_compatible(s->ty, ty))
             error_at(loc, "conflicting types for '%s'", intern_str(name));
+        /* internal linkage after external (C23 6.2.2p7: undefined; gcc and clang refuse it) */
+        if (storage == KW(KW_STATIC) && !s->is_static && s->ext_said)
+            error_note(loc, s->loc, "the earlier declaration is here", "static declaration of '%s' follows a non-static declaration",
+                       intern_str(name));
         /* keep the most informative type */
         if ((ty->kind == TY_FUNC && s->ty->oldstyle && !ty->oldstyle) ||
             (ty->kind == TY_ARRAY && !s->ty->complete && ty->complete))
@@ -11240,8 +11343,13 @@ static Sym *declare_global(u32 name, Type *ty, int storage, u32 loc)
     } else {
         s = new_sym(name, SK_VAR, ty);
         s->is_static = storage == KW(KW_STATIC);
+        s->loc = loc;
         gsyms[name] = s;
     }
+    /* declared at file scope with external linkage in so many words: not static, not inline, not extern
+       (an extern after a static keeps the static's linkage) */
+    if (!opt_cxx && storage != KW(KW_STATIC) && storage != KW(KW_EXTERN) && level == 0 && !s->is_static)
+        s->ext_said = 1;
     return s;
 }
 
@@ -12266,6 +12374,10 @@ static int declaration(int file_scope)
             if (s && s->level == level && s->kind == SK_TYPEDEF && type_compatible(s->ty, ty)) {
                 /* harmless repetition */
             } else {
+                if (s && s->level == level && !opt_cxx)
+                    error_note(loc, s->loc, "the first declaration of it is here", s->kind == SK_TYPEDEF ?
+                               "conflicting types for '%s'" : "'%s' redeclared as a different kind of symbol",
+                               intern_str(name));
                 if ((at.flags & AT_MAY_ALIAS) && ty->kind != TY_PTR && ty->kind != TY_FUNC)
                     ty = type_pun(ty);
                 s = new_sym(name, SK_TYPEDEF, ty);
@@ -13967,6 +14079,8 @@ static void statement1(void)
             else
                 expr(&e);
             rvalue(&e);
+            if (!opt_cxx && cur_ret->kind == TY_VOID && e.ty->kind != TY_VOID)
+                error_at(loc, "'return' with a value in a function returning void");
             qual_keep(&e, cur_ret, loc, "return");
             if (cur_ret->kind != TY_VOID)
                 int_ptr(&e, cur_ret, loc, "return");
@@ -14000,6 +14114,9 @@ static void statement1(void)
                 ret_ins(e.v);
             }
         } else {
+            /* (C89 allowed it; C99 6.8.6.4p1 made it a constraint) */
+            if (!opt_cxx && opt_c99 && cur_ret->kind != TY_VOID)
+                error_at(loc, "'return' with no value in a function returning non-void");
             if (vec_abi(cur_ret))
                 ret_ins(ir_const(F, vec_ity(vec_abi(cur_ret)), 0));
             else if (cur_ret->kind == TY_VOID || type_is_record(cur_ret) || type_is_128(cur_ret))

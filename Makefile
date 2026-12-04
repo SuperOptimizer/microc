@@ -122,6 +122,7 @@ test-x64-pgo: x64
 PXDIFF_LEVELS = -O1 -O2 -O3
 test-pxdiff: x64
 	@LEVELS="$(PXDIFF_LEVELS)" sh sass/exp/px/ultra.sh self build/stage$(STAGE)/mcc $(PXDIFF_FLAGS)
+	@sh tests/asmreg.sh build/stage$(STAGE)/mcc $(CURDIR)/build/stage$(STAGE)/cuda/include
 # mcc's output does not depend on the floating-point options mcc was built with (mcc built with and without -ffast-math, and by cc -Ofast; x86-64 Linux)
 test-fastrepro: x64
 	@sh tests/fastrepro.sh build/stage$(STAGE)

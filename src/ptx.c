@@ -1756,6 +1756,14 @@ static void emit_asm(u32 v)
                 sprintf(names[k], "%%h%u", nh++);
                 P("\tcvt.u16.u32 %s, %s;\n", names[k], ropnd(av));
                 ops[k] = names[k];
+            } else if (PF->ins[RV(av)].op == OP_CONST || PF->ins[RV(av)].op == OP_FCONST) {
+                /* (a register the operand's constraint asks for - "r", "l", "f", "d" - even for a constant, as
+                   nvcc has it: an immediate where the instruction wants a register is refused by ptxas -
+                   mma's block scales, "mma ... %10, {..}, %11" with "r"(0x7f7f7f7f): "Arguments mismatch
+                   for instruction 'mma'") */
+                const char *t = temp(cls_of(o->ty));
+                P("\t%s %s, %s;\n", mov_of(o->ty), t, opnd(av));
+                ops[k] = t;
             } else {
                 ops[k] = opnd(av);
             }

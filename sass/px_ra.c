@@ -3417,7 +3417,21 @@ static void ra_pipe(struct px_mfunc *o)
             k = strtol(mi->text + 18, &e, 16);
             if (strcmp(e, ", RZ") || k < 1 || k > 30)
                 continue;
-            sprintf(mi->text, "IMAD.SHL.U32 \1" "0, \1" "1, 0x%lx, RZ", 1L << k);
+            {
+                /* (only where the machine has the form: a factor of 0x10000 and more has no encoding here -
+                   ultra's wgrad prep kernel with its logic operations joined shifted by 16 and px_asm refused it,
+                   and a kernel our code cannot assemble stops the program) */
+                char keep[PX_MTEXT], line[PX_MTEXT + 80];
+                struct sass_insn si;
+                const char *er;
+                strcpy(keep, mi->text);
+                sprintf(mi->text, "IMAD.SHL.U32 \1" "0, \1" "1, 0x%lx, RZ", 1L << k);
+                px_mprint_phys(o, mi, line);
+                if (!px_asm(line, 0, &si, &er)) {
+                    strcpy(mi->text, keep);
+                    continue;
+                }
+            }
             na--, nf++, nconv++;
         }
         a = b;

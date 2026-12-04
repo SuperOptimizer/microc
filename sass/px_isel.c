@@ -7591,6 +7591,369 @@ static void cl_packcp(struct px_mfunc *o)
     free(ndef), free(dix), free(part), free(pk);
 }
 
+/* Two logic operations as one: "LOP3.LUT t, x, y, RZ, f" whose result only "LOP3.LUT d, t, z, RZ, g" (or with t in the
+   second place) reads, over three sources at most - registers, or one number, which goes in the middle - is one
+   "LOP3.LUT d, a, b, c, h", h the table of g after f over the three (cl_lop3; PX_LOP3F, PX_LOP3LOG). ptxas has 56
+   LOP3 of three sources in the loop of ultra's wgrad prep kernel, which packs and unpacks fp4 with masks and shifts, and
+   164 in all there, where we had 225 of two. Only with PX_LOP3F: measured mixed. */
+struct l3s {
+    int kind; /* 0 RZ, 1 register (v), 2 number (imm) */
+    int v;
+    unsigned long imm;
+};
+
+static int l3_parse(const struct px_minsn *mi, struct l3s src[3], int *lut)
+{
+    const char *p = mi->text;
+    int k;
+    if (strncmp(p, "LOP3.LUT \1", 10) || mi->guard >= 0 || mi->nop < 1 || !mi->op[0].def || mi->op[0].half || mi->op[0].def == 3)
+        return 0;
+    p += 11; /* (past "LOP3.LUT \1" and the digit) */
+    for (k = 0; k < 3; k++) {
+        if (strncmp(p, ", ", 2))
+            return 0;
+        p += 2;
+        if (!strncmp(p, "RZ", 2) && (p[2] == ',')) {
+            src[k].kind = 0;
+            p += 2;
+        } else if (p[0] == '\1' && p[1] >= '0' && p[1] <= '9') {
+            int o = p[1] - '0';
+            if (o >= mi->nop || mi->op[o].def || mi->op[o].half)
+                return 0;
+            src[k].kind = 1;
+            src[k].v = mi->op[o].v;
+            p += 2;
+        } else if (!strncmp(p, "0x", 2)) {
+            char *e;
+            src[k].kind = 2;
+            src[k].imm = strtoul(p, &e, 16);
+            p = e;
+        } else
+            return 0;
+    }
+    if (strncmp(p, ", 0x", 4))
+        return 0;
+    {
+        char *e;
+        *lut = (int)strtol(p + 2, &e, 16);
+        p = e;
+    }
+    return !strcmp(p, ", !PT");
+}
+
+/* the table of src's slots evaluated with lut, each slot's table given */
+static int l3_eval(int lut, int ta, int tb, int tc)
+{
+    int r = 0, i;
+    for (i = 0; i < 8; i++)
+        if (lut >> (((ta >> i) & 1) << 2 | ((tb >> i) & 1) << 1 | ((tc >> i) & 1)) & 1)
+            r |= 1 << i;
+    return r;
+}
+
+/* LOP3 on 32-bit values */
+static unsigned l3_val(unsigned a, unsigned b, unsigned c, int lut)
+{
+    unsigned r = 0;
+    int i;
+    for (i = 0; i < 32; i++)
+        if (lut >> (((a >> i) & 1) << 2 | ((b >> i) & 1) << 1 | ((c >> i) & 1)) & 1)
+            r |= 1u << i;
+    return r;
+}
+
+/* a source's value with the variables given values */
+static unsigned l3_srcval(const struct l3s *c, const struct l3s *vars, int nvar, const unsigned *val)
+{
+    int x;
+    if (c->kind == 0)
+        return 0;
+    if (c->kind == 2)
+        return (unsigned)c->imm;
+    for (x = 0; x < nvar; x++)
+        if (vars[x].kind == 1 && vars[x].v == c->v)
+            return val[x];
+    return 0;
+}
+
+/* the table a source stands for: RZ none, a variable its slot's (a 0xf0, b 0xcc, c 0xaa) */
+static int l3_tab(const struct l3s *c, const struct l3s *vars, int nvar, const int *slot)
+{
+    int x, q;
+    if (c->kind == 0)
+        return 0;
+    for (x = 0; x < nvar; x++)
+        if (vars[x].kind == c->kind && (c->kind == 1 ? vars[x].v == c->v : vars[x].imm == c->imm))
+            break;
+    for (q = 0; q < 3; q++)
+        if (slot[q] == x)
+            return q == 0 ? 0xf0 : q == 1 ? 0xcc : 0xaa;
+    return 0;
+}
+
+static void cl_lop3(struct px_mfunc *o)
+{
+    int nv = o->nv, i, j, k, n = 0, round;
+    int *nuse, *ndef, *dix;
+    if (!getenv("PX_LOP3F"))
+        return; /* (off: on an RTX PRO 4500 conv_k<1,0> was 2.9% faster with it and conv_k<1,2> 8% slower) */
+    nuse = (int *)calloc((size_t)nv + 1, sizeof(int));
+    ndef = (int *)calloc((size_t)nv + 1, sizeof(int));
+    dix = (int *)calloc((size_t)nv + 1, sizeof(int));
+    for (round = 0; round < 3; round++) {
+        int did = 0;
+        memset(nuse, 0, (size_t)(nv + 1) * sizeof(int));
+        memset(ndef, 0, (size_t)(nv + 1) * sizeof(int));
+        for (i = 0; i < o->ni; i++) {
+            const struct px_minsn *mi = &o->i[i];
+            if (mi->guard >= 0 && mi->guard < nv)
+                nuse[mi->guard]++;
+            for (k = 0; k < mi->nop; k++) {
+                int v = mi->op[k].v;
+                if (v >= nv)
+                    continue;
+                if (mi->op[k].def)
+                    ndef[v]++, dix[v] = i;
+                else
+                    nuse[v]++;
+            }
+        }
+        for (i = 0; i < o->npack; i++) {
+            nuse[o->pack[i].g] += 2;
+            for (k = 0; k < o->pack[i].n; k++)
+                nuse[o->pack[i].v[k]] += 2;
+        }
+        for (j = 0; j < o->ni; j++) {
+            struct px_minsn *g = &o->i[j], *f, nw;
+            struct l3s gs[3], fs[3], vars[3];
+            int gl, fl, t = -1, nvar = 0, ta, tb, tc, slot[3], h, nimm = 0, q, x, pos, tf, ok = 1;
+            if (!l3_parse(g, gs, &gl) || cl_width(o->vkind[g->op[0].v]) != 1)
+                continue;
+            /* (a source that is a single-use LOP3 of the same block, before it) */
+            for (k = 0; k < 3 && t < 0; k++)
+                if (gs[k].kind == 1 && gs[k].v < nv && ndef[gs[k].v] == 1 && nuse[gs[k].v] == 1 && dix[gs[k].v] < j &&
+                    cl_width(o->vkind[gs[k].v]) == 1)
+                    t = k;
+            if (t < 0)
+                continue;
+            f = &o->i[dix[gs[t].v]];
+            if (!l3_parse(f, fs, &fl) || f->label >= 0)
+                continue;
+            for (x = dix[gs[t].v] + 1; x < j && ok; x++) /* (no label or branch between: one straight line) */
+                if (o->i[x].label >= 0 || o->i[x].target >= 0)
+                    ok = 0;
+            if (!ok)
+                continue;
+            /* the variables: the sources of f and the other sources of g, each once */
+            for (q = 0; q < 6 && ok; q++) {
+                const struct l3s *c = q < 3 ? &fs[q] : &gs[q - 3];
+                if (q >= 3 && q - 3 == t)
+                    continue;
+                if (c->kind == 0)
+                    continue;
+                for (x = 0; x < nvar; x++)
+                    if (vars[x].kind == c->kind && (c->kind == 1 ? vars[x].v == c->v : vars[x].imm == c->imm))
+                        break;
+                if (x < nvar)
+                    continue;
+                if (nvar == 3) {
+                    ok = 0;
+                    break;
+                }
+                vars[nvar++] = *c;
+                nimm += c->kind == 2;
+            }
+            if (!ok || nimm > 1)
+                continue;
+            /* slots: the number (if any) in the middle, registers in the others */
+            for (x = 0; x < 3; x++)
+                slot[x] = -1;
+            for (x = 0; x < nvar; x++)
+                if (vars[x].kind == 2)
+                    slot[1] = x;
+            for (x = 0, pos = 0; x < nvar; x++) {
+                if (vars[x].kind == 2)
+                    continue;
+                while (pos < 3 && (pos == 1 && nimm ? 1 : slot[pos] >= 0))
+                    pos++;
+                if (pos == 3) {
+                    ok = 0;
+                    break;
+                }
+                slot[pos++] = x;
+            }
+            if (!ok)
+                continue;
+            ta = l3_tab(&fs[0], vars, nvar, slot), tb = l3_tab(&fs[1], vars, nvar, slot), tc = l3_tab(&fs[2], vars, nvar, slot);
+            tf = l3_eval(fl, ta, tb, tc);
+            ta = t == 0 ? tf : l3_tab(&gs[0], vars, nvar, slot);
+            tb = t == 1 ? tf : l3_tab(&gs[1], vars, nvar, slot);
+            tc = t == 2 ? tf : l3_tab(&gs[2], vars, nvar, slot);
+            h = l3_eval(gl, ta, tb, tc);
+            {
+                /* (the pair and the one compared on numbers: what does not agree is not made) */
+                unsigned val[3], seed = 2463534242u, fv, gv, hv, sv[3];
+                int trial;
+                for (trial = 0; trial < 64 && ok; trial++) {
+                    for (x = 0; x < 3; x++) {
+                        seed ^= seed << 13, seed ^= seed >> 17, seed ^= seed << 5;
+                        val[x] = x < nvar && vars[x].kind == 2 ? (unsigned)vars[x].imm : seed;
+                    }
+                    fv = l3_val(l3_srcval(&fs[0], vars, nvar, val), l3_srcval(&fs[1], vars, nvar, val), l3_srcval(&fs[2], vars, nvar, val), fl);
+                    gv = l3_val(t == 0 ? fv : l3_srcval(&gs[0], vars, nvar, val), t == 1 ? fv : l3_srcval(&gs[1], vars, nvar, val),
+                                t == 2 ? fv : l3_srcval(&gs[2], vars, nvar, val), gl);
+                    for (x = 0; x < 3; x++)
+                        sv[x] = slot[x] < 0 ? 0u : val[slot[x]];
+                    hv = l3_val(sv[0], sv[1], sv[2], h);
+                    if (gv != hv)
+                        ok = 0;
+                }
+                if (!ok) {
+                    if (getenv("PX_LOP3LOG"))
+                        fprintf(stderr, "lop3: refused, the one does not compute the pair (tables %x, %x -> %x)\n", fl, gl, h);
+                    continue;
+                }
+            }
+            /* the new instruction */
+            memset(&nw, 0, sizeof nw);
+            nw.guard = -1, nw.label = g->label, nw.target = -1, nw.stmt = g->stmt;
+            nw.op[0] = g->op[0];
+            nw.nop = 1;
+            strcpy(nw.text, "LOP3.LUT \1" "0");
+            for (x = 0; x < 3; x++) {
+                if (slot[x] < 0)
+                    strcat(nw.text, ", RZ");
+                else if (vars[slot[x]].kind == 2)
+                    sprintf(nw.text + strlen(nw.text), ", 0x%lx", vars[slot[x]].imm);
+                else {
+                    sprintf(nw.text + strlen(nw.text), ", \1%d", nw.nop);
+                    nw.op[nw.nop].v = vars[slot[x]].v;
+                    nw.op[nw.nop].def = 0;
+                    nw.op[nw.nop].half = 0;
+                    nw.nop++;
+                }
+            }
+            sprintf(nw.text + strlen(nw.text), ", 0x%x, !PT", h);
+            *g = nw;
+            f->text[0] = 0;
+            f->nop = 0;
+            if (f->label < 0)
+                f->label = -1;
+            n++;
+            did = 1;
+            /* (what g's variables were counted as is good enough for this round: f and its result are gone) */
+            ndef[gs[t].v] = 0;
+        }
+        for (i = 0, k = 0; i < o->ni; i++)
+            if (o->i[i].text[0] || o->i[i].label >= 0)
+                o->i[k++] = o->i[i];
+        o->ni = k;
+        if (!did)
+            break;
+    }
+    if (getenv("PX_LOP3LOG"))
+        fprintf(stderr, "lop3: %d pairs as one\n", n);
+    free(nuse), free(ndef), free(dix);
+}
+
+/* An absolute value made by itself ("FADD a, -RZ, |x|") and read by a floating-point instruction that can take
+   |...| on that operand is taken there: "FADD d, a, b" is "FADD d, |x|, b" (cl_fabs; PX_NOFABS, PX_FABSLOG). Each
+   form is asked of px_asm; the FADD goes when nothing reads it any more. ptxas has none of the 32 of the loop of
+   ultra's wgrad prep kernel. */
+static void cl_fabs(struct px_mfunc *o)
+{
+    static const char *const ok[] = {"FADD", "FMUL", "FFMA", "FSETP", "FMNMX", 0};
+    int nv = o->nv, i, k, n = 0, gone = 0, *ndef, *dix, *nuse, *fake, *keep = o->phys;
+    if (getenv("PX_NOFABS"))
+        return;
+    ndef = (int *)calloc((size_t)nv + 1, sizeof(int));
+    dix = (int *)calloc((size_t)nv + 1, sizeof(int));
+    nuse = (int *)calloc((size_t)nv + 1, sizeof(int));
+    fake = (int *)calloc((size_t)nv + 1, sizeof(int));
+    for (i = 0; i < nv; i++)
+        fake[i] = o->vkind[i] == PX_R_PRED ? i % 6 : 8 + 4 * (i % 58);
+    for (i = 0; i < o->ni; i++) {
+        const struct px_minsn *mi = &o->i[i];
+        if (mi->guard >= 0 && mi->guard < nv)
+            nuse[mi->guard]++;
+        for (k = 0; k < mi->nop; k++)
+            if (mi->op[k].v < nv) {
+                if (mi->op[k].def)
+                    ndef[mi->op[k].v]++, dix[mi->op[k].v] = i;
+                else
+                    nuse[mi->op[k].v]++;
+            }
+    }
+    for (i = 0; i < o->ni; i++) {
+        struct px_minsn *mi = &o->i[i];
+        int q, j;
+        for (q = 0; ok[q] && strncmp(mi->text, ok[q], strlen(ok[q])); q++)
+            ;
+        if (!ok[q])
+            continue;
+        for (k = 0; k < mi->nop; k++) {
+            int a = mi->op[k].v, x, pos;
+            const struct px_minsn *d;
+            char *at, nt[PX_MTEXT + 8], line[PX_MTEXT + 80], tok[4];
+            struct sass_insn si;
+            const char *er;
+            struct px_minsn m2;
+            if (mi->op[k].def || mi->op[k].half || a >= nv || ndef[a] != 1 || o->vkind[a] != PX_R_F32)
+                continue;
+            d = &o->i[dix[a]];
+            if (d->guard >= 0 || d->nop != 2 || (strcmp(d->text, "FADD.FTZ \1" "0, -RZ, |\1" "1|") && strcmp(d->text, "FADD \1" "0, -RZ, |\1" "1|")))
+                continue;
+            x = d->op[1].v;
+            if (d->op[1].half || o->vkind[x] != PX_R_F32 || ndef[x] != 1 || dix[x] > i)
+                continue;
+            /* (x is not written between: one write, before) */
+            for (j = dix[a] + 1; j < i; j++)
+                if (o->i[j].label >= 0 || o->i[j].target >= 0)
+                    break;
+            if (j < i)
+                continue;
+            sprintf(tok, "\1%d", k);
+            at = strstr(mi->text, tok);
+            if (!at || (at > mi->text && at[-1] == '|'))
+                continue;
+            pos = (int)(at - mi->text);
+            memcpy(nt, mi->text, (size_t)pos);
+            nt[pos] = '|';
+            memcpy(nt + pos + 1, at, 2);
+            nt[pos + 3] = '|';
+            strcpy(nt + pos + 4, at + 2);
+            if (strlen(nt) >= PX_MTEXT)
+                continue;
+            m2 = *mi;
+            strcpy(m2.text, nt);
+            m2.op[k].v = x;
+            o->phys = fake;
+            px_mprint_phys(o, &m2, line);
+            o->phys = keep;
+            if (!px_asm(line, 0, &si, &er))
+                continue;
+            *mi = m2;
+            nuse[a]--;
+            nuse[x]++;
+            n++;
+            if (!nuse[a]) {
+                o->i[dix[a]].text[0] = 0;
+                o->i[dix[a]].nop = 0;
+                gone++;
+            }
+        }
+    }
+    if (gone) {
+        for (i = 0, k = 0; i < o->ni; i++)
+            if (o->i[i].text[0] || o->i[i].label >= 0)
+                o->i[k++] = o->i[i];
+        o->ni = k;
+    }
+    if (getenv("PX_FABSLOG"))
+        fprintf(stderr, "fabs: %d operands take |x|, %d FADD go\n", n, gone);
+    free(ndef), free(dix), free(nuse), free(fake);
+}
+
 static void cleanup(struct px_mfunc *o)
 {
     int navmax = getenv("PX_CSEWIN") ? atoi(getenv("PX_CSEWIN")) : 200;
@@ -8095,6 +8458,8 @@ static void cleanup(struct px_mfunc *o)
     }
     o->ni = ni = j;
     cl_selfold(o);
+    cl_lop3(o); /* (after cl_fold: an OR of a shifted value is LEA there, one instruction too) */
+    cl_fabs(o);
     cl_reorder(o, &c);
     free(gone);
     free(refs);

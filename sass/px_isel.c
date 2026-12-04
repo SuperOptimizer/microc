@@ -4223,7 +4223,7 @@ static void cl_licm(struct px_mfunc *o)
                                 if (taken[j] || !mi->text[0] || !plain(mi) || mi->guard >= 0 || mi->label >= 0 || mi->target >= 0 || mi->nop < 1 || !mi->op[0].def)
                                     continue;
                                 v = mi->op[0].v;
-                                if (ndef[v] != 1 || pk[v] || mi->op[0].half || (o->vkind[v] != PX_R_B32 && o->vkind[v] != PX_R_F32))
+                                if (ndef[v] != 1 || (pk[v] && !getenv("PX_LICMPK")) || mi->op[0].half || (o->vkind[v] != PX_R_B32 && o->vkind[v] != PX_R_F32))
                                     continue;
                                 for (k = 1; k < mi->nop; k++)
                                     if (mi->op[k].def || inl[mi->op[k].v] == b + 1)
@@ -7466,6 +7466,131 @@ static void cl_ldlcse(struct px_mfunc *o)
     free(nd), free(di), free(cand), free(blk), free(first), free(lab2blk), free(in);
 }
 
+/* A vector the selection gathered part by part ("MOV t, a; MOV t.x, b; ..." into a register of 64 or 128 bits) whose
+   parts are, through copies, the members of a pack in their order is that pack: what reads it reads the pack, and the
+   copies go (PX_NOPACKCP; PX_PACKCPLOG). The front end writes the A fragment of each of a loop's eight products anew
+   ("shl %r15, %r7, 2" before each one), the first product's vector became the pack and the other seven, sharing two
+   of its members, could not be packs of their own: each gathered four copies, 32 MOV in the loop where ptxas has none
+   and the products waited on them. After cl_gvn the gathered values are copies of the pack's. */
+static int pc_root(const struct px_mfunc *o, const int *ndef, const int *dix, int v)
+{
+    int n;
+    for (n = 0; n < 16 && v >= 0 && v < o->nv && ndef[v] == 1; n++) {
+        const struct px_minsn *d = &o->i[dix[v]];
+        if (d->guard >= 0 || d->nop != 2 || strcmp(d->text, "MOV \1" "0, \1" "1") || d->op[0].half || d->op[1].half || d->op[1].def ||
+            cl_width(o->vkind[d->op[1].v]) != 1 || cl_width(o->vkind[v]) != 1)
+            break;
+        v = d->op[1].v;
+    }
+    return v;
+}
+
+static void cl_packcp(struct px_mfunc *o)
+{
+    int nv = o->nv, i, k, q, nrep = 0, ngone = 0;
+    int *ndef, *dix, *part;
+    unsigned char *pk;
+    if (getenv("PX_NOPACKCP") || !o->npack)
+        return;
+    ndef = (int *)calloc((size_t)nv + 1, sizeof(int));
+    dix = (int *)calloc((size_t)nv + 1, sizeof(int));
+    part = (int *)malloc(((size_t)nv + 1) * 4 * sizeof(int));
+    pk = (unsigned char *)calloc((size_t)nv + 1, 1);
+    for (i = 0; i < o->npack; i++) {
+        pk[o->pack[i].g] = 1;
+        for (k = 0; k < o->pack[i].n; k++)
+            pk[o->pack[i].v[k]] = 1;
+    }
+    for (i = 0; i < nv * 4; i++)
+        part[i] = -1;
+    for (i = 0; i < o->ni; i++)
+        for (k = 0; k < o->i[i].nop; k++)
+            if (o->i[i].op[k].def) {
+                int v = o->i[i].op[k].v;
+                ndef[v]++;
+                dix[v] = i;
+            }
+    /* the gathered ones: written only by unguarded part copies, each part once */
+    for (i = 0; i < o->ni; i++) {
+        const struct px_minsn *mi = &o->i[i];
+        int t, h;
+        if (mi->nop < 1 || !mi->op[0].def)
+            continue;
+        t = mi->op[0].v;
+        if (pk[t] || (o->vkind[t] != PX_R_B64 && o->vkind[t] != PX_R_B128))
+            continue;
+        h = mi->op[0].half;
+        if (mi->guard >= 0 || mi->nop != 2 || strcmp(mi->text, "MOV \1" "0, \1" "1") || mi->op[1].half || mi->op[1].def || h > 3 || part[t * 4 + h] != -1 ||
+            cl_width(o->vkind[mi->op[1].v]) != 1)
+            part[t * 4 + 0] = -2; /* (written otherwise: not one) */
+        else if (part[t * 4 + 0] != -2)
+            part[t * 4 + h] = mi->op[1].v;
+    }
+    for (q = 0; q < nv; q++) {
+        int n = o->vkind[q] == PX_R_B128 ? 4 : o->vkind[q] == PX_R_B64 ? 2 : 0, p, ok, src[4], j;
+        if (!n || pk[q] || part[q * 4] < 0)
+            continue;
+        for (k = 0; k < n; k++)
+            if ((src[k] = part[q * 4 + k]) < 0)
+                break;
+        if (k < n || ndef[q] != n)
+            continue;
+        for (k = 0; k < n; k++)
+            src[k] = pc_root(o, ndef, dix, src[k]);
+        for (p = 0; p < o->npack; p++) {
+            const struct px_pack *pp = &o->pack[p];
+            if (pp->n != n)
+                continue;
+            ok = 1;
+            for (k = 0; k < n && ok; k++)
+                ok = pc_root(o, ndef, dix, pp->v[k]) == src[k] && ndef[pp->v[k]] == 1;
+            if (ok)
+                break;
+        }
+        if (p == o->npack)
+            continue;
+        /* the readers read the pack: its first member as the vector, the others after the operands */
+        for (i = 0; i < o->ni; i++) {
+            struct px_minsn *mi = &o->i[i];
+            int rd = 0;
+            for (k = 0; k < mi->nop; k++)
+                if (mi->op[k].v == q && !mi->op[k].def)
+                    rd = 1;
+            if (!rd)
+                continue;
+            if (mi->nop + n - 1 > PX_MAXOPS)
+                break;
+            for (k = 0; k < mi->nop; k++)
+                if (mi->op[k].v == q && !mi->op[k].def)
+                    mi->op[k].v = o->pack[p].v[0], mi->op[k].half = 0;
+            for (j = 1; j < n; j++) {
+                mi->op[mi->nop].v = o->pack[p].v[j];
+                mi->op[mi->nop].def = 0;
+                mi->op[mi->nop].half = 0;
+                mi->nop++;
+            }
+        }
+        if (i < o->ni)
+            continue; /* (an instruction with no room: it stays as it was, and the copies too) */
+        for (i = 0; i < o->ni; i++)
+            if (o->i[i].nop >= 1 && o->i[i].op[0].v == q && o->i[i].op[0].def) {
+                o->i[i].text[0] = 0;
+                o->i[i].nop = 0;
+                ngone++;
+            }
+        nrep++;
+    }
+    if (ngone) {
+        for (i = 0, k = 0; i < o->ni; i++)
+            if (o->i[i].text[0] || o->i[i].label >= 0)
+                o->i[k++] = o->i[i];
+        o->ni = k;
+    }
+    if (getenv("PX_PACKCPLOG"))
+        fprintf(stderr, "packcp: %d gathered vectors are packs, %d copies go\n", nrep, ngone);
+    free(ndef), free(dix), free(part), free(pk);
+}
+
 static void cleanup(struct px_mfunc *o)
 {
     int navmax = getenv("PX_CSEWIN") ? atoi(getenv("PX_CSEWIN")) : 200;
@@ -7981,6 +8106,7 @@ static void cleanup(struct px_mfunc *o)
     free(c.ub);
     cl_layout(o); /* (again: for what the steps between have left) */
     cl_coalesce(o);
+    cl_packcp(o); /* (again: the copies cl_gvn's work leaves are there now) */
 }
 
 struct px_mfunc *px_isel(const struct px_module *m, const struct px_func *f, const char **err)

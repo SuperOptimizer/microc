@@ -4032,6 +4032,23 @@ int px_ra(struct px_mfunc *o, const char **err)
     struct px_minsn *i0;
     unsigned char *k0;
     const char *e = getenv("PX_UMDCHEAP");
+    if (getenv("PX_DUMPVIR")) { /* (the instructions as px_ra gets them, with the packs) */
+        static int once;
+        int q, k2;
+        char b[PX_MTEXT + 80];
+        if (!once++) {
+            for (q = 0; q < o->npack; q++) {
+                fprintf(stderr, "vir: pack %d: V%d =", q, o->pack[q].g);
+                for (k2 = 0; k2 < o->pack[q].n; k2++)
+                    fprintf(stderr, " V%d", o->pack[q].v[k2]);
+                fprintf(stderr, "\n");
+            }
+            for (q = 0; q < o->ni; q++) {
+                px_mprint(o, &o->i[q], b);
+                fprintf(stderr, "vir: %d: %s%s\n", q, o->i[q].label >= 0 ? "(label) " : "", b);
+            }
+        }
+    }
     if (e || getenv("PX_NOUMD") || getenv("PX_NOUR")) {
         ra_umdcheap = e && atoi(e) > 0 ? 2 : 0; /* (2: and no giving up) */
         r = px_ra1(o, err);

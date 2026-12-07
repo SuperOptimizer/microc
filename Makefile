@@ -195,6 +195,10 @@ test-cuerr: $(MCC) $(LIBC)
 test-hwflags: cuda
 	@sh tests/hwflags.sh build/stage$(STAGE)
 
+# stream capture and CUDA graphs on a card (tests/hwgraph.sh; opt-in like test-hwflags)
+test-hwgraph: cuda
+	@sh tests/hwgraph.sh build/stage$(STAGE)
+
 # kernel names (tests/mangle.sh): the Itanium C++ ABI's, as nvcc writes them, so profiles of mcc and nvcc builds match
 test-mangle: cuda
 	@sh tests/mangle.sh build/stage$(STAGE)

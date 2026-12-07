@@ -40,6 +40,7 @@
 #include "px_isel.h"
 #include "px_asm.h"
 #include "sched.h"
+#include "roles.h"
 
 struct is {
     const struct px_module *m;
@@ -1879,7 +1880,10 @@ static void sel(struct is *s, const struct px_stmt *st)
                     break;
                 }
     }
-    if (na == 3 && (!strcmp(op, "shr") || !strcmp(op, "shl")) && is64(t)) {
+    /* (an arithmetic shift right by a number is shr.s64's own, below: two funnel shifts by the number, where this
+       one put the number into a register first) */
+    if (na == 3 && (!strcmp(op, "shr") || !strcmp(op, "shl")) && is64(t) &&
+        !(!strcmp(st->name, "shr.s64") && isimm(s, st, 2) && (unsigned long)V(s, st, 2).imm <= 63 && !getenv("PX_NOSHRSI"))) {
         struct val d = V(s, st, 0), a = VR(s, st, 1, PX_R_B64), tmp = R(newv(s, PX_R_B64));
         int imm = isimm(s, st, 2);
         unsigned long k = imm ? (unsigned long)V(s, st, 2).imm : 0;
@@ -1928,7 +1932,11 @@ static void sel(struct is *s, const struct px_stmt *st)
         static const char *const cc[][2] = {{"eq", "EQ"}, {"ne", "NE"}, {"lt", "LT"}, {"le", "LE"}, {"gt", "GT"}, {"ge", "GE"}, {0, 0}};
         struct val b = V(s, st, 2);
         int k;
-        if (b.kind == 1 && b.imm != 0)
+        /* (a number below 2^31 stands in the comparison, as ptxas has it - "ISETP.LT.S64.AND P0, PT, R10, 0x40, PT":
+           the number in two registers was two MOVs in each turn of nwc's staging loops. PX_NOS64I) */
+        if (b.kind == 1 && b.imm > 0 && b.imm < 0x80000000L && !getenv("PX_NOS64I"))
+            ;
+        else if (b.kind == 1 && b.imm != 0)
             b = VR(s, st, 2, PX_R_B64);
         else if (b.kind == 1)
             b.kind = 2;
@@ -2658,10 +2666,26 @@ static void sel(struct is *s, const struct px_stmt *st)
             return;
         }
         if (b.kind == 1) {
-            sprintf(fmt, "LOP3.LUT @0, $1, $2, RZ, %s, !PT", lut);
-            E(s, fmt, 3, tmp, a, I(b.imm & 0xffffffffUL));
-            sprintf(fmt, "LOP3.LUT @0h, $1h, $2, RZ, %s, !PT", lut);
-            E(s, fmt, 3, tmp, a, I(b.imm >> 32));
+            /* (a half the number leaves as it is, or makes all zeros or all ones, is a copy or that number:
+               "and.b64 %rd, %rd, -64" kept the upper half by LOP3 with 0xffffffff) */
+            int h;
+            for (h = 0; h < 2; h++) {
+                unsigned long m = h ? (unsigned long)b.imm >> 32 & 0xffffffffUL : (unsigned long)b.imm & 0xffffffffUL;
+                int keep = (op[0] == 'a' && m == 0xffffffffUL) || (op[0] != 'a' && m == 0);
+                int zero = op[0] == 'a' && m == 0, ones = op[0] == 'o' && m == 0xffffffffUL;
+                if (getenv("PX_NOLOP64K"))
+                    keep = zero = ones = 0;
+                if (keep)
+                    E(s, h ? "MOV @0h, $1h" : "MOV @0, $1", 2, tmp, a);
+                else if (zero)
+                    E(s, h ? "MOV @0h, RZ" : "MOV @0, RZ", 1, tmp);
+                else if (ones)
+                    E(s, h ? "MOV @0h, 0xffffffff" : "MOV @0, 0xffffffff", 1, tmp);
+                else {
+                    sprintf(fmt, h ? "LOP3.LUT @0h, $1h, $2, RZ, %s, !PT" : "LOP3.LUT @0, $1, $2, RZ, %s, !PT", lut);
+                    E(s, fmt, 3, tmp, a, I(m));
+                }
+            }
         } else {
             sprintf(fmt, "LOP3.LUT @0, $1, $2, RZ, %s, !PT", lut);
             E(s, fmt, 3, tmp, a, b);
@@ -4042,6 +4066,505 @@ static void cl_unroll(struct px_mfunc *o)
     free(ndef);
 }
 
+/* A loop of one block that loads from global memory and counts a register by a constant up to a bound not known
+   here (a grid-stride loop: "for (i = start; i < n; i += stride)") runs its body four times at once while four
+   more turns remain, the loads of the four first and what waits for them after (ptxas does the same; without it
+   each turn's load waited for the one before: a warp had one load on its way, and nwc's reductions over 16M
+   values took 1.5 times ptxas's time). Then the loop as it was, for the rest:
+
+       P:  t = c + 3 step; q = t < e; @!q BRA L        (fewer than four: the loop as it was)
+       U:  the four bodies: of each the part that does not wait for a load, then of each the rest
+           t = c + 3 step; q = t < e; @q BRA U
+           p = c < e; @!p BRA X
+       L:  the loop as it was
+       X:
+
+   The values the body writes before it reads them have registers of their own in the first three bodies (the
+   fourth keeps the loop's, which what follows the loop reads); what is carried from one turn to the next keeps
+   its register, and nothing that waits for a load may write what the parts moved in front of it read. Only
+   loops with no stores, no barriers and nothing but arithmetic and loads; of 160 instructions at most.
+   PX_NOUNROLL4; PX_UNROLL4LOG. */
+static int u4_load(const char *t)
+{
+    return (!strncmp(t, "LDG", 3) && strncmp(t, "LDGSTS", 6) && strncmp(t, "LDGDEPBAR", 9)) || !strncmp(t, "LD.", 3) || !strncmp(t, "LD ", 3);
+}
+
+static int u4_ok(const struct px_minsn *mi)
+{
+    const char *t = mi->text;
+    int k;
+    if (mi->label >= 0 || mi->target >= 0 || mi->fall)
+        return 0;
+    if (u4_load(t) || !strncmp(t, "LDS", 3) || !strncmp(t, "LDC", 3)) {
+        if (!strncmp(t, "LDSM", 4) || strchr(t, '%'))
+            return 0;
+        return 1;
+    }
+    if (t[0] == 'U' || !strncmp(t, "R2UR", 4) || !strncmp(t, "S2UR", 4))
+        return 0;
+    plain_wide = 1;
+    k = plain(mi);
+    plain_wide = 0;
+    return k;
+}
+
+static void cl_unroll4(struct px_mfunc *o)
+{
+    int i, j, k, h, done = 0;
+    unsigned char *pk;
+    if (getenv("PX_NOUNROLL4") || px_isel_safe || o->ni < 6)
+        return;
+    pk = (unsigned char *)calloc((size_t)o->nv + 1, 1);
+    for (i = 0; i < o->npack; i++) {
+        pk[o->pack[i].g] = 1;
+        for (k = 0; k < o->pack[i].n; k++)
+            pk[o->pack[i].v[k]] = 1;
+    }
+    for (h = 1; h < o->ni && done < 8; h++) {
+        int ni = o->ni, nv0 = o->nv, L = o->i[h].label, t, n, c, e, inc, nld = 0, bad = 0, ch, npre = 0, kk;
+        long step;
+        char *ep;
+        const struct px_minsn *br, *cm;
+        int *ren, *fr, *map;
+        unsigned char *post, *taint, *carw, *carr;
+        struct px_minsn *nw, *mi;
+        int n2, L1, L2, LX, tv, qv, newx, cv[5], rr;
+        if (L < 0 || o->i[h].text[0])
+            continue;
+        for (t = h + 1; t < ni; t++)
+            if (o->i[t].label >= 0 || o->i[t].target >= 0 || o->i[t].fall || !strcmp(o->i[t].text, "EXIT"))
+                break;
+        if (t >= ni || t < h + 4 || t - h > 160)
+            continue;
+        br = &o->i[t], cm = &o->i[t - 1];
+        if (strcmp(br->text, "BRA") || br->target != L || br->guard < 0 || br->gneg || br->fall || br->label >= 0)
+            continue;
+        if (cm->guard >= 0 || cm->nop < 2 || cm->nop > 3 || !cm->op[0].def || cm->op[0].v != br->guard || cm->op[1].def || cm->op[1].half ||
+            (cm->nop == 3 && (cm->op[2].def || cm->op[2].half)) || strncmp(cm->text, "ISETP.LT", 8) || strncmp(cm->text + strlen(cm->text) - 4, ", PT", 4))
+            continue;
+        c = cm->op[1].v;
+        e = cm->nop == 3 ? cm->op[2].v : -1;
+        if (strncmp(strchr(cm->text, ' '), " \1" "0, PT, \1" "1, ", 12) || o->vkind[c] == PX_R_PRED || pk[c])
+            continue;
+        /* the count: one write of c in the body, IADD c, c, step */
+        inc = -1;
+        for (j = h + 1; j < t - 1 && !bad; j++) {
+            mi = &o->i[j];
+            if (!u4_ok(mi))
+                bad = 1;
+            nld += u4_load(mi->text);
+            for (k = 0; k < mi->nop; k++) {
+                if (pk[mi->op[k].v])
+                    bad = 1;
+                if (mi->op[k].def && mi->op[k].v == c) {
+                    if (inc >= 0)
+                        bad = 1;
+                    inc = j;
+                }
+                /* (the bound: written in the body only by numbers) */
+                if (mi->op[k].def && mi->op[k].v == e && (strncmp(mi->text, "MOV ", 4) || mi->nop != 1 || mi->guard >= 0))
+                    bad = 1;
+            }
+            if (mi->guard >= 0 && pk[mi->guard])
+                bad = 1;
+        }
+        if (bad || !nld || inc < 0)
+            continue;
+        mi = &o->i[inc];
+        if (mi->guard >= 0 || mi->nop != 2 || mi->op[0].v != c || mi->op[1].v != c || mi->op[0].half || mi->op[1].half || mi->op[1].def ||
+            (strncmp(mi->text, "IADD \1" "0, \1" "1, 0x", 15) && strncmp(mi->text, "IADD.64 \1" "0, \1" "1, 0x", 18)))
+            continue;
+        step = strtol(strstr(mi->text, ", 0x") + 4, &ep, 16);
+        if (*ep || step < 1 || step > 0x10000000L)
+            continue;
+        if (!strncmp(mi->text, "IADD \1", 6) && o->vkind[c] != PX_R_B32)
+            continue;
+        n = t - 1 - (h + 1); /* (the body without the test) */
+        /* which values are the body's own (written before read: renamed in the first three bodies) */
+        ren = (int *)malloc((size_t)(nv0 + 1) * sizeof(int));
+        fr = (int *)calloc((size_t)nv0 + 1, sizeof(int)); /* 0 not named, 1 read first, 2 written first */
+        for (j = h + 1; j < t - 1; j++) {
+            mi = &o->i[j];
+            if (mi->guard >= 0 && !fr[mi->guard])
+                fr[mi->guard] = 1;
+            for (k = 0; k < mi->nop; k++)
+                if (!mi->op[k].def && !fr[mi->op[k].v])
+                    fr[mi->op[k].v] = 1;
+            for (k = 0; k < mi->nop; k++)
+                if (mi->op[k].def && !fr[mi->op[k].v])
+                    fr[mi->op[k].v] = mi->guard < 0 && ((mi->op[k].def == 1 && !mi->op[k].half) || mi->op[k].def == 2) ? 2 : 1;
+        }
+        /* what waits for a load, in one body; what is carried and written by that */
+        post = (unsigned char *)calloc((size_t)n + 1, 1);
+        taint = (unsigned char *)calloc((size_t)nv0 + 1, 1);
+        carw = (unsigned char *)calloc((size_t)nv0 + 1, 1);
+        carr = (unsigned char *)calloc((size_t)nv0 + 1, 1);
+        do {
+            ch = 0;
+            memset(taint, 0, (size_t)nv0 + 1);
+            memset(carw, 0, (size_t)nv0 + 1);
+            memset(carr, 0, (size_t)nv0 + 1);
+            for (j = 0; j < n; j++) {
+                int rd = 0;
+                mi = &o->i[h + 1 + j];
+                if (h + 1 + j == inc)
+                    continue;
+                if (mi->guard >= 0 && taint[mi->guard])
+                    rd = 1;
+                for (k = 0; k < mi->nop; k++)
+                    if (!mi->op[k].def && taint[mi->op[k].v])
+                        rd = 1;
+                if (rd && !post[j])
+                    post[j] = 1, ch = 1;
+                if (post[j] || u4_load(mi->text))
+                    for (k = 0; k < mi->nop; k++)
+                        if (mi->op[k].def)
+                            taint[mi->op[k].v] = 1;
+                if (post[j]) {
+                    for (k = 0; k < mi->nop; k++)
+                        if (fr[mi->op[k].v] == 1)
+                            (mi->op[k].def ? carw : carr)[mi->op[k].v] = 1;
+                    if (mi->guard >= 0 && fr[mi->guard] == 1)
+                        carr[mi->guard] = 1;
+                }
+            }
+            /* a part in front that comes after a waiting one in the body and writes what that one reads or
+               writes, or reads or writes what is carried and written by the waiting ones, or writes what
+               they read of the carried, waits too */
+            for (j = 0; j < n; j++) {
+                int y, hit = 0;
+                if (post[j] || h + 1 + j == inc)
+                    continue;
+                mi = &o->i[h + 1 + j];
+                for (k = 0; k < mi->nop && !hit; k++) {
+                    int v = mi->op[k].v;
+                    if (carw[v] || (mi->op[k].def && carr[v]))
+                        hit = 1;
+                    for (y = 0; y < j && !hit && mi->op[k].def; y++)
+                        if (post[y]) {
+                            const struct px_minsn *my = &o->i[h + 1 + y];
+                            int z;
+                            for (z = 0; z < my->nop; z++)
+                                if (my->op[z].v == v)
+                                    hit = 1;
+                            if (my->guard == v)
+                                hit = 1;
+                        }
+                }
+                if (mi->guard >= 0 && carw[mi->guard])
+                    hit = 1;
+                if (hit)
+                    post[j] = 1, ch = 1;
+            }
+        } while (ch);
+        for (j = 0; j < n; j++)
+            if (!post[j] && u4_load(o->i[h + 1 + j].text))
+                npre++;
+        if (!npre || 4 * step > 0x7fffffffL) {
+            free(ren), free(fr), free(post), free(taint), free(carw), free(carr);
+            continue;
+        }
+        /* registers: three bodies' own, t and q */
+        newx = 0;
+        for (i = 0; i < nv0; i++)
+            if (fr[i] == 2)
+                newx++;
+        o->vkind = (unsigned char *)realloc(o->vkind, (size_t)(nv0 + 3 * newx + 3));
+        map = (int *)malloc((size_t)(3 * (nv0 + 1)) * sizeof(int));
+        for (kk = 0; kk < 3; kk++)
+            for (i = 0; i < nv0; i++) {
+                map[kk * (nv0 + 1) + i] = i;
+                if (fr[i] == 2) {
+                    o->vkind[o->nv] = o->vkind[i];
+                    map[kk * (nv0 + 1) + i] = o->nv++;
+                }
+            }
+        o->vkind = (unsigned char *)realloc(o->vkind, (size_t)(o->nv + 8));
+        cv[0] = c;
+        for (kk = 1; kk <= 4; kk++) {
+            cv[kk] = o->nv;
+            o->vkind[o->nv++] = o->vkind[c];
+        }
+        /* (PX_UNROLL4RR: the parts in front of the four go one instruction of each in turn when none of them
+           writes what is carried - four chains of address arithmetic side by side. Not by default: nwc's sum of
+           squares over 16M values had 54 registers for 36 and was no faster) */
+        rr = getenv("PX_UNROLL4RR") != 0;
+        for (j = h + 1; j < t - 1 && rr; j++)
+            if (j != inc && !post[j - h - 1])
+                for (k = 0; k < o->i[j].nop; k++)
+                    if (o->i[j].op[k].def && fr[o->i[j].op[k].v] == 1)
+                        rr = 0;
+        tv = o->nv;
+        o->vkind[o->nv++] = o->vkind[c];
+        qv = o->nv;
+        o->vkind[o->nv++] = PX_R_PRED;
+        L1 = o->nlab++, L2 = o->nlab++;
+        LX = t + 1 < ni && o->i[t + 1].label >= 0 && !o->i[t + 1].text[0] ? o->i[t + 1].label : -1;
+        nw = (struct px_minsn *)malloc((size_t)(ni + 5 * n + 32) * sizeof *nw);
+        n2 = 0;
+        for (j = 0; j < h; j++) {
+            nw[n2] = o->i[j];
+            if (nw[n2].target == L)
+                nw[n2].target = L1;
+            n2++;
+        }
+#define U4_LABEL(l_) do { mi = &nw[n2++]; memset(mi, 0, sizeof *mi); mi->guard = mi->target = -1; mi->label = (l_); mi->stmt = o->i[h].stmt; } while (0)
+#define U4_BRA(g_, neg_, l_) do { mi = &nw[n2++]; memset(mi, 0, sizeof *mi); strcpy(mi->text, "BRA"); mi->guard = (g_); mi->gneg = (neg_); \
+        mi->label = -1; mi->target = (l_); mi->stmt = o->i[h].stmt; } while (0)
+#define U4_TEST(g_, neg_, l_) do { \
+        mi = &nw[n2++]; *mi = o->i[inc]; mi->op[0].v = tv; mi->op[0].def = 1; mi->op[1].v = c; \
+        sprintf(strstr(mi->text, ", 0x") + 2, "0x%lx", 3 * step); \
+        mi = &nw[n2++]; *mi = *cm; mi->op[0].v = qv; mi->op[1].v = tv; \
+        U4_BRA(g_, neg_, l_); } while (0)
+        U4_LABEL(L1);
+        if (e >= 0)
+            for (j = h + 1; j < t - 1; j++)
+                if (o->i[j].nop == 1 && o->i[j].op[0].def && o->i[j].op[0].v == e)
+                    nw[n2++] = o->i[j];
+        U4_TEST(qv, 1, L);
+        U4_LABEL(L2);
+        /* (the count of each body: c + k step before the body's own addition, c + (k + 1) step after it) */
+        for (kk = 1; kk <= 4; kk++) {
+            mi = &nw[n2++];
+            *mi = o->i[inc];
+            mi->op[0].v = cv[kk];
+            sprintf(strstr(mi->text, ", 0x") + 2, "0x%lx", kk * step);
+        }
+        for (kk = 0; kk < 8; kk++) {
+            int want = kk >= 4, j0, j1, cp0, cp1, cp;
+            if (want || !rr)
+                j0 = 0, j1 = n, cp0 = cp1 = kk & 3;
+            else if (kk)
+                continue;
+            else
+                j0 = 0, j1 = n, cp0 = 0, cp1 = 3;
+            for (j = j0; j < j1; j++)
+                for (cp = cp0; cp <= cp1; cp++) {
+                    if (post[j] != want || h + 1 + j == inc)
+                        continue;
+                    mi = &nw[n2++];
+                    *mi = o->i[h + 1 + j];
+                    if (cp < 3) {
+                        for (k = 0; k < mi->nop; k++)
+                            mi->op[k].v = map[cp * (nv0 + 1) + mi->op[k].v];
+                        if (mi->guard >= 0)
+                            mi->guard = map[cp * (nv0 + 1) + mi->guard];
+                    }
+                    for (k = 0; k < mi->nop; k++)
+                        if (mi->op[k].v == c && !mi->op[k].def)
+                            mi->op[k].v = cv[h + 1 + j < inc ? cp : cp + 1];
+                }
+        }
+        mi = &nw[n2++];
+        *mi = o->i[inc];
+        sprintf(strstr(mi->text, ", 0x") + 2, "0x%lx", 4 * step);
+        U4_TEST(qv, 0, L2);
+        if (LX < 0)
+            LX = o->nlab++;
+        nw[n2++] = *cm;
+        U4_BRA(br->guard, 1, LX);
+        for (j = h; j <= t; j++)
+            nw[n2++] = o->i[j];
+        if (t + 1 >= ni || o->i[t + 1].label != LX)
+            U4_LABEL(LX);
+        for (j = t + 1; j < ni; j++) {
+            nw[n2] = o->i[j];
+            if (nw[n2].target == L)
+                nw[n2].target = L1;
+            n2++;
+        }
+#undef U4_LABEL
+#undef U4_BRA
+#undef U4_TEST
+        if (getenv("PX_UNROLL4LOG")) {
+            fprintf(stderr, "unroll4: the loop at %d (statement %d): %d instructions, %d of them and %d loads in front\n", h, o->i[h].stmt, n, n - (int)0, npre);
+            if (atoi(getenv("PX_UNROLL4LOG")) > 1) {
+                char bf[PX_MTEXT + 80];
+                for (j = h; j < n2 && j < h + 6 * n + 24; j++) {
+                    px_mprint(o, &nw[j], bf);
+                    fprintf(stderr, "  %s%s%d\n", bf, nw[j].label >= 0 ? "   :L" : "", nw[j].label);
+                }
+            }
+        }
+        free(o->i);
+        o->i = nw;
+        o->ni = n2;
+        free(ren), free(fr), free(post), free(taint), free(carw), free(carr), free(map);
+        done++;
+        h += 5 * n + 8; /* (past what was made) */
+    }
+    free(pk);
+}
+
+/* 64-bit values whose upper half nothing reads are 32-bit ones (ptxas does the same): mcc computes an index of
+   int64_t through 64-bit additions, shifts and masks and keeps the lower half of the result (cvt.u32.u64), and
+   each step was two instructions or an IADD.64 and its copies. Which halves an instruction reads and writes is
+   taken from the machine's description (the instruction assembled with registers of its own for each operand,
+   sass_roles). Until nothing changes: an instruction that writes only upper halves nobody reads goes; IADD.64,
+   MOV.64, SEL.64 and IMAD.WIDE(.U32) whose result's upper half nobody reads become IADD, MOV, SEL and IMAD; a
+   64-bit register then named only by its lower half is a 32-bit one. PX_NONARROW; PX_NARROWLOG. */
+static void cl_narrow(struct px_mfunc *o)
+{
+    int ni = o->ni, nv = o->nv, i, k, u, round, ndel = 0, nrw = 0, nk = 0;
+    int *fake = (int *)malloc((size_t)(nv + 1) * sizeof(int)), *keep = o->phys;
+    unsigned char *hird = (unsigned char *)malloc((size_t)nv + 1), *wide = (unsigned char *)malloc((size_t)nv + 1);
+    char line[PX_MTEXT + 80];
+    const char *er;
+    struct sass_insn si;
+    struct sass_ru ru;
+    if (getenv("PX_NONARROW") || px_isel_safe || ni < 2) {
+        free(fake), free(hird), free(wide);
+        return;
+    }
+    for (i = 0; i < nv; i++)
+        fake[i] = -1;
+    for (round = 0; round < 8; round++) {
+        int ch = 0;
+        memset(hird, 0, (size_t)nv + 1);
+        memset(wide, 0, (size_t)nv + 1); /* (named as 64 bits somewhere, or in an instruction not understood) */
+        for (i = 0; i < ni; i++) {
+            struct px_minsn *mi = &o->i[i];
+            int np = 0, nr = 0, ok;
+            if (!mi->text[0])
+                continue;
+            for (k = 0; k < mi->nop; k++)
+                fake[mi->op[k].v] = -1;
+            if (mi->guard >= 0)
+                fake[mi->guard] = -1;
+            for (k = 0; k < mi->nop; k++) {
+                int v = mi->op[k].v;
+                if (fake[v] >= 0)
+                    continue;
+                fake[v] = o->vkind[v] == PX_R_PRED ? np++ : 8 + 8 * nr++;
+            }
+            if (mi->guard >= 0 && fake[mi->guard] < 0)
+                fake[mi->guard] = np++;
+            /* (the description's widths are trusted for arithmetic only: any other instruction reads and writes
+               its 64-bit registers whole) */
+            plain_wide = 1;
+            ok = mi->nop <= 9 && np <= 6 && mi->target < 0 && !strchr(mi->text, '%') && plain(mi);
+            plain_wide = 0;
+            if (ok) {
+                o->phys = fake;
+                px_mprint_phys(o, mi, line);
+                o->phys = keep;
+                ok = px_asm(line, 0, &si, &er) != 0 && si.cls >= 0;
+            }
+            if (ok) {
+                sass_roles(&si, &ru);
+                if (ru.flags & SASS_RU_UNSURE)
+                    ok = 0;
+            }
+            for (k = 0; k < mi->nop; k++) {
+                int v = mi->op[k].v, inb = 0;
+                const char *q_;
+                if (o->vkind[v] != PX_R_B64)
+                    continue;
+                /* (an operand the text does not name - a call's arguments, a pack's further members - is read
+                   and written whole, for all that is known here) */
+                for (q_ = mi->text; *q_ && !(q_[0] == 1 && q_[1] == '0' + k); q_++)
+                    inb += *q_ == '[' ? 1 : *q_ == ']' ? -1 : 0;
+                /* (nor is an address: "ATOMG.E.CAS PT, R4, [R10], ..." reads R10 and R11, the description has one) */
+                if (!ok || !*q_ || inb) {
+                    hird[v] = wide[v] = 1;
+                    continue;
+                }
+                for (u = 0; u < ru.nu; u++)
+                    if (ru.use[u].kind == SASS_RK_R && fake[v] < ru.use[u].n + ru.use[u].w && ru.use[u].n <= fake[v] + 1) {
+                        if (ru.use[u].n <= fake[v] + 1 && fake[v] + 1 < ru.use[u].n + ru.use[u].w)
+                            hird[v] = 1;
+                        if (ru.use[u].w > 1)
+                            wide[v] = 1;
+                    }
+                for (u = 0; u < ru.nd; u++)
+                    if (ru.def[u].kind == SASS_RK_R && fake[v] < ru.def[u].n + ru.def[u].w && ru.def[u].n <= fake[v] + 1 &&
+                        (ru.def[u].w > 1 || ru.def[u].n == fake[v] + 1))
+                        wide[v] = 1;
+            }
+        }
+        for (i = 0; i < ni; i++) {
+            struct px_minsn *mi = &o->i[i];
+            const char *t = mi->text;
+            int d, only = 1;
+            if (!t[0] || mi->nop < 1 || !mi->op[0].def || o->vkind[mi->op[0].v] != PX_R_B64 || hird[mi->op[0].v])
+                continue;
+            for (k = 1; k < mi->nop; k++)
+                if (mi->op[k].def)
+                    only = 0;
+            d = mi->op[0].v;
+            if (!only)
+                continue;
+            /* (the upper half alone, which nobody reads) */
+            if (mi->op[0].half == 1 && plain(mi)) {
+                mi->text[0] = 0;
+                mi->nop = 0;
+                mi->guard = -1;
+                ndel++, ch = 1;
+                continue;
+            }
+            if (mi->op[0].half)
+                continue;
+            {
+                /* (IMAD.WIDE as the machine's text has it: a product by a power of two with no addend is
+                   IMAD.SHL.U32; and the new form must be one the assembler has, else the old one stays) */
+                char nt[PX_MTEXT], old[PX_MTEXT];
+                const char *im = strstr(t, ", 0x");
+                unsigned long m = im ? strtoul(im + 4, 0, 16) : 0;
+                int q;
+                if (!strncmp(t, "IADD.64 ", 8) || !strncmp(t, "MOV.64 ", 7) || !strncmp(t, "SEL.64 ", 7)) {
+                    const char *x = strchr(t, '.');
+                    sprintf(nt, "%.*s%s", (int)(x - t), t, x + 3);
+                } else if (!strncmp(t, "IMAD.WIDE ", 10) || !strncmp(t, "IMAD.WIDE.U32 ", 14))
+                    sprintf(nt, "%s %s", m && !(m & (m - 1)) && !strcmp(t + strlen(t) - 4, ", RZ") ? "IMAD.SHL.U32" : "IMAD", strchr(t, ' ') + 1);
+                else
+                    continue;
+                strcpy(old, t);
+                strcpy(mi->text, nt);
+                for (k = 0; k < mi->nop; k++)
+                    fake[mi->op[k].v] = -1;
+                if (mi->guard >= 0)
+                    fake[mi->guard] = -1;
+                for (k = 0, q = 0; k < mi->nop; k++)
+                    if (fake[mi->op[k].v] < 0)
+                        fake[mi->op[k].v] = o->vkind[mi->op[k].v] == PX_R_PRED ? 0 : 8 + 8 * q++;
+                if (mi->guard >= 0 && fake[mi->guard] < 0)
+                    fake[mi->guard] = 1;
+                o->phys = fake;
+                px_mprint_phys(o, mi, line);
+                o->phys = keep;
+                if (!px_asm(line, 0, &si, &er) || si.cls < 0)
+                    strcpy(mi->text, old);
+                else
+                    nrw++, ch = 1;
+            }
+            (void)d;
+        }
+        if (!ch) {
+            /* (named only by its lower half: a register of 32 bits) */
+            for (i = 0; i < nv; i++)
+                if (o->vkind[i] == PX_R_B64 && !wide[i] && !hird[i]) {
+                    int named = 0;
+                    for (k = 0; k < o->npack && !named; k++)
+                        if (o->pack[k].g == i)
+                            named = 1;
+                    if (!named)
+                        o->vkind[i] = PX_R_B32, nk++;
+                }
+            break;
+        }
+    }
+    if (ndel) {
+        int j = 0;
+        for (i = 0; i < ni; i++)
+            if (o->i[i].text[0] || o->i[i].label >= 0)
+                o->i[j++] = o->i[i];
+        o->ni = j;
+    }
+    if (getenv("PX_NARROWLOG"))
+        fprintf(stderr, "narrow: %d upper halves nobody reads go, %d instructions of 64 bits are of 32, %d registers of 64 bits are of 32\n", ndel, nrw, nk);
+    free(fake), free(hird), free(wide);
+}
+
 /* What a loop computes anew each time round though nothing it reads changes there goes in front of the loop
    (only with PX_LICM set: the stem kernel gains nothing by it). The loops are the natural ones: a block that every way to the source of a branch back
    to it passes, with what reaches that source without passing it; of 600 instructions at most (what is
@@ -4776,6 +5299,10 @@ static int cl_rokind(const struct px_minsn *mi)
     for (k = 0; mem[k]; k++)
         if (!strcmp(m, mem[k]))
             return 2;
+    /* (LDSM is a load like the others: it ended the stretch, so each group of matrix products waited for the
+       LDSM right in front of it - 4% of the forward conv kernel of nwc. PX_NOSCHEDLDSM) */
+    if (!strcmp(m, "LDSM") && !getenv("PX_NOSCHEDLDSM"))
+        return 2;
     return 0;
 }
 
@@ -4797,6 +5324,7 @@ static int cl_clash(const struct cl_ru *a, const struct cl_ru *b)
 
 static void cl_reorder(struct px_mfunc *o, const struct cl *c)
 {
+    int cl_latg = getenv("PX_LATG") ? atoi(getenv("PX_LATG")) : 20;
     int ni = o->ni, a, b, i, j, k;
     struct px_minsn *out;
     struct cl_ru *ru;
@@ -4914,7 +5442,7 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
             for (i = b - 1; i >= a; i--) {
                 int h = 1;
                 e0[i] = ne;
-                for (j = i + 1; j < b && j - i <= 80; j++) {
+                for (j = i + 1; j < b && (j - i <= 80 || (kind[i] == 2 && !getenv("PX_NOFARLD"))); j++) {
                     int x, y, hit = 0, w = 5, kd = 0;
                     for (x = 0; x < ru[i].n && !hit; x++)
                         if (ru[i].d[x] & 2)
@@ -4940,6 +5468,11 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                     }
                     if (kd == SS_K_BARRIER)
                         sok[i] |= 2; /* (its result comes behind a barrier) */
+                    /* (a load from global memory takes hundreds of cycles, not the scheduler's 20: what waits for
+                       it goes as far after it as the stretch allows - the sums of four loads in an unrolled loop
+                       went in between the fourth load and what made its address. PX_LATG=n: n) */
+                    if (kd == SS_K_BARRIER && u4_load(o->i[i].text) && w < cl_latg)
+                        w = cl_latg;
                     eto[ne] = j;
                     ew[ne++] = w;
                     if (w + hgt[j] > h)
@@ -7329,6 +7862,57 @@ static void cl_web(struct px_mfunc *o)
     free(nd), free(bad), free(blk), free(first), free(lab2blk), free(ue), free(tl);
 }
 
+/* A load from shared memory of what the thread loaded from the same place before, in the same straight line, with
+   nothing between that writes memory, waits for other threads (BAR, WARPSYNC, a fence) or is not known, is a copy
+   of the first load's register, as ptxas has it: the weight gradient kernel of nwc's conv step names 256 words
+   where 128 are different. The two must be of 32 or 64 bits, without a guard, into registers written once, from
+   a base register written once. PX_NOLDSCSE; PX_LDSCSELOG. */
+static void cl_ldscse(struct px_mfunc *o)
+{
+    int ni = o->ni, i, j, k, n = 0, nt = 0;
+    int *nd, tb[64], ti[64], tw[64];
+    long to[64];
+    if (getenv("PX_NOLDSCSE") || px_isel_safe || ni < 2)
+        return;
+    nd = (int *)calloc((size_t)o->nv + 1, sizeof(int));
+    for (i = 0; i < ni; i++)
+        for (k = 0; k < o->i[i].nop; k++)
+            if (o->i[i].op[k].def)
+                nd[o->i[i].op[k].v] += o->i[i].op[k].half || o->i[i].op[k].def != 1 || o->i[i].guard >= 0 ? 2 : 1;
+    for (i = 0; i < ni; i++) {
+        struct px_minsn *mi = &o->i[i];
+        const char *t = mi->text;
+        int b, w, hit = -1;
+        long off;
+        if (mi->label >= 0 || (i && (o->i[i - 1].target >= 0 || !strcmp(o->i[i - 1].text, "EXIT"))))
+            nt = 0;
+        if (!strncmp(t, "LDS", 3) && (t[3] == ' ' || !strncmp(t + 3, ".64 ", 4)) && mi->guard < 0 && mi->nop == 2 && mi->op[0].def == 1 &&
+            !mi->op[0].half && !mi->op[1].def && nd[mi->op[0].v] == 1 && dse_place(mi, &b, &off, &w) && (w == 4 || w == 8) && b >= 0 && nd[b] == 1) {
+            for (j = 0; j < nt && hit < 0; j++)
+                if (tb[j] == b && to[j] == off && tw[j] == w && o->vkind[o->i[ti[j]].op[0].v] == o->vkind[mi->op[0].v])
+                    hit = j;
+            if (hit >= 0) {
+                sprintf(mi->text, w == 8 ? "MOV.64 \1" "0, \1" "1" : "MOV \1" "0, \1" "1");
+                mi->op[1] = o->i[ti[hit]].op[0];
+                mi->op[1].def = 0;
+                n++;
+            } else if (nt < 64) {
+                tb[nt] = b, to[nt] = off, tw[nt] = w, ti[nt] = i;
+                nt++;
+            }
+            continue;
+        }
+        if (mi->target >= 0 || strstr(t, "CALL") || !strncmp(t, "LDGSTS", 6) || !strncmp(t, "BAR", 3) || !strncmp(t, "WARPSYNC", 8) ||
+            !strncmp(t, "MEMBAR", 6) || !strncmp(t, "FENCE", 5) || !strncmp(t, "SYNCS", 5) || !strncmp(t, "ATOM", 4) || !strncmp(t, "RED", 3) ||
+            !strncmp(t, "ERRBAR", 6) || !strncmp(t, "CCTL", 4) || strchr(t, '%') ||
+            (strchr(t, '[') && strncmp(t, "LDS", 3) && strncmp(t, "LDG", 3) && strncmp(t, "LDC", 3)))
+            nt = 0;
+    }
+    if (getenv("PX_LDSCSELOG"))
+        fprintf(stderr, "ldscse: %d loads from shared memory are copies\n", n);
+    free(nd);
+}
+
 #define LC_MAX 256
 #define LC_W (LC_MAX / 32)
 static void cl_ldlcse(struct px_mfunc *o)
@@ -7972,13 +8556,17 @@ static void cleanup(struct px_mfunc *o)
     cl_ldsvec(o);
     cl_dse(o);
     cl_ldlcse(o);
+    cl_ldscse(o);
     ni = o->ni;
     if (ni < 2)
         return;
     cl_unroll(o);
+    cl_unroll4(o);
     cl_dse(o);
     cl_ldlcse(o);
+    cl_ldscse(o);
     cl_web(o);
+    cl_narrow(o);
     cl_cimm(o);
     cl_licm(o);
     cl_order(o);

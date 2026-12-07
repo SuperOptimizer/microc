@@ -1039,6 +1039,45 @@ a kernel of this unit: ...`), so a refusal is found at the build and not at the 
 calls a routine of the device library, defined in another text, is left for the run time. Not done yet: the
 object holding the cubin (the run time makes it again at the first launch and keeps it in the cache).
 
+### Measured against ptxas on nwc's kernels (confirmed, RTX 50-series under WSL)
+
+`MCUDA_PROFILE=n` (n > 1) launches every kernel n times and reports the least time, so that alternating runs
+of `MCUDA_SASS=own` and `MCUDA_SASS=driver` can be compared on a shared GPU (nwc's bench, S=64 C=64, bf16
+GEMM, the least of several alternating runs of 20-40 launches). Before -> after this round, own vs ptxas, us:
+
+| kernel | before own / ptxas | after own / ptxas |
+|---|---|---|
+| direct conv forward (k1) | 1018 / 950 | 943 / 915 |
+| conv data grad (k7) | 876 / 832 | 861 / 855 |
+| conv weight grad (k8) | 1585 / 1470 | 1584 / 1470 |
+| sum-of-squares reductions over 16M (k2, k10) | 172, 179 / 114, 116 | 117, 132 / 110, 116 |
+| map (k5) | 239 / 219 | 222 / 216 |
+
+What made the difference (each has a switch to turn it off, for comparison):
+
+- LDSM is a memory instruction to the pre-RA scheduler (`cl_rokind`, PX_NOSCHEDLDSM): the fragment loads keep
+  their order and get spread among the HMMAs instead of bunching (k1 -4%, k7 -2..-6%).
+- `cl_narrow` (PX_NONARROW, PX_NARROWLOG): after `cl_web`, 64-bit registers whose upper half nobody reads
+  lose it; IADD.64/MOV.64/SEL.64/IMAD.WIDE whose upper half is unread become 32-bit (IMAD.WIDE by a power of
+  two with RZ is IMAD.SHL.U32), checked by assembling the new text. The description's operand widths are
+  trusted only for plain arithmetic: an address (`ATOMG ... [R10]` reads R10 and R11), a call's arguments or
+  an operand the text does not name keep the whole register (both broke tests/cuda's intr and jitedge before).
+  k2 28 -> 22 registers, ~2% on several kernels.
+- shr.s64 by a constant takes the immediate form (PX_NOSHRSI); and/or/xor.b64 with a constant whose halves
+  are identity / zero / all ones become copies or MOVs (PX_NOLOP64K): the reductions' 64-bit index math
+  (k2 165 -> 140 us).
+- setp.*.s64/u64 against a constant below 2^31 keeps it in the ISETP (PX_NOS64I), as ptxas does.
+- `cl_ldscse` (PX_NOLDSCSE): block-local reuse of an LDS of the same base and offset (k8 256 -> 192 LDS,
+  as ptxas; no time measured from it).
+- `cl_unroll4` (PX_NOUNROLL4, PX_UNROLL4LOG): a single-block counted loop with a global load, no stores,
+  and an end written by a constant is run four turns at a time while three more fit, then the original loop;
+  the copies one after the other (PX_UNROLL4RR: interleaved, 54 registers for 36 on k2 and no faster).
+  k2/k10 -9%. A branch to the loop from anywhere before or after it goes to the new entry.
+
+Still open: k8's staging loops (global -> bf16 -> STS) have serial address chains and a predicate reused
+across `@P0 LDG` and the next ISETP (a read-barrier wait); ptxas uses LDG.E.CONSTANT for ld.global.nc and
+folds address constants into the LDG's offset; we do neither.
+
 ## 5. External sources: what they give
 
 **redplait/denvdis** (code LGPL-2.1).

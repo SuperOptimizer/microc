@@ -1176,6 +1176,10 @@ static MIns *emit_vex(u32 enc, int form, u32 d, u32 s0, u32 s1, u32 s2, int imm8
 /* ... and of -ffp-contract's vfmadd: d = s0 * s1 + s2 by a 213 encoding; the product commutes, so the 231 form (d the
    addend) or either factor in d's place saves the move */
 #define XF_FMA 17
+/* ... and of an FMA intrinsic, d = s0 * s1 + s2 with s0 always in vvvv: of several NaN operands the processor returns
+   the factor in vvvv, then the other factor, then the addend, so s0 there gives _mm256_fmadd_ps(a, b, c) the NaN
+   clang's code gives, whichever encoding the registers choose (231 with d the addend: a loop's accumulator) */
+#define XF_FMAI 18
 
 /* May the r/m operand of VEX instruction enc be memory? Not for the mask moves (the memory form is no instruction) nor
    for vmovhlps / vmovlhps (whose memory forms are other instructions). */
@@ -1842,6 +1846,11 @@ static void sel_xi(u32 v)
             r[k] = NOREG;
         if (x->form == XF_RVMS)
             emit_vex(enc, XF_RVM, d, r[1], r[0], NOREG, imm);
+        else if (x->form == XF_DVM && XE_MAP(enc) == 2 && XE_OPC(enc) >= 0xa6 && XE_OPC(enc) <= 0xaf && n == 3)
+            /* the FMA family (vfmadd213, vfmsub213, vfnmadd213, vfnmsub213, vfmaddsub213, vfmsubadd213): the
+               encoding follows the registers, so c = fma(a, b, c) with d the addend is one 231 instruction (a loop's
+               accumulator stays in its register), where the 213 form copied b into d first and the result back */
+            emit_vex(enc, XF_FMAI, d, r[0], r[1], r[2], imm);
         else if (x->form == XF_DVM)
             /* b first into d, a as vvvv: the 213 form computes vvvv * d + rm, and a NaN in the first factor (vvvv)
                is the one that comes out, as clang places _mm256_fmadd_ps(a, b, c) */
@@ -5398,6 +5407,38 @@ static void enc_vex(MIns *i)
         rv = xuse(i->s1, 1);
         FMA_RM(enc, dr, rv, i->s2, 2);
 #undef FMA_RM
+        if (dr == FSCR0 && !is_spill(dl)) {
+            vmov_rr(dl, dr, vw_of(i->d));
+            dr = NOREG;
+        }
+        break;
+    case XF_FMAI:
+        dl = loc_of(i->d);
+        al = loc_of(i->s0);
+        bl = loc_of(i->s1);
+        cl = loc_of(i->s2);
+        if (!is_spill(dl) && dl == cl && dl != al && dl != bl) {
+            rv = xuse(i->s0, 1); /* 231: d = vvvv (a) * rm (b) + d (c) */
+            if (is_spill(bl) && !spill_cached(bl, FSCR2) && !no_vfold()) {
+                EA ea_;
+                ea_spill(&ea_, bl);
+                vex_mem(enc + 0x10, dl, rv, &ea_, 0);
+            } else
+                vex_rr(enc + 0x10, dl, rv, xuse(i->s1, 2));
+            dr = NOREG;
+            break;
+        }
+        /* 213: d = vvvv (a) * d (b) + rm (c); b into d first, or into the scratch where d holds a or c */
+        dr = is_spill(dl) || ((dl == al || dl == cl) && dl != bl) ? FSCR0 : dl;
+        if (bl != dr)
+            mov_locw(dr, bl, vw_of(i->s1));
+        rv = xuse(i->s0, 1);
+        if (is_spill(cl) && !spill_cached(cl, FSCR2) && !no_vfold()) {
+            EA ea_;
+            ea_spill(&ea_, cl);
+            vex_mem(enc, dr, rv, &ea_, 0);
+        } else
+            vex_rr(enc, dr, rv, xuse(i->s2, 2));
         if (dr == FSCR0 && !is_spill(dl)) {
             vmov_rr(dl, dr, vw_of(i->d));
             dr = NOREG;

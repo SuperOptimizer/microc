@@ -3654,6 +3654,8 @@ static int profiling(void)
     if (on < 0) {
         const char *v = getenv("MCUDA_PROFILE");
         on = v && v[0] && v[0] != '0';
+        if (on && atoi(v) > 1)
+            on = atoi(v);
     }
     return on;
 }
@@ -3738,11 +3740,18 @@ int __mcuda_launch(struct __mcuda_module *m, const char *kernel, const unsigned 
     if (!r && (profiling() || timed)) {
         static int registered;
         double t0;
-        hw.CtxSynchronize();
-        t0 = now();
-        r = hw.LaunchKernel(fh, grid[0], grid[1], grid[2], block[0], block[1], block[2], (unsigned)shared_bytes, stream, args, 0);
-        hw.CtxSynchronize();
-        t0 = now() - t0;
+        int rep, reps = profiling() > 1 && !timed ? profiling() : 1; /* (MCUDA_PROFILE=n: each launch n times, the least kept) */
+        double t1;
+        t0 = 1e30;
+        for (rep = 0; rep < reps && !r; rep++) {
+            hw.CtxSynchronize();
+            t1 = now();
+            r = hw.LaunchKernel(fh, grid[0], grid[1], grid[2], block[0], block[1], block[2], (unsigned)shared_bytes, stream, args, 0);
+            hw.CtxSynchronize();
+            t1 = now() - t1;
+            if (t1 < t0)
+                t0 = t1;
+        }
         hw_lock();
         f = fn_get(m, kernel, &r);
         if (f && timed && timed->state == 1 && f->spec) {

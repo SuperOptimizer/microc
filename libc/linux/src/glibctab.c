@@ -360,6 +360,78 @@
     F(syslog) \
     F(vfork) \
     A(warnx, __glibc_warnx) \
+    /* and what WSL's libdxcore.so imports (libcuda.so.1 loads it under WSL; glibcloc.c) */ \
+    F(bcmp) \
+    F(btowc) \
+    F(ceilf) \
+    F(isxdigit) \
+    F(localeconv) \
+    F(mbrlen) \
+    F(mbrtowc) \
+    F(mbsnrtowcs) \
+    F(mbsrtowcs) \
+    F(mbstowcs) \
+    F(mbtowc) \
+    F(posix_memalign) \
+    F(setlocale) \
+    F(strtof) \
+    F(strtold) \
+    F(vasprintf) \
+    F(vsscanf) \
+    F(wcrtomb) \
+    F(wcsnrtombs) \
+    F(wctob) \
+    F(wcstombs) \
+    F(isprint) \
+    F(wmemchr) \
+    F(wmemcpy) \
+    A(__ctype_get_mb_cur_max, __glibc_ctype_get_mb_cur_max) \
+    A(newlocale, __glibc_newlocale) \
+    A(uselocale, __glibc_uselocale) \
+    A(freelocale, __glibc_freelocale) \
+    A(isdigit_l, __glibc_isdigit_l) \
+    A(islower_l, __glibc_islower_l) \
+    A(isupper_l, __glibc_isupper_l) \
+    A(isxdigit_l, __glibc_isxdigit_l) \
+    A(tolower_l, __glibc_tolower_l) \
+    A(toupper_l, __glibc_toupper_l) \
+    A(iswalpha_l, __glibc_iswalpha_l) \
+    A(iswblank_l, __glibc_iswblank_l) \
+    A(iswcntrl_l, __glibc_iswcntrl_l) \
+    A(iswdigit_l, __glibc_iswdigit_l) \
+    A(iswlower_l, __glibc_iswlower_l) \
+    A(iswprint_l, __glibc_iswprint_l) \
+    A(iswpunct_l, __glibc_iswpunct_l) \
+    A(iswspace_l, __glibc_iswspace_l) \
+    A(iswupper_l, __glibc_iswupper_l) \
+    A(iswxdigit_l, __glibc_iswxdigit_l) \
+    A(towlower_l, __glibc_towlower_l) \
+    A(towupper_l, __glibc_towupper_l) \
+    A(strcoll_l, __glibc_strcoll_l) \
+    A(strxfrm_l, __glibc_strxfrm_l) \
+    A(wcscoll_l, __glibc_wcscoll_l) \
+    A(wcsxfrm_l, __glibc_wcsxfrm_l) \
+    A(strftime_l, __glibc_strftime_l) \
+    A(strtod_l, __glibc_strtod_l) \
+    A(strtof_l, __glibc_strtof_l) \
+    A(strtold_l, __glibc_strtold_l) \
+    A(catopen, __glibc_catopen) \
+    A(catgets, __glibc_catgets) \
+    A(catclose, __glibc_catclose) \
+    A(wcsncpy, __glibc_wcsncpy) \
+    A(wmemcmp, __glibc_wmemcmp) \
+    A(wmemmove, __glibc_wmemmove) \
+    A(wmemset, __glibc_wmemset) \
+    A(c16rtomb, __glibc_c16rtomb) \
+    A(wcstod, __glibc_wcstod) \
+    A(wcstof, __glibc_wcstof) \
+    A(wcstold, __glibc_wcstold) \
+    A(wcstol, __glibc_wcstol) \
+    A(wcstoll, __glibc_wcstoll) \
+    A(wcstoul, __glibc_wcstoul) \
+    A(wcstoull, __glibc_wcstoull) \
+    A(vswprintf, __glibc_vswprintf) \
+    A(swprintf, __glibc_swprintf) \
     /* end */
 #endif
 

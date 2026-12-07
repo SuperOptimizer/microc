@@ -834,6 +834,16 @@ and how much of its state stays in memory, so device code is treated differently
   makes them, 121 -> 97 as our own assembler does; nvcc's text gives 92; and a shift inside the index meets the one for the
   element's size (an index times 8 of 2-byte elements: one shift by 4) (`MCC_NOSHIDX`; `tests/cuda/shidx.cu`);
 - a 16-bit float that is only widened and narrowed again is its bits as they were (`MCC_NOH16`);
+- a loop from threadIdx that the threads run unequally often (`for (e = threadIdx.x; e < 4096; e += 288)` under
+  launch_bounds(288): 14 or 15 times) is a loop of 4 or 8 copies taken while a whole round is left, then a guarded copy
+  for the threads that have one more, so the copies' loads are in flight together (nwc's weight-gradient staging,
+  RTX 5080 laptop: 1.40 -> 1.30 ms; `tests/cuda/tidpu.cu`; `MCC_NOTIDPU`: off). An early move on a loop's way back no
+  longer changes a register that a sum made again past the loop's exit reads (`moves_early`);
+- the ranges of the PTX back end (`range_fold`) cover 64-bit values too (a tile counted in `int64_t` and taken apart
+  with / and %), remainders by a constant (0 .. c - 1), `x - (x & -2^k)`, multiples of 2^k, a counter whose way back
+  is `e + K < N`, and threadIdx below launch_bounds; a comparison they decide is its result and its branch goes one
+  way (`opt_dev_cleanup`). nwc's staging tests coordinates that are always inside the tensor: its weight gradient
+  1.30 -> 1.21 ms, nvcc's build 1.24 (`tests/cuda/rangecmp.cu`; `MCC_NORANGECMP`, `MCC_NORANGE64`, `MCC_NORANGE2`: off);
 - `MCC_LICMPHI=N` (an experiment, off by default): loops whose head carries at most N values have their 64-bit values and
   divisions computed before them (`MCC_LICMCOST=0`: every pure value); at 16 one of ufsm's kernels was 31 % slower and none faster;
 

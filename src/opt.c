@@ -3767,6 +3767,54 @@ static int simplify_cfg(void)
     return changed;
 }
 
+/* For the PTX back end, after it has decided comparisons (range_fold): what is now made of constants is folded,
+   a branch on a constant goes one way, and what cannot be reached goes. Returns whether anything changed. */
+int opt_dev_cleanup(Func *fn)
+{
+    u32 k, v, nx;
+    int changed = 0, round;
+    f = fn;
+    for (round = 0; round < 2; round++) {
+        compute_dom();
+        for (k = 0; k < nrpo; k++) {
+            for (v = f->blk[rpo[k]].first; v; v = nx) {
+                Ins *i = &f->ins[v];
+                u32 *ops, nops, o, r;
+                u64 c;
+                nx = i->next;
+                if ((i->op < OP_ADD || i->op >= OP_ASMOUT) && i->op != OP_SELECT)
+                    continue;
+                IR_OPS(f, i, ops, nops);
+                if (!nops)
+                    continue;
+                for (o = 0; o < nops; o++)
+                    if (!ir_is_const(f, ir_resolve(f, ops[o]), &c))
+                        break;
+                if (o < nops && !(i->op == OP_SELECT && ir_is_const(f, ir_resolve(f, i->a), &c)))
+                    continue;
+                if (i->op == OP_SELECT) {
+                    ir_is_const(f, ir_resolve(f, i->a), &c); /* (c was the last operand's) */
+                    r = ir_resolve(f, c ? i->b : i->c);
+                } else {
+                    for (o = 0; o < nops; o++)
+                        ops[o] = ir_resolve(f, ops[o]);
+                    r = ir_fold_at(f, v);
+                }
+                if (r && r != v) {
+                    ir_replace(f, v, r);
+                    changed = 1;
+                }
+            }
+        }
+        ir_resolve_all(f);
+        if (!simplify_cfg())
+            break;
+        changed = 1;
+        ir_resolve_all(f);
+    }
+    return changed;
+}
+
 /* ---- loop-invariant code motion ---- */
 
 static int defined_outside(u32 v, const u32 *mark, u32 h)

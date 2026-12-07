@@ -543,6 +543,9 @@ static int grabbing;
 #define UNROLL_AUTO_LINE_SIZE 4800
 #define UNROLL_AUTO_LINE_INS 1500
 #define UNROLL_TID_N 8        /* a loop from threadIdx (unroll_var_tid): at most this many guarded copies */
+#define UNROLL_TID_PART_SIZE 2400 /* and a longer one that threads run unequally often a loop of copies of at most this many tokens
+                                     a round (nwc's staging: 4 copies of 372 tokens, as nvcc makes; UNROLL_AUTO_SIZE where all run it
+                                     equally often, as before) */
 /* Device code: a loop that counts to a constant and is too long or too large to be unrolled whole becomes a loop of
    UNROLL_PART_FAC copies of its body (4 or 2 where 8 are more than UNROLL_AUTO_INS instructions), after the few
    single copies that make the rest a multiple, as nvcc's front end does: the counter's test and branch are paid once
@@ -13528,7 +13531,8 @@ static void statement1(void)
                Where it is not known (or after ur times) what is left is an ordinary loop. */
             Token *ctk, *stk, *btk, semi;
             u32 cn, sn, bn, copies = 0, c, cnt, fac = 0, j;
-            u32 tidpu = 0, tidk = 0; /* a loop from threadIdx run tidk times by every thread: tidpu copies a round */
+            u32 tidpu = 0, tidk = 0, tidd = 0; /* a loop from threadIdx run tidk times by every thread (tidd more by some): tidpu copies a round */
+            i64 tidst = 0;                       /* (its step) */
             u64 cv = 0;
             int done = 0, pu = 0; /* (pu: fac copies in a loop, unasked) */
             grab_to(T_SEMI);
@@ -13554,7 +13558,7 @@ static void statement1(void)
                 u32 k, keep = F->cur;
                 u32 kfull = cur_fn_dev ? UNROLL_AUTO_N : UNROLL_HOST_N;
                 int part = cur_fn_dev && !tidu && !opt_nopunroll; /* (may become a loop of several copies) */
-                u32 klim = part ? UNROLL_PART_N : kfull;
+                u32 klim = part || (tidu && cur_fn_maxntid && !opt_nopunroll && !opt_notidpu) ? UNROLL_PART_N : kfull;
                 F->cur = ir_new_block(F); /* what reading the condition writes is never run */
                 for (k = 0; k <= klim; k++) {
                     v = unroll_fit(uv->ty, v);
@@ -13585,10 +13589,23 @@ static void statement1(void)
                                under launch_bounds(64): if the last thread the kernel may have runs it as often as the
                                first, every thread does, and it is a counted loop: copies in a loop, the test once a
                                round. (ufsm's attention kernels stage 32 keys of 48 floats so, two loads a round, 24
-                               rounds a tile: k_attn_dq 7.0 -> 2.4 ms with the 48-value loop above, nvcc 2.7.) */
-                            i64 hv = (i64)cur_fn_maxntid - 1;
-                            u32 q, fc = UNROLL_PART_FAC;
-                            int same = 1;
+                               rounds a tile: k_attn_dq 7.0 -> 2.4 ms with the 48-value loop above, nvcc 2.7.)
+                               If the last thread runs it kmin times and the first k = kmin + d (d < the copies), the
+                               round is taken while a whole round is left (the condition read with the counter fc - 1
+                               steps on: every thread takes as many rounds), and d guarded copies follow: nwc's
+                               staging of a tile, "for (e = threadIdx.x; e < 4096; e += 288)", 14 or 15 times, was a
+                               loop of one, a round trip to memory each time (nvcc makes 4 copies). */
+                            i64 hv = (i64)cur_fn_maxntid - 1, h0 = hv, st = 0;
+                            u32 q, fc = UNROLL_PART_FAC, kmin = 0;
+                            int same = 1, lin = 1;
+                            {
+                                i64 z = 0;
+                                unroll_quiet = 1;
+                                if (!unroll_step(uv, stk, sn, &z) || z <= 0)
+                                    lin = 0;
+                                unroll_quiet = 0;
+                                st = z;
+                            }
                             for (q = 0; q <= k && same; q++) {
                                 hv = unroll_fit(uv->ty, hv);
                                 uv->cv = 1;
@@ -13600,21 +13617,34 @@ static void statement1(void)
                                 rvalue(&e);
                                 c = to_bool(&e);
                                 expect(T_SEMI);
-                                if (!ir_is_const(F, c, &cv) || (cv != 0) != (q < k))
+                                if (!ir_is_const(F, c, &cv))
                                     same = 0;
+                                else if (!cv) {
+                                    kmin = q;
+                                    break;
+                                }
                                 unroll_quiet = 1;
                                 if (!unroll_step(uv, stk, sn, &hv))
                                     same = 0;
+                                else if (lin && hv != h0 + (i64)(q + 1) * st)
+                                    lin = 0;
                                 unroll_quiet = 0;
                             }
-                            while (fc > 1 && (fc * 2 > k || (u64)fc * bn > UNROLL_AUTO_SIZE))
+                            if (same && kmin < k && (!lin || k - kmin > 2 || type_size(uv->ty) < 4 ||
+                                                     (u64)h0 + (u64)k * (u64)st + (u64)UNROLL_PART_FAC * (u64)st >= 0x7fffffffu))
+                                same = 0;
+                            if (q > k)
+                                same = 0;
+                            while (fc > 1 && (fc * 2 > kmin || (u64)fc * bn > (kmin < k ? UNROLL_TID_PART_SIZE : UNROLL_AUTO_SIZE) || fc <= k - kmin))
                                 fc >>= 1;
-                            if (same && fc > 1) {
+                            if (same && fc > 1 && kmin) {
                                 auto_n++;
                                 tidpu = fc;
-                                tidk = k;
+                                tidk = kmin;
+                                tidd = k - kmin;
+                                tidst = st;
                                 if (opt_autolog)
-                                    warn_at(tok.loc, "loop %u from threadIdx: %u times for every thread: a loop of %u copies", auto_n, k, fc);
+                                    warn_at(tok.loc, "loop %u from threadIdx: %u to %u times: a loop of %u copies", auto_n, kmin, k, fc);
                             }
                         } else
                         if ((fits || part) && unroll_plain(btk, bn) && auto_n < opt_automax && (!tidu || k <= UNROLL_TID_N)) {
@@ -13770,6 +13800,57 @@ static void statement1(void)
                     if (tok.kind != T_SEMI)
                         expr(&e);
                     expect(T_SEMI);
+                }
+                if (tidd) {
+                    /* another round while a whole one is left: the condition read as "e + (fc - 1) * step < N" */
+                    Token *rt = (Token *)xmalloc((cn + 2) * sizeof(Token));
+                    char *num = (char *)xmalloc(24);
+                    u32 tail = ir_new_block(F);
+                    sprintf(num, "%ld", (long)((i64)(tidpu - 1) * tidst));
+                    rt[0] = ctk[0];
+                    rt[1] = ctk[1];
+                    rt[1].kind = T_PLUS;
+                    rt[2] = ctk[0];
+                    rt[2].kind = T_NUM;
+                    rt[2].flags = 0;
+                    rt[2].p = num;
+                    rt[2].v = (u32)strlen(num);
+                    memcpy(rt + 3, ctk + 1, (cn - 1) * sizeof(Token));
+                    replay(rt, cn + 2);
+                    expr(&e);
+                    rvalue(&e);
+                    c = to_bool(&e);
+                    expect(T_SEMI);
+                    ir_br(F, c, hdr, tail);
+                    F->cur = tail;
+                    /* the tidd iterations some threads have left: guarded copies */
+                    for (j = 0; j < tidd; j++) {
+                        u32 bb = ir_new_block(F);
+                        replay(ctk, cn);
+                        expr(&e);
+                        rvalue(&e);
+                        c = to_bool(&e);
+                        expect(T_SEMI);
+                        ir_br(F, c, bb, end);
+                        F->cur = bb;
+                        cnt = ir_new_block(F);
+                        break_blk = end;
+                        break_level = level;
+                        cont_blk = cnt;
+                        cont_level = level;
+                        replay(btk, bn);
+                        substatement();
+                        ir_jmp(F, cnt);
+                        F->cur = cnt;
+                        replay(stk, sn);
+                        if (tok.kind != T_SEMI)
+                            expr(&e);
+                        expect(T_SEMI);
+                    }
+                    ir_jmp(F, end);
+                    F->cur = end;
+                    pop_scope();
+                    break;
                 }
                 replay(ctk, cn);
                 expr(&e);

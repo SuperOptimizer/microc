@@ -492,7 +492,8 @@ cublasStatus_t cublasLtMatmul(cublasLtHandle_t h, cublasLtMatmulDesc_t desc, con
     float alpha, beta;
     int relu, have_bias;
 #ifndef MCUDA_LT_HW
-    float *pa, *pb, *bias = 0, *col;
+    float *pa, *pb, *bias = 0, *col, *prod = 0;
+    int fast = 0;
     u64 m, n, k, i, j, l;
     s32 b;
     Bits bits;
@@ -511,7 +512,14 @@ cublasStatus_t cublasLtMatmul(cublasLtHandle_t h, cublasLtMatmulDesc_t desc, con
     if (hw_enter())
         return CUBLAS_STATUS_NOT_INITIALIZED;
 #else
-    if (!alpha_p || !beta_p || !A || !B || !D || !mcuda_stream_ok(stream))
+#ifdef MC_METAL
+    mc_metal_hold++; /* (a look at the streams: what is queued on the GPU need not have run) */
+#endif
+    b = mcuda_stream_ok(stream);
+#ifdef MC_METAL
+    mc_metal_hold--;
+#endif
+    if (!alpha_p || !beta_p || !A || !B || !D || !b)
         return CUBLAS_STATUS_INVALID_VALUE;
 #endif
     alpha = *(const float *)alpha_p;
@@ -534,6 +542,26 @@ cublasStatus_t cublasLtMatmul(cublasLtHandle_t h, cublasLtMatmulDesc_t desc, con
     m = sh.m;
     n = sh.n;
     k = sh.k;
+#ifdef MC_METAL
+    { /* a Mac's GPU, for matrices of floats and halves in device memory (metal.c says when) */
+        McGemm q;
+        int r;
+#define TY(t) ((t) == CUDA_R_32F ? 0 : (t) == CUDA_R_16F ? 1 : 2)
+        q.A = A, q.B = B, q.C = C, q.D = D, q.bias = have_bias ? d->bias : 0;
+        q.m = m, q.n = n, q.k = k;
+        q.lda = la->ld, q.ldb = lb->ld, q.ldc = lc->ld, q.ldd = ld->ld;
+        q.sa = la->stride, q.sb = lb->stride, q.sc = lc->stride, q.sd = ld->stride;
+        q.ta = sh.ta, q.tb = sh.tb, q.batch = sh.batch;
+        q.ta_ = TY(la->type), q.tb_ = TY(lb->type), q.td_ = TY(ld->type), q.tbias_ = TY(sh.bias_type), q.relu = relu;
+        q.alpha = alpha, q.beta = beta;
+#undef TY
+        r = mc_metal_gemm(&q);
+        if (r)
+            return r > 0 ? CUBLAS_STATUS_SUCCESS : CUBLAS_STATUS_EXECUTION_FAILED;
+    }
+    mc_metal_sync(0); /* (the host computes it: the kernels that are queued may write the matrices) */
+    prod = (float *)malloc(m * n * sizeof *prod); /* (0: the sums are then made here) */
+#endif
     /* op(A) by rows and op(B) by columns, as floats: each element of the product is then one dot product
        over two contiguous runs. The packed copies also make A or B overlapping D harmless. */
     pa = (float *)malloc(m * k * sizeof *pa);
@@ -546,6 +574,7 @@ cublasStatus_t cublasLtMatmul(cublasLtHandle_t h, cublasLtMatmulDesc_t desc, con
         free(pb);
         free(col);
         free(bias);
+        free(prod);
         return CUBLAS_STATUS_ALLOC_FAILED;
     }
     if (have_bias)
@@ -567,13 +596,16 @@ cublasStatus_t cublasLtMatmul(cublasLtHandle_t h, cublasLtMatmulDesc_t desc, con
         else
             for (j = 0; j < n; j++)
                 to_float(pb + j * k, bb + j * (u64)lb->ld * type_size(lb->type), lb->type, k, 1);
+#ifdef MC_METAL
+        fast = prod && mc_apple_sgemm(m, n, k, pa, pb, prod); /* Accelerate: all the sums at once */
+#endif
         for (j = 0; j < n; j++) {
             const float *bj = pb + j * k;
             u8 *dj = db + j * (u64)ld->ld * type_size(ld->type);
             if (beta != 0) /* read the whole column of C before D's is written: C may be D */
                 to_float(col, cb + j * (u64)lc->ld * type_size(lc->type), lc->type, m, 1);
             for (i = 0; i < m; i++) {
-                float v = alpha * dot(pa + i * k, bj, k);
+                float v = alpha * (fast ? prod[i * n + j] : dot(pa + i * k, bj, k));
                 if (beta != 0)
                     v += beta * col[i];
                 if (have_bias)
@@ -600,6 +632,7 @@ cublasStatus_t cublasLtMatmul(cublasLtHandle_t h, cublasLtMatmulDesc_t desc, con
     free(pb);
     free(col);
     free(bias);
+    free(prod);
     return CUBLAS_STATUS_SUCCESS;
 #endif
 }

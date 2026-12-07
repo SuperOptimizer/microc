@@ -6,6 +6,8 @@
 # on this machine (mcc --hosted), then the same programs built for aarch64 Linux, in DIR/mvm.
 #   KERNEL=dir   the kernel tree (arch/arm64/boot/Image and usr/gen_init_cpio), default linux/mb10 of the main tree
 #   LINUX=0      leave the Linux half out        ACCEL=hvf|emu        SECS=seconds allowed for the boot
+# On a Mac the programs run their kernels on its GPU where Metal can (cuda/metal.c; MCUDA_BACKEND=cpu: on the CPU); the
+# PTX files, which test the engine on buffers of the host, always run on the CPU.
 # The g_*.ptx and their .exp were written by tests/cuda/gen.py from reference semantics, not by the engine;
 # x_*.ptx are second modules that other tests load.
 D=$1; shift
@@ -30,7 +32,10 @@ for t in $tests; do
     $D/mcc --hosted $CU -c $S/$t.cu -o $T/$t.o && $D/mcc --hosted -o $T/$t $T/$t.o $D/host/cuda/lib/libmcuda.a
 done || { echo "cuda: cannot build the tests (host)"; exit 1; }
 for t in $tests; do
-    if isprog $t; then $T/$t > $T/$t.out 2> $T/$t.err; else $T/ptxt $S/$t.ptx > $T/$t.out 2> $T/$t.err; fi
+    # (rt_test expects a kernel's fault from the launch itself, as the CPU reports it: a Mac's GPU, with its launches queued,
+    # reports it at the next synchronization; MCUDA_METAL_ASYNC=0 makes every launch wait)
+    if [ $t = rt_test ]; then MCUDA_METAL_ASYNC=0 $T/$t > $T/$t.out 2> $T/$t.err
+    elif isprog $t; then $T/$t > $T/$t.out 2> $T/$t.err; else MCUDA_BACKEND=cpu $T/ptxt $S/$t.ptx > $T/$t.out 2> $T/$t.err; fi
     if cmp -s $T/$t.out $S/$t.exp; then pass=$((pass + 1)); else
         echo "FAIL $t (host): diff $T/$t.out $S/$t.exp"; fail=$((fail + 1))
     fi

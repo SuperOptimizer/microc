@@ -4704,6 +4704,22 @@ static void call(Expr *e)
                 u32 tmp = new_temp(a.ty);
                 emit_mem(OP_MEMCPY, tmp, a.v, type_size(a.ty), type_align(a.ty));
                 a.v = tmp;
+                if (lc.on) {
+                    /* a kernel's: the copy is in the host's memory, which a device need not see (the GPU of a Mac sees
+                       the run time's arena only: cuda/metal.c). The run time is asked where the kernel is to find the
+                       block; on the CPU that is where it is. (x86-64 passes the block itself: OP_BYVAL, below.) */
+                    u32 ba[2], bid = intern_cstr("__mcuda_block");
+                    Sym *bs;
+                    names_reserve(bid);
+                    bs = gsyms[bid];
+                    if (!bs) {
+                        bs = new_sym(bid, SK_VAR, type_func(ty_ulong, 0, 0, 0, 0, 1));
+                        gsyms[bid] = bs;
+                    }
+                    ba[0] = tmp;
+                    ba[1] = ir_const(F, IT_I64, type_size(a.ty));
+                    a.v = ir_call(F, IT_I64, ir_addr(F, sym_obj(bs), 0), ba, 2, 0xffffffffU, 0);
+                }
             }
             if (!type_is_float(a.ty))
                 ngr++;

@@ -82,6 +82,32 @@ int mcuda_nworkers(void); /* host threads a launch may use */
 void mcuda_par(int n, void (*fn)(void *arg, int worker), void *arg); /* fn on n threads at once, the caller among them */
 #define MC_MAX_WORKERS 64
 
+/* metal.c: device memory (the arena Metal sees on a Mac, the C library's elsewhere); mc_dev_free takes either kind */
+int mc_apple_sgemm(u64 m, u64 n, u64 k, const float *a, const float *b, float *p);
+/* cublasLtMatmul's product for the GPU of a Mac (metal.c). Types: 0 float, 1 half, 2 another. */
+typedef struct McGemm {
+    const void *A, *B, *C, *bias; /* bias 0: none; C is read if beta is not 0 */
+    void *D;
+    u64 m, n, k;
+    s64 lda, ldb, ldc, ldd, sa, sb, sc, sd; /* leading dimensions, and the elements between the matrices of a batch */
+    int ta, tb, batch, ta_, tb_, td_, tbias_, relu;
+    float alpha, beta;
+} McGemm;
+int mc_metal_gemm(const McGemm *q);
+extern int mc_metal_pending, mc_metal_hold, mc_managed_live;
+int mc_metal_sync(int take);
+/* before the host reads or writes device memory: the kernels that are queued on the GPU of a Mac have run (metal.c) */
+#ifdef MC_METAL
+#define MC_QUEUE_RUN() ((void)(mc_metal_pending && mc_metal_sync(0)))
+#else
+#define MC_QUEUE_RUN() ((void)0)
+#endif
+void mcuda_async_error(int e);
+void *mc_metal_block(void *p, u64 n);
+void mc_metal_blocks_done(void);
+void *mc_dev_malloc(u64 n);
+void mc_dev_free(void *p);
+
 /* Conversions that the run time shares with the engine (fpconv.c): bit-exact, round to nearest even. */
 u32 mc_f32_to_f16(u32 f32bits);
 u32 mc_f16_to_f32(u32 f16bits);

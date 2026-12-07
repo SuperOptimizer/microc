@@ -1,0 +1,14 @@
+small f32                          ok
+small f16 T/N bias16 relu          ok
+f32 N/N                            ok
+f32 T/T beta C==D                  ok
+f32 N/T beta C!=D                  ok
+f16 T/N bias16 relu batch          ok
+f16->f32 N/T batch                 ok
+f32->f16 T/T bias32 beta C==D      ok
+f16 T/N beta C==D                  ok
+f16 batch tight N/T beta C==D      ok
+f16->f32 N/N                       ok
+f32 batch strided N/N              ok
+f32 batch tight T/T beta           ok
+f16 batch relu only tight          ok

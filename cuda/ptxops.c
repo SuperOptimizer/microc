@@ -1535,14 +1535,7 @@ static double remainder_(double x, double y)
     return mc_fma(-q, y, x);
 }
 
-enum {
-    BF_SIN, BF_COS, BF_TAN, BF_ASIN, BF_ACOS, BF_ATAN, BF_SINH, BF_COSH, BF_TANH, BF_EXP, BF_EXP2, BF_EXP10, BF_EXPM1, BF_LOG,
-    BF_LOG2, BF_LOG10, BF_LOG1P, BF_SQRT, BF_RSQRT, BF_CBRT, BF_ERF, BF_ERFC, BF_FLOOR, BF_CEIL, BF_TRUNC, BF_ROUND, BF_RINT,
-    BF_FABS, BF_SINPI, BF_COSPI, BF_ASINH, BF_ACOSH, BF_ATANH,
-    BF_POW, BF_ATAN2, BF_FMOD, BF_REMAINDER, BF_HYPOT, BF_FMIN, BF_FMAX, BF_COPYSIGN, BF_FDIM,
-    BF_LDEXP, BF_FREXP, BF_ILOGB, BF_LRINT, BF_LROUND, BF_SINCOS, BF_FMA, BF_MODF,
-    BF_NAN, BF_ISNAN, BF_ISINF, BF_ISFINITE, BF_SIGNBIT, BF_PRINTF, BF_VPRINTF, BF_MALLOC, BF_FREE, BF_ASSERT, BF_MEMCPY, BF_MEMSET, BF_MEMMOVE, BF_BZERO, BF_DIVMOD128, BF_TGAMMA, BF_LGAMMA, BF_LOGB
-};
+/* (the numbers of the engine's own functions, BF_*, are in ptx.h: msl.c translates calls of them too) */
 
 static const struct {
     const char *name;

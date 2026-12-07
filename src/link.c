@@ -81,6 +81,16 @@ static void reloc_range(Obj *o, ObjReloc *r)
     die("%s: relocation out of range against %s", o->name, intern_str(o->syms[r->sym].name));
 }
 
+/* The functions of the dynamic loader: libSystem has them, and every program names libSystem, so a program that
+   lists no library of its own may still call them (cuda/metal.c opens Metal with them when the program runs). */
+static int dl_name(u32 name)
+{
+    const char *s = intern_str(name);
+    if (*s == '_')
+        s++;
+    return !strcmp(s, "dlopen") || !strcmp(s, "dlsym") || !strcmp(s, "dlclose") || !strcmp(s, "dlerror");
+}
+
 void link_exe(Obj **objs, size_t nobjs, const char *entry, const char *out_path)
 {
     u32 nnames, entry_id = intern_cstr(entry);
@@ -137,7 +147,7 @@ void link_exe(Obj **objs, size_t nobjs, const char *entry, const char *out_path)
         Obj *o = order[i];
         for (j = 0; j < o->nsyms; j++) {
             ObjSym *s = &o->syms[j];
-            if (s->sec == SEC_UNDEF && !defs[s->name].obj && exe_ndylibs) {
+            if (s->sec == SEC_UNDEF && !defs[s->name].obj && (exe_ndylibs || dl_name(s->name))) {
                 /* an import: calls go to a stub that jumps through a pointer dyld binds */
                 u32 slot, toff;
                 u32 name = s->name;

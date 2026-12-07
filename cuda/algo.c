@@ -13,6 +13,7 @@ typedef unsigned long long ull;
 
 void __mcuda_exclusive_scan_sum_u32(const unsigned *in, unsigned *out, unsigned long n, unsigned init)
 {
+    MC_QUEUE_RUN();
     unsigned long i;
     u32 sum = init, v;
     for (i = 0; i < n; i++) {
@@ -24,6 +25,7 @@ void __mcuda_exclusive_scan_sum_u32(const unsigned *in, unsigned *out, unsigned 
 
 void __mcuda_exclusive_scan_sum_u64(const ull *in, ull *out, unsigned long n, ull init)
 {
+    MC_QUEUE_RUN();
     unsigned long i;
     ull sum = init, v;
     for (i = 0; i < n; i++) {
@@ -38,6 +40,7 @@ void __mcuda_exclusive_sum_u64(const ull *in, ull *out, unsigned long n) { __mcu
 
 void __mcuda_inclusive_sum_u32(const unsigned *in, unsigned *out, unsigned long n)
 {
+    MC_QUEUE_RUN();
     unsigned long i;
     u32 sum = 0;
     for (i = 0; i < n; i++) {
@@ -48,6 +51,7 @@ void __mcuda_inclusive_sum_u32(const unsigned *in, unsigned *out, unsigned long 
 
 void __mcuda_inclusive_sum_u64(const ull *in, ull *out, unsigned long n)
 {
+    MC_QUEUE_RUN();
     unsigned long i;
     ull sum = 0;
     for (i = 0; i < n; i++) {
@@ -139,6 +143,7 @@ static void histograms(const void *keys, int key_bytes, u64 n, const Pass *pass,
 int __mcuda_sort_pairs_bits(const void *keys_in, void *keys_out, int key_bytes, const void *vals_in, void *vals_out,
                             int val_bytes, unsigned long n, int begin_bit, int end_bit, int descending)
 {
+    MC_QUEUE_RUN();
     Pass pass[MAXPASS];
     u64 (*count)[NBUCKET];
     u64 kn = (u64)n * (u64)key_bytes, vn = (u64)n * (u64)val_bytes;

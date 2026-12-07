@@ -1,0 +1,41 @@
+//! run k 1 1 1 4 1 1 0 8
+// The x86-64 translator (cuda/jitx64.c): a loop head that keeps in a register of its own (rsi, the first of the pool)
+// the fourth word of a vector load in the loop. The load had its words in rcx, rdx, rsi and rdi, and the fourth's
+// move to its own register took the third's place before the third was written: the third came out the fourth.
+.version 8.5
+.target sm_86
+.address_size 64
+
+.visible .entry k(.param .u64 out, .param .u64 in, .param .u32 n)
+{
+    .reg .u32 %r<30>;
+    .reg .u64 %rd<10>;
+    .reg .pred %p1;
+    ld.param.u64 %rd1, [out];
+    ld.param.u64 %rd2, [in];
+    mov.u32 %r1, %tid.x;
+    shl.b32 %r2, %r1, 4;
+    cvt.u64.u32 %rd3, %r2;
+    add.u64 %rd5, %rd2, %rd3;
+    ld.global.v4.u32 {%r10, %r11, %r12, %r13}, [%rd5];
+    mov.u32 %r20, 0;
+    mov.u32 %r21, 7;
+$Lp:
+    xor.b32 %r22, %r13, %r21;
+    mul.lo.u32 %r21, %r22, 31;
+    add.u32 %r21, %r21, %r12;
+    mul.lo.u32 %r21, %r21, 17;
+    add.u32 %r21, %r21, %r11;
+    add.u32 %r21, %r21, %r10;
+    add.u64 %rd5, %rd5, 64;
+    ld.global.v4.u32 {%r10, %r11, %r12, %r13}, [%rd5];
+    add.u32 %r20, %r20, 1;
+    setp.lt.u32 %p1, %r20, 50;
+    @%p1 bra $Lp;
+    shl.b32 %r3, %r1, 3;
+    cvt.u64.u32 %rd4, %r3;
+    add.u64 %rd4, %rd1, %rd4;
+    st.global.u32 [%rd4], %r21;
+    st.global.u32 [%rd4+4], %r12;
+    ret;
+}

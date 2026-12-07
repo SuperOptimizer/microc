@@ -1184,14 +1184,18 @@ static int one(X *x, u32 i)
                     rm(x, 0, kk == 3, 0x89, RCX, RAX, dsp);
             }
         } else {
-            /* all read first, then written (the address may be in one of the slots) */
-            static const int tmp[4] = {RCX, RDX, RSI, RDI};
-            clobber(x, RSI);
+            /* all read first, then written (the address may be in one of the slots); the third into rax, last, so
+               that only rdi of the pool holds one: a result stv moves into the pool (a copy, or a slot a loop keeps
+               in its own register, which may be any of the pool) can only take the place of one already written */
+            static const int tmp[4] = {RCX, RDX, RAX, RDI};
             clobber(x, RDI);
             for (e = 0; e < vn; e++)
-                rm(x, 0, lw[kk], lop[kk], tmp[e], RAX, (s32)(e * esz[kk]));
+                if (e != 2)
+                    rm(x, 0, lw[kk], lop[kk], tmp[e], RAX, (s32)(e * esz[kk]));
+            if (vn > 2)
+                rm(x, 0, lw[kk], lop[kk], RAX, RAX, (s32)(2 * esz[kk]));
             for (e = vn; e-- > 0;)
-                stv(x, tmp[e], xs[e]); /* (rdi and rsi first: the copies of rcx and rdx may take their places) */
+                stv(x, tmp[e], xs[e]); /* (rdi first) */
         }
         return 1;
     }

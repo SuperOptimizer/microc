@@ -357,6 +357,22 @@ const char *opt_ptx_file;
 char opt_cuda_target[24] = "sm_86"; /* CUDA: the .target of the PTX: the GPU of --cuda-arch */
 int opt_cuda_sass; /* CUDA: --cuda-sass=own: the run time makes the kernels' code itself (sass/, cuda/hw/sass.c), not the driver */
 static int cuda_arch = 860; /* CUDA: the value of __CUDA_ARCH__; --cuda-arch=N or nvcc's -arch=sm_NN */
+/* the GPU device code is made for: N (ten times its number as __CUDA_ARCH__ has it, a letter after it the GPU's own:
+   1200a, 890, 860), or sm_NN / sm_NNa / compute_NN as nvcc names it; 0 if it is neither */
+static int set_cuda_arch(const char *q)
+{
+    int v, sm = 0;
+    if (!strncmp(q, "sm_", 3) || !strncmp(q, "compute_", 8))
+        q += q[0] == 's' ? 3 : 8, sm = 1;
+    v = atoi(q) * (sm ? 10 : 1);
+    while (*q >= '0' && *q <= '9')
+        q++;
+    if (v < 100 || v >= 100000 || (*q && !(*q >= 'a' && *q <= 'z' && !q[1])))
+        return 0;
+    cuda_arch = v;
+    sprintf(opt_cuda_target, "sm_%d%c", v / 10, *q);
+    return 1;
+}
 int opt_fmad = 1;
 int opt_fastmath;
 
@@ -897,6 +913,9 @@ static int cc_main(const char *argv0, int argc, char **argv)
     int preprocess_only = 0, dump_ir = 0, compile_only = 0, want_ptx_file = 0;
     int jobs = 0, running = 0, next = 0, failed = 0;
     int *job_id, *job_fd, out_fd = -1;
+    /* MCUDA_ARCH: the GPU when no --cuda-arch names one (890, sm_89, 1200a) */
+    if (getenv("MCUDA_ARCH") && *getenv("MCUDA_ARCH") && !set_cuda_arch(getenv("MCUDA_ARCH")))
+        die("MCUDA_ARCH=%s: the GPU is N (860, 890, 1200a) or sm_NN[a]", getenv("MCUDA_ARCH"));
 
     all_inputs = inputs;
     input_lang = (char *)xmalloc((size_t)argc + 1);
@@ -1192,12 +1211,8 @@ static int cc_main(const char *argv0, int argc, char **argv)
             opt_cuda_sass = a[12] == 'o';
         else if (strncmp(a, "--cuda-arch=", 12) == 0) {
             /* N, ten times the GPU's number as __CUDA_ARCH__ has it; a letter after it is the GPU's own (1200a) */
-            const char *q = a + 12;
-            cuda_arch = atoi(q);
-            while (*q >= '0' && *q <= '9')
-                q++;
-            if (cuda_arch >= 100 && cuda_arch < 100000)
-                sprintf(opt_cuda_target, "sm_%d%c", cuda_arch / 10, *q >= 'a' && *q <= 'z' ? *q : 0);
+            if (!set_cuda_arch(a + 12))
+                die("%s: the GPU is N (860, 890, 1200a) or sm_NN[a]", a);
         }
         else if (strncmp(a, "-fmad=", 6) == 0)
             opt_fmad = strcmp(a + 6, "false") != 0;

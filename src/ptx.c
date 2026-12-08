@@ -1712,6 +1712,38 @@ static const char *gl_tmpl(const char *t, const u32 *vals, u32 nops)
     return out;
 }
 
+/* The OP_ASMOUT that reads output k of the assembly statement v (the last of them), 0 if none: an index of the function's
+   OP_ASMOUT by statement, built once a function (a search of every instruction per operand was quadratic: half of mcc's time
+   on a module of nwc's mma convs) */
+static Func *ao_fn;
+static Ins *ao_ins;
+static u32 ao_n, *ao_head, *ao_next;
+static u32 asmout_of(u32 v, u32 k)
+{
+    u32 w, r = 0;
+    if (ao_fn != PF || ao_ins != PF->ins || ao_n != PF->nins) {
+        ao_fn = PF;
+        ao_ins = PF->ins;
+        ao_n = PF->nins;
+        free(ao_head);
+        free(ao_next);
+        ao_head = (u32 *)xmalloc((size_t)(ao_n + 1) * sizeof(u32));
+        ao_next = (u32 *)xmalloc((size_t)(ao_n + 1) * sizeof(u32));
+        memset(ao_head, 0, (size_t)(ao_n + 1) * sizeof(u32));
+        for (w = ao_n; w-- > 1;)
+            if (PF->ins[w].op == OP_ASMOUT && PF->ins[w].blk && PF->ins[w].a < ao_n) {
+                ao_next[w] = ao_head[PF->ins[w].a];
+                ao_head[PF->ins[w].a] = w;
+            }
+    }
+    if (v >= ao_n)
+        return 0;
+    for (w = ao_head[v]; w; w = ao_next[w])
+        if (PF->ins[w].b == k)
+            r = w;
+    return r;
+}
+
 static void emit_asm(u32 v)
 {
     Ins *i = &PF->ins[v];
@@ -1737,9 +1769,8 @@ static void emit_asm(u32 v)
             const char *r = 0;
             /* (anywhere: they need not follow side by side, each may be stored at once, and the
                optimiser moves them like any other value) */
-            for (w = 1; w < PF->nins; w++)
-                if (PF->ins[w].op == OP_ASMOUT && PF->ins[w].blk && PF->ins[w].a == v && PF->ins[w].b == k)
-                    r = reg(w);
+            if ((w = asmout_of(v, k)) != 0)
+                r = reg(w);
             if (!r)
                 r = temp(cls_of(o->ty));
             if (o->out == 2) {
@@ -1788,9 +1819,8 @@ static void emit_asm(u32 v)
         const char *t = st->tmpl, *e;
         char red[96], shd[96];
         int unread = st->nops == 3 && st->ops[0].out == 1 && !st->ops[1].out && !st->ops[2].out && !opt_nored;
-        for (w = 1; unread && w < PF->nins; w++)
-            if (PF->ins[w].op == OP_ASMOUT && PF->ins[w].blk && PF->ins[w].a == v && PF->ins[w].b == 0)
-                unread = 0;
+        if (unread && asmout_of(v, 0))
+            unread = 0;
         if (unread && !strncmp(t, "atom.", 5) && (e = strstr(t, " %0, [%1], %2;")) != 0 && !e[14] && e - t < 64 &&
             !memchr(t, ' ', (size_t)(e - t)) && !strstr(t, ".exch") && !strstr(t, ".cas")) {
             /* red has add / min / max / inc / dec / and / or / xor only: an unread atomicExch stays atom (ptxas: "Illegal
@@ -6469,6 +6499,7 @@ void ptx_gen(Func *f, Obj *o, int entry)
         ir_dump(f); /* (the function as the PTX is written from it) */
     PO = o;
     PF = f;
+    ao_fn = 0; /* (asmout_of: a new function, perhaps at the old one's address) */
     name = pname(f->sym);
     fname = name;
     if (entry && opt_nospecial1)
@@ -7599,6 +7630,71 @@ static u32 put_data(Obj *o, int sec, const void *p, size_t n, u32 align)
 }
 
 /* Finishes the module: the text, the table of host objects, and the record that names both. */
+/* Instructions only some GPUs have, and the least of them (sm_NN, ten times the number; a: only the GPU's own target,
+   sm_NNa; hi: the last GPU that has it), against the unit's .target: a line of the text (mcc's or an asm statement's)
+   that has both patterns and the target lacks it is an error of this compilation, not the driver's at load time. */
+static const struct {
+    const char *p1, *p2;
+    int sm, a, hi;
+} ptx_need[] = {
+    {"mma.", ".kind::", 120, 1, 129},  /* block-scaled mma.sync (mxf8f6f4, mxf4, mxf4nvf4): sm_120a */
+    {"cvt.", ".e2m1x2", 100, 1, 0},     /* fp4 / fp6 / ue8m0 conversions: sm_100a, sm_120a */
+    {"cvt.", ".e3m2x2", 100, 1, 0},
+    {"cvt.", ".e2m3x2", 100, 1, 0},
+    {"cvt.", ".ue8m0x2", 100, 1, 0},
+    {"tcgen05.", "", 100, 1, 119},
+    {"wgmma.", "", 90, 1, 99},
+    {"setmaxnreg.", "", 90, 1, 0},
+    {"cp.async.bulk", "", 90, 0, 0},
+    {"cp.reduce.async.bulk", "", 90, 0, 0},
+    {"elect.sync", "", 90, 0, 0},
+    {"griddepcontrol.", "", 90, 0, 0},
+    {"fence.proxy.async", "", 90, 0, 0},
+    {"stmatrix.", "", 90, 0, 0},
+    {"mbarrier.try_wait", "", 90, 0, 0},
+    {"cvt.", ".e4m3x2", 89, 0, 0},      /* fp8 conversions and mma: sm_89 */
+    {"cvt.", ".e5m2x2", 89, 0, 0},
+    {"mma.", ".e4m3", 89, 0, 0},
+    {"mma.", ".e5m2", 89, 0, 0},
+    {"cp.async.", "", 80, 0, 0},
+    {"redux.sync", "", 80, 0, 0},
+    {"mma.", ".bf16", 80, 0, 0},
+    {"mma.", ".tf32", 80, 0, 0},
+    {"cvt.rn.bf16", "", 80, 0, 0},
+    {"cvt.rna.tf32", "", 80, 0, 0},
+    {"ldmatrix.", "", 75, 0, 0},
+};
+static const char *ptx_find(const char *s, size_t n, const char *w, size_t m)
+{
+    size_t i;
+    for (i = 0; i + m <= n; i++)
+        if (!memcmp(s + i, w, m))
+            return s + i;
+    return 0;
+}
+static void ptx_arch_check(const char *t)
+{
+    int sm = atoi(opt_cuda_target + 3), own = opt_cuda_target[strlen(opt_cuda_target) - 1] == 'a';
+    unsigned i;
+    while (*t) {
+        const char *e = strchr(t, '\n'), *l = t;
+        size_t n = e ? (size_t)(e - t) : strlen(t);
+        while (l < t + n && (*l == ' ' || *l == '\t'))
+            l++;
+        if (l < t + n && *l != '.' && *l != '/')
+            for (i = 0; i < sizeof ptx_need / sizeof *ptx_need; i++) {
+                const char *a = ptx_find(l, n - (size_t)(l - t), ptx_need[i].p1, strlen(ptx_need[i].p1));
+                if (!a || (*ptx_need[i].p2 && !ptx_find(a, n - (size_t)(a - t), ptx_need[i].p2, strlen(ptx_need[i].p2))))
+                    continue;
+                if (sm < ptx_need[i].sm || (ptx_need[i].a && !own) || (ptx_need[i].hi && sm > ptx_need[i].hi))
+                    die("the target is %s, and '%.*s' needs sm_%d%s (--cuda-arch / MCUDA_ARCH: the GPU)", opt_cuda_target,
+                        (int)(n - (size_t)(l - t) > 120 ? 120 : n - (size_t)(l - t)), l,
+                        ptx_need[i].sm, ptx_need[i].a ? "a" : " or later");
+            }
+        t += n + (e != 0);
+    }
+}
+
 void ptx_finish(Obj *o)
 {
     Buf t, names, tab;
@@ -7614,7 +7710,7 @@ void ptx_finish(Obj *o)
     memset(&names, 0, sizeof names);
     memset(&tab, 0, sizeof tab);
     /* (the GPUs after sm_90 have instructions that only a later version of the language knows) */
-    BP(&t, "//\n// Generated by mcc\n%s//\n\n.version %s\n.target %s\n.address_size 64\n\n", opt_cuda_sass ? "// sass: own\n" : "",
+    BP(&t, "//\n// Generated by mcc\n%s//\n\n.version %s\n.target %s\n.address_size 64\n\n", opt_cuda_sass && !strncmp(opt_cuda_target, "sm_120", 6) ? "// sass: own\n" : "",
        atoi(opt_cuda_target + 3) > 90 ? "9.1" : "8.5", opt_cuda_target);
     if (opt_debug) {
         /* the files the .loc lines of the bodies name */
@@ -7762,6 +7858,7 @@ void ptx_finish(Obj *o)
         buf_put(&o->sec[ms], tab.p, 8);
         obj_add_reloc(o, ms, (u32)at, R_ABS64, modsym, 0);
     }
+    ptx_arch_check((const char *)t.p);
     if (opt_cuda_sass && !strncmp(opt_cuda_target, "sm_120", 6)) {
         /* --cuda-sass=own: the run time will make this unit's kernels with sass/ (px) and not with the driver's
            compiler, and stops the program at a kernel px refuses. So that it is known now: the unit's text through

@@ -1722,6 +1722,12 @@ static int job_own(const Job *J)
             exit(1);
         }
     }
+    {
+        /* (our code is sm_120's only: another GPU's kernels go to the driver's compiler) */
+        int major = 0;
+        if (hw.DeviceGetAttribute(&major, 75 /* COMPUTE_CAPABILITY_MAJOR */, hw_dev) || major != 12)
+            return 0;
+    }
     if (env != 2)
         return env;
     for (i = 0; i < J->ntext; i++)
@@ -3134,6 +3140,33 @@ int __mcuda_precompile(struct __mcuda_module *m, int part, int parts)
     }
     free(L);
     return made;
+}
+
+/* __mcuda_precompile_pending (mcuda.h): the kernels of the module that __mcuda_precompile would compile, counted
+   as it decides (its text in mcuda's cache, or the mark of one loaded whole) */
+int __mcuda_precompile_pending(struct __mcuda_module *m)
+{
+    int k, mi, n = 0;
+    if (!m || hw_enter())
+        return -1;
+    hw_lock();
+    mi = mod_of(m);
+    index_mod(mi);
+    for (k = 0; k < mods[mi].nitems; k++) {
+        Job J;
+        char mark[1200];
+        if (mods[mi].items[k].kind != IT_ENTRY)
+            continue;
+        job_prep(&J, mi, k);
+        if (!J.r) {
+            if (job_whole(&J))
+                sprintf(mark, "%.1100s.whole", J.path);
+            n += !J.have_path || access(job_whole(&J) ? mark : J.path, R_OK) != 0;
+        }
+        job_free(&J);
+    }
+    hw_unlock();
+    return n;
 }
 
 void hw_precompile(int n)

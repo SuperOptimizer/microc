@@ -1192,6 +1192,9 @@ e27760a) -> own after / ptxas on the PTX of this branch's mcc, us, and after aga
 | map |  |  | 357 -> 353 / 350 (+1%) |  |
 | mx4 store |  | 152 -> 116 / 110 (+5%) |  |  |
 
+netbench train steps (`NWC_GEMM=bf16`, ms, min of 5): own / ptxas ufsm_tiny 124.8 / 94.1, ultra 204.2 / 197.9,
+wind96 284.8 / 236.9 - the gemm kernels these nets spend most in (not in convbench) are further behind.
+
 The weight-convert kernels (convw, a few us) stay 1.5-1.8x ptxas's. During the round each change was also timed
 alone by putting cubins in place of a kernel's in one MCUDA_CACHE (MCUDA_PROFILE=10, the same PTX for all):
 the list scheduler took the bf16 forward conv from 1479 to 1383 (C=16) and 14978 to 13155 (C=64; ptxas
@@ -1234,6 +1237,7 @@ What changed in the SASS back end:
   stores were 3-4% faster, the rest within 1%. Its copies were `IMAD.U32 d, RZ, RZ, a`, a form ptxas does not
   write for sm_120 and for which sched.c had 11-15 cycle stalls.
 - `shr.b32` (nwc's fp8 pair decoder writes it in an asm) is selected: nwc's tests did not run with own code.
+  So are `%clock64` / `%clock` (CS2R SR_CLOCKLO, as ptxas): nwc's profiler calibrates with a kernel reading it.
 
 In the C front end (mcc's PTX, which ptxas reads too):
 

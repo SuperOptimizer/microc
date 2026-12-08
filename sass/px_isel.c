@@ -1525,6 +1525,12 @@ static void sel(struct is *s, const struct px_stmt *st)
                 E(s, "LDC @0, c[0x0][$1+0x2cc]", 2, V(s, st, 0), tt);
                 return;
             }
+            if (!strcmp(a->sym, "%clock64") || !strcmp(a->sym, "%clock")) {
+                /* (the SM's cycle counter, as ptxas reads it: CS2R of SR_CLOCKLO, 64 bits or the lower 32 - nwc's
+                   profiler calibrates with a kernel that reads it) */
+                E(s, a->sym[6] ? "CS2R @0, SR_CLOCKLO" : "CS2R.32 @0, SR_CLOCKLO", 1, V(s, st, 0));
+                return;
+            }
             if (!strcmp(a->sym, "%globaltimer")) {
                 /* (nanoseconds, 64 bits: the upper half read before and after the lower one; where it changed
                    in between the lower one went round, and 0 is taken for it - nwc's search times kernels so) */

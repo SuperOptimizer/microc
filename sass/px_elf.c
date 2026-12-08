@@ -644,6 +644,9 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
                 if (65536 / thr / 8 * 8 < lim)
                     lim = 65536 / thr / 8 * 8;
             }
+            /* (not fewer than are named: px_compile's last try leaves .minnctapersm out) */
+            if (lim < (long)k[i].code.nregs + 2)
+                lim = ((long)k[i].code.nregs + 2 + 7) / 8 * 8 > 0xff ? 0xff : ((long)k[i].code.nregs + 2 + 7) / 8 * 8;
             attr_val(b, 3, 0x1b, (unsigned)lim);
         }
         if (bar)

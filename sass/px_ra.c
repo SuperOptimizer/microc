@@ -123,6 +123,7 @@ static int cmp_ord(const void *x, const void *y)
    shared out among those threads, whole warps of them, and the count the cubin states is two more than are
    named. .maxnreg is a limit by itself. */
 int px_ra_maxreg;
+int px_ra_nomincta; /* 1: .minnctapersm is not kept to (px_compile's last try, where the packs alone are more) */
 int px_ra_noregion; /* 1: no region spilling (ra_region; px_compile tries both) */
 int px_ra_s2r; /* 1: SR_CTAID.* is not read again at each place that reads it (rm_ok) */
 
@@ -139,7 +140,7 @@ static int reg_limit(const struct px_func *f)
            stated, as ptxas has it for them where two blocks must fit, two blocks run at once, and with 97
            one: ufsm's fp4 wgrad kernel is 1.61 ms with 90 to 96 stated and 2.13 with 97 and more.
            PX_NOEVENW: whole warps) */
-        thr = (getenv("PX_NOEVENW") ? (thr + 31) / 32 * 32 : (thr + 63) / 64 * 64) * (f->minnctapersm ? (long)f->minnctapersm : 1);
+        thr = (getenv("PX_NOEVENW") ? (thr + 31) / 32 * 32 : (thr + 63) / 64 * 64) * (f->minnctapersm && !px_ra_nomincta ? (long)f->minnctapersm : 1);
         /* (the count is taken in eights: 640 threads have 96 each, as ptxas gives them, and a launch with
            102 is refused) */
         if (65536 / thr / 8 * 8 - 2 < lim)
@@ -3391,6 +3392,49 @@ static int pipe_of(const char *t)
     return 0;
 }
 
+/* More of the integer work onto the multiply-add pipe, as ptxas does where the other pipe is the busier: a copy
+   is IMAD.MOV.U32 d, RZ, RZ, a; a sum of two registers IMAD.IADD d, a, 0x1, b; LEA d, a, b, s is IMAD d, a, 2^s,
+   b. nwc's fp8 weight gradient kernel has 4151 instructions for the ALU pipe and 760 for the other in its loop
+   (ptxas 2985 and 941), and is that much slower. Each is kept only where it assembles. PX_NOPIPE2 */
+static int pipe_alt(struct px_mfunc *o, struct px_minsn *mi)
+{
+    char keep[PX_MTEXT], line[PX_MTEXT + 80];
+    struct sass_insn si;
+    const char *er, *t = mi->text;
+    char *e;
+    long k;
+    int x;
+    if (mi->nop < 2 || !mi->op[0].def)
+        return 0;
+    for (x = 0; x < mi->nop; x++)
+        if (o->vkind[mi->op[x].v] == PX_R_PRED)
+            return 0;
+    strcpy(keep, t);
+    if (!strcmp(t, "MOV \1" "0, \1" "1") && mi->nop == 2) {
+        if (o->phys[mi->op[0].v] >= 0 && o->phys[mi->op[0].v] + mi->op[0].half == o->phys[mi->op[1].v] + mi->op[1].half)
+            return 0; /* (a copy to itself, which goes) */
+        strcpy(mi->text, "IMAD.U32 \1" "0, RZ, RZ, \1" "1");
+    } else if (!strncmp(t, "MOV \1" "0, 0x", strlen("MOV \1" "0, 0x")) && mi->nop == 1) {
+        sprintf(mi->text, "IMAD.MOV.U32 \1" "0, RZ, RZ, %s", t + strlen("MOV \1" "0, "));
+    } else if (!strcmp(t, "IADD \1" "0, \1" "1, \1" "2") && mi->nop == 3) {
+        strcpy(mi->text, "IMAD.IADD \1" "0, \1" "1, 0x1, \1" "2");
+    } else if (!strncmp(t, "LEA \1" "0, \1" "1, \1" "2, 0x", strlen("LEA \1" "0, \1" "1, \1" "2, 0x")) && mi->nop == 3) {
+        k = strtol(t + strlen("LEA \1" "0, \1" "1, \1" "2, "), &e, 16);
+        if (*e || k < 1 || k > 30)
+            return 0;
+        sprintf(mi->text, "IMAD \1" "0, \1" "1, 0x%lx, \1" "2", 1L << k);
+    } else
+        return 0;
+    px_mprint_phys(o, mi, line);
+    if (!px_asm(line, 0, &si, &er)) {
+        if (getenv("PX_PIPELOG"))
+            fprintf(stderr, "pipe: no form for %s (%s)\n", line, er);
+        strcpy(mi->text, keep);
+        return 0;
+    }
+    return 1;
+}
+
 static void ra_pipe(struct px_mfunc *o)
 {
     int a = 0, b, i, nconv = 0;
@@ -3412,8 +3456,11 @@ static void ra_pipe(struct px_mfunc *o)
             struct px_minsn *mi = &o->i[i];
             char *e;
             long k;
-            if (strncmp(mi->text, "SHF.L.U32 \1" "0, \1" "1, 0x", 18))
+            if (strncmp(mi->text, "SHF.L.U32 \1" "0, \1" "1, 0x", 18)) {
+                if (!getenv("PX_NOPIPE2") && pipe_alt(o, mi))
+                    na--, nf++, nconv++;
                 continue;
+            }
             k = strtol(mi->text + 18, &e, 16);
             if (strcmp(e, ", RZ") || k < 1 || k > 30)
                 continue;

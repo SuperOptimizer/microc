@@ -28,7 +28,28 @@ void px_code_free(struct px_code *c)
 static int cc_ldl, cc_s2r; /* px_compile1's: the loads from the frame and the S2R SR_CTAID.x of what it made */
 static double cc_wfr; /* (and its loads and stores of the frame, each 8 times for every loop around it) */
 
+static int px_compile1b(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err);
+
+/* Where nothing fits the registers .maxntid and .minnctapersm leave - the matrix products' packs are not put
+   in the frame, and nwc's bf16 conv kernel for 64 -> 48 channels has 156 of their registers alive at once for
+   78 (256 threads, 3 blocks) - once more without .minnctapersm: a hint of how many blocks should run at once,
+   which ptxas keeps to by spilling the products' sums; here fewer blocks run. PX_NOMINCTATRY. */
 static int px_compile1(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err)
+{
+    int r;
+    px_ra_nomincta = 0;
+    r = px_compile1b(m, f, out, err);
+    if (!r && f->minnctapersm > 1 && f->entry && !getenv("PX_NOMINCTATRY") && *err && strstr(*err, "more registers alive")) {
+        px_ra_nomincta = 1;
+        r = px_compile1b(m, f, out, err);
+        if (getenv("PX_TIGHTLOG"))
+            fprintf(stderr, "mincta: %s: without .minnctapersm %u: %s\n", f->name, f->minnctapersm, r ? "done" : *err);
+        px_ra_nomincta = 0;
+    }
+    return r;
+}
+
+static int px_compile1b(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err)
 {
     static char errbuf[400];
     struct px_mfunc *o;
@@ -47,9 +68,21 @@ static int px_compile1(const struct px_module *m, const struct px_func *f, struc
     }
     px_isel_nopweb = 0;
     px_isel_noweb = 0;
+    px_isel_noldhoist = 0;
     if (!(o = px_isel(m, f, err)))
         return 0;
     raok = px_ra(o, err);
+    if (!raok && !px_isel_safe && !getenv("PX_NOHOISTRETRY")) {
+        /* (global loads hoisted ahead hold their registers longer: nwc's direct conv forward kernel loads its
+           eight A fragments of four ahead of the products, 144 alive for 126, and the next tries took the
+           packs away - 4240 copies, 37% slower than ptxas. First without the hoisting; px_isel_noldhoist
+           stays for whatever else is tried for this kernel. PX_NOHOISTRETRY) */
+        px_mfree(o);
+        px_isel_noldhoist = 1;
+        if (!(o = px_isel(m, f, err)))
+            return 0;
+        raok = px_ra(o, err);
+    }
     if (!raok && !px_isel_safe && px_pweb_on()) {
         /* (conditions that are kept and not made again are predicates alive longer, and there are seven:
            first without that - px_isel_nopweb stays for whatever else is tried for this kernel) */

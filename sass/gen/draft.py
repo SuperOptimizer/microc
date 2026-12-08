@@ -95,7 +95,7 @@ class Probe:
 
     def many(self, words):
         if self.at0:
-            return nvd.dis(words, batch=1, arch='SM120a', key='@0')
+            return nvd.dis(words, batch=1, arch=nvd.ARCH, key='@0')
         return nvd.dis(words)
 
 

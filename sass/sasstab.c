@@ -110,7 +110,7 @@ static const char *const e_UP6_2[] = {"", "UP6, ", "UP5, ", "UP4, ", "UP3, ", "U
 static const char *const e_U_2[] = {"", ".U", ".C", ".I"};
 static const char *const e_X4[] = {"", ".X4", ".X8", ".X16"};
 
-const struct sass_enum sass_enums[] = {
+const struct sass_enum sass120_enums[] = {
     {"0X0", e_0X0, 16},
     {"0X0_2", e_0X0_2, 256},
     {"0X1", e_0X1, 4096},
@@ -3419,7 +3419,7 @@ static const struct sass_field f_347[] = {
 };
 
 /* most specific selector first */
-const struct sass_class sass_classes[] = {
+const struct sass_class sass120_classes[] = {
     {"F2FP_23e_10", 0xff000fffUL, 0xeec76ffUL, 0xff00023eUL, 0x20402ffUL, 0xffffff0fffUL, 0xfefffffUL, f_49, 5, "F2FP{3?.RELU}.F16.E2M1.UNPACK_B {0}, {1}{r1?.reuse}{2}{4}", 0},
     {"F2FP_23e_1", 0xff000fffUL, 0xee874ffUL, 0xff00023eUL, 0x20004ffUL, 0xffffff0fffUL, 0xfeffeffUL, f_50, 6, "F2FP{3?.RELU}.F16{2}.UNPACK_B {0}, {1}{r1?.reuse}{5?.H1}{4}", 0},
     {"F2FP_83e", 0xfffUL, 0xeefc6ffUL, 0x83eUL, 0xffUL, 0xffffffffffff0fffUL, 0xeeffeffUL, f_170, 6, "F2FP{5?.SATFINITE}{3?.RELU}{4?.BF16}{4=0?.F16}.F32.PACK_AB {0}, {1}{r0?.reuse}, {2}", 0},
@@ -3770,4 +3770,4 @@ const struct sass_class sass_classes[] = {
     {"DFMA_1e2b", 0xfffUL, 0x8000000UL, 0xe2bUL, 0x8000000UL, 0xc00000ffffff0fffUL, 0x800cfffUL, f_345, 11, "DFMA{10} {1}, {6?-}{7?|}{2}{7?|}, {9?-}{8?|}{3}{8?|}, {5?-}{4?|}{0}{4?|}", 0},
     {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
 };
-const int sass_nclasses = 348;
+const int sass120_nclasses = 348;

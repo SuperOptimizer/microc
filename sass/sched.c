@@ -330,6 +330,8 @@ static int cmp_pair(const void *a, const void *b)
     return x->type < y->type ? -1 : x->type > y->type;
 }
 
+const char *ss_stat_pre = "ss120";
+
 void ss_stat_write(struct ss_stat *s, FILE *o, int nfiles, long ninsn)
 {
     int a;
@@ -362,7 +364,7 @@ void ss_stat_write(struct ss_stat *s, FILE *o, int nfiles, long ninsn)
             if (tot[a * 4 + q] > 0 && nwell[a * 4 + q] < 3) full[a] = 0;
     fprintf(o, "/* schedtab.c - what ptxas does between a producer and a reader, by instruction.\n"
                " * Written by `sasstool lat` from %d cubins of ptxas (%ld instructions); see sched.h. */\n"
-               "#include \"sched.h\"\n\nconst struct ss_tkey ss_tab_keys[] = {\n", nfiles, ninsn);
+               "#include \"sched.h\"\n\nconst struct ss_tkey %s_tab_keys[] = {\n", nfiles, ninsn, ss_stat_pre);
     /* counted: it writes a register, has a barrier at most one time in 20 (ptxas gives arithmetic a
        barrier now and then, a read barrier mostly; the gaps are only taken from the instances without
        one), is no control flow or tensor operation, and its full latency is known */
@@ -412,7 +414,7 @@ void ss_stat_write(struct ss_stat *s, FILE *o, int nfiles, long ninsn)
             fprintf(o, "    {\"%s\", %d, %d, %d, %d},\n", k->name, pure, full[a] > 255 ? 255 : full[a], bar, sm);
         }
     }
-    fprintf(o, "};\nconst int ss_tab_nkeys = %d;\nconst struct ss_pair ss_tab_pairs[] = {\n", s->nkey);
+    fprintf(o, "};\nconst int %s_tab_nkeys = %d;\nconst struct ss_pair %s_tab_pairs[] = {\n", ss_stat_pre, s->nkey, ss_stat_pre);
     for (q = 0; q < s->npair; q++) {
         const struct ss_cpair *p = &s->pair[q];
         fprintf(o, "{%d,%d,%d,%d},%s", p->p, p->c, p->type, p->min, ++npairs % 8 ? "" : "\n");
@@ -421,7 +423,7 @@ void ss_stat_write(struct ss_stat *s, FILE *o, int nfiles, long ninsn)
        the pairs seen a thousand times, up to 43 in the rest), and the one case measured needs 3 (UISETP,
        then UMOV.64 of what it read).  5 is taken for pairs never seen and as the most any pair needs:
        an assumption. */
-    fprintf(o, "\n};\nconst long ss_tab_npairs = %ld;\nconst int ss_tab_anti = 5;\n", npairs);
+    fprintf(o, "\n};\nconst long %s_tab_npairs = %ld;\nconst int %s_tab_anti = 5;\n", ss_stat_pre, npairs, ss_stat_pre);
     free(full);
     free(tot);
     free(nwell);
@@ -430,6 +432,12 @@ void ss_stat_write(struct ss_stat *s, FILE *o, int nfiles, long ninsn)
 }
 
 /* ---- the table ---- */
+
+const struct ss_tkey *ss_tab_keys = ss120_tab_keys;
+int ss_tab_nkeys = -1; /* (-1: not chosen yet, tab_init takes sm_120's) */
+const struct ss_pair *ss_tab_pairs = ss120_tab_pairs;
+long ss_tab_npairs;
+int ss_tab_anti;
 
 static int *th; /* names of ss_tab_keys, hashed */
 static int thcap;
@@ -548,6 +556,8 @@ static void fb_init(void);
 static void tab_init(void)
 {
     int i;
+    if (ss_tab_nkeys < 0)
+        ss_tab(120);
     if (th) return;
     thcap = 1 << 14;
     while (thcap < ss_tab_nkeys * 2) thcap *= 2;
@@ -1881,4 +1891,32 @@ int ss_schedule_insns(struct sass_insn *in, const int *tgt, int n, long *nstalle
     for (i = 0; i < n; i++) in[i] = f.v[i].in;
     free(f.v);
     return r;
+}
+
+/* what tab_init worked out from each table, kept while the other one is used */
+static struct tabst {
+    const struct ss_tkey *keys;
+    int *th, thcap, ntg, ntb, ntm, *kg1, *kg2;
+    struct grp *tg, *tb, *tm;
+    unsigned char *kmax, *kamax, *kmma;
+    struct fbe *fbt;
+    unsigned long fbcap;
+} tabst[2];
+
+int ss_tab(int sm)
+{
+    int t89 = sm == 80 || sm == 86 || sm == 87 || sm == 89, was = ss_tab_keys == ss89_tab_keys ? 89 : 120;
+    struct tabst *o = &tabst[was == 89], *n = &tabst[t89];
+    if (!t89 && (sm < 120 || sm >= 130)) return was;
+    if (ss_tab_nkeys >= 0 && ss_tab_keys == (t89 ? ss89_tab_keys : ss120_tab_keys)) return was;
+    o->th = th, o->thcap = thcap, o->tg = tg, o->ntg = ntg, o->tb = tb, o->ntb = ntb, o->kmax = kmax, o->kamax = kamax;
+    o->kmma = kmma, o->tm = tm, o->ntm = ntm, o->kg1 = kg1, o->kg2 = kg2, o->fbt = fbt, o->fbcap = fbcap;
+    th = n->th, thcap = n->thcap, tg = n->tg, ntg = n->ntg, tb = n->tb, ntb = n->ntb, kmax = n->kmax, kamax = n->kamax;
+    kmma = n->kmma, tm = n->tm, ntm = n->ntm, kg1 = n->kg1, kg2 = n->kg2, fbt = n->fbt, fbcap = n->fbcap;
+    ss_tab_keys = t89 ? ss89_tab_keys : ss120_tab_keys;
+    ss_tab_nkeys = t89 ? ss89_tab_nkeys : ss120_tab_nkeys;
+    ss_tab_pairs = t89 ? ss89_tab_pairs : ss120_tab_pairs;
+    ss_tab_npairs = t89 ? ss89_tab_npairs : ss120_tab_npairs;
+    ss_tab_anti = t89 ? ss89_tab_anti : ss120_tab_anti;
+    return was;
 }

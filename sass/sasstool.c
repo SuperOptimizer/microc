@@ -753,6 +753,14 @@ static int do_px(int argc, char **argv)
 
 int main(int argc, char **argv)
 {
+    /* SASS_SM=89 (or 86, 80): the tables of Ampere / Ada (docs/sass-ampere-ada.md); default sm_120 */
+    int sm = getenv("SASS_SM") ? atoi(getenv("SASS_SM")) : 120;
+    if (!sass_set_sm(sm)) {
+        fprintf(stderr, "sasstool: SASS_SM=%d: no tables for it\n", sm);
+        return 2;
+    }
+    ss_tab(sm);
+    if (SASS_SM8X) ss_stat_pre = "ss89";
     if (argc >= 5 && strcmp(argv[1], "px") == 0) return do_px(argc - 2, argv + 2);
     if (argc >= 3 && strcmp(argv[1], "lat") == 0) return do_lat(argc - 2, argv + 2);
     if (argc >= 4 && strcmp(argv[1], "pass") == 0) return do_pass(argc - 2, argv + 2);

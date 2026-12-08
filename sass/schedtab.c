@@ -3,7 +3,7 @@
  * tabmerge.py: with the pairs of 26 cubins of ptxas (85400 instructions) (9 keys and 731 pairs more, 289 gaps smaller). */
 #include "sched.h"
 
-const struct ss_tkey ss_tab_keys[] = {
+const struct ss_tkey ss120_tab_keys[] = {
     {"I2F_312 I2F.U64.RP R, R", 0, 0, 45, 2},
     {"MUFU_308 MUFU.RCP R, R", 0, 0, 37, 1},
     {"IADD_835_0 IADD R, R, #", 1, 10, 4, 1},
@@ -2159,8 +2159,8 @@ const struct ss_tkey ss_tab_keys[] = {
     {"IMAD_824_0 IMAD R, R, -#, -R", 1, 9, 0, 1},
     {"DSETP_42a DSETP.MAX.AND P, P, R, -INF , PT", 0, 0, 33, 1},
 };
-const int ss_tab_nkeys = 2154;
-const struct ss_pair ss_tab_pairs[] = {
+const int ss120_tab_nkeys = 2154;
+const struct ss_pair ss120_tab_pairs[] = {
 {1,1,1026,2},{1,8,1026,1},{1,44,1026,1},{1,53,1026,7},{1,124,1030,6},{1,149,1026,1},{1,151,1026,8},{2,1,1025,7},
 {2,1,1026,2},{2,2,1025,1},{2,2,1026,1},{2,2,1536,5},{2,5,1025,6},{2,5,1026,1},{2,5,1029,10},{2,5,1030,1},
 {2,5,1536,16},{2,5,2048,8},{2,6,1025,5},{2,6,1026,1},{2,6,1536,5},{2,6,2048,5},{2,6,4096,5},{2,7,1026,1},
@@ -12065,5 +12065,5 @@ const struct ss_pair ss_tab_pairs[] = {
 {2140,214,2096,40},{2146,123,1536,9},{2147,345,1025,5},{2147,345,1026,5},{2147,345,1536,5},{2147,2147,1025,14},{2148,71,5186,5},{2148,107,5186,5},
 {2148,250,5186,5},
 };
-const long ss_tab_npairs = 79217;
-const int ss_tab_anti = 5;
+const long ss120_tab_npairs = 79217;
+const int ss120_tab_anti = 5;

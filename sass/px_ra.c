@@ -18,6 +18,8 @@
 
 #define NREG 255
 #define NPRED 7
+/* (those given out: sm_8x keeps P6 for px_sm8x.c, which makes a 64-bit sum or compare of two instructions) */
+#define NPRED_USE (SASS_SM8X ? 6 : NPRED)
 
 static int ends_block(const struct px_minsn *mi)
 {
@@ -1143,7 +1145,7 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
             int v = ord[i].v, kind = o->vkind[v], wd = width(kind), r = -1, j, q;
             g2 = sg + six[v];
             if (kind == PX_R_PRED) {
-                for (j = 0; j < NPRED && r < 0; j++)
+                for (j = 0; j < NPRED_USE && r < 0; j++)
                     if (!sg_any(OCC(nreg + j), g2, sct[v]))
                         r = j;
                 if (r < 0) {
@@ -1356,7 +1358,7 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
         nact = k;
     retry:
         if (kind == PX_R_PRED) {
-            for (j = 0; j < NPRED && r < 0; j++)
+            for (j = 0; j < NPRED_USE && r < 0; j++)
                 if (!usedp[j])
                     r = j;
             if (r >= 0)

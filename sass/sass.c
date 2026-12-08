@@ -1,6 +1,35 @@
 /* sass.c - decode, encode and print sm_120(a) SASS from the class tables. */
 #include "sass.h"
 
+const struct sass_class *sass_classes = sass120_classes;
+int sass_nclasses = -1; /* (-1 until the first sass_tab: sass_decode and px_asm take sm_120's then) */
+const struct sass_enum *sass_enums = sass120_enums;
+int sass_sm = 120;
+
+static int tab_sm = 0;
+
+int sass_tab(int sm)
+{
+    int was = tab_sm;
+    if (sm >= 120 && sm < 130) {
+        sass_classes = sass120_classes, sass_nclasses = sass120_nclasses, sass_enums = sass120_enums;
+        tab_sm = 120;
+    } else if (sm == 80 || sm == 86 || sm == 87 || sm == 89) {
+        sass_classes = sass89_classes, sass_nclasses = sass89_nclasses, sass_enums = sass89_enums;
+        tab_sm = 89;
+    }
+    return was;
+}
+
+int sass_set_sm(int sm)
+{
+    if (!(sm >= 120 && sm < 130) && sm != 80 && sm != 86 && sm != 87 && sm != 89)
+        return 0;
+    sass_sm = sm;
+    sass_tab(sm);
+    return sm;
+}
+
 #include <stdio.h>
 #include <string.h>
 
@@ -51,6 +80,8 @@ int sass_decode(sass_u64 lo, sass_u64 hi, struct sass_insn *in)
     in->wait = (unsigned)getbits(lo, hi, 116, 6);
     in->ex = (unsigned)getbits(lo, hi, 122, 3);
 
+    if (sass_nclasses < 0)
+        sass_tab(120);
     for (i = 0; i < sass_nclasses; i++) {
         c = &sass_classes[i];
         if ((lo & c->mask_lo) == c->val_lo && (hi & c->mask_hi) == c->val_hi) break;

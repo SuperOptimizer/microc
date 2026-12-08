@@ -73,7 +73,10 @@ def _solve(words, arch, res, base):
     _solve(words[h:], arch, res, base + h)
 
 
-def dis(words, batch=16, arch='SM120a', key='', threads=28):
+ARCH = os.environ.get('SASS_NVD_ARCH', 'SM120a')
+
+
+def dis(words, batch=16, arch=ARCH, key='', threads=28):
     global _dirty
     c = _load()
     if key == '@16':

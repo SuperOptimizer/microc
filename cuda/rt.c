@@ -1118,6 +1118,41 @@ cudaError_t cudaStreamQuery(cudaStream_t s)
     return cudaSuccess;
 }
 
+/* Graphs: the CPU's run time runs everything when it is asked to, so there is nothing to capture; a program that
+   wants them (nwc) asks first and runs the work directly when this says no. */
+cudaError_t cudaStreamBeginCapture(cudaStream_t s, enum cudaStreamCaptureMode mode)
+{
+    (void)mode;
+    NEED_STREAM(s);
+    return ret(cudaErrorNotSupported);
+}
+cudaError_t cudaStreamEndCapture(cudaStream_t s, cudaGraph_t *g)
+{
+    (void)g;
+    NEED_STREAM(s);
+    return ret(cudaErrorNotSupported);
+}
+cudaError_t cudaGraphInstantiateWithFlags(cudaGraphExec_t *x, cudaGraph_t g, unsigned long long flags)
+{
+    (void)x, (void)g, (void)flags;
+    return ret(cudaErrorNotSupported);
+}
+cudaError_t cudaGraphLaunch(cudaGraphExec_t x, cudaStream_t s)
+{
+    (void)x, (void)s;
+    return ret(cudaErrorNotSupported);
+}
+cudaError_t cudaGraphExecDestroy(cudaGraphExec_t x)
+{
+    (void)x;
+    return ret(cudaErrorNotSupported);
+}
+cudaError_t cudaGraphDestroy(cudaGraph_t g)
+{
+    (void)g;
+    return ret(cudaErrorNotSupported);
+}
+
 cudaError_t cudaStreamWaitEvent(cudaStream_t s, cudaEvent_t e, unsigned int flags)
 {
     NEED_STREAM(s);

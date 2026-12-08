@@ -94,7 +94,13 @@ struct HwMemcpy2D { /* CUDA_MEMCPY2D */
     X(EventRecordWithFlags, "cuEventRecordWithFlags", (CUhandle, CUhandle, unsigned)) \
     X(EventQuery, "cuEventQuery", (CUhandle)) \
     X(EventSynchronize, "cuEventSynchronize", (CUhandle)) \
-    X(EventElapsedTime, "cuEventElapsedTime_v2", (float *, CUhandle, CUhandle))
+    X(EventElapsedTime, "cuEventElapsedTime_v2", (float *, CUhandle, CUhandle)) \
+    X(StreamBeginCapture, "cuStreamBeginCapture_v2", (CUhandle, int)) \
+    X(StreamEndCapture, "cuStreamEndCapture", (CUhandle, CUhandle *)) \
+    X(GraphInstantiate, "cuGraphInstantiateWithFlags", (CUhandle *, CUhandle, unsigned long long)) \
+    X(GraphLaunch, "cuGraphLaunch", (CUhandle, CUhandle)) \
+    X(GraphExecDestroy, "cuGraphExecDestroy", (CUhandle)) \
+    X(GraphDestroy, "cuGraphDestroy", (CUhandle))
 
 #define HW_MEMBER(m, name, args) CUresult (*m) args;
 struct HwDriver {

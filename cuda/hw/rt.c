@@ -829,6 +829,56 @@ cudaError_t cudaStreamQuery(cudaStream_t s)
     return e == cudaErrorNotReady ? cudaErrorNotReady : ret(e); /* (not ready is not recorded as an error) */
 }
 
+/* ---- graphs: a stream's work captured once and launched whole (the launches' arguments are copied when captured) ---- */
+
+cudaError_t cudaStreamBeginCapture(cudaStream_t s, enum cudaStreamCaptureMode mode)
+{
+    ENTER();
+    return ret(hw.StreamBeginCapture(s, (int)mode));
+}
+
+cudaError_t cudaStreamEndCapture(cudaStream_t s, cudaGraph_t *g)
+{
+    CUhandle h = 0;
+    int e;
+    if (!g)
+        return ret(cudaErrorInvalidValue);
+    ENTER();
+    e = hw.StreamEndCapture(s, &h);
+    *g = (cudaGraph_t)h;
+    return ret(e);
+}
+
+cudaError_t cudaGraphInstantiateWithFlags(cudaGraphExec_t *x, cudaGraph_t g, unsigned long long flags)
+{
+    CUhandle h = 0;
+    int e;
+    if (!x)
+        return ret(cudaErrorInvalidValue);
+    ENTER();
+    e = hw.GraphInstantiate(&h, (CUhandle)g, flags);
+    *x = (cudaGraphExec_t)h;
+    return ret(e);
+}
+
+cudaError_t cudaGraphLaunch(cudaGraphExec_t x, cudaStream_t s)
+{
+    ENTER();
+    return ret(hw.GraphLaunch((CUhandle)x, (CUhandle)s));
+}
+
+cudaError_t cudaGraphExecDestroy(cudaGraphExec_t x)
+{
+    ENTER();
+    return ret(hw.GraphExecDestroy((CUhandle)x));
+}
+
+cudaError_t cudaGraphDestroy(cudaGraph_t g)
+{
+    ENTER();
+    return ret(hw.GraphDestroy((CUhandle)g));
+}
+
 cudaError_t cudaStreamWaitEvent(cudaStream_t s, cudaEvent_t e, unsigned int flags)
 {
     ENTER();

@@ -22,14 +22,14 @@ import re, sys
 def load(f):
     s = open(f).read()
     keys = re.findall(r'\{"([^"]*)", (\d+), (\d+), (\d+), (\d+)\},', s)
-    ps = s[s.index('ss_tab_pairs[] = {'):]
+    ps = s[s.index('_tab_pairs[] = {'):]
     pairs = [tuple(map(int, m)) for m in re.findall(r'\{(\d+),(\d+),(\d+),(\d+)\}', ps)]
-    anti = re.search(r'ss_tab_anti = (\d+)', s).group(1)
-    return s, keys, pairs, anti
+    anti = re.search(r'(ss\w*)_tab_anti = (\d+)', s)
+    return s, keys, pairs, (anti.group(1), anti.group(2))
 
 
 def main():
-    so, ko, po, anti = load(sys.argv[1])
+    so, ko, po, (pre, anti) = load(sys.argv[1])
     sa, ka, pa, _ = load(sys.argv[2])
     keys = list(ko)
     ix = {k[0]: i for i, k in enumerate(keys)}
@@ -52,15 +52,15 @@ def main():
     what = re.search(r'from (\d+ cubins[^;]*)', sa).group(1)
     head = head.replace('#include "sched.h"', ' * tabmerge.py: with the pairs of %s (%d keys and %d pairs more, %d gaps smaller). */\n#include "sched.h"' % (what, nk, nnew, nless), 1)
     head = head.replace('; see sched.h. */\n * tabmerge', '; see sched.h.\n * tabmerge', 1).replace('). */\n * tabmerge', ').\n * tabmerge', 1)
-    o = [head, 'const struct ss_tkey ss_tab_keys[] = {\n']
+    o = [head, 'const struct ss_tkey %s_tab_keys[] = {\n' % pre]
     for k in keys:
         o.append('    {"%s", %s, %s, %s, %s},\n' % k)
-    o.append('};\nconst int ss_tab_nkeys = %d;\nconst struct ss_pair ss_tab_pairs[] = {\n' % len(keys))
+    o.append('};\nconst int %s_tab_nkeys = %d;\nconst struct ss_pair %s_tab_pairs[] = {\n' % (pre, len(keys), pre))
     n = 0
     for (p, c, t), g in sorted(d.items()):
         n += 1
         o.append('{%d,%d,%d,%d},%s' % (p, c, t, g, '' if n % 8 else '\n'))
-    o.append('\n};\nconst long ss_tab_npairs = %d;\nconst int ss_tab_anti = %s;\n' % (len(d), anti))
+    o.append('\n};\nconst long %s_tab_npairs = %d;\nconst int %s_tab_anti = %s;\n' % (pre, len(d), pre, anti))
     open(sys.argv[3], 'w').write(''.join(o))
     print('keys +%d = %d, pairs +%d = %d, smaller %d' % (nk, len(keys), nnew, len(d), nless))
 

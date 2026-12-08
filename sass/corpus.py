@@ -27,6 +27,7 @@ CUDA = os.environ.get('CUDA_BIN', '/usr/local/cuda-13/bin')
 TOOL = os.environ.get('SASSTOOL', os.path.join(HERE, 'sasstool'))
 JOBS = int(os.environ.get('JOBS', '12'))
 ARCH = os.environ.get('SASS_ARCH', 'sm_120a')
+PTXAS_FLAGS = os.environ.get('PTXAS_FLAGS', '').split()
 RI = re.compile(r'^\s*/\*([0-9a-f]+)\*/\s+(.*?)\s*;')
 
 
@@ -82,7 +83,7 @@ def main():
         o = os.path.join(work, 'obj', h + '.o')
         if os.path.exists(o):
             return h, True
-        r = subprocess.run([os.path.join(CUDA, 'ptxas'), '-arch=' + ARCH, '-O3', p, '-o', o],
+        r = subprocess.run([os.path.join(CUDA, 'ptxas'), '-arch=' + ARCH, '-O3'] + PTXAS_FLAGS + [p, '-o', o],
                            capture_output=True, text=True)
         if r.returncode != 0 and os.path.exists(o):
             os.unlink(o)

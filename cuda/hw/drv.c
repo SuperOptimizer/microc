@@ -108,6 +108,14 @@ static int open_driver(void)
     }
     for (i = 0; names[i]; i++) {
         void *f = dlsym(lib, names[i]);
+        size_t k = strlen(names[i]);
+        if (!f && k > 3 && k < 64 && !strcmp(names[i] + k - 3, "_v2")) {
+            /* (an older driver: cuEventElapsedTime_v2 came with 12.8, cuEventElapsedTime is the same call) */
+            char nm[64];
+            memcpy(nm, names[i], k - 3);
+            nm[k - 3] = 0;
+            f = dlsym(lib, nm);
+        }
         if (!f) {
             snprintf(why, sizeof why, "the driver (%s) has no %s", name, names[i]);
             return 35;

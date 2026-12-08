@@ -70,9 +70,22 @@ struct sass_enum {
     int n;
 };
 
-extern const struct sass_class sass_classes[];
-extern const int sass_nclasses;
-extern const struct sass_enum sass_enums[];
+/* The tables of the target: sm_120 (sasstab.c, from sm120.def) by default; sass_set_sm selects another. One table
+   serves sm_80, sm_86 and sm_89 (sasstab89.c, from sm89.def; docs/sass-ampere-ada.md). */
+extern const struct sass_class *sass_classes;
+extern int sass_nclasses;
+extern const struct sass_enum *sass_enums;
+extern const struct sass_class sass120_classes[], sass89_classes[];
+extern const int sass120_nclasses, sass89_nclasses;
+extern const struct sass_enum sass120_enums[], sass89_enums[];
+/* the target: 120 (also sm_120a), 89, 86 or 80, and its tables; 0 and nothing changes for anything else */
+extern int sass_sm;
+int sass_set_sm(int sm);
+/* The tables alone (the target stays): px selects and allocates registers for every target in sm_120's
+   instructions and turns them into the target's at the end (px_sm8x.c). Returns the tables' sm before. */
+int sass_tab(int sm);
+/* Ampere / Ada: the 128-bit encoding of Volta, no desc[] operands, no LDCU, no 64-bit integer ALU */
+#define SASS_SM8X (sass_sm < 90)
 
 struct sass_insn {
     int cls; /* index into sass_classes, or -1: unknown, carried as raw words */

@@ -518,6 +518,10 @@ int px_asm(const char *line, sass_u64 pc, struct sass_insn *out, const char **er
         (void)pc;
         memset(out, 0, sizeof *out);
         (void)sass_decode(lo, hi, out);
+        /* (as it is, even where a table has a class for it - sm_8x's for CALL.ABS: px_elf finds the call so) */
+        out->cls = -1;
+        out->raw_lo = lo;
+        out->raw_hi = hi;
         return 1;
     }
     body = text;
@@ -546,6 +550,8 @@ int px_asm(const char *line, sass_u64 pc, struct sass_insn *out, const char **er
             body = p + 1;
         }
     }
+    if (sass_nclasses < 0)
+        sass_tab(120);
     for (ci = 0; ci < sass_nclasses; ci++) {
         const struct sass_class *c = &sass_classes[ci];
         struct st s;

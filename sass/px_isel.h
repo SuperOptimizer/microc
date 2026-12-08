@@ -65,7 +65,8 @@ extern long (*px_isel_xslot)(const char *name);
 extern int px_isel_nopack;
 /* (selected a second time after the registers or predicates did not suffice: nothing that keeps more alive) */
 extern int px_isel_safe;
-extern int px_isel_nopweb; /* 1: one predicate register for all conditions, as PTX has it (see cl_pweb) */
+extern int px_isel_nopweb;
+extern int px_isel_noldhoist; /* 1: cl_reorder does not hoist global loads (px_compile's try where the registers did not suffice) */ /* 1: one predicate register for all conditions, as PTX has it (see cl_pweb) */
 /* whether conditions get registers of their own (cl_pweb): by default since 2026-12-07 (nwc's weight gradient kernel:
    the guarded loads of its staging steps go ahead of each other only so); PX_NOPWEB: not */
 int px_pweb_on(void);
@@ -92,6 +93,7 @@ int px_mprint(const struct px_mfunc *o, const struct px_minsn *mi, char *b);
 int px_ra(struct px_mfunc *o, const char **err);
 /* (not 0: no more registers than this, R0 ... R<n-1>; px_compile's, to try with fewer) */
 extern int px_ra_maxreg;
+extern int px_ra_nomincta;
 extern int px_ra_noregion; /* (px_ra.c: 1, no region spilling) */
 extern int px_ra_s2r;     /* 1: the block's index is kept, not read again where it is read (px_cc tries both) */
 int px_mprint_phys(const struct px_mfunc *o, const struct px_minsn *mi, char *b);

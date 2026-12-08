@@ -57,7 +57,7 @@ struct is {
     long fb, top;
     struct bind {
         const char *name;
-        long off;
+        long off, sz; /* (sz: of a declaration in a body, else 0) */
     } bind[PX_NBIND]; /* .param variables and the function's own parameters: their places in the frame */
     int nbind;
     const struct px_func *stack[12];
@@ -86,6 +86,7 @@ int px_isel_reach;
 int px_isel_nopack;
 int px_isel_safe;
 int px_isel_nopweb;
+int px_isel_noldhoist;
 int px_isel_noweb;
 long (*px_isel_cplace)(const char *name);
 
@@ -536,6 +537,13 @@ static const char *sfx_ld(const char *t)
     if (is64(t))
         return ".64";
     return "";
+}
+
+/* A load through the non-coherent path (ld.global.nc) is LDG ... .CONSTANT, as ptxas writes it: nwc's direct conv
+   kernels load their weight fragments so. PX_NONC */
+static const char *nc_sfx(const struct px_stmt *st)
+{
+    return strstr(st->name, ".nc") && !getenv("PX_NONC") ? ".CONSTANT" : "";
 }
 
 /* The pack that a vector of registers is, member for member, or -1. */
@@ -1308,6 +1316,7 @@ static void sel(struct is *s, const struct px_stmt *st)
         sv = *s;
         for (i = 0; i < cf->nret + cf->npar; i++) {
             s->bind[s->nbind].name = i < cf->nret ? cf->ret[i].name : cf->par[i - cf->nret].name;
+            s->bind[s->nbind].sz = 0;
             s->bind[s->nbind++].off = offs[i];
         }
         s->f = cf;
@@ -1442,7 +1451,7 @@ static void sel(struct is *s, const struct px_stmt *st)
             sprintf(offs, a->off < 0 ? "-0x%lx" : "+0x%lx", a->off < 0 ? -a->off : a->off);
         s->o->uses_desc = 1;
         if (ld)
-            sprintf(fmt, "LD%s.E%s @0, desc[UR4][$1.64%s]", glob ? "G" : "", sfx_ld(t), offs);
+            sprintf(fmt, "LD%s.E%s%s @0, desc[UR4][$1.64%s]", glob ? "G" : "", sfx_ld(t), glob ? nc_sfx(st) : "", offs);
         else
             sprintf(fmt, "ST%s.E%s desc[UR4][$1.64%s], $0", glob ? "G" : "", sfx_ld(t), offs);
         E(s, fmt, 2, x, base);
@@ -1468,7 +1477,8 @@ static void sel(struct is *s, const struct px_stmt *st)
         if (a && a->kind == PX_O_SREG) {
             static const char *const sr[][2] = {{"%tid.x", "SR_TID.X"}, {"%tid.y", "SR_TID.Y"}, {"%tid.z", "SR_TID.Z"},
                                                 {"%ctaid.x", "SR_CTAID.X"}, {"%ctaid.y", "SR_CTAID.Y"}, {"%ctaid.z", "SR_CTAID.Z"},
-                                                {"%laneid", "SR_LANEID"}, {"%cluster_ctarank", "SR_CgaCtaId"}, {0, 0}};
+                                                {"%laneid", "SR_LANEID"}, {"%cluster_ctarank", "SR_CgaCtaId"},
+                                                {"%globaltimer_lo", "SR_GLOBALTIMERLO"}, {"%globaltimer_hi", "SR_GLOBALTIMERHI"}, {0, 0}};
             static const char *const cb[][2] = {{"%ntid.x", "0x360"}, {"%ntid.y", "0x364"}, {"%ntid.z", "0x368"},
                                                 {"%nctaid.x", "0x370"}, {"%nctaid.y", "0x374"}, {"%nctaid.z", "0x378"}, {0, 0}};
             int k;
@@ -1496,6 +1506,19 @@ static void sel(struct is *s, const struct px_stmt *st)
                 E(s, "CS2R.32 @0, SR_CgaSize", 1, tt);
                 E(s, "IMAD @0, $0, -0xa0, RZ", 1, tt);
                 E(s, "LDC @0, c[0x0][$1+0x2cc]", 2, V(s, st, 0), tt);
+                return;
+            }
+            if (!strcmp(a->sym, "%globaltimer")) {
+                /* (nanoseconds, 64 bits: the upper half read before and after the lower one; where it changed
+                   in between the lower one went round, and 0 is taken for it - nwc's search times kernels so) */
+                struct val h1 = R(newv(s, PX_R_B32)), lo = R(newv(s, PX_R_B32)), h2 = R(newv(s, PX_R_B32)), p = R(newv(s, PX_R_PRED)), d = V(s, st, 0);
+                E(s, "S2R @0, SR_GLOBALTIMERHI", 1, h1);
+                E(s, "S2R @0, SR_GLOBALTIMERLO", 1, lo);
+                E(s, "S2R @0, SR_GLOBALTIMERHI", 1, h2);
+                E(s, "ISETP.NE.U32.AND @0, PT, $1, $2, PT", 3, p, h1, h2);
+                E(s, "SEL @0, RZ, $1, $2", 3, lo, lo, p);
+                E(s, "MOV ^0, $1", 2, d, lo);
+                E(s, "MOV @0h, $1", 2, d, h2);
                 return;
             }
             fail(s, "a special register not selected yet", st);
@@ -1603,6 +1626,16 @@ static void sel(struct is *s, const struct px_stmt *st)
                 E(s, "MOV @0h, $1", 2, V(s, st, 0), I(x.imm >> 32));
             } else
                 E(s, "MOV.64 @0, $1", 2, V(s, st, 0), x);
+            return;
+        }
+        if (!strcmp(t, "pred")) {
+            /* (a predicate's copy - "mov.pred %p16, %p0", as the front end writes an "if" around arithmetic
+               now: there is no MOV between predicates, the value and-ed with PT) */
+            struct val x = V(s, st, 1);
+            if (x.kind == 1)
+                E(s, x.imm ? "PLOP3.LUT @0, PT, PT, PT, PT, 0x80, 0x8" : "PLOP3.LUT @0, PT, PT, PT, PT, 0x0, 0x8", 1, V(s, st, 0));
+            else
+                E(s, "PLOP3.LUT @0, PT, $1, PT, PT, 0x80, 0x8", 2, V(s, st, 0), x);
             return;
         }
         E(s, "MOV @0, $1", 2, V(s, st, 0), V(s, st, 1));
@@ -2585,6 +2618,8 @@ static void sel(struct is *s, const struct px_stmt *st)
             {"cvt.rzi.f64.f64", "FRND.F64.TRUNC @0, $1", PX_R_B64}, {"cvt.rni.f64.f64", "FRND.F64 @0, $1", PX_R_B64},
             {"cvt.rzi.s32.f64", "F2I.F64.TRUNC @0, $1", PX_R_B64}, {"cvt.rni.s64.f64", "F2I.S64.F64 @0, $1", PX_R_B64},
             {"cvt.rzi.s64.f64", "F2I.S64.F64.TRUNC @0, $1", PX_R_B64}, {"cvt.rzi.s64.f32", "F2I.S64.TRUNC @0, $1", PX_R_B32},
+            /* (toward zero a value too small to be normal is 0 flushed or not: .ftz changes nothing) */
+            {"cvt.rzi.ftz.s64.f32", "F2I.S64.TRUNC @0, $1", PX_R_B32}, {"cvt.rzi.ftz.u32.f32", "F2I.U32.TRUNC.NTZ @0, $1", PX_R_B32},
             {"not.b32", "LOP3.LUT @0, RZ, $1, RZ, 0x33, !PT", PX_R_B32}, {"neg.f64", "DADD @0, -RZ, -$1", PX_R_B64},
             {"abs.f64", "DADD @0, -RZ, |$1|", PX_R_B64}, {"add.f64", "DADD @0, $1, $2", PX_R_B64}, {"sub.f64", "DADD @0, $1, -$2", PX_R_B64},
             {"mul.f64", "DMUL @0, $1, $2", PX_R_B64}, {"fma.rn.f64", "DFMA @0, $1, $2, $3", PX_R_B64},
@@ -2603,6 +2638,8 @@ static void sel(struct is *s, const struct px_stmt *st)
             {"neg.s64", "IADD.64 @0, RZ, -$1", PX_R_B64},
             {"cvt.rzi.u64.f64", "F2I.U64.F64.TRUNC @0, $1", PX_R_B64}, {"cvt.rzi.u32.f64", "F2I.U32.F64.TRUNC @0, $1", PX_R_B64}, {"cvt.rn.f64.u64", "I2F.F64.U64 @0, $1", PX_R_B64},
             {"cvt.rn.f16x2.e4m3x2", "F2FP.F16.E4M3.UNPACK_B @0, $1", PX_R_B32},
+            /* (two floats to a pair of bf16, the first one in the upper half, as ptxas writes it) */
+            {"cvt.rn.bf16x2.f32", "F2FP.BF16.F32.PACK_AB @0, $1, $2", PX_R_B32},
             {"cvt.rn.satfinite.e4m3x2.f32", "F2FP.SATFINITE.E4M3.F32.PACK_AB_MERGE_C @0, $1, $2, RZ", PX_R_B32},
             /* (a .b8 register is a machine register whose lowest byte counts) */
             {"cvt.rn.satfinite.e2m1x2.f32", "F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C @0, $1, $2, RZ", PX_R_B32},
@@ -3669,7 +3706,8 @@ static void sel(struct is *s, const struct px_stmt *st)
                 if (shared)
                     sprintf(fmt, ld ? "LDS%s @0, [$1%s]" : "STS%s [$1%s], $0", sfx_ld(t), eoffs);
                 else
-                    sprintf(fmt, ld ? "LD%s.E%s @0, desc[UR4][$1.64%s]" : "ST%s.E%s desc[UR4][$1.64%s], $0", has(&o, "global") ? "G" : "", sfx_ld(t), eoffs);
+                    sprintf(fmt, ld ? "LD%s.E%s%s @0, desc[UR4][$1.64%s]" : "ST%s.E%s%s desc[UR4][$1.64%s], $0", has(&o, "global") ? "G" : "", sfx_ld(t),
+                            ld && has(&o, "global") ? nc_sfx(st) : "", eoffs);
                 tmp[k] = ld ? R(newv(s, PX_R_B32)) : R(s->rb + vec[k + 1].reg);
                 E(s, fmt, 2, tmp[k], R(s->rb + a->reg));
             }
@@ -3712,7 +3750,8 @@ static void sel(struct is *s, const struct px_stmt *st)
         else if (shared)
             sprintf(fmt, ld ? "LDS%s @0, [$1%s]" : "STS%s [$1%s], $0", n4 ? ".128" : ".64", offs);
         else
-            sprintf(fmt, ld ? "LD%s.E%s @0, desc[UR4][$1.64%s]" : "ST%s.E%s desc[UR4][$1.64%s], $0", has(&o, "global") ? "G" : "", n4 ? ".128" : ".64", offs);
+            sprintf(fmt, ld ? "LD%s.E%s%s @0, desc[UR4][$1.64%s]" : "ST%s.E%s%s desc[UR4][$1.64%s], $0", has(&o, "global") ? "G" : "", n4 ? ".128" : ".64",
+                    ld && has(&o, "global") ? nc_sfx(st) : "", offs);
         E(s, fmt, 2, q, R(s->rb + a->reg));
         if (q.pack)
             return;
@@ -3733,7 +3772,7 @@ static void sel(struct is *s, const struct px_stmt *st)
 static void body(struct is *s)
 {
     const struct px_func *f = s->f;
-    int i, *fuse0 = s->fuse, *pkof0 = s->pkof;
+    int i, *fuse0 = s->fuse, *pkof0 = s->pkof, nb_body = s->nbind;
     s->fuse = fusion(f);
     packs(s);
     for (i = 0; i < f->nst && !s->bad; i++) {
@@ -3750,6 +3789,29 @@ static void body(struct is *s)
             const char *nm;
             size_t nl = 0;
             long sz = param_decl(st->name, &nm, &nl);
+            int j;
+            /* (the name declared again in this body, for another call - nwc's fp8 kernels have thousands of
+               "{ .param .b64 param0; ... call nwc_ld8 }": its place again where it is large enough; the last
+               one counts, as before) */
+            for (j = s->nbind - 1; sz && j >= nb_body; j--)
+                if (s->bind[j].sz && strlen(s->bind[j].name) == nl && !memcmp(s->bind[j].name, nm, nl))
+                    break;
+            if (sz && j >= nb_body) {
+                long al = sz >= 8 ? 8 : 4;
+                if (s->bind[j].sz < sz || s->bind[j].off % al) {
+                    s->top = (s->top + al - 1) / al * al;
+                    s->bind[j].off = s->top;
+                    s->bind[j].sz = sz;
+                    s->top += (sz + 3) / 4 * 4;
+                }
+                /* (the last one counts: it goes to the end) */
+                if (j != s->nbind - 1) {
+                    struct bind b = s->bind[j];
+                    memmove(&s->bind[j], &s->bind[j + 1], (size_t)(s->nbind - 1 - j) * sizeof b);
+                    s->bind[s->nbind - 1] = b;
+                }
+                continue;
+            }
             if (sz && s->nbind >= PX_NBIND) {
                 fail(s, "too many parameter variables alive", st);
                 return;
@@ -3762,6 +3824,7 @@ static void body(struct is *s)
                 copy[nl] = 0;
                 s->top = (s->top + al - 1) / al * al;
                 s->bind[s->nbind].name = copy; /* (kept until the module goes: small) */
+                s->bind[s->nbind].sz = sz;
                 s->bind[s->nbind++].off = s->top;
                 s->top += (sz + 3) / 4 * 4;
             }
@@ -5127,7 +5190,7 @@ static void cl_shortc(struct px_mfunc *o)
         }
         for (i = 0; i < ni; i++) {
             struct px_minsn *br = &o->i[i], *fm = 0;
-            int g = br->guard, n = 0, ok = 1, e = -1, S[16], nS = 0, W[16], nW = 0, x;
+            int g = br->guard, n = 0, ok = 1, e = -1, S[16], nS = 0, W[40], nW = 0, x, gpr = 0;
             size_t tl;
             if (strcmp(br->text, "BRA") || g < 0 || !br->gneg || br->target < 0 || br->target >= o->nlab || br->fall || labpos[br->target] < 0)
                 continue;
@@ -5139,14 +5202,35 @@ static void cl_shortc(struct px_mfunc *o)
                 else if (!mi->text[0])
                     continue;
                 else if (!strcmp(mi->text, "BRA")) {
+                    int y;
                     if (mi->guard >= 0 && mi->gneg && mi->target == br->target && !mi->fall)
                         e = j;
-                    else
+                    else if (mi->guard >= 0 && !mi->gneg && !mi->fall && mi->target != br->target && !getenv("PX_NOSHORTCI")) {
+                        /* ("@!a BRA E; ...; @b BRA J; E: ...": the same, the second the other way round) */
+                        for (y = j + 1; y < ni && !o->i[y].text[0] && o->i[y].label != br->target; y++)
+                            ;
+                        if (y < ni && o->i[y].label == br->target)
+                            e = j;
+                        else
+                            ok = 0;
+                    } else
                         ok = 0;
                     break;
                 }
                 isand = !strcmp(mi->text, "PLOP3.LUT \1" "0, PT, \1" "1, \1" "2, PT, 0x80, 0x8") && mi->nop == 3;
-                if (mi->guard >= 0 || ++n > maxb || nW >= 15 || !mi->nop || mi->op[0].def != 1 || o->vkind[mi->op[0].v] != PX_R_PRED ||
+                /* (also what only computes into registers of its own, a few - "selp 1, 0; and 1; setp.ne" between
+                   the two tests of nwc's fp8 staging; then the second branch gets "a AND b" by a PLOP3 of its
+                   own, below. PX_NOSHORTCP) */
+                if (mi->guard < 0 && mi->nop && mi->op[0].def == 1 && o->vkind[mi->op[0].v] != PX_R_PRED && cl_pure(mi) && strncmp(mi->text, "MUFU", 4) &&
+                    !getenv("PX_NOSHORTCP") && nW < 39 && ++n <= 3 * maxb) {
+                    for (k = 1; k < mi->nop; k++)
+                        if (mi->op[k].def)
+                            ok = 0;
+                    W[nW++] = mi->op[0].v;
+                    gpr = 1;
+                    continue;
+                }
+                if (mi->guard >= 0 || ++n > 3 * maxb || nW >= 39 || !mi->nop || mi->op[0].def != 1 || o->vkind[mi->op[0].v] != PX_R_PRED ||
                     !(isand || ((!strncmp(mi->text, "ISETP.", 6) || !strncmp(mi->text, "FSETP.", 6)) && cl_pure(mi)))) {
                     ok = 0;
                     break;
@@ -5186,8 +5270,9 @@ static void cl_shortc(struct px_mfunc *o)
                     S[nS++] = d;
             }
             if (!ok || e < 0 || !fm) {
-                if (getenv("PX_IFCLOG") && e < 0 && j < ni && j - i < 12)
-                    fprintf(stderr, "shortc: %d: stopped at %.40s (%d between)\n", i, o->i[j].text, n);
+                if (getenv("PX_IFCLOG") && e < 0 && j < ni && j - i < 40)
+                    fprintf(stderr, "shortc: %d: stopped at %.40s (%d between; first: %s%d -> L%d; this: %s%d -> L%d, fall %d)\n", i, o->i[j].text, n,
+                            br->gneg ? "!" : "", br->guard, br->target, o->i[j].gneg ? "!" : "", o->i[j].guard, o->i[j].target, o->i[j].fall);
                 continue;
             }
             for (k = 0, x = 0; k < nS; k++)
@@ -5195,7 +5280,43 @@ static void cl_shortc(struct px_mfunc *o)
                     x = 1;
             /* (the first comparison: ".AND" with PT as what it is and-ed with, and room for an operand) */
             tl = strlen(fm->text);
-            if (!x || !strstr(fm->text, ".AND ") || tl < 5 || strcmp(fm->text + tl - 4, ", PT") || fm->nop >= PX_MAXOPS || fm->nop > 8 || tl + 2 >= PX_MTEXT) {
+            if (gpr || !x || !strstr(fm->text, ".AND ") || tl < 5 || strcmp(fm->text + tl - 4, ", PT") || fm->nop >= PX_MAXOPS || fm->nop > 8 || tl + 2 >= PX_MTEXT) {
+                /* (else: the second branch on "a AND b", a PLOP3 in front of it - where nothing between writes a
+                   and what is written between is not read at the target) */
+                int eg = o->i[e].guard;
+                for (k = 0; k < nW && ok; k++)
+                    if (W[k] == g || (lin[(size_t)lblk[labpos[br->target]] * lw + (W[k] >> 5)] >> (W[k] & 31) & 1))
+                        ok = 0;
+                if (ok && !getenv("PX_NOSHORTCP") && eg >= 0 && o->vkind[eg] == PX_R_PRED) {
+                    struct px_minsn pm;
+                    int nv2 = o->nv;
+                    memset(&pm, 0, sizeof pm);
+                    pm.guard = -1, pm.label = -1, pm.target = -1, pm.stmt = o->i[e].stmt;
+                    strcpy(pm.text, "PLOP3.LUT \1" "0, PT, \1" "1, \1" "2, PT, 0x80, 0x8");
+                    pm.nop = 3;
+                    pm.op[0].v = nv2, pm.op[0].def = 1;
+                    pm.op[1].v = g;
+                    pm.op[2].v = eg;
+                    o->vkind = (unsigned char *)realloc(o->vkind, (size_t)nv2 * 2 + 256);
+                    o->vkind[nv2] = (unsigned char)PX_R_PRED;
+                    o->nv = nv2 + 1;
+                    o->i = (struct px_minsn *)realloc(o->i, ((size_t)o->ni * 2 + 256) * sizeof *o->i);
+                    br = &o->i[i];
+                    memmove(&o->i[e + 1], &o->i[e], (size_t)(o->ni - e) * sizeof *o->i);
+                    o->i[e] = pm;
+                    o->ni++;
+                    o->i[e + 1].guard = nv2;
+                    refs[br->target]--;
+                    br->text[0] = 0;
+                    br->nop = 0;
+                    br->guard = -1;
+                    br->target = -1;
+                    br->gneg = 0;
+                    nnew++;
+                    if (getenv("PX_IFCLOG"))
+                        fprintf(stderr, "shortc: %d: the second branch on a PLOP3 (%d between)\n", i, n);
+                    break; /* (the places moved: the next round) */
+                }
                 if (getenv("PX_IFCLOG"))
                     fprintf(stderr, "shortc: %d: %s: %.40s\n", i, x ? "the first comparison's form" : "the second condition does not come of the first comparison", fm->text);
                 continue;
@@ -5442,7 +5563,9 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
        and before loads and stores of shared memory: the staging loops of nwc's weight gradient conv loaded two
        values, converted and stored them, loaded the next two ..., each pair waiting for memory alone, where ptxas
        has all eight loads out first. PX_NOLDHOIST: as before) */
-    int ldhoist = !getenv("PX_NOLDHOIST"), farw = getenv("PX_LDHOISTW") ? atoi(getenv("PX_LDHOISTW")) : 64;
+    int ldhoist = !getenv("PX_NOLDHOIST") && !px_isel_noldhoist, farw = getenv("PX_LDHOISTW") ? atoi(getenv("PX_LDHOISTW")) : 64;
+    /* (PX_LDOPEN=n: global loads may come from as far as PX_LDHOISTW while fewer than n are out and unread) */
+    int ldcap = getenv("PX_LDOPEN") ? atoi(getenv("PX_LDOPEN")) : 0, ldo[64], nldo = 0;
     unsigned char *far_ = 0, *msp = 0;
     if (getenv("PX_NOSCHEDV") || mode <= 0 || ni < 3)
         return;
@@ -5524,6 +5647,8 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
         for (b = a; b < ni && kind[b] && b - a < 600; b++)
             ;
         n = b - a;
+        if (getenv("PX_STRETCHLOG"))
+            fprintf(stderr, "stretch %d..%d (%d), ends with: %s\n", a, b, n, b < ni ? o->i[b].text : "-");
         /* (PX_SCHEDVR=a-b: only the stretches that begin with a statement on lines a to b) */
         if (getenv("PX_SCHEDVR") && strchr(getenv("PX_SCHEDVR"), '-')) {
             int st_ = o->i[a].stmt;
@@ -5623,6 +5748,7 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
             clk = 0;
             nout = 0;
             npo = 0;
+            nldo = 0;
             for (t = 0; t < n; t++) {
                 int best = -1, mem1 = -1, e1;
                 while (lo < b && done[lo])
@@ -5647,6 +5773,8 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                 for (i = lo; i < b && (i - lo <= win || (ldhoist && i - lo <= farw)); i++) {
                     int ok = 1, ri, rb;
                     if (done[i] || (i - lo > win && !far_[i]))
+                        continue;
+                    if (ldcap && i - lo > win && nldo >= ldcap)
                         continue;
                     if (kind[i] == 2 && i != mem1) {
                         if (!ldhoist || !msp[i])
@@ -5707,6 +5835,23 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                 }
                 if ((sok[best] & 2) && e1 > e0[best] && nout < 16)
                     outp[nout++] = best;
+                if (ldcap) {
+                    /* (the loads out: best may read one) */
+                    for (j = 0; j < nldo;) {
+                        int pp = ldo[j], q1 = pp > a ? e0[pp - 1] : ne, open = 0;
+                        for (k = e0[pp]; k < q1; k++)
+                            if (!done[eto[k]])
+                                open = 1;
+                        if (open && !(eto[e0[pp]] == best && 0))
+                            j++;
+                        else
+                            ldo[j] = ldo[--nldo];
+                    }
+                    if (msp[best] == 3 && e1 > e0[best] && nldo < 64)
+                        ldo[nldo++] = best;
+                    if (getenv("PX_LDOPENLOG") && msp[best] == 3)
+                        fprintf(stderr, "ldopen: stretch %d: load %d placed %d (lo %d), %d out\n", a, best, t, lo, nldo);
+                }
                 if ((sok[best] & 4) && e1 > e0[best] && npo < 16)
                     po[npo++] = best;
                 clk++;
@@ -7181,6 +7326,7 @@ static void cl_addr(struct px_mfunc *o)
     int ni = o->ni, nv = o->nv, i, k, n = 0, epoch = 1;
     int *se, *sroot, *sver, *ver, *fake, *keep = o->phys;
     unsigned long *soff;
+    unsigned char *g64;
     if (getenv("PX_NOCADDR") || ni < 2)
         return;
     /* (of each register: se the stretch its state is of, sroot the register it is a number more than or -2
@@ -7188,21 +7334,26 @@ static void cl_addr(struct px_mfunc *o)
     se = (int *)calloc(((size_t)nv + 1) * 5, sizeof(int));
     sroot = se + nv + 1, sver = sroot + nv + 1, ver = sver + nv + 1, fake = ver + nv + 1;
     soff = (unsigned long *)calloc((size_t)nv + 1, sizeof *soff);
+    g64 = (unsigned char *)calloc((size_t)nv + 1, 1);
     for (i = 0; i < nv; i++)
         fake[i] = o->vkind[i] == PX_R_PRED ? i % 6 : 8 + 4 * (i % 58);
 #define AD_OK(v_) (se[v_] == epoch && (sroot[v_] == -2 || sver[v_] == ver[sroot[v_]]))
     for (i = 0; i < ni; i++) {
         struct px_minsn *mi = &o->i[i];
         char *br = strstr(mi->text, "[\1");
-        int ldc = !strncmp(mi->text, "LDC", 3) && strstr(mi->text, "c[0x3][\1") != 0;
+        int ldc = !strncmp(mi->text, "LDC", 3) && strstr(mi->text, "c[0x3][\1") != 0, glb;
         if (mi->label >= 0)
             epoch++;
         /* (and the shared-memory place of LDGSTS, its first operand: ultra's weight-gradient kernel added 0x200
            to 0xe00 and 0x1000 to 0x1180 to a base for each of its 30 copies, where ptxas has [R+0x200] ...;
            PX_NOCADDRGS) */
-        if (br && (ldc || !strncmp(mi->text, "LDS", 3) || !strncmp(mi->text, "STS", 3) || (!strncmp(mi->text, "LDGSTS", 6) && !getenv("PX_NOCADDRGS"))) &&
+        /* (and the 64-bit address of LDG / STG, a register written by IADD.64 of a number or copied: the front
+           end writes "add.s64 %rd116, %rd115, 55296" for each of the four weight fragments of nwc's conv
+           forward kernel and its 27 taps, 192 IADD.64 where ptxas has [R+0xd800]. PX_NOCADDRG) */
+        glb = br && (!strncmp(mi->text, "LDG.", 4) || !strncmp(mi->text, "STG.", 4)) && !strncmp(br + 3, ".64", 3) && !getenv("PX_NOCADDRG");
+        if (br && (ldc || glb || !strncmp(mi->text, "LDS", 3) || !strncmp(mi->text, "STS", 3) || (!strncmp(mi->text, "LDGSTS", 6) && !getenv("PX_NOCADDRGS"))) &&
             strncmp(mi->text, "LDSM", 4)) {
-            char *end = br + 3, line[PX_MTEXT + 80], tail[PX_MTEXT], nt[2 * PX_MTEXT + 64];
+            char *end = br + 3 + (glb ? 3 : 0), line[PX_MTEXT + 80], tail[PX_MTEXT], nt[2 * PX_MTEXT + 64];
             const char *er;
             struct sass_insn si;
             struct px_minsn m2;
@@ -7220,9 +7371,11 @@ static void cl_addr(struct px_mfunc *o)
             if (good && *end != ']')
                 good = 0;
             a = good ? mi->op[k].v : -1;
+            if (good && glb && (!g64[a] || sroot[a] < 0))
+                good = 0;
             if (good && AD_OK(a) && !(sroot[a] == -2 && (!ldc || k != mi->nop - 1))) {
                 off = (soff[a] + off0) & 0xffffffffUL;
-                if (off < 0x1000000UL) {
+                if (off < (glb ? 0x800000UL : 0x1000000UL)) {
                     m2 = *mi;
                     strcpy(tail, end);
                     memcpy(nt, mi->text, (size_t)pos);
@@ -7233,6 +7386,12 @@ static void cl_addr(struct px_mfunc *o)
                     else
                         sprintf(nt + pos, "\1%d", k);
                     strcat(nt, tail);
+                    if (glb) {
+                        /* (the register and its ".64" stay where they were in the text) */
+                        memcpy(nt, mi->text, (size_t)pos);
+                        sprintf(nt + pos, off ? "\1%d.64+0x%lx" : "\1%d.64", k, off);
+                        strcat(nt, tail);
+                    }
                     if (strlen(nt) < PX_MTEXT - 1) {
                         strcpy(m2.text, nt);
                         if (sroot[a] == -2)
@@ -7252,7 +7411,7 @@ static void cl_addr(struct px_mfunc *o)
         }
         /* what this instruction makes known, and what it ends */
         {
-            int d = mi->nop >= 1 && mi->op[0].def && !mi->op[0].half ? mi->op[0].v : -1, nroot = -1, src;
+            int d = mi->nop >= 1 && mi->op[0].def && !mi->op[0].half ? mi->op[0].v : -1, nroot = -1, src, ng64 = 0;
             unsigned long noff = 0;
             if (d >= 0 && mi->guard < 0 && mi->op[0].def != 3 && o->vkind[d] != PX_R_PRED) {
                 if (mi->nop == 1 && !strncmp(mi->text, "MOV \1" "0, 0x", 10) && !strchr(mi->text + 10, ' ')) {
@@ -7268,6 +7427,10 @@ static void cl_addr(struct px_mfunc *o)
                     src = mi->op[1].v;
                     if (add || cpy) {
                         unsigned long kk = add ? strtoul(q + 2, 0, 16) : 0;
+                        /* (a 64-bit add of a small number, or a 64-bit copy, of a register that is a 64-bit
+                           value as it stands or such again: the whole 64 bits are register + number) */
+                        ng64 = o->vkind[d] == PX_R_B64 && o->vkind[src] == PX_R_B64 && (cpy ? mi->text[3] == '.' : mi->text[4] == '.') &&
+                               kk < 0x800000UL && (!AD_OK(src) || g64[src]);
                         if (AD_OK(src)) {
                             nroot = sroot[src];
                             noff = (soff[src] + kk) & 0xffffffffUL;
@@ -7283,11 +7446,12 @@ static void cl_addr(struct px_mfunc *o)
             }
             /* (every register this writes any part of the lower half of: what leaned on it is gone) */
             for (k = 0; k < mi->nop; k++)
-                if (mi->op[k].def && !mi->op[k].half) {
+                if (mi->op[k].def && (!mi->op[k].half || o->vkind[mi->op[k].v] == PX_R_B64)) { /* (the upper half too: a 64-bit address) */
                     ver[mi->op[k].v]++;
                     se[mi->op[k].v] = 0;
                 }
             if (nroot != -1 && !(nroot >= 0 && nroot == d)) {
+                g64[d] = (unsigned char)ng64;
                 se[d] = epoch;
                 sroot[d] = nroot;
                 soff[d] = noff;
@@ -7354,6 +7518,7 @@ static void cl_addr(struct px_mfunc *o)
     }
     free(se);
     free(soff);
+    free(g64);
 }
 
 /* Four 32-bit loads from shared memory at 16n, 16n + 4, 16n + 8, 16n + 12 of the block's window are one
@@ -8025,15 +8190,58 @@ static void cl_web(struct px_mfunc *o)
    of the first load's register, as ptxas has it: the weight gradient kernel of nwc's conv step names 256 words
    where 128 are different. The two must be of 32 or 64 bits, without a guard, into registers written once, from
    a base register written once. PX_NOLDSCSE; PX_LDSCSELOG. */
+/* where an LDSM reads: its base register and offset */
+static int ldsm_place(const struct px_minsn *mi, int *base, long *off)
+{
+    const char *b = strchr(mi->text, '[');
+    char *e;
+    if (!b || b[1] != 1 || b[2] < '0' || b[2] >= '0' + mi->nop)
+        return 0;
+    *base = mi->op[b[2] - '0'].v;
+    b += 3;
+    *off = 0;
+    if (*b == ']')
+        return 1;
+    if ((b[0] != '+' && b[0] != '-') || b[1] != '0' || b[2] != 'x')
+        return 0;
+    *off = strtol(b + 3, &e, 16);
+    if (b[0] == '-')
+        *off = -*off;
+    return *e == ']';
+}
+
+/* v is read only after instruction i, in the straight line that i is in */
+static int ls_late(const struct px_mfunc *o, int i, int v)
+{
+    int a, x, end = 0;
+    for (a = 0; a < o->ni; a++) {
+        if (a > i && (o->i[a].label >= 0 || (o->i[a - 1].target >= 0 || !strcmp(o->i[a - 1].text, "EXIT"))))
+            end = 1;
+        for (x = 0; x < o->i[a].nop; x++)
+            if (o->i[a].op[x].v == v && !o->i[a].op[x].def && (a <= i || end))
+                return 0;
+    }
+    return 1;
+}
+
 #define LS_MAX 256 /* (64 left the weight gradient kernel's last 64 of 192 loads as they were) */
 static void cl_ldscse(struct px_mfunc *o)
 {
-    int ni = o->ni, i, j, k, n = 0, nt = 0;
+    int ni = o->ni, i, j, k, n = 0, nt = 0, ngone = 0;
     int *nd, tb[LS_MAX], ti[LS_MAX], tw[LS_MAX];
+    unsigned char *pk = 0;
     long to[LS_MAX];
     if (getenv("PX_NOLDSCSE") || px_isel_safe || ni < 2)
         return;
     nd = (int *)calloc((size_t)o->nv + 1, sizeof(int));
+    if (o->npack && !getenv("PX_NOLDSCSEPK")) {
+        pk = (unsigned char *)calloc((size_t)o->nv + 1, 1);
+        for (i = 0; i < o->npack; i++) {
+            pk[o->pack[i].g] = 1;
+            for (k = 0; k < o->pack[i].n; k++)
+                pk[o->pack[i].v[k]] = 1;
+        }
+    }
     for (i = 0; i < ni; i++)
         for (k = 0; k < o->i[i].nop; k++)
             if (o->i[i].op[k].def)
@@ -8045,18 +8253,72 @@ static void cl_ldscse(struct px_mfunc *o)
         long off;
         if (mi->label >= 0 || (i && (o->i[i - 1].target >= 0 || !strcmp(o->i[i - 1].text, "EXIT"))))
             nt = 0;
-        if (!strncmp(t, "LDS", 3) && (t[3] == ' ' || !strncmp(t + 3, ".64 ", 4)) && mi->guard < 0 && mi->nop == 2 && mi->op[0].def == 1 &&
-            !mi->op[0].half && !mi->op[1].def && nd[mi->op[0].v] == 1 && dse_place(mi, &b, &off, &w) && (w == 4 || w == 8) && b >= 0 && nd[b] == 1) {
+        if (!strncmp(t, "LDSM.16.", 8) && pk && mi->guard < 0 && mi->nop == 5 && ldsm_place(mi, &b, &off) && b >= 0 && nd[b] == 1 &&
+            !getenv("PX_NOLDSMCSE")) {
+            /* (a matrix load of what was loaded before goes, and the readers of its pack read the first's: nwc's
+               fp8 conv kernels load 108 fragments of which 81 are different, as ptxas has them. PX_NOLDSMCSE) */
+            int kw = t[9] == 'T' ? 1001 : 1000, ok = 1, a, x;
+            for (k = 0; k < 5; k++)
+                if ((k != 1) != (mi->op[k].def == 1) || mi->op[k].half || (k != 1 && (nd[mi->op[k].v] != 1 || !pk[mi->op[k].v])))
+                    ok = 0;
+            if (!ok)
+                continue;
             for (j = 0; j < nt && hit < 0; j++)
-                if (tb[j] == b && to[j] == off && tw[j] == w && o->vkind[o->i[ti[j]].op[0].v] == o->vkind[mi->op[0].v])
+                if (tb[j] == b && to[j] == off && tw[j] == kw)
                     hit = j;
+            for (k = 0; k < 5 && hit >= 0; k++)
+                if (k != 1 && !ls_late(o, i, mi->op[k].v))
+                    hit = -1;
             if (hit >= 0) {
+                const struct px_minsn *f = &o->i[ti[hit]];
+                for (a = 0; a < ni; a++)
+                    if (a != i)
+                        for (x = 0; x < o->i[a].nop; x++)
+                            for (k = 0; k < 5; k++)
+                                if (k != 1 && o->i[a].op[x].v == mi->op[k].v) {
+                                    o->i[a].op[x].v = f->op[k].v;
+                                    break;
+                                }
+                mi->text[0] = 0;
+                mi->nop = 0;
+                ngone++;
+                n++;
+            } else if (nt < LS_MAX) {
+                tb[nt] = b, to[nt] = off, tw[nt] = kw, ti[nt] = i;
+                nt++;
+            }
+            continue;
+        }
+        if (!strncmp(t, "LDS", 3) && (t[3] == ' ' || !strncmp(t + 3, ".64 ", 4) || ((t[4] == 'U' || t[4] == 'S') && !getenv("PX_NOLDSCSE8"))) &&
+            mi->guard < 0 && mi->nop == 2 && mi->op[0].def == 1 &&
+            !mi->op[0].half && !mi->op[1].def && nd[mi->op[0].v] == 1 && dse_place(mi, &b, &off, &w) && w != 16 && b >= 0 && nd[b] == 1) {
+            /* (and loads of bytes and halves: nwc's fp8 conv kernels load 216 bytes of which 90 are different.
+               PX_NOLDSCSE8) */
+            int kw = w < 4 ? (t[4] == 'S' ? 200 : 100) + w : w;
+            for (j = 0; j < nt && hit < 0; j++)
+                if (tb[j] == b && to[j] == off && tw[j] == kw && o->vkind[o->i[ti[j]].op[0].v] == o->vkind[mi->op[0].v])
+                    hit = j;
+            if (hit >= 0 && pk && pk[mi->op[0].v] && !pk[o->i[ti[hit]].op[0].v] && ls_late(o, i, mi->op[0].v)) {
+                /* (the later load writes a member of a pack and the first a register of its own: the first
+                   writes the member instead and its readers read that, the later one goes - else the member
+                   was a copy of it and the product waited for the MOV, two in each of the eight steps of
+                   nwc's weight gradient loop where ptxas loads the pair in place. PX_NOLDSCSEPK) */
+                int u = o->i[ti[hit]].op[0].v, v = mi->op[0].v, a, x;
+                for (a = 0; a < ni; a++)
+                    for (x = 0; x < o->i[a].nop; x++)
+                        if (o->i[a].op[x].v == u)
+                            o->i[a].op[x].v = v;
+                mi->text[0] = 0;
+                mi->nop = 0;
+                ngone++;
+                n++;
+            } else if (hit >= 0) {
                 sprintf(mi->text, w == 8 ? "MOV.64 \1" "0, \1" "1" : "MOV \1" "0, \1" "1");
                 mi->op[1] = o->i[ti[hit]].op[0];
                 mi->op[1].def = 0;
                 n++;
             } else if (nt < LS_MAX) {
-                tb[nt] = b, to[nt] = off, tw[nt] = w, ti[nt] = i;
+                tb[nt] = b, to[nt] = off, tw[nt] = kw, ti[nt] = i;
                 nt++;
             }
             continue;
@@ -8067,9 +8329,15 @@ static void cl_ldscse(struct px_mfunc *o)
             (strchr(t, '[') && strncmp(t, "LDS", 3) && strncmp(t, "LDG", 3) && strncmp(t, "LDC", 3)))
             nt = 0;
     }
+    if (ngone) {
+        for (i = 0, k = 0; i < ni; i++)
+            if (o->i[i].text[0] || o->i[i].label >= 0)
+                o->i[k++] = o->i[i];
+        o->ni = k;
+    }
     if (getenv("PX_LDSCSELOG"))
-        fprintf(stderr, "ldscse: %d loads from shared memory are copies\n", n);
-    free(nd);
+        fprintf(stderr, "ldscse: %d loads from shared memory are copies (%d of them gone into packs)\n", n, ngone);
+    free(nd), free(pk);
 }
 
 #define LC_MAX 256

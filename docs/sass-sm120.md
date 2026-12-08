@@ -1121,6 +1121,58 @@ Still open: k8's inner loop copies LDS results into HMMA register pairs (MOV) wh
 pair-aligned registers and runs PRMT in place; the staging loops are still 25% longer than ptxas's; the reductions are
 within 3% at C=64 but 10% behind at C=16; fp8 k1/k7/k9 behind by 15-50%.
 
+### Third round (nwc/sassopt3): nwc's kernels compile, the forward conv's spills, fp8 staging
+
+Before this round `MCUDA_SASS=own` could not run nwc's test suite (nwc 220c43c): a bf16 conv kernel
+(`.maxntid 256, .minnctapersm 3`) needed 156 registers of packs where 78 were allowed, the fp8 kernels made more
+than 2048 `.param` declarations (one `{ .param .b64 param0; ... call nwc_ld8 }` per byte load), and the current
+front end writes `mov.pred` (now a PLOP3), `cvt.rn.bf16x2.f32` (F2FP.BF16.F32.PACK_AB), `cvt.rzi.ftz.s64.f32`
+(.ftz changes nothing toward zero) and nwc's schedule search reads `%globaltimer` (two S2R of the upper half
+around the lower one). Now `nwc test` passes with it
+(45/45), as do microc's GPU tests (63).
+
+Measured on an RTX 5060 Ti (36 SMs) with nwc's examples/convbench, one (C, mode) per process at P=64,
+`NWC_PROFILE=1` kernel times, the least of 4 runs, own / ptxas in us:
+
+| kernel | C=16 | C=64 |
+|---|---|---|
+| bf16 conv forward (dconv) | 202 / 162 (+25%) | 1397 / 1224 (+14%) |
+| bf16 conv data grad (dconv) | 198 / 165 (+20%) | 1404 / 1224 (+15%) |
+| bf16 conv weight grad (dconv-wgrad) | 161 / 145 (+11%) | 1852 / 1580 (+17%) |
+| fp8 conv fwd / data grad (dconv mxf8) | 68 / 56 (+21%) | 479 / 444 (+8%) |
+| fp8 weight grad (dconv-wgrad bf16) | 231 / 169 (+37%) | 2677 / 1984 (+35%) |
+| fp8 store (store-fp8) | 120-125 / 83-95 (+32-45%) | 393-405 / 279-294 (+37-44%) |
+| fp8 weight convert (convw mxf8) | 19 / 10 | 27 / 13 |
+| bf16 weight convert (convw) | 4 / 4 | 8 / 7 |
+
+Before this round (same method on the older bench, S=64): bf16 C=64 forward 1274 / 923 (+38%), weight gradient
+1330 / 1218 (+9%); fp8 weight gradient 1960 / 1186 (+60%).
+
+What changed:
+
+- Register allocation fails over with the global-load hoisting off (px_isel_noldhoist, PX_NOHOISTRETRY) before the
+  other fallbacks. The bf16 forward kernel had hoisted its A fragments ahead of the products, 144 values alive for
+  126, and the next tries dropped the packs (4240 copies). Now its loop is 2344 instructions without spills.
+- The last fallback leaves out `.minnctapersm` (px_ra_nomincta, PX_NOMINCTATRY) where packs alone do not fit; the
+  ELF's register limit attribute is raised to what is named.
+- cl_ldscse: an earlier LDS into a plain register is renamed to the pack member a later identical LDS writes
+  (PX_NOLDSCSEPK); sub-word LDS (PX_NOLDSCSE8) and repeated `LDSM` of the same address (PX_NOLDSMCSE) are
+  shared too.
+- cl_addr folds `IADD.64 r, base, imm` and 64-bit copies into LDG/STG offsets (PX_NOCADDRG): 107 adds fewer in
+  the bf16 forward kernel. `ld.global.nc` becomes `LDG.E.*.CONSTANT` (PX_NONC).
+- cl_shortc also joins `@!a BRA E; <pure arithmetic>; @!b BRA E` and the inverted `@b BRA J; E:` form by a
+  PLOP3 in front of the second branch (PX_NOSHORTCP, PX_NOSHORTCI): fp8 dconv-wgrad's staging code has 18 fewer
+  branches and BSSY pairs, -4%.
+- ra_pipe moves MOV/IADD/LEA to the FMA pipe as IMAD forms where the ALU has more work (PX_NOPIPE2); neutral.
+- `.param` declarations of the same name in one body share a slot (the fp8 kernels' frames shrank too).
+- Experimental, off: PX_LDOPEN=n caps the outstanding global loads hoisted far; PX_STRETCHLOG.
+
+Still open: own is 8-45% behind ptxas on every conv kernel, so ptxas stays the default. The largest gap is the fp8 path's
+weight gradient: its 128 byte loads are used 1-20 instructions after issue (ptxas groups 8-19 and puts 50-180
+between). Hoisting does not reach across cl_reorder's 600-instruction stretch limit, and the control bits of our
+sched.c cost about 12% on ptxas's own code for that kernel (measured by re-scheduling ptxas's cubin). For the bf16
+weight gradient the reverse holds: ptxas's code with our control bits is 8% faster than with ptxas's.
+
 ## 5. External sources: what they give
 
 **redplait/denvdis** (code LGPL-2.1).

@@ -1701,6 +1701,38 @@ static const char *gl_tmpl(const char *t, const u32 *vals, u32 nops)
     return out;
 }
 
+/* The OP_ASMOUT that reads output k of the assembly statement v (the last of them), 0 if none: an index of the function's
+   OP_ASMOUT by statement, built once a function (a search of every instruction per operand was quadratic: half of mcc's time
+   on a module of nwc's mma convs) */
+static Func *ao_fn;
+static Ins *ao_ins;
+static u32 ao_n, *ao_head, *ao_next;
+static u32 asmout_of(u32 v, u32 k)
+{
+    u32 w, r = 0;
+    if (ao_fn != PF || ao_ins != PF->ins || ao_n != PF->nins) {
+        ao_fn = PF;
+        ao_ins = PF->ins;
+        ao_n = PF->nins;
+        free(ao_head);
+        free(ao_next);
+        ao_head = (u32 *)xmalloc((size_t)(ao_n + 1) * sizeof(u32));
+        ao_next = (u32 *)xmalloc((size_t)(ao_n + 1) * sizeof(u32));
+        memset(ao_head, 0, (size_t)(ao_n + 1) * sizeof(u32));
+        for (w = ao_n; w-- > 1;)
+            if (PF->ins[w].op == OP_ASMOUT && PF->ins[w].blk && PF->ins[w].a < ao_n) {
+                ao_next[w] = ao_head[PF->ins[w].a];
+                ao_head[PF->ins[w].a] = w;
+            }
+    }
+    if (v >= ao_n)
+        return 0;
+    for (w = ao_head[v]; w; w = ao_next[w])
+        if (PF->ins[w].b == k)
+            r = w;
+    return r;
+}
+
 static void emit_asm(u32 v)
 {
     Ins *i = &PF->ins[v];
@@ -1726,9 +1758,8 @@ static void emit_asm(u32 v)
             const char *r = 0;
             /* (anywhere: they need not follow side by side, each may be stored at once, and the
                optimiser moves them like any other value) */
-            for (w = 1; w < PF->nins; w++)
-                if (PF->ins[w].op == OP_ASMOUT && PF->ins[w].blk && PF->ins[w].a == v && PF->ins[w].b == k)
-                    r = reg(w);
+            if ((w = asmout_of(v, k)) != 0)
+                r = reg(w);
             if (!r)
                 r = temp(cls_of(o->ty));
             if (o->out == 2) {
@@ -1777,9 +1808,8 @@ static void emit_asm(u32 v)
         const char *t = st->tmpl, *e;
         char red[96], shd[96];
         int unread = st->nops == 3 && st->ops[0].out == 1 && !st->ops[1].out && !st->ops[2].out && !opt_nored;
-        for (w = 1; unread && w < PF->nins; w++)
-            if (PF->ins[w].op == OP_ASMOUT && PF->ins[w].blk && PF->ins[w].a == v && PF->ins[w].b == 0)
-                unread = 0;
+        if (unread && asmout_of(v, 0))
+            unread = 0;
         if (unread && !strncmp(t, "atom.", 5) && (e = strstr(t, " %0, [%1], %2;")) != 0 && !e[14] && e - t < 64 &&
             !memchr(t, ' ', (size_t)(e - t)) && !strstr(t, ".exch") && !strstr(t, ".cas")) {
             /* red has add / min / max / inc / dec / and / or / xor only: an unread atomicExch stays atom (ptxas: "Illegal
@@ -6452,6 +6482,7 @@ void ptx_gen(Func *f, Obj *o, int entry)
         ir_dump(f); /* (the function as the PTX is written from it) */
     PO = o;
     PF = f;
+    ao_fn = 0; /* (asmout_of: a new function, perhaps at the old one's address) */
     name = pname(f->sym);
     fname = name;
     if (entry && opt_nospecial1)

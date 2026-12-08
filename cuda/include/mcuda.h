@@ -53,6 +53,9 @@ int __mcuda_launch(struct __mcuda_module *m, const char *kernel, const unsigned 
    gets it compiled side by side by starting `parts` processes, each calling this for its part, before its first
    launch of the module, which then finds every kernel in the caches. */
 int __mcuda_precompile(struct __mcuda_module *m, int part, int parts);
+/* how many kernels of the module neither cache holds (what __mcuda_precompile would compile): a program
+   that starts precompiling processes can skip them, or start fewer; -1 without a device */
+int __mcuda_precompile_pending(struct __mcuda_module *m);
 
 /* Host address of the device global (a PTX .global or .const) `name` of module m, which is also its device
    address; 0 if the module has none (or does not parse). cudaMemcpyToSymbol and friends take this address. */

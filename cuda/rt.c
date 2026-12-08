@@ -1377,6 +1377,11 @@ static int load_registered(void)
 }
 
 /* (the CPU's run time translates a kernel when it first runs and keeps no cache to fill: nothing to do) */
+int __mcuda_precompile_pending(struct __mcuda_module *m)
+{
+    (void)m;
+    return 0;
+}
 int __mcuda_precompile(struct __mcuda_module *m, int part, int parts)
 {
     (void)m, (void)part, (void)parts;

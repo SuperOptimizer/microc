@@ -214,6 +214,18 @@ cudaError_t cudaDeviceCanAccessPeer(int *can, int device, int peer)
     return ret(hw.DeviceCanAccessPeer(can, hw_devs[device], hw_devs[peer]));
 }
 
+/* As NVIDIA's: a device with itself is an invalid device, not a peer. */
+cudaError_t cudaDeviceGetP2PAttribute(int *v, enum cudaDeviceP2PAttr a, int src, int dst)
+{
+    if (!v || a < cudaDevP2PAttrPerformanceRank || a > cudaDevP2PAttrCudaArrayAccessSupported)
+        return ret(cudaErrorInvalidValue);
+    *v = 0;
+    ENTER();
+    if (!dev_ok(src) || !dev_ok(dst) || src == dst)
+        return ret(cudaErrorInvalidDevice);
+    return ret(hw.DeviceGetP2PAttribute(v, (int)a, hw_devs[src], hw_devs[dst]));
+}
+
 /* The driver's numbers: 704 CUDA_ERROR_PEER_ACCESS_ALREADY_ENABLED, 705 ..._NOT_ENABLED; the run time's are 704 / 705 as well. */
 cudaError_t cudaDeviceEnablePeerAccess(int peer, unsigned int flags)
 {

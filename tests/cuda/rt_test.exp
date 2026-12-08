@@ -33,6 +33,7 @@ attr bad 1
 priorities 0 0 -5
 peer 0 0
 enable peer 101
+p2p attr 101 0 1 1
 flags 0 0 4
 versions 0 12090 0 12090
 occupancy 0 6 0 16 0 2

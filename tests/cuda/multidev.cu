@@ -1,7 +1,9 @@
 /* nvcc: -arch=sm_120 */
 /* Several devices: cudaSetDevice / cudaGetDevice, a device global and a __constant__ per device (each starts from
    the image, then is the device's own), kernels and copies on each, cudaPointerGetAttributes' device, peer copies,
-   a stream and an event on device 1, an invalid ordinal. With one device, device 1 is device 0 again and the
+   a stream and an event on device 1, an invalid ordinal; peer attributes and access (enabled where the devices allow it),
+   a stream on one device waiting for an event of another, and a copy staged through portable pinned host memory (device
+   0's stream copies out, device 1's copies in). With one device, device 1 is device 0 again and the
    checks are the same; what the program prints does not depend on the number of devices. MULTIDEV_MIN=N: fewer
    than N devices is a failure (a run time that shows one device of two passes otherwise). */
 #include <cuda_runtime.h>
@@ -85,6 +87,52 @@ int main(void)
             if (h[i] != (i ? (i - 1) * 5 : 0)) { printf("peer copy: [%d] %d\n", i, h[i]); bad++; break; }
         CK(cudaStreamDestroy(s));
         CK(cudaEventDestroy(ev));
+    }
+    /* peers: the attributes agree with cudaDeviceCanAccessPeer; enabling twice is "already enabled" */
+    if (n > 1) {
+        int can = -1, acc = -1, rank = -1;
+        CK(cudaDeviceCanAccessPeer(&can, 0, 1));
+        CK(cudaDeviceGetP2PAttribute(&acc, cudaDevP2PAttrAccessSupported, 0, 1));
+        CK(cudaDeviceGetP2PAttribute(&rank, cudaDevP2PAttrPerformanceRank, 0, 1));
+        if (acc != can || rank < 0) { printf("p2p: can %d, access supported %d, rank %d\n", can, acc, rank); bad++; }
+        if (getenv("MULTIDEV_VERBOSE")) fprintf(stderr, "peer access 0 -> 1: %d (performance rank %d)\n", can, rank);
+        if (cudaDeviceGetP2PAttribute(&acc, cudaDevP2PAttrAccessSupported, 1, 1) != cudaErrorInvalidDevice) { printf("p2p attribute of a device with itself\n"); bad++; }
+        cudaGetLastError();
+        CK(cudaSetDevice(0));
+        if (can) {
+            CK(cudaDeviceEnablePeerAccess(1, 0));
+            if (cudaDeviceEnablePeerAccess(1, 0) != cudaErrorPeerAccessAlreadyEnabled) { printf("peer access enabled twice\n"); bad++; }
+            cudaGetLastError();
+            CK(cudaDeviceDisablePeerAccess(1));
+        } else if (cudaDeviceEnablePeerAccess(1, 0) == cudaSuccess) { printf("peer access enabled without support\n"); bad++; }
+        cudaGetLastError();
+    }
+    /* staged through the host: device 0's stream copies out, device 1's waits for its event and copies in */
+    {
+        int q = n > 1 ? 1 : 0, *pin = 0;
+        cudaStream_t s0, s1;
+        cudaEvent_t e0;
+        CK(cudaHostAlloc((void **)&pin, N * sizeof(int), cudaHostAllocPortable));
+        CK(cudaSetDevice(0));
+        CK(cudaStreamCreateWithFlags(&s0, cudaStreamNonBlocking));
+        CK(cudaEventCreateWithFlags(&e0, cudaEventDisableTiming));
+        fill<<<(N + 255) / 256, 256, 0, s0>>>(buf[0], N);   /* (device 0's cmul: 5, or 6 with one device) */
+        CK(cudaMemcpyAsync(pin, buf[0], N * sizeof(int), cudaMemcpyDeviceToHost, s0));
+        CK(cudaEventRecord(e0, s0));
+        CK(cudaSetDevice(q));
+        CK(cudaStreamCreateWithFlags(&s1, cudaStreamNonBlocking));
+        CK(cudaMemsetAsync(buf[1], 0, N * sizeof(int), s1));
+        CK(cudaStreamWaitEvent(s1, e0, 0));
+        CK(cudaMemcpyAsync(buf[1], pin, N * sizeof(int), cudaMemcpyHostToDevice, s1));
+        CK(cudaStreamSynchronize(s1));
+        CK(cudaMemcpy(h, buf[1], sizeof h, cudaMemcpyDeviceToHost));
+        for (i = 0; i < N; i++)
+            if (h[i] != i * (n > 1 ? 5 : 6)) { printf("staged copy: [%d] %d\n", i, h[i]); bad++; break; }
+        CK(cudaStreamDestroy(s1));
+        CK(cudaSetDevice(0));
+        CK(cudaStreamDestroy(s0));
+        CK(cudaEventDestroy(e0));
+        CK(cudaFreeHost(pin));
     }
     CK(cudaFree(buf[1]));
     CK(cudaSetDevice(0));

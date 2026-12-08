@@ -42,6 +42,7 @@ struct HwMemcpy2D { /* CUDA_MEMCPY2D */
     X(CtxEnablePeerAccess, "cuCtxEnablePeerAccess", (CUhandle, unsigned)) \
     X(CtxDisablePeerAccess, "cuCtxDisablePeerAccess", (CUhandle)) \
     X(DeviceCanAccessPeer, "cuDeviceCanAccessPeer", (int *, CUdevice, CUdevice)) \
+    X(DeviceGetP2PAttribute, "cuDeviceGetP2PAttribute", (int *, int, CUdevice, CUdevice)) \
     X(CtxSynchronize, "cuCtxSynchronize", (void)) \
     X(CtxGetStreamPriorityRange, "cuCtxGetStreamPriorityRange", (int *, int *)) \
     X(ModuleLoadData, "cuModuleLoadData", (CUhandle *, const void *)) \

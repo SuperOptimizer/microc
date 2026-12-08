@@ -578,6 +578,16 @@ cudaError_t cudaDeviceCanAccessPeer(int *can, int device, int peer)
     return cudaSuccess;
 }
 
+/* (with itself, as NVIDIA's: an invalid device) */
+cudaError_t cudaDeviceGetP2PAttribute(int *v, enum cudaDeviceP2PAttr a, int src, int dst)
+{
+    if (!v || a < cudaDevP2PAttrPerformanceRank || a > cudaDevP2PAttrCudaArrayAccessSupported)
+        return ret(cudaErrorInvalidValue);
+    *v = 0;
+    (void)src, (void)dst;
+    return ret(cudaErrorInvalidDevice);
+}
+
 cudaError_t cudaDeviceEnablePeerAccess(int peer, unsigned int flags)
 {
     if (flags)

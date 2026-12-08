@@ -128,6 +128,11 @@ static void test_device(void)
     printf("peer %d", (int)cudaDeviceCanAccessPeer(&can, 0, 0));
     printf(" %d\n", can);
     printf("enable peer %d\n", (int)cudaDeviceEnablePeerAccess(0, 0));
+    can = 7;
+    printf("p2p attr %d", (int)cudaDeviceGetP2PAttribute(&can, cudaDevP2PAttrAccessSupported, 0, 0));
+    printf(" %d", can);
+    printf(" %d", (int)cudaDeviceGetP2PAttribute(&can, (enum cudaDeviceP2PAttr)9, 0, 0));
+    printf(" %d\n", (int)cudaDeviceGetP2PAttribute(0, cudaDevP2PAttrPerformanceRank, 0, 0));
     printf("flags %d", (int)cudaSetDeviceFlags(cudaDeviceScheduleBlockingSync));
     printf(" %d", (int)cudaGetDeviceFlags(&fl));
     printf(" %u\n", fl);

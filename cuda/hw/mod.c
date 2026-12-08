@@ -1722,6 +1722,12 @@ static int job_own(const Job *J)
             exit(1);
         }
     }
+    {
+        /* (our code is sm_120's only: another GPU's kernels go to the driver's compiler) */
+        int major = 0;
+        if (hw.DeviceGetAttribute(&major, 75 /* COMPUTE_CAPABILITY_MAJOR */, hw_dev) || major != 12)
+            return 0;
+    }
     if (env != 2)
         return env;
     for (i = 0; i < J->ntext; i++)

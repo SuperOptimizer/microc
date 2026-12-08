@@ -4850,6 +4850,7 @@ static void cl_licm(struct px_mfunc *o)
 
 #define CL_ARM 32
 #define CL_ARMU 320
+#define CL_INSMAX 256 /* (comparisons the other way round that if-conversion adds to a function) */
 /* An instruction that only computes, of any width: plain()'s kinds with the wide forms (IADD.64, SEL.64,
    ISETP.*.S64, IMAD.WIDE, SHF.*.U64, MOV.64). */
 static int cl_pure(const struct px_minsn *mi)
@@ -4882,7 +4883,7 @@ static int cl_pure(const struct px_minsn *mi)
 static int cl_conv(const struct px_minsn *mi, int g);
 static void cl_predsplit(struct px_mfunc *o)
 {
-    int ni = o->ni, i, j, k, nnew = 0, ndup = 0, *at, armmax = getenv("PX_IFCARM") ? atoi(getenv("PX_IFCARM")) : 12;
+    int ni = o->ni, i, j, k, nnew = 0, ndup = 0, *at, armmax = getenv("PX_IFCARM") ? atoi(getenv("PX_IFCARM")) : 32;
     int *refs;
     struct px_minsn *nw;
     if (px_isel_safe || getenv("PX_NOPSPLIT") || getenv("PX_NOIFC") || ni < 3)
@@ -5233,13 +5234,41 @@ static void cl_shortc(struct px_mfunc *o)
 }
 
 /* May the instruction stand under a guard g in place of a branch over it? */
+/* An instruction under a guard of its own inside an arm (an if-conversion before this one): it may be taken if,
+   without its guard, it could be (PX_NOIFCNEST). */
+static int cl_conv(const struct px_minsn *mi, int g);
+static int cl_nestok(const struct px_minsn *mi, int g)
+{
+    struct px_minsn t;
+    if (mi->guard < 0 || mi->guard == g || getenv("PX_NOIFCNEST"))
+        return 0;
+    t = *mi;
+    t.guard = -1;
+    return cl_conv(&t, g);
+}
+
+/* the comparison of ISETP's text the other way round ("ISETP.LT.AND" -> "ISETP.GE.AND"), in place; 0: not one */
+static int cl_isetp_not(char *t)
+{
+    static const char *const a[6] = {"EQ", "NE", "LT", "GE", "GT", "LE"};
+    int k;
+    if (strncmp(t, "ISETP.", 6))
+        return 0;
+    for (k = 0; k < 6; k++)
+        if (!strncmp(t + 6, a[k], 2) && t[8] == '.') {
+            memcpy(t + 6, a[k ^ 1], 2);
+            return 1;
+        }
+    return 0;
+}
+
 static int cl_conv(const struct px_minsn *mi, int g)
 {
     int k;
     if (mi->guard >= 0 || mi->target >= 0 || mi->label >= 0 || strchr(mi->text, '%'))
         return 0;
     if (!(plain(mi) || (!px_isel_safe && !getenv("PX_IFCPLAIN") && cl_pure(mi)) || (!strncmp(mi->text, "LD", 2) && strncmp(mi->text, "LDSM", 4)) ||
-          (!strncmp(mi->text, "ST", 2) && strncmp(mi->text, "STAS", 4))))
+          (!strncmp(mi->text, "ST", 2) && strncmp(mi->text, "STAS", 4)) || (!strncmp(mi->text, "RED", 3) && !getenv("PX_NOIFCRED"))))
         return 0;
     for (k = 0; k < mi->nop; k++)
         if (mi->op[k].v == g && mi->op[k].def)
@@ -5322,6 +5351,77 @@ static int cl_clash(const struct cl_ru *a, const struct cl_ru *b)
     return 0;
 }
 
+/* The memory a load or store of cl_reorder's names: 1 a load from shared memory (LDS, LDSM), 2 a store to it, 3 a
+   load from global memory, 4 a store to it, 5 a load of a constant, 6 anything else (LD, ST: any space). */
+static int cl_mspace(const char *t)
+{
+    if (!strncmp(t, "LDS", 3))
+        return 1;
+    if (!strncmp(t, "STS", 3))
+        return 2;
+    if (!strncmp(t, "LDG", 3) && strncmp(t, "LDGSTS", 6) && strncmp(t, "LDGDEPBAR", 9))
+        return 3;
+    if (!strncmp(t, "STG", 3))
+        return 4;
+    if (!strncmp(t, "LDC", 3))
+        return 5;
+    return 6;
+}
+
+/* whether a later memory instruction of space b may go before an earlier one of space a: two loads, a constant, or
+   shared memory against global memory (the two do not meet: what the thread wrote to one it does not read from
+   the other) */
+static int cl_mswap(int a, int b)
+{
+    int la = a == 1 || a == 3 || a == 5, lb = b == 1 || b == 3 || b == 5;
+    if (a == 6 || b == 6)
+        return la && lb && a != 6 && b != 6;
+    if (la && lb)
+        return 1;
+    if (a == 5 || b == 5)
+        return 1;
+    return (a <= 2) != (b <= 2);
+}
+
+/* A label no branch names any more (the branches if-conversion took away left theirs) is no label: it ended the
+   straight lines that cl_reorder orders and px_ra's blocks, and the loads of nwc's staging loops, guarded now,
+   stayed each behind its own. PX_NODEADLAB. */
+static void cl_deadlab(struct px_mfunc *o)
+{
+    int i, k, n = 0;
+    unsigned char *ref;
+    if (getenv("PX_NODEADLAB") || o->ni < 2)
+        return;
+    ref = (unsigned char *)calloc((size_t)o->nlab + 1, 1);
+    for (i = 0; i < o->ni; i++)
+        if (o->i[i].target >= 0 && o->i[i].target < o->nlab)
+            ref[o->i[i].target] = 1;
+    for (i = 0, k = 0; i < o->ni; i++) {
+        struct px_minsn *mi = &o->i[i];
+        if (mi->label >= 0 && mi->label < o->nlab && !ref[mi->label]) {
+            mi->label = -1;
+            n++;
+            if (!mi->text[0])
+                continue;
+        }
+        o->i[k++] = *mi;
+    }
+    o->ni = k;
+    /* (and a comparison with 0 names RZ, as ptxas writes it: "ISETP.GE.AND P0, PT, R2, 0x0, P0" is a shape the
+       scheduler's table has no readers of, and it drained - stall 15 - where the one with RZ is counted.
+       PX_NOISETPRZ) */
+    for (i = 0; i < o->ni && !getenv("PX_NOISETPRZ"); i++) {
+        char *t = o->i[i].text, *q;
+        if (!strncmp(t, "ISETP.", 6) && (q = strstr(t, ", 0x0, ")) != 0) {
+            memcpy(q, ", RZ", 4);
+            memmove(q + 4, q + 5, strlen(q + 5) + 1);
+        }
+    }
+    if (getenv("PX_DEADLABLOG"))
+        fprintf(stderr, "deadlab: %d labels no branch names\n", n);
+    free(ref);
+}
+
 static void cl_reorder(struct px_mfunc *o, const struct cl *c)
 {
     int cl_latg = getenv("PX_LATG") ? atoi(getenv("PX_LATG")) : 20;
@@ -5338,6 +5438,12 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
     struct sass_insn *si = 0;
     unsigned char *sok = 0;
     int *hgt = 0, *eto = 0, *ew = 0, *e0 = 0, ne = 0, cape = 0;
+    /* (a load from global memory, and what makes its address, may be placed from further ahead - PX_LDHOISTW, 64 -
+       and before loads and stores of shared memory: the staging loops of nwc's weight gradient conv loaded two
+       values, converted and stored them, loaded the next two ..., each pair waiting for memory alone, where ptxas
+       has all eight loads out first. PX_NOLDHOIST: as before) */
+    int ldhoist = !getenv("PX_NOLDHOIST"), farw = getenv("PX_LDHOISTW") ? atoi(getenv("PX_LDHOISTW")) : 64;
+    unsigned char *far_ = 0, *msp = 0;
     if (getenv("PX_NOSCHEDV") || mode <= 0 || ni < 3)
         return;
     memset(nwin, 0, sizeof nwin);
@@ -5369,12 +5475,16 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
     out = (struct px_minsn *)malloc((size_t)ni * sizeof *out);
     ru = (struct cl_ru *)calloc((size_t)ni + 1, sizeof *ru);
     est = (int *)malloc((size_t)(ni + 1) * sizeof(int));
-    kind = (unsigned char *)malloc((size_t)(2 * ni + 2));
+    kind = (unsigned char *)malloc((size_t)(4 * ni + 4));
     done = kind + ni + 1;
+    far_ = done + ni + 1;
+    msp = far_ + ni + 1;
     for (i = 0; i < ni; i++) {
         const struct px_minsn *mi = &o->i[i];
         int pl;
         kind[i] = (unsigned char)cl_rokind(mi);
+        msp[i] = (unsigned char)(kind[i] == 2 ? cl_mspace(mi->text) : 0);
+        far_[i] = 0;
         pl = kind[i] == 1;
         for (k = 0; k < mi->nop && kind[i]; k++) {
             int u0, n, use, def, u;
@@ -5477,8 +5587,12 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                     ew[ne++] = w;
                     if (w + hgt[j] > h)
                         h = w + hgt[j];
+                    if (far_[j] && kind[i] != 2)
+                        far_[i] = 1;
                 }
                 hgt[i] = h;
+                if (ldhoist && msp[i] == 3)
+                    far_[i] = 1;
             }
             /* (e0[i] .. e0[i - 1] or ne for the first: the edges were made from the back) */
             /* (PX_SCHEDVTRY: the order is made for several reaches ahead - none, 3, 8, 20, 40 - and the one
@@ -5530,10 +5644,19 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                     else
                         po[j] = po[--npo];
                 }
-                for (i = lo; i < b && i - lo <= win; i++) {
+                for (i = lo; i < b && (i - lo <= win || (ldhoist && i - lo <= farw)); i++) {
                     int ok = 1, ri, rb;
-                    if (done[i] || (kind[i] == 2 && i != mem1))
+                    if (done[i] || (i - lo > win && !far_[i]))
                         continue;
+                    if (kind[i] == 2 && i != mem1) {
+                        if (!ldhoist || !msp[i])
+                            continue;
+                        for (j = mem1; j < i && ok; j++)
+                            if (!done[j] && kind[j] == 2 && !cl_mswap(msp[j], msp[i]))
+                                ok = 0;
+                        if (!ok)
+                            continue;
+                    }
                     if (i != lo && npo >= plim && (sok[i] & 4))
                         continue;
                     for (j = lo; j < i && ok; j++)
@@ -5547,7 +5670,7 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                     }
                     /* (the scoreboard has six barriers: with blim results behind one and unread, another
                        such producer goes last) */
-                    if (nout >= blim && ((sok[i] & 2) != 0) != ((sok[best] & 2) != 0)) {
+                    if (nout >= blim && ((sok[i] & 2) != 0) != ((sok[best] & 2) != 0) && !(ldhoist && (msp[i] == 3 || msp[best] == 3))) {
                         if (!(sok[i] & 2))
                             best = i;
                         continue;
@@ -5818,16 +5941,31 @@ static void cl_fold(struct px_mfunc *o)
             !mi->op[0].half && !mi->op[1].half && !mi->op[2].half && getenv("PX_MULADD")) {
             int p;
             for (p = 1; p <= 2; p++) {
-                int a = mi->op[p].v, x, y;
+                int a = mi->op[p].v, x, y, k;
                 const struct px_minsn *d;
                 const char *un;
+                char imm[24];
                 if (mi->op[3 - p].v == a || nuse[a] != 1 || ndef[a] != 1 || stamp[a] != blkid || o->vkind[a] != PX_R_B64)
                     continue;
                 d = &o->i[defat[a]];
                 un = !strcmp(d->text, "IMAD.WIDE \1" "0, \1" "1, \1" "2, RZ") ? "" : !strcmp(d->text, "IMAD.WIDE.U32 \1" "0, \1" "1, \1" "2, RZ") ? ".U32" : 0;
-                if (!un || d->guard >= 0 || d->nop != 3 || d->op[0].def != 1 || d->op[0].half || d->op[0].v != a || d->op[1].def || d->op[2].def)
+                imm[0] = 0;
+                if (!un && d->nop == 2 && !d->op[1].half) {
+                    /* (and by a number: "IMAD.WIDE t, a, 0x4, RZ", an index into an array of words) */
+                    const char *t0 = d->text, *q0;
+                    un = !strncmp(t0, "IMAD.WIDE \1" "0, \1" "1, 0x", 18) ? "" : !strncmp(t0, "IMAD.WIDE.U32 \1" "0, \1" "1, 0x", 22) ? ".U32" : 0;
+                    if (un) {
+                        q0 = t0 + (un[0] ? 22 : 18);
+                        k = (int)strlen(q0);
+                        if (k < 6 || k > 20 || strcmp(q0 + k - 4, ", RZ"))
+                            un = 0;
+                        else
+                            memcpy(imm, q0, (size_t)(k - 4)), imm[k - 4] = 0;
+                    }
+                }
+                if (!un || d->guard >= 0 || d->nop != (imm[0] ? 2 : 3) || d->op[0].def != 1 || d->op[0].half || d->op[0].v != a || d->op[1].def || (!imm[0] && d->op[2].def))
                     continue;
-                x = d->op[1].v, y = d->op[2].v;
+                x = d->op[1].v, y = imm[0] ? x : d->op[2].v;
                 if (x == a || y == a || (stamp[x] == blkid && defat[x] > defat[a]) || (stamp[y] == blkid && defat[y] > defat[a]))
                     continue;
                 {
@@ -5852,9 +5990,15 @@ static void cl_fold(struct px_mfunc *o)
                     if (early) {
                         struct px_minsn *dm = &o->i[defat[a]];
                         dm->op[0] = mi->op[0];
-                        dm->op[3] = other;
-                        dm->nop = 4;
-                        sprintf(dm->text, "IMAD.WIDE%s \1" "0, \1" "1, \1" "2, \1" "3", un);
+                        if (imm[0]) {
+                            dm->op[2] = other;
+                            dm->nop = 3;
+                            sprintf(dm->text, "IMAD.WIDE%s \1" "0, \1" "1, %s, \1" "2", un, imm);
+                        } else {
+                            dm->op[3] = other;
+                            dm->nop = 4;
+                            sprintf(dm->text, "IMAD.WIDE%s \1" "0, \1" "1, \1" "2, \1" "3", un);
+                        }
                         mi->text[0] = 0;
                         mi->nop = 0;
                         defat[r] = defat[a];
@@ -5862,14 +6006,23 @@ static void cl_fold(struct px_mfunc *o)
                         nuse[a] = 0;
                         nmae++;
                     } else {
-                        mi->op[1] = d->op[1];
-                        mi->op[2] = d->op[2];
-                        mi->op[3] = other;
-                        mi->nop = 4;
-                        sprintf(mi->text, "IMAD.WIDE%s \1" "0, \1" "1, \1" "2, \1" "3", un);
-                        nuse[a] = 0;
-                        nuse[x]++;
-                        nuse[y]++;
+                        if (imm[0]) {
+                            mi->op[1] = d->op[1];
+                            mi->op[2] = other;
+                            mi->nop = 3;
+                            sprintf(mi->text, "IMAD.WIDE%s \1" "0, \1" "1, %s, \1" "2", un, imm);
+                            nuse[a] = 0;
+                            nuse[x]++;
+                        } else {
+                            mi->op[1] = d->op[1];
+                            mi->op[2] = d->op[2];
+                            mi->op[3] = other;
+                            mi->nop = 4;
+                            sprintf(mi->text, "IMAD.WIDE%s \1" "0, \1" "1, \1" "2, \1" "3", un);
+                            nuse[a] = 0;
+                            nuse[x]++;
+                            nuse[y]++;
+                        }
                     }
                     nf++;
                     nma++;
@@ -6739,7 +6892,7 @@ static void cl_gvn(struct px_mfunc *o)
                 continue;
             v = mi->op[0].v;
             if (ndef[v] != 1 || pk[v] || (o->vkind[v] > PX_R_B32 && o->vkind[v] != PX_R_F32 && !(o->vkind[v] == PX_R_B64 && gvn_wide(mi)) &&
-                                          !(o->vkind[v] == PX_R_PRED && !px_isel_safe && !px_isel_nopweb && !!getenv("PX_PWEB"))))
+                                          !(o->vkind[v] == PX_R_PRED && !px_isel_safe && !px_isel_nopweb && px_pweb_on())))
                 continue;
             for (k = 1; k < mi->nop && ok; k++)
                 if (mi->op[k].def || mi->op[k].half || ndef[mi->op[k].v] != 1 || mi->op[k].v == v)
@@ -7443,14 +7596,19 @@ static int ldl_root(const struct px_mfunc *o, const int *nd, const int *di, int 
    a value like any other: the same comparison a little further down is not made again (cl_gvn takes
    predicates of one write, no further apart than PX_GVNPRED instructions, 64: there are seven of them) -
    ufsm's fp4 wgrad kernel asks "lane < 40" a dozen times in its inner loop, 61 comparisons where ptxas has 6.
-   Only with PX_PWEB: bench_s2b's dilated path is 9% slower so (117 ms for 107) and nothing else more than 4%
-   faster. px_isel_nopweb: px_compile's second try where the predicates did not suffice. PX_PWEBLOG. */
+   Was only with PX_PWEB: bench_s2b's dilated path is 9% slower so (117 ms for 107) and nothing else more than 4%
+   faster; by default now (px_pweb_on), for nwc's staging loops, whose if-converted loads need it to move. px_isel_nopweb: px_compile's second try where the predicates did not suffice. PX_PWEBLOG. */
+int px_pweb_on(void)
+{
+    return getenv("PX_NOPWEB") == 0;
+}
+
 static void cl_pweb(struct px_mfunc *o)
 {
     int ni = o->ni, nv = o->nv, i, k, b, nb = 0, ch, nren = 0, ndefs = 0, v;
     int *nd, *blk, *first, *last, *lab2blk;
     unsigned char *ue, *kill, *li, *lo, *pk;
-    if (px_isel_safe || px_isel_nopweb || !getenv("PX_PWEB") || ni < 4)
+    if (px_isel_safe || px_isel_nopweb || !px_pweb_on() || ni < 4)
         return;
     nd = (int *)calloc((size_t)nv + 1, sizeof(int));
     pk = (unsigned char *)calloc((size_t)nv + 1, 1);
@@ -7867,11 +8025,12 @@ static void cl_web(struct px_mfunc *o)
    of the first load's register, as ptxas has it: the weight gradient kernel of nwc's conv step names 256 words
    where 128 are different. The two must be of 32 or 64 bits, without a guard, into registers written once, from
    a base register written once. PX_NOLDSCSE; PX_LDSCSELOG. */
+#define LS_MAX 256 /* (64 left the weight gradient kernel's last 64 of 192 loads as they were) */
 static void cl_ldscse(struct px_mfunc *o)
 {
     int ni = o->ni, i, j, k, n = 0, nt = 0;
-    int *nd, tb[64], ti[64], tw[64];
-    long to[64];
+    int *nd, tb[LS_MAX], ti[LS_MAX], tw[LS_MAX];
+    long to[LS_MAX];
     if (getenv("PX_NOLDSCSE") || px_isel_safe || ni < 2)
         return;
     nd = (int *)calloc((size_t)o->nv + 1, sizeof(int));
@@ -7896,7 +8055,7 @@ static void cl_ldscse(struct px_mfunc *o)
                 mi->op[1] = o->i[ti[hit]].op[0];
                 mi->op[1].def = 0;
                 n++;
-            } else if (nt < 64) {
+            } else if (nt < LS_MAX) {
                 tb[nt] = b, to[nt] = off, tw[nt] = w, ti[nt] = i;
                 nt++;
             }
@@ -8850,7 +9009,8 @@ static void cleanup(struct px_mfunc *o)
     }
     /* (with the liveness of the last round: what was removed in it may still count as read, no more) */
     {
-        int removed = 0, nfree = 0;
+        int removed = 0, nfree = 0, nins = 0, nnest = 0, insat[CL_INSMAX], ii;
+        struct px_minsn *insm = (struct px_minsn *)malloc(CL_INSMAX * sizeof *insm);
     for (b = 0; b < nb; b++) {
         memcpy(live, out + (size_t)b * w, (size_t)w * sizeof(unsigned));
         CL_STEP(2)
@@ -8859,10 +9019,13 @@ static void cleanup(struct px_mfunc *o)
        their guard and the branch goes, and with it the point where the threads meet again
        (PX_NOIFC: kept). What such an instruction writes and nothing reads after them is a value of
        the guarded stretch alone (4: it begins there). */
-    for (i = 0; i < ni && !getenv("PX_NOIFC"); i++) {
-        struct px_minsn *br = &o->i[i];
-        int ifclog = getenv("PX_IFCLOG") != 0, noguard0 = getenv("PX_IFCGUARDALL") != 0, armmax = px_isel_safe ? 8 : getenv("PX_IFCARM") ? atoi(getenv("PX_IFCARM")) : 12;
+    /* (from the last branch back: one inside an arm is taken before the one around it, which can then take the
+       arm whole - its label, which no branch names any more, is none. PX_IFCFWD: from the first, as before) */
+    for (ii = 0; ii < ni && !getenv("PX_NOIFC"); ii++) {
+        struct px_minsn *br = &o->i[i = getenv("PX_IFCFWD") ? ii : ni - 1 - ii];
+        int ifclog = getenv("PX_IFCLOG") != 0, noguard0 = getenv("PX_IFCGUARDALL") != 0, armmax = px_isel_safe ? 8 : getenv("PX_IFCARM") ? atoi(getenv("PX_IFCARM")) : 32;
         int ia[2][CL_ARM], na[2], e = -1, join = -1, lt = -1, ok = 1, g = br->guard, arm, x, q;
+        int nst = 0, stp[4], std_[4], stneg[4], starm[4];
         int un[2][CL_ARMU], us[2][CL_ARMU], nun[2];
         if (armmax > CL_ARM)
             armmax = CL_ARM;
@@ -8875,7 +9038,7 @@ static void cleanup(struct px_mfunc *o)
                 join = j;
                 break;
             }
-            if (mi->label >= 0) {
+            if (mi->label >= 0 && (refs[mi->label] > 0 || getenv("PX_IFCFWD"))) {
                 ok = 0;
                 if (ifclog)
                     fprintf(stderr, "ifc: %d: a label in the first arm after %d\n", i, na[0]);
@@ -8887,7 +9050,7 @@ static void cleanup(struct px_mfunc *o)
                 e = j;
                 break;
             }
-            if (!cl_conv(mi, g) || na[0] == armmax) {
+            if ((!cl_conv(mi, g) && !cl_nestok(mi, g)) || na[0] == armmax) {
                 ok = 0;
                 if (ifclog)
                     fprintf(stderr, "ifc: %d: first arm, %s: %.30s\n", i, na[0] == armmax ? "too long" : cl_conv(mi, -1) ? "writes the guard" : "not to be guarded", mi->text);
@@ -8911,7 +9074,7 @@ static void cleanup(struct px_mfunc *o)
                     join = j;
                     break;
                 }
-                if (j != lt && mi->label >= 0) {
+                if (j != lt && mi->label >= 0 && (refs[mi->label] > 0 || getenv("PX_IFCFWD"))) {
                     ok = 0;
                     if (ifclog)
                         fprintf(stderr, "ifc: %d: a label in the second arm after %d\n", i, na[1]);
@@ -8919,7 +9082,7 @@ static void cleanup(struct px_mfunc *o)
                 }
                 if (gone[j] || !mi->text[0])
                     continue;
-                if (!cl_conv(mi, g) || na[1] == armmax) {
+                if ((!cl_conv(mi, g) && !cl_nestok(mi, g)) || na[1] == armmax) {
                     ok = 0;
                     if (ifclog)
                         fprintf(stderr, "ifc: %d: second arm, %s: %.30s\n", i, na[1] == armmax ? "too long" : cl_conv(mi, -1) ? "writes the guard" : "not to be guarded", mi->text);
@@ -8946,6 +9109,70 @@ static void cleanup(struct px_mfunc *o)
             if (tooheavy)
                 continue;
         }
+        /* Instructions under guards of their own (an earlier if-conversion's, "@p LDG; @!p MOV r, 0"): p must be
+           written once, unguarded, by a comparison "ISETP.cc.AND p, PT, a, b, PT" earlier in the same arm, and read
+           nowhere but in the arm. That comparison then ANDs in the arm's condition, and for the instructions
+           under !p a second one, the other way round, does as well: each is under its own guard and the arm's
+           at once, and the staging steps of nwc's weight gradient kernel - a bounds check around two loads that
+           were each under one already - go without branches, as ptxas has them. (nst: how many such guards) */
+        nst = 0;
+        for (arm = 0; arm < 2 && ok; arm++)
+            for (x = 0; x < na[arm] && ok; x++) {
+                const struct px_minsn *mi = &o->i[ia[arm][x]];
+                int p = mi->guard, y, z, d = -1, ndf = 0, rd = 1;
+                if (p < 0 || p == g)
+                    continue;
+                for (y = 0; y < nst; y++)
+                    if (stp[y] == p)
+                        break;
+                if (y < nst) {
+                    if (mi->gneg)
+                        stneg[y] = 1;
+                    continue;
+                }
+                for (y = 0; y < ni && rd; y++) {
+                    const struct px_minsn *m2 = &o->i[y];
+                    int inarm = 0, isr = m2->guard == p;
+                    for (z = 0; z < m2->nop; z++)
+                        if (m2->op[z].v == p) {
+                            if (m2->op[z].def)
+                                ndf++, d = y;
+                            else
+                                isr = 1;
+                        }
+                    if (!isr || gone[y])
+                        continue;
+                    for (z = 0; z < na[arm]; z++)
+                        if (ia[arm][z] == y)
+                            inarm = 1;
+                    if (!inarm)
+                        rd = 0;
+                }
+                if (!rd || ndf != 1 || d < 0 || nst == 4) {
+                    ok = 0;
+                    break;
+                }
+                {
+                    const struct px_minsn *dm = &o->i[d];
+                    size_t tl = strlen(dm->text);
+                    for (z = 0; z < x && ia[arm][z] != d; z++)
+                        ;
+                    if (z == x || dm->guard >= 0 || strncmp(dm->text, "ISETP.", 6) || !strstr(dm->text, ".AND ") || tl < 4 || strcmp(dm->text + tl - 4, ", PT") ||
+                        dm->op[0].v != p || dm->op[0].def != 1 || dm->nop >= 9 || tl + 6 >= PX_MTEXT) {
+                        ok = 0;
+                        break;
+                    }
+                }
+                stp[nst] = p, std_[nst] = d, stneg[nst] = mi->gneg, starm[nst] = arm;
+                nst++;
+            }
+        if (!ok) {
+            if (ifclog)
+                fprintf(stderr, "ifc: %d: a guard of its own in an arm that cannot take this one too\n", i);
+            continue;
+        }
+        if (nst && nins + 2 * nst > CL_INSMAX)
+            continue;
         /* (of each arm: the units it writes before it reads them, 1, and those it reads first, 2) */
         for (arm = 0; arm < 2 && ok; arm++)
             for (x = 0; x < na[arm] && ok; x++) {
@@ -8981,7 +9208,12 @@ static void cleanup(struct px_mfunc *o)
                 /* (what only computes values of the stretch alone - written whole before anything of the
                    stretch reads them, read by nothing after it nor by the other arm before that writes
                    them - needs no guard: it then waits for no predicate. PX_IFCGUARDALL: guarded too) */
-                int free_ = !px_isel_safe && !noguard0 && cl_pure(mi) && mi->nop > 0, ndf = 0;
+                int free_ = !px_isel_safe && !noguard0 && cl_pure(mi) && mi->nop > 0, ndf = 0, y;
+                for (y = 0; y < nst; y++)
+                    if (std_[y] == ia[arm][x] || stp[y] == mi->guard)
+                        break;
+                if (y < nst)
+                    continue; /* (one of the guards of their own, or what makes one: below) */
                 for (k = 0; k < mi->nop; k++)
                     if (mi->op[k].def) {
                         int v = mi->op[k].v, wd = cl_width(o->vkind[v]), u, y, z, firstv = 1, mine = 1, livej = 0, other = 1, oread = 0, od = mi->op[k].def;
@@ -9019,6 +9251,43 @@ static void cleanup(struct px_mfunc *o)
                 mi->guard = g;
                 mi->gneg = (unsigned char)(arm == 0 ? !br->gneg : br->gneg);
             }
+        for (x = 0; x < nst; x++) {
+            struct px_minsn *dm = &o->i[std_[x]];
+            int gn = starm[x] == 0 ? !br->gneg : br->gneg, y, pn = -1;
+            size_t tl = strlen(dm->text);
+            if (stneg[x]) {
+                /* (the comparison the other way round, into a predicate of its own, after the first) */
+                struct px_minsn *nm = &insm[nins];
+                *nm = *dm;
+                nm->label = -1;
+                cl_isetp_not(nm->text);
+                pn = o->nv++;
+                o->vkind = (unsigned char *)realloc(o->vkind, (size_t)o->nv + 1);
+                o->vkind[pn] = PX_R_PRED;
+                c.ub = (int *)realloc(c.ub, ((size_t)o->nv + 1) * sizeof(int));
+                c.ub[pn] = c.nu++; /* (a unit of its own: only cl_reorder looks at units after this) */
+                nm->op[0].v = pn;
+                insat[nins++] = std_[x];
+            }
+            sprintf(dm->text + tl - 2, "%s\1%c", gn ? "!" : "", '0' + dm->nop);
+            dm->op[dm->nop].v = g;
+            dm->op[dm->nop].def = 0;
+            dm->op[dm->nop].half = 0;
+            dm->nop++;
+            if (pn >= 0) {
+                struct px_minsn *nm = &insm[nins - 1];
+                strcpy(nm->text, dm->text);
+                cl_isetp_not(nm->text);
+                nm->nop = dm->nop;
+                nm->op[nm->nop - 1] = dm->op[dm->nop - 1];
+            }
+            for (y = 0; y < na[starm[x]]; y++) {
+                struct px_minsn *mi = &o->i[ia[starm[x]][y]];
+                if (mi->guard == stp[x] && mi->gneg && pn >= 0)
+                    mi->guard = pn, mi->gneg = 0;
+            }
+            nnest++;
+        }
         refs[br->target]--;
         gone[i] = 1;
         br->text[0] = 0;
@@ -9033,6 +9302,28 @@ static void cleanup(struct px_mfunc *o)
             o->i[lt].label = -1;
         }
     }
+    if (nins) {
+        /* (the comparisons the other way round go in after the ones they turn) */
+        struct px_minsn *nw = (struct px_minsn *)malloc(((size_t)ni + (size_t)nins + 1) * sizeof *nw);
+        int *nb2 = (int *)malloc(((size_t)ni + (size_t)nins + 1) * sizeof(int));
+        unsigned char *ng = (unsigned char *)calloc((size_t)ni + (size_t)nins + 1, 1);
+        int n2 = 0, y;
+        for (i = 0; i < ni; i++) {
+            nw[n2] = o->i[i], nb2[n2] = blk[i], ng[n2] = gone[i];
+            n2++;
+            for (y = 0; y < nins; y++)
+                if (insat[y] == i) {
+                    nw[n2] = insm[y], nb2[n2] = blk[i], ng[n2] = 0;
+                    n2++;
+                }
+        }
+        free(o->i), free(blk), free(gone);
+        o->i = nw, blk = nb2, gone = ng;
+        o->ni = ni = n2;
+    }
+    if (getenv("PX_IFCLOG"))
+        fprintf(stderr, "ifc: %d guards of their own taken into arms, %d comparisons the other way round\n", nnest, nins);
+    free(insm);
     }
 #undef CL_STEP
     /* the removed ones go, but for the places of labels; where the first write of a register written by parts
@@ -9048,6 +9339,7 @@ static void cleanup(struct px_mfunc *o)
     cl_selfold(o);
     cl_lop3(o); /* (after cl_fold: an OR of a shifted value is LEA there, one instruction too) */
     cl_fabs(o);
+    cl_deadlab(o);
     cl_reorder(o, &c);
     free(gone);
     free(refs);

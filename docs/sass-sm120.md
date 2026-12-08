@@ -1078,6 +1078,49 @@ Still open: k8's staging loops (global -> bf16 -> STS) have serial address chain
 across `@P0 LDG` and the next ISETP (a read-barrier wait); ptxas uses LDG.E.CONSTANT for ld.global.nc and
 folds address constants into the LDG's offset; we do neither.
 
+### Second round (nwc/sassopt2): the weight gradient kernel's staging loops
+
+Same bench and method; cubins cached per variant (`MCUDA_CACHE`) so a measured run compiles nothing; least of
+4-5 alternating runs of 20 launches. us, own before (2e91d21) / own after / ptxas:
+
+| kernel | S=64 C=64 bf16 | S=64 C=16 bf16 |
+|---|---|---|
+| conv forward (k1) | 992 / 999 / 965 | 103 / 96 / 110 |
+| conv data grad (k7) | 867 / 875 / 853 | 84 / 83 / 97 |
+| conv weight grad (k8) | 1515 / 1370 / 1259 | 168 / 166 / 169 |
+| reductions (k2, k10) | 110, 118 / 109, 106 / 107, 106 | 27, 28 / 28, 27 / 25, 25 |
+| map (k5) | 233 / 236 / 228 | 50 / 47 / 45 |
+
+NWC_ACT=fp8 (S=64 C=64): the OMMA weight gradient k9 1932 / 1853 / 1613, forward k0 291 / 306 / 274, k6
+196 / 221 / 187 (within run-to-run noise of ~5%); k2 and k8 stay 40% under ptxas (343-350 for 561-573).
+
+What changed:
+
+- If-conversion takes arms with guards of their own (PX_NOIFCNEST): `@p LDG; @!p MOV r, 0` inside a bounds
+  check. p's single ISETP (in the arm, `.AND ... PT`) ANDs in the arm's condition, and for `@!p` users a second
+  ISETP the other way round does too. Branches are converted from the last back (PX_IFCFWD: forward, as
+  before), so an inner one goes first and its now unnamed label no longer stops the outer. RED/REDG may be
+  guarded (PX_NOIFCRED). The arm limit is 32 (PX_IFCARM; was 12). k8's second staging loop: 349 -> 337
+  instructions, 945 -> 526 stall cycles, no BSSY/BSYNC left (ptxas: 271 / 504).
+- Predicate webs (cl_pweb) are on by default (PX_NOPWEB; was opt-in PX_PWEB): the guarded loads need
+  predicates of their own to move past each other.
+- cl_reorder hoists global loads (PX_NOLDHOIST, window PX_LDHOISTW=64; 200 spills k1/k7): an LDG, and the
+  non-memory instructions feeding it, are looked for up to 64 ahead; a memory instruction may pass another
+  when both load, one is constant, or one is shared and the other global (cl_mswap).
+- cl_ldscse's table holds 256 (k8 192 -> 128 LDS, as ptxas).
+- Labels no branch names are dropped (PX_NODEADLAB); `ISETP ..., 0x0, ...` uses RZ (PX_NOISETPRZ).
+- sched.c: a key ending ", P" falls back to its ", PT" form when that one is pure (SASS_SCHED_NOPAND); a write
+  of a register the instruction also reads waits only for the RAW gap when all pending writers are pure
+  (SASS_SCHED_NORAWAW): chained ISETP stalls 15 -> 5-6.
+- Tried, opt-in: SASS_SCHED_LDORDER (LDS/LDSM complete in order: a load whose first reader also waits for a
+  later load gets no barrier, others a barrier each instead of one shared) measured even (k8 +2%, k5 -3%).
+  PX_MULADD now folds `IMAD.WIDE t, a, 0x4, RZ; IADD.64` too (k8 -24 instructions), not timed. PX_COAL
+  neutral.
+
+Still open: k8's inner loop copies LDS results into HMMA register pairs (MOV) where ptxas loads them into
+pair-aligned registers and runs PRMT in place; the staging loops are still 25% longer than ptxas's; the reductions are
+within 3% at C=64 but 10% behind at C=16; fp8 k1/k7/k9 behind by 15-50%.
+
 ## 5. External sources: what they give
 
 **redplait/denvdis** (code LGPL-2.1).

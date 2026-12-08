@@ -577,10 +577,46 @@ static int tab_key(const struct sass_insn *in, int *what)
     }
     h = hash_str(kb) & (unsigned long)(thcap - 1);
     while (th[h] >= 0) {
-        if (!strcmp(ss_tab_keys[th[h]].name, kb)) return th[h];
+        if (!strcmp(ss_tab_keys[th[h]].name, kb)) break;
         h = (h + 1) & (unsigned long)(thcap - 1);
     }
-    return -1;
+    {
+        /* A comparison that ANDs in a predicate ("ISETP.GE.AND P0, PT, R2, 0x0, P0") takes as long as the one
+           that does not: ptxas seldom writes the first and the table has no readers of it, so it drained
+           (stall 15 and a yield) - three after each other in each staging step of nwc's weight gradient
+           kernel. Where the shape with PT there is known as arithmetic, it stands for this one.
+           SASS_SCHED_NOPAND. */
+        int k0 = th[h];
+        size_t l = strlen(kb);
+        if ((k0 < 0 || !ss_tab_keys[k0].pure) && l > 3 && !strcmp(kb + l - 3, ", P") && l + 2 < sizeof kb && !getenv("SASS_SCHED_NOPAND")) {
+            unsigned long h2;
+            strcpy(kb + l, "T");
+            h2 = hash_str(kb) & (unsigned long)(thcap - 1);
+            while (th[h2] >= 0) {
+                if (!strcmp(ss_tab_keys[th[h2]].name, kb)) {
+                    if (ss_tab_keys[th[h2]].pure) return th[h2];
+                    break;
+                }
+                h2 = (h2 + 1) & (unsigned long)(thcap - 1);
+            }
+            kb[l] = 0;
+        }
+        return k0;
+    }
+}
+
+/* a comparison into a predicate (the key's mnemonic): ISETP, FSETP */
+/* a load from shared memory whose results come in order with the others' (LDS, LDSM) */
+static int shmem_ld(const struct sass_insn *in)
+{
+    const char *n = sass_classes[in->cls].name;
+    return !strncmp(n, "LDS", 3) && strncmp(n, "LDSTS", 5);
+}
+
+static int setp_like(const char *name)
+{
+    const char *sp = strchr(name, ' ');
+    return sp && (!strncmp(sp + 1, "ISETP.", 6) || !strncmp(sp + 1, "FSETP.", 6));
 }
 
 /* the smallest gap ptxas left between producer p and a use of kind type in c; -1: never seen */
@@ -1166,6 +1202,8 @@ int ss_schedule(struct sp_func *f, long *nstalled)
     int mmaanti = getenv("SASS_SCHED_MMAANTI") ? atoi(getenv("SASS_SCHED_MMAANTI")) : 8;
     int sjoin = getenv("SASS_SCHED_NOJOIN") ? 0 : getenv("SASS_SCHED_JOIN") ? atoi(getenv("SASS_SCHED_JOIN")) : 2; /* (see below) */
     int shb = getenv("SASS_SCHED_NOSHB") == 0, shw = -1, shr = -1; /* (the barriers the loads from shared memory share) */
+    int ldord = 0;
+    unsigned char *nobarld = 0;
     unsigned char *keep = (unsigned char *)calloc((size_t)f->n + 1, 1), *ctls;
     /* A forward BRA closes nothing: the barriers held go to its target with it (the instruction there that
        meets the register waits) and on along the line behind it, and the results on their way get what
@@ -1250,6 +1288,64 @@ int ss_schedule(struct sp_func *f, long *nstalled)
     for (j = 0; j < f->n; j++)
         if (f->v[j].id >= 0 && f->v[j].id < f->nextid) ixof[f->v[j].id] = j;
     lw_ixof = ixof;
+    /* Loads from shared memory (LDS, LDSM) bring their results in the order they were issued: what waits for one
+       has all those before it too. A load needs no barrier of its own when the first instruction that reads its
+       result also reads a later load's, and waits for that (ptxas: of ultra's conv kernels' 840 LDSM 430 have a
+       barrier). Those that do get one each while there are some free, not the one the loads before them share:
+       nwc's weight gradient kernel had every LDS of its products on one barrier, and each HMMA waited for all
+       the loads issued so far. Where the first reader is not in the straight line (a branch, BAR, a label
+       first), the load keeps its barrier. Only with SASS_SCHED_LDORDER: nwc's kernels measured even with it
+       (k8 +2%, k5 -3%, within the noise). */
+    ldord = getenv("SASS_SCHED_LDORDER") != 0 && !nobar;
+    nobarld = (unsigned char *)calloc((size_t)f->n + 1, 1);
+    if (ldord) {
+        unsigned char *istgt = (unsigned char *)calloc((size_t)f->n + 1, 1);
+        for (j = 0; j < f->n; j++)
+            if (f->v[j].tgt >= 0 && f->v[j].tgt <= f->nextid && ixof[f->v[j].tgt] >= 0) istgt[ixof[f->v[j].tgt]] = 1;
+        for (j = 0; j < f->n; j++) {
+            const struct sass_insn *in = &f->v[j].in;
+            int k2, d2, m2, u2, younger = 0, found = 0;
+            if (in->cls < 0 || !shmem_ld(in) || !rus[j].nd || in->pg != 7) continue;
+            for (k2 = j + 1; k2 < f->n && !found; k2++) {
+                const struct sass_ru *r2 = &rus[k2];
+                int reads = 0, writes = 0, ry = 0;
+                if (istgt[k2] || ctls[k2]) break;
+                for (u2 = 0; u2 < r2->nu; u2++)
+                    for (m2 = 0; m2 < r2->use[u2].w; m2++)
+                        for (d2 = 0; d2 < rus[j].nd; d2++) {
+                            int q2;
+                            for (q2 = 0; q2 < rus[j].def[d2].w; q2++)
+                                if (slot_of(&r2->use[u2], m2) == slot_of(&rus[j].def[d2], q2)) reads = 1;
+                        }
+                for (u2 = 0; u2 < r2->nd; u2++)
+                    for (m2 = 0; m2 < r2->def[u2].w; m2++)
+                        for (d2 = 0; d2 < rus[j].nd; d2++) {
+                            int q2;
+                            for (q2 = 0; q2 < rus[j].def[d2].w; q2++)
+                                if (slot_of(&r2->def[u2], m2) == slot_of(&rus[j].def[d2], q2)) writes = 1;
+                        }
+                if (reads) {
+                    /* (does it read a later load's result too, one that is still on its way) */
+                    int y;
+                    for (y = j + 1; y < k2 && !ry; y++) {
+                        if (f->v[y].in.cls < 0 || !shmem_ld(&f->v[y].in) || f->v[y].in.pg != 7) continue;
+                        for (u2 = 0; u2 < r2->nu && !ry; u2++)
+                            for (m2 = 0; m2 < r2->use[u2].w && !ry; m2++)
+                                for (d2 = 0; d2 < rus[y].nd && !ry; d2++) {
+                                    int q2;
+                                    for (q2 = 0; q2 < rus[y].def[d2].w; q2++)
+                                        if (slot_of(&r2->use[u2], m2) == slot_of(&rus[y].def[d2], q2)) ry = 1;
+                                }
+                    }
+                    younger = ry;
+                    found = 1;
+                } else if (writes)
+                    break;
+            }
+            if (found && younger) nobarld[j] = 1;
+        }
+        free(istgt);
+    }
     imps = (struct imp **)calloc((size_t)f->n + 1, sizeof *imps);
     c.f = f;
     c.pd = (struct pend *)malloc(NSLOT * sizeof *c.pd);
@@ -1382,6 +1478,11 @@ int ss_schedule(struct sp_func *f, long *nstalled)
                         sass_print(in, 0, t2);
                         fprintf(stderr, "UNSEEN %d\t%s\t->\t%s\n", ru.use[u].pos, t1, t2);
                     }
+                    if (g < 0 && isp && q->key[i] >= 0 && ss_tab_keys[q->key[i]].pure && setp_like(ss_tab_keys[q->key[i]].name) && key >= 0 &&
+                        setp_like(ss_tab_keys[key].name) && !getenv("SASS_SCHED_NOPAND"))
+                        g = 6; /* (a comparison that ANDs in the predicate another one made: ptxas has ISETP read SEL's
+                                  predicate at 5; any_gap is the branch's 13 and 2, and a chain of four bounds checks of
+                                  nwc's weight gradient kernel had 15 cycles between each two) */
                     g = g >= 0 ? g : (isp && !ismma) || nobar || kmma[q->key[i] < 0 ? ss_tab_nkeys : q->key[i]] ? any_gap(q->key[i]) : GAP_ANY;
                     want(&c, q->t[i], q->key[i] >= 0 && kmma[q->key[i]] ? g : cap(g), q->ix[i]);
                 }
@@ -1390,8 +1491,20 @@ int ss_schedule(struct sp_func *f, long *nstalled)
         for (u = 0; u < ru.nd; u++)
             for (k = 0; k < ru.def[u].w; k++) {
                 struct pend *q = &c.pd[slot_of(&ru.def[u], k)];
+                int alsoread = 0, u2, k2, skipw = 0;
                 if (q->told >= 0) want(&c, q->told, 0, q->oix);
-                for (i = 0; i < q->n; i++) {
+                /* (what it also reads is there before it issues, by the gap above: its own write comes later than
+                   the one before. The WAW gap of a pair never seen is any_gap, 15: "ISETP.GE.AND P0, PT, R2, RZ, P0"
+                   after another that wrote P0 waited so. SASS_SCHED_NORAWAW) */
+                for (u2 = 0; u2 < ru.nu && !alsoread; u2++)
+                    for (k2 = 0; k2 < ru.use[u2].w; k2++)
+                        if (slot_of(&ru.use[u2], k2) == slot_of(&ru.def[u], k)) alsoread = 1;
+                if (alsoread && isp && !getenv("SASS_SCHED_NORAWAW")) {
+                    for (i = 0; i < q->n; i++)
+                        if (q->key[i] < 0 || !ss_tab_keys[q->key[i]].pure) break;
+                    skipw = i == q->n;
+                }
+                for (i = 0; i < q->n && !skipw; i++) {
                     int g = gap_of(q->key[i], key, pair_type(SS_T_W, &ru.def[u], k, q->pk[i]));
                     g = g < 0 ? any_gap(q->key[i]) : g;
                     want(&c, q->t[i], q->key[i] >= 0 && kmma[q->key[i]] ? g : cap(g), q->ix[i]);
@@ -1447,6 +1560,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
             if (isb) {
                 int kb = key >= 0 ? ss_tab_keys[key].bar : 0;
                 if (rres == 2) need[nneed++] = 1;
+                else if (ru.nd && nobarld[j]) ;                                   /* (a later load's barrier stands for it) */
                 else if (ru.nd) need[nneed++] = 0;                                /* its result */
                 else if (kb & 1) need[nneed++] = 2;                               /* a write barrier for no register */
                 if (rres != 2 && late_writer(f, j, rus, ctls)) need[nneed++] = 1;
@@ -1459,7 +1573,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
                    (of ultra's conv kernels' 840 LDSM 430 have one, and none a read barrier); here every load had
                    one or two of its own, a batch of four fragments and their scales held more than the six there
                    are, and the oldest was waited for where it was not needed yet. SASS_SCHED_NOSHB: as before. */
-                int shl = shb && !strncmp(sass_classes[in->cls].name, "LDS", 3) && (need[i] & 15) < 2;
+                int shl = shb && !ldord && !strncmp(sass_classes[in->cls].name, "LDS", 3) && (need[i] & 15) < 2;
                 int *sh = (need[i] & 15) == 1 ? &shr : &shw;
                 if (shl && *sh >= 0 && (pending & ~w) >> *sh & 1 && !((set | resv) >> *sh & 1)) {
                     b = *sh;
@@ -1594,7 +1708,8 @@ int ss_schedule(struct sp_func *f, long *nstalled)
                     q->told = -1;
                 }
                 if (isb) {
-                    wmask[slot_of(&ru.def[u], k)] = (unsigned char)(1u << (rres == 2 ? in->rbar : in->wbar));
+                    unsigned bb = rres == 2 ? in->rbar : in->wbar;
+                    wmask[slot_of(&ru.def[u], k)] = (unsigned char)(bb < 6 ? 1u << bb : 0);
                     continue;
                 }
                 if (q->n == NPEND) {
@@ -1716,6 +1831,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
     free(c.cs);
     free(c.fixed);
     free(keep);
+    free(nobarld);
     free(rus);
     free(ctls);
     return 0;

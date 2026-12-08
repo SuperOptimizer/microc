@@ -50,7 +50,7 @@ static int px_compile1(const struct px_module *m, const struct px_func *f, struc
     if (!(o = px_isel(m, f, err)))
         return 0;
     raok = px_ra(o, err);
-    if (!raok && !px_isel_safe && getenv("PX_PWEB")) {
+    if (!raok && !px_isel_safe && px_pweb_on()) {
         /* (conditions that are kept and not made again are predicates alive longer, and there are seven:
            first without that - px_isel_nopweb stays for whatever else is tried for this kernel) */
         px_mfree(o);

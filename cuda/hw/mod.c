@@ -3088,6 +3088,54 @@ static int pre_spawn(int n, double t0)
     return 1;
 }
 
+/* __mcuda_precompile (mcuda.h): the kernels of one module record that the caches do not hold, those of index part (mod
+   parts) in the module's list largest first, compiled here, in this thread, as MCUDA_PRECOMPILE's workers do: into
+   mcuda's cache, or (kernels loaded whole) into the driver's. The driver compiles one program at a time in a process, so a
+   program with a large module at run time (a JIT's) starts itself again `parts` times, each child calling this with its
+   part, and launches after they finish. Returns the kernels of its part (those found in a cache too); -1 without a device. */
+static int mod_of(struct __mcuda_module *m);
+int __mcuda_precompile(struct __mcuda_module *m, int part, int parts)
+{
+    PreJob *L = 0;
+    int n = 0, cap = 0, k, mi, made = 0;
+    if (!m || parts < 1 || part < 0 || part >= parts || hw_enter())
+        return -1;
+    hw_lock();
+    mi = mod_of(m);
+    index_mod(mi);
+    for (k = 0; k < mods[mi].nitems; k++) {
+        const Item *it = &mods[mi].items[k];
+        if (it->kind != IT_ENTRY)
+            continue;
+        if (n == cap) {
+            cap = cap ? cap * 2 : 256;
+            L = (PreJob *)xrealloc(L, (size_t)cap * sizeof *L);
+        }
+        L[n].mod = mi;
+        L[n].item = k;
+        L[n++].size = (long)(it->e - it->b);
+    }
+    hw_unlock();
+    if (n > 1)
+        qsort(L, (size_t)n, sizeof *L, pre_cmp);
+    for (k = part; k < n; k += parts) {
+        Job J;
+        hw_lock();
+        job_prep(&J, L[k].mod, L[k].item);
+        hw_unlock();
+        if (!J.r && !job_dump(&J)) {
+            made++;
+            if (job_whole(&J))
+                pre_whole(&J);
+            else if (J.have_path && access(J.path, R_OK) != 0)
+                pre_link(&J);
+        }
+        job_free(&J);
+    }
+    free(L);
+    return made;
+}
+
 void hw_precompile(int n)
 {
     pthread_t th[64];
@@ -3241,7 +3289,12 @@ static Fn *fn_get(struct __mcuda_module *m, const char *kernel, int *err)
     f->dev = dev;
     hw.FuncGetAttribute(&v, 8 /* MAX_DYNAMIC_SHARED_SIZE_BYTES */, f->f);
     f->maxdyn = (unsigned)v;
-    f->fmask = mcuda_facts(mods[g->mod].m->ptx, kernel, f->fact); /* (the unit that defines it: not always the launching one) */
+    {
+        /* (the unit that defines it: not always the launching one), read from where its definition starts: from the start of
+           the unit's text, a JIT's module of 4850 kernels (57 MB) spent 70 s in this search over a program's first launches */
+        const int len = (int)strlen(kernel), k = lookup(&mods[g->mod], kernel, len);
+        f->fmask = mcuda_facts(k > 0 && mods[g->mod].items[k - 1].b ? mods[g->mod].items[k - 1].b : mods[g->mod].m->ptx, kernel, f->fact);
+    }
     nfns++;
     return f;
 }

@@ -199,6 +199,10 @@ test-hwflags: cuda
 test-hwgraph: cuda
 	@sh tests/hwgraph.sh build/stage$(STAGE)
 
+# __mcuda_precompile of a module made at run time, on a card (tests/hwpre.sh; opt-in like test-hwflags)
+test-hwpre: cuda
+	@sh tests/hwpre.sh build/stage$(STAGE)
+
 # kernel names (tests/mangle.sh): the Itanium C++ ABI's, as nvcc writes them, so profiles of mcc and nvcc builds match
 test-mangle: cuda
 	@sh tests/mangle.sh build/stage$(STAGE)

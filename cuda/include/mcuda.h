@@ -47,6 +47,13 @@ void __mcuda_register(struct __mcuda_module *m);
 int __mcuda_launch(struct __mcuda_module *m, const char *kernel, const unsigned grid[3], const unsigned block[3],
                    unsigned long shared_bytes, void *stream, void **args);
 
+/* Compiles the kernels of module m that are index part (mod parts) of its kernels, largest first, into the run time's
+   caches, in the calling thread, and returns how many kernels its part had (-1: no device; the CPU's run time: 0). NVIDIA's
+   driver compiles one program at a time in a process, so a program that makes a large module while it runs (a JIT)
+   gets it compiled side by side by starting `parts` processes, each calling this for its part, before its first
+   launch of the module, which then finds every kernel in the caches. */
+int __mcuda_precompile(struct __mcuda_module *m, int part, int parts);
+
 /* Host address of the device global (a PTX .global or .const) `name` of module m, which is also its device
    address; 0 if the module has none (or does not parse). cudaMemcpyToSymbol and friends take this address. */
 void *__mcuda_symbol(struct __mcuda_module *m, const char *name);

@@ -171,6 +171,18 @@ static int reg_limit(const struct px_func *f)
     return lim < 16 ? 16 : (int)lim;
 }
 
+/* (for cl_lsched: the limit of the directives, not px_compile's tries with fewer - the order would be made for
+   those, and the try with fewer kept for having no more instructions, the loads waiting each for itself again) */
+int px_ra_limit(const struct px_func *f)
+{
+    int keep = px_ra_maxreg, r;
+    if (!getenv("PX_LS_TIGHT"))
+        px_ra_maxreg = 0;
+    r = reg_limit(f);
+    px_ra_maxreg = keep;
+    return r;
+}
+
 /* May a register that is read for the last time at instruction mi be the one mi writes v to? The machine
    reads an instruction's registers before it writes: yes when mi only reads u and only writes v. (Not for a
    matrix product, LDSM or an atomic update, which ptxas is not seen to do it for.) PX_RA0: never. */
@@ -3395,7 +3407,8 @@ static int pipe_of(const char *t)
 /* More of the integer work onto the multiply-add pipe, as ptxas does where the other pipe is the busier: a copy
    is IMAD.MOV.U32 d, RZ, RZ, a; a sum of two registers IMAD.IADD d, a, 0x1, b; LEA d, a, b, s is IMAD d, a, 2^s,
    b. nwc's fp8 weight gradient kernel has 4151 instructions for the ALU pipe and 760 for the other in its loop
-   (ptxas 2985 and 941), and is that much slower. Each is kept only where it assembles. PX_NOPIPE2 */
+   (ptxas 2985 and 941), and is that much slower. Each is kept only where it assembles. Only with PX_PIPE2: without
+   it the fp8 stores were 3-4% faster and the rest within 1% (round 4) */
 static int pipe_alt(struct px_mfunc *o, struct px_minsn *mi)
 {
     char keep[PX_MTEXT], line[PX_MTEXT + 80];
@@ -3457,7 +3470,7 @@ static void ra_pipe(struct px_mfunc *o)
             char *e;
             long k;
             if (strncmp(mi->text, "SHF.L.U32 \1" "0, \1" "1, 0x", 18)) {
-                if (!getenv("PX_NOPIPE2") && pipe_alt(o, mi))
+                if (getenv("PX_PIPE2") && pipe_alt(o, mi))
                     na--, nf++, nconv++;
                 continue;
             }

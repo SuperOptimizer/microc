@@ -1173,6 +1173,86 @@ between). Hoisting does not reach across cl_reorder's 600-instruction stretch li
 sched.c cost about 12% on ptxas's own code for that kernel (measured by re-scheduling ptxas's cubin). For the bf16
 weight gradient the reverse holds: ptxas's code with our control bits is 8% faster than with ptxas's.
 
+### Fourth round (nwc/sassopt4): a list scheduler, MMA latencies, and the PTX in front
+
+Measured on an RTX 5060 Ti (shared with other jobs) with nwc's examples/convbench, `NWC_GEMM=bf16`,
+`NWC_ACT` f32 / fp8 / mx4 as marked, `NWC_PROFILE=1` kernel times, the least of 3 interleaved runs, one schedule
+per configuration for all three (nwc's schedule cache is keyed by the graph, not the compiler). Own before (main
+e27760a) -> own after / ptxas on the PTX of this branch's mcc, us, and after against ptxas:
+
+| kernel | P64 C16 | P64 C32 | P64 C64 | P128 C32 |
+|---|---|---|---|---|
+| conv fwd bf16 (f32) | 198 -> 162 / 160 (+1%) | 400 -> 350 / 374 (-6%) | 1403 -> 1305 / 1233 (+6%) | 3017 -> 2613 / 2803 (-7%) |
+| conv fwd mx4f8 (mx4) |  | 147 -> 143 / 129 (+11%) |  |  |
+| conv fwd mxf8 (fp8) | 68 -> 65 / 56 (+16%) | 128 -> 124 / 117 (+6%) | 477 -> 470 / 443 (+6%) | 1106 -> 1126 / 934 (+21%) |
+| conv wgrad bf16 (f32) | 165 -> 150 / 172 (-13%) | 664 -> 526 / 470 (+12%) | 1854 -> 1630 / 1581 (+3%) | 5317 -> 4477 / 4217 (+6%) |
+| conv wgrad bf16 (fp8) | 222 -> 184 / 130 (+42%) | 565 -> 538 / 422 (+27%) | 2332 -> 2187 / 1626 (+35%) | 5373 -> 4281 / 3058 (+40%) |
+| conv wgrad bf16 (mx4) |  | 595 -> 550 / 429 (+28%) |  |  |
+| fp8 store | 89 -> 60 / 55 (+9%) | 149 -> 118 / 115 (+3%) | 287 -> 247 / 230 (+7%) | 1136 -> 925 / 897 (+3%) |
+| map |  |  | 357 -> 353 / 350 (+1%) |  |
+| mx4 store |  | 152 -> 116 / 110 (+5%) |  |  |
+
+The weight-convert kernels (convw, a few us) stay 1.5-1.8x ptxas's. During the round each change was also timed
+alone by putting cubins in place of a kernel's in one MCUDA_CACHE (MCUDA_PROFILE=10, the same PTX for all):
+the list scheduler took the bf16 forward conv from 1479 to 1383 (C=16) and 14978 to 13155 (C=64; ptxas
+12327), turning the FMA-pipe copies off took the fp8 stores 2-4% down.
+
+What changed in the SASS back end:
+
+- cl_lsched (PX_SCHEDV=4, now the default for kernels with 16-bit matrix products): a list scheduler for
+  cl_reorder's stretches (up to 4000 instructions, PX_STRETCHMAX) with an edge per register-unit dependence
+  (RAW by the scheduler's own latencies, global loads 400 cycles - PX_LS_LATG - shared 30 - PX_LS_LATS),
+  memory order by cl_mswap, and the registers alive counted per 32-bit unit (cl_ulive: a backward liveness of
+  units where any write ends a unit's life). Its priority: the cones of the next 8 loads (PX_LS_K) - what
+  computes their addresses - first while the pressure stays 16 below the limit (PX_LS_SOFT); then source
+  order, the ready first; at the limit (the RA limit less 16, PX_LS_MARGIN) the instruction that frees most.
+  On the C=16 bf16 forward kernel the global loads are 98 instructions from their first reader (median) where
+  they were 33; ptxas: 155.
+- px_compile makes both orders for such a kernel and keeps the list scheduler's unless its stall sum (sched.c's
+  schedule, straight through) is more than 110% of order 3's (PX_LS_PICK): with the new PTX the bf16 and fp8
+  weight gradients at C=32/64 were 8-10% slower in the list order, their stall sums 19-20% higher; where the
+  sums were within a few percent, the list order was the faster in every kernel timed. Compile time doubles for
+  these kernels.
+- The limit it schedules to is the one that lets as many blocks run as the order of PX_SCHEDV=3 would
+  (px_compile makes that order first, PX_LS_NOOCC): unbounded, fp8 dconv went from 140 registers to 252,
+  three blocks to two. Where its order does not fit the registers at all, px_compile tries order 3 before
+  giving up the load hoisting (px_isel_nols): the fp8 weight gradient had gone without `.minnctapersm` at 146
+  registers, 1.5 times the time. (PX_LS_NOSPILL also gives up an order that fits only with
+  spills where order 3 had none; not by default: the C=32 bf16 conv spills 36 times in the list order and is
+  9% faster than in order 3.)
+- sched.c: a dependent HMMA.16816.F32 reading the accumulator another wrote waits 29 cycles
+  (SASS_SCHED_MMADEP; the table had 40), and a load may overwrite an MMA's operand registers 1 cycle after
+  it (SASS_SCHED_MMALDANTI; was 10). Rescheduling ptxas's own C=16 forward kernel: stall sum 2282 -> 1954
+  (ptxas 1855).
+- cl_fold: `IMAD t, x, c, RZ` (or a shift) added to b is `IMAD r, x, +-c, b`, whatever else reads t; 98 in
+  the C=16 forward kernel (PX_NOFOLDMU).
+- `IMAD.WIDE t, a, b, RZ; IADD.64 r, t, c` -> `IMAD.WIDE r, a, b, c` is on (PX_NOMULADD to leave it).
+- PX_SCHEDS2R (off): S2R of %tid / %ctaid do not end a stretch. With it and the IMAD fold above, nwc's act_quant
+  test (mx4+sr gn 4->80->24, bf16) gets a wrong weight gradient (an illegal address with PX_SCHEDV=3); either
+  alone passes. The cause is not found yet.
+- ra_pipe (round 3's moves of MOV / IADD / LEA to the FMA pipe) is off, PX_PIPE2 to have it: without it the fp8
+  stores were 3-4% faster, the rest within 1%. Its copies were `IMAD.U32 d, RZ, RZ, a`, a form ptxas does not
+  write for sm_120 and for which sched.c had 11-15 cycle stalls.
+- `shr.b32` (nwc's fp8 pair decoder writes it in an asm) is selected: nwc's tests did not run with own code.
+
+In the C front end (mcc's PTX, which ptxas reads too):
+
+- `rem x, +-1` is 0; device code keeps `x * c` a multiplication (the shift-and-add forms were for x86;
+  MCC_DEVMULSH). The C=16 forward kernel: ptxas 896 -> 848 instructions, ours 1020 -> 978.
+- A choice between truth values is a truth value (ir_is_bool), `b && 1`-like ands with a comparison the
+  ranges decide are dropped, and `bool | 1` / `(x | c) != 0` fold to 1: nwc's `!sr || ...` in the fp8 rounding
+  was a branch never taken, 32 times in convw mxf8.
+- A tree of more than two comparisons read twice is held in a register (selp) instead of made again at each
+  reader (MCC_PTREE2).
+- For reference, nvcc's PTX for the C=16 forward kernel through ptxas is 1040 instructions (mcc's: 848).
+
+Still open: own is still behind ptxas on the fp8 path's weight gradient (+27-42%: its staging of fp8 pairs,
+2272 instructions where ptxas has 2112, and twice the stalls between them), the block-scaled fp8 conv (+6-21%),
+the C=64 forward conv (+6%, 36-82 spills in the list order at 126 registers) and the converts, so ptxas stays the
+default. PX_SCHEDS2R's wrong result above; mcc's PTX keeps a 128-byte local array in convw mxf8 (32 LDL, ptxas
+promotes it); a guarded 64-bit grid-stride loop in the fp8 stores whose range is not seen (the sign corrections
+of / and % by 64 stay).
+
 ## 5. External sources: what they give
 
 **redplait/denvdis** (code LGPL-2.1).

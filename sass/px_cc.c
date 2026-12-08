@@ -29,12 +29,61 @@ static int cc_ldl, cc_s2r; /* px_compile1's: the loads from the frame and the S2
 static double cc_wfr; /* (and its loads and stores of the frame, each 8 times for every loop around it) */
 
 static int px_compile1b(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err);
+static int px_cc_force3; /* px_compile1: the order of PX_SCHEDV=3 for all of this function */
 
 /* Where nothing fits the registers .maxntid and .minnctapersm leave - the matrix products' packs are not put
    in the frame, and nwc's bf16 conv kernel for 64 -> 48 channels has 156 of their registers alive at once for
    78 (256 threads, 3 blocks) - once more without .minnctapersm: a hint of how many blocks should run at once,
    which ptxas keeps to by spilling the products' sums; here fewer blocks run. PX_NOMINCTATRY. */
+/* the cycles the code stalls for, as sched.c schedules it, straight through (loops not weighed) */
+static long px_stallsum(const struct px_code *c)
+{
+    struct sass_insn *in = (struct sass_insn *)malloc(((size_t)c->n + 1) * sizeof *in);
+    long s = 0, ns = 0;
+    int j;
+    memcpy(in, c->in, (size_t)c->n * sizeof *in);
+    ss_schedule_insns(in, c->tgt, c->n, &ns);
+    for (j = 0; j < c->n; j++)
+        s += (long)in[j].stall;
+    free(in);
+    return s;
+}
+
+static int px_compile1c(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err);
+
+/* The list scheduler's order (PX_SCHEDV=4) and that of PX_SCHEDV=3 are both made, and the first is kept unless its
+   stall sum is more than PX_LS_PICK percent (110) of the other's: nwc's bf16 weight gradient at C=64 was 10% slower
+   with it, its stall sum 19% higher; where the sums are within some percent, the list order was the faster one in
+   every kernel timed. Only where PX_SCHEDV is not set. */
 static int px_compile1(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err)
+{
+    struct px_code c3;
+    const char *err3 = 0;
+    long s4, s3;
+    int r, r3, pick = getenv("PX_LS_PICK") ? atoi(getenv("PX_LS_PICK")) : 110;
+    if (getenv("PX_SCHEDV") || px_isel_schedv(f) != 4 || pick <= 0)
+        return px_compile1c(m, f, out, err);
+    r = px_compile1c(m, f, out, err);
+    if (!r)
+        return 0;
+    px_cc_force3 = 1;
+    r3 = px_compile1c(m, f, &c3, &err3);
+    px_cc_force3 = 0;
+    if (!r3)
+        return r;
+    s4 = px_stallsum(out);
+    s3 = px_stallsum(&c3);
+    if (getenv("PX_LSLOG"))
+        fprintf(stderr, "px: %s: stall sums: list order %ld, order 3 %ld\n", f->name, s4, s3);
+    if (s4 * 100 > s3 * pick) {
+        px_code_free(out);
+        *out = c3;
+    } else
+        px_code_free(&c3);
+    return r;
+}
+
+static int px_compile1c(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err)
 {
     int r;
     px_ra_nomincta = 0;
@@ -49,9 +98,19 @@ static int px_compile1(const struct px_module *m, const struct px_func *f, struc
     return r;
 }
 
+/* the loads and stores of local memory in o (spills and the PTX's own .local variables) */
+static int px_nlocal(const struct px_mfunc *o)
+{
+    int i, n = 0;
+    for (i = 0; i < o->ni; i++)
+        n += !strncmp(o->i[i].text, "LDL", 3) || !strncmp(o->i[i].text, "STL", 3);
+    return n;
+}
+
 static int px_compile1b(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err)
 {
     static char errbuf[400];
+    int nls3 = -1;
     struct px_mfunc *o;
     int j, n = 0, pre, *pos, *labpos, ok = 0, reach = 0, raok, noweb = 0;
     char line[PX_MTEXT + 80];
@@ -69,9 +128,51 @@ static int px_compile1b(const struct px_module *m, const struct px_func *f, stru
     px_isel_nopweb = 0;
     px_isel_noweb = 0;
     px_isel_noldhoist = 0;
+    px_isel_nols = px_cc_force3;
+    px_isel_lsrmax = 0;
+    if (px_isel_schedv(f) == 4 && !px_cc_force3 && f->maxntid[0] && !getenv("PX_LS_NOOCC")) {
+        /* (the list scheduler keeps more alive than the order of PX_SCHEDV=3, up to the limit: fp8 dconv mxf8 at
+           128 threads went from 140 registers to 252, three blocks at once to two. That order is made first and
+           the scheduler held to the registers that let as many blocks run as with it. PX_LS_NOOCC) */
+        long thr = (long)f->maxntid[0] * (f->maxntid[1] ? f->maxntid[1] : 1) * (f->maxntid[2] ? f->maxntid[2] : 1), nb;
+        thr = (thr + 63) / 64 * 64; /* (as reg_limit counts them) */
+        px_isel_nols = 1;
+        if ((o = px_isel(m, f, err)) != 0) {
+            if (px_ra(o, err) && o->nregs > 0) {
+                nls3 = px_nlocal(o);
+                nb = 65536 / (thr * ((o->nregs + 2 + 7) / 8 * 8));
+                if (nb > 0)
+                    px_isel_lsrmax = (int)(65536 / (thr * nb) / 8 * 8 - 2);
+                if (getenv("PX_LSLOG"))
+                    fprintf(stderr, "px: %s: order 3 %d registers, %ld blocks: at most %d\n", f->name, o->nregs, nb, px_isel_lsrmax);
+            }
+            px_mfree(o);
+        }
+        px_isel_nols = 0;
+    }
     if (!(o = px_isel(m, f, err)))
         return 0;
     raok = px_ra(o, err);
+    if (!raok && getenv("PX_RETRYLOG"))
+        fprintf(stderr, "px: %s: first try: %s\n", f->name, *err ? *err : "?");
+    if (raok && px_isel_lsused && nls3 >= 0 && px_nlocal(o) > nls3 && getenv("PX_LS_NOSPILL")) {
+        /* (PX_LS_NOSPILL: the scheduler's order is given up where it fits only with spills and order 3 had none.
+           Not by default: the C=32 bf16 conv spills 36 times in it and is 9% faster than in order 3; px_compile1
+           weighs the two by their stall sums) */
+        if (getenv("PX_LSLOG"))
+            fprintf(stderr, "px: %s: the list order spills (%d local accesses, order 3 %d): order 3\n", f->name, px_nlocal(o), nls3);
+        raok = 0;
+    }
+    if (!raok && !px_isel_safe && px_isel_lsused) {
+        /* (the list scheduler's order did not fit: the stretches in the order of PX_SCHEDV=3 before anything else
+           is given up - fp8 dconv-wgrad at 288 threads, 2 blocks went without .minnctapersm at 146 registers,
+           half as many blocks and 1.5 times the time. px_isel_nols stays for whatever else is tried) */
+        px_mfree(o);
+        px_isel_nols = 1;
+        if (!(o = px_isel(m, f, err)))
+            return 0;
+        raok = px_ra(o, err);
+    }
     if (!raok && !px_isel_safe && !getenv("PX_NOHOISTRETRY")) {
         /* (global loads hoisted ahead hold their registers longer: nwc's direct conv forward kernel loads its
            eight A fragments of four ahead of the products, 144 alive for 126, and the next tries took the

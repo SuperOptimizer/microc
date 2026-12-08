@@ -1024,6 +1024,17 @@ static void pred_into(u32 v, int n, int root)
     }
 }
 
+/* how many comparisons a tree of truth values reads (more than depth: depth + 1) */
+static int pred_leaves(u32 v, int depth)
+{
+    Ins *i;
+    v = RV(v);
+    i = &PF->ins[v];
+    if ((i->op == OP_AND || i->op == OP_OR) && depth > 0)
+        return pred_leaves(i->a, depth - 1) + pred_leaves(i->b, depth - 1);
+    return 1;
+}
+
 /* Is v the result of a comparison, or an "and" or "or" of such? */
 static int pred_bool(u32 v, int depth)
 {
@@ -5877,6 +5888,12 @@ static void range_fold(Func *f)
                 ir_replace(f, v, a);
             else if ((i->op == OP_ADD || i->op == OP_OR || i->op == OP_XOR) && a < n && zero[a] == 1)
                 ir_replace(f, v, b);
+            /* (a truth value and one known true is the truth value: "inb && ch < 16" with ch known below 16 was an
+               and of 1 and a compare with 0 at every reader of inb, which then had a register) */
+            else if (i->op == OP_AND && i->ty == IT_I32 && b < n && zero[b] == 3 && ir_is_bool(f, a, 8))
+                ir_replace(f, v, a);
+            else if (i->op == OP_AND && i->ty == IT_I32 && a < n && zero[a] == 3 && ir_is_bool(f, b, 8))
+                ir_replace(f, v, b);
         }
         for (v = 1; v < n; v++)
             if (zero[v]) {
@@ -6593,7 +6610,10 @@ void ptx_gen(Func *f, Obj *o, int entry)
         Ins *i = &f->ins[v];
         if (!used[v] || !i->blk || !live[i->blk] || (i->op != OP_AND && i->op != OP_OR) || !pred_bool(v, 8))
             continue;
-        ptree[v] = nuse[v] < 255 && nuse[v] == cuse[v] && cuse[v] <= 2 ? 2 : 1;
+        /* (read twice, a tree of more than two comparisons is better held: nwc's bounds check of five, read by the
+           two halves of each staged pair, was ten ISETP and the ands where one SEL and two compares do.
+           MCC_PTREE2: as before) */
+        ptree[v] = nuse[v] < 255 && nuse[v] == cuse[v] && (cuse[v] == 1 || (cuse[v] == 2 && (getenv("MCC_PTREE2") || pred_leaves(v, 8) <= 2))) ? 2 : 1;
         mark_cond(i->a);
         mark_cond(i->b);
     }

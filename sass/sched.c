@@ -1062,6 +1062,19 @@ static int listed(const char *list, const char *mn)
     return hit != (list[0] == '!');
 }
 
+/* A matrix product that adds to what the one before it made (its accumulator, the operand at bit 64): the table has
+   40 cycles for HMMA.16816.F32 to HMMA.16816.F32, the least ptxas left where nothing in between waited; but ptxas
+   puts 29 between them in the pairs of nwc's conv kernels where the second waits for the LDSM of its fragment (54
+   of 300, the least it left), and no wait gives time the product has not taken. SASS_SCHED_MMADEP=n: n, 0 the
+   table's. */
+static int mma_dep(int pk, int rk, int pos)
+{
+    static int md = -1;
+    if (md < 0) md = getenv("SASS_SCHED_MMADEP") ? atoi(getenv("SASS_SCHED_MMADEP")) : 29;
+    if (!md || pk < 0 || pk != rk || pos != 64 || !strstr(ss_tab_keys[pk].name, "HMMA.16816.F32")) return -1;
+    return md;
+}
+
 int ss_sched_bar = -1;
 
 int ss_gap_insn(const struct sass_insn *p, const struct sass_insn *r, int *kind)
@@ -1094,6 +1107,7 @@ int ss_gap_insn(const struct sass_insn *p, const struct sass_insn *r, int *kind)
                     if (slot_of(&pu.def[d], m) != slot_of(&ru.use[u], k)) continue;
                     seen = 1;
                     g = gap_of(pk, rk, pair_type(SS_T_R, &ru.use[u], k, m));
+                    if (mma_dep(pk, rk, (int)ru.use[u].pos) >= 0 && (g < 0 || g > mma_dep(pk, rk, (int)ru.use[u].pos))) g = mma_dep(pk, rk, (int)ru.use[u].pos);
                     if (g < 0) g = gap_fb(pk, groups_of(p), rk, groups_of(r), pair_type(SS_T_R, &ru.use[u], k, m));
                     if (how == SS_K_COUNTED) {
                         if (g < 0) g = rpure || mma ? any_gap(pk) : GAP_ANY;
@@ -1200,6 +1214,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
        looked into; BSSY and the forward BRA are below. */
     const char *ctlstall = getenv("SASS_SCHED_CTL") ? getenv("SASS_SCHED_CTL") : "BRA,BSYNC,WARPSYNC,ENDCOLLECTIVE";
     int mmaanti = getenv("SASS_SCHED_MMAANTI") ? atoi(getenv("SASS_SCHED_MMAANTI")) : 8;
+    int mmaldanti = getenv("SASS_SCHED_MMALDANTI") ? atoi(getenv("SASS_SCHED_MMALDANTI")) : 1;
     int sjoin = getenv("SASS_SCHED_NOJOIN") ? 0 : getenv("SASS_SCHED_JOIN") ? atoi(getenv("SASS_SCHED_JOIN")) : 2; /* (see below) */
     int shb = getenv("SASS_SCHED_NOSHB") == 0, shw = -1, shr = -1; /* (the barriers the loads from shared memory share) */
     int ldord = 0;
@@ -1466,6 +1481,8 @@ int ss_schedule(struct sp_func *f, long *nstalled)
                 if (q->told >= 0) want(&c, q->told, 0, q->oix);
                 for (i = 0; i < q->n; i++) {
                     int g = gap_of(q->key[i], key, pair_type(SS_T_R, &ru.use[u], k, q->pk[i]));
+                    if (mma_dep(q->key[i], key, (int)ru.use[u].pos) >= 0 && (g < 0 || g > mma_dep(q->key[i], key, (int)ru.use[u].pos)))
+                        g = mma_dep(q->key[i], key, (int)ru.use[u].pos);
                     /* (a pair never seen: what the producer needs for its common readers will do for
                        arithmetic; a load reads its guard later than that - 13 where LOP3 sets it - so
                        anything else gets the longest gap) */
@@ -1507,6 +1524,8 @@ int ss_schedule(struct sp_func *f, long *nstalled)
                 for (i = 0; i < q->n && !skipw; i++) {
                     int g = gap_of(q->key[i], key, pair_type(SS_T_W, &ru.def[u], k, q->pk[i]));
                     g = g < 0 ? any_gap(q->key[i]) : g;
+                    /* (the product that adds to the accumulator in place writes it again: no sooner than it may read it) */
+                    if (alsoread && mma_dep(q->key[i], key, 64) >= 0 && g > mma_dep(q->key[i], key, 64)) g = mma_dep(q->key[i], key, 64);
                     want(&c, q->t[i], q->key[i] >= 0 && kmma[q->key[i]] ? g : cap(g), q->ix[i]);
                 }
                 if (q->rold >= 0) want(&c, q->rold, 0, q->roix);
@@ -1520,6 +1539,9 @@ int ss_schedule(struct sp_func *f, long *nstalled)
                            registers the cycle after): its result comes later than that. */
                         g = g < 0 ? anti_gap(q->rkey[i]) : g;
                         if (g < mmaanti && !(isb && ru.nd)) g = mmaanti;
+                        /* (and does: what was 10 here, anti_gap's, put 10 cycles after each HMMA whose fragment's
+                           next LDSM followed it - ptxas has 1. SASS_SCHED_MMALDANTI=n: n, 0 as before) */
+                        if (isb && ru.nd && mmaldanti > 0 && g > mmaldanti) g = mmaldanti;
                         want(&c, q->rt[i], g, q->rix[i]);
                         continue;
                     }

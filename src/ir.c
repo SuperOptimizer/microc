@@ -403,6 +403,14 @@ int ir_is_bool(Func *f, u32 v, int depth)
         return ir_is_bool(f, i->b, depth - 1) || ir_is_bool(f, i->a, depth - 1);
     if (i->op == OP_OR && depth)
         return ir_is_bool(f, i->b, depth - 1) && ir_is_bool(f, i->a, depth - 1);
+    /* (a choice between truth values: "inb = a && b && c" where the arms joined, then "inb && x" read it again with
+       an and of 1 and a compare with 0 at every reader - nwc's staging code, 53 instructions of the C=16 conv) */
+    if (i->op == OP_SELECT && depth) {
+        u64 x;
+        int bb = (ir_is_const(f, i->b, &x) && x <= 1) || ir_is_bool(f, i->b, depth - 1);
+        int cc = (ir_is_const(f, i->c, &x) && x <= 1) || ir_is_bool(f, i->c, depth - 1);
+        return bb && cc;
+    }
     return 0;
 }
 
@@ -1079,6 +1087,10 @@ static u32 fold(Func *f, int op, int ty, u32 a, u32 b)
             case OP_SAR:
                 if (y == 0)
                     return a;
+                /* (a truth value or 1 is 1: nwc's fp8 rounding "if (!(isinf(v) || NWC_...))" with the flag 1 took a
+                   branch it never takes, 32 times in convw mxf8 - twice ptxas's instructions) */
+                if (op == OP_OR && y == 1 && ir_is_bool(f, a, 8))
+                    return ir_const(f, ty, 1);
                 /* a value known to be below 2^y, shifted right by y, is 0: lane / 32 with lane = tid & 31 (ufsm's
                    conv_bwd_w_f8_k: "part" of a tile 32 channels wide, and with it the offset every element's
                    rounding key is made from; the 32 keys were 32 64-bit products, 4 -> 32 weight gradient
@@ -1114,7 +1126,9 @@ static u32 fold(Func *f, int op, int ty, u32 a, u32 b)
                         m >>= 1;
                         k++;
                     }
-                    if (m > 2 && m < ((u64)1 << (ty == IT_I32 ? 30 : 62))) {
+                    /* (not for the GPU: IMAD by a number is one instruction at the full rate, and ptxas or px fold an add
+                       into it - x * 10 was a shift, an add and a shift in nwc's index arithmetic. MCC_DEVMULSH: as before) */
+                    if (m > 2 && m < ((u64)1 << (ty == IT_I32 ? 30 : 62)) && (!(opt_dev_fn || opt_dev_parse) || getenv("MCC_DEVMULSH"))) {
                         if (((m - 1) & (m - 2)) == 0)
                             t = ir_ins(f, OP_ADD, ty, a, ir_ins(f, OP_SHL, ty, a, ir_const(f, ty, log2u64(m - 1))));
                         else if (((m + 1) & m) == 0)
@@ -1126,6 +1140,10 @@ static u32 fold(Func *f, int op, int ty, u32 a, u32 b)
                 break;
             case OP_SREM:
             case OP_SDIV:
+                /* (x % 1 and x % -1 are 0: nwc's index math of a dimension 1 kept a 64-bit remainder, which the
+                   GPU computes in some 40 instructions) */
+                if (op == OP_SREM && (y == 1 || y == ~(u64)0 || (ty == IT_I32 && (u32)y == 0xffffffffUL)))
+                    return ir_const(f, ty, 0);
                 /* signed division by 2^k rounds toward zero: bias negative values */
                 if (y > 1 && (y & (y - 1)) == 0 && y < ((u64)1 << (ty == IT_I32 ? 30 : 62))) {
                     u32 k = log2u64(y), bits = ty == IT_I32 ? 32 : 64, t, q;
@@ -1221,6 +1239,8 @@ static u32 fold(Func *f, int op, int ty, u32 a, u32 b)
                 return a;
             if (op == OP_NE && ir_is_bool(f, a, 8))
                 return a;
+            if (ia->op == OP_OR && ir_is_const(f, ia->b, &x) && (u32)x != 0) /* ((x | c) != 0, c not 0) */
+                return ir_const(f, IT_I32, op == OP_NE);
         }
         return 0;
     }

@@ -87,6 +87,23 @@ int px_isel_nopack;
 int px_isel_safe;
 int px_isel_nopweb;
 int px_isel_noldhoist;
+
+/* Which order cl_reorder makes: PX_SCHEDV, else 4 (the list scheduler, cl_lsched) for a kernel with 16-bit
+   matrix products - nwc's bf16 convs, 6-12% faster with it on an RTX 5060 Ti - and 3 for the rest, where it
+   was 1-2% slower (fp8 store, map, the m16n8k32 fp8 products). */
+int px_isel_schedv(const struct px_func *f)
+{
+    int k;
+    if (getenv("PX_SCHEDV"))
+        return atoi(getenv("PX_SCHEDV"));
+    for (k = 0; k < f->nst; k++)
+        if (f->st[k].kind == PX_S_INSN && f->st[k].name && !strncmp(f->st[k].name, "mma.", 4) && (strstr(f->st[k].name, ".bf16") || strstr(f->st[k].name, ".f16")))
+            return 4;
+    return 3;
+}
+int px_isel_nols;   /* the list scheduler (PX_SCHEDV=4) is not used: its order did not fit the registers */
+int px_isel_lsrmax; /* >0: the list scheduler keeps at most this many alive (px_compile: occupancy) */
+int px_isel_lsused; /* it was used for a stretch of the last function selected */
 int px_isel_noweb;
 long (*px_isel_cplace)(const char *name);
 
@@ -1688,8 +1705,9 @@ static void sel(struct is *s, const struct px_stmt *st)
         E(s, "SHF.L.U32 @0, $1, $2, RZ", 3, V(s, st, 0), VR(s, st, 1, PX_R_B32), V(s, st, 2));
         return;
     }
-    if (na == 3 && !strcmp(op, "shr") && (!strcmp(t, "u32") || !strcmp(t, "s32"))) {
-        sprintf(fmt, "SHF.R.%s.HI @0, RZ, $2, $1", t[0] == 'u' ? "U32" : "S32");
+    if (na == 3 && !strcmp(op, "shr") && (!strcmp(t, "u32") || !strcmp(t, "s32") || !strcmp(t, "b32"))) {
+        /* (shr.b32 is the logical shift: nwc's fp8 pair decoder writes it in its asm) */
+        sprintf(fmt, "SHF.R.%s.HI @0, RZ, $2, $1", t[0] == 's' ? "S32" : "U32");
         E(s, fmt, 3, V(s, st, 0), VR(s, st, 1, PX_R_B32), V(s, st, 2));
         return;
     }
@@ -5432,6 +5450,13 @@ static int cl_rokind(const struct px_minsn *mi)
         return 0;
     if (plain(mi) || mma)
         return 1;
+    /* (a read of the thread's or block's index is a value like another: mcc reads %tid.x again in each stretch
+       of nwc's staging code, and the S2R ended the straight line there, so the loads of one group of a
+       fully unrolled staging sequence could not go before the stores of the group before. Only with PX_SCHEDS2R:
+       with it and cl_fold's sums of products, nwc's act_quant test (mx4+sr gn 4->80->24, bf16) had a wrong weight
+       gradient, and an illegal address with PX_SCHEDV=3 - not found yet) */
+    if (!strncmp(p, "S2R ", 4) && (strstr(p, "SR_TID") || strstr(p, "SR_CTAID")) && getenv("PX_SCHEDS2R"))
+        return 1;
     /* (one that only computes with registers of 64 bits - IADD.64, IMAD.WIDE, SEL.64, MOV.64 - is placed
        like the others, each such register as a whole: they ended the stretch, and what makes addresses - a
        64-bit product is three instructions that wait for each other - stood in the order selected, four
@@ -5543,6 +5568,426 @@ static void cl_deadlab(struct px_mfunc *o)
     free(ref);
 }
 
+/* A list scheduler for a straight line (PX_SCHEDV=4, cl_reorder's stretches), with the registers it keeps alive
+   counted. The order of the stretch is made a cycle at a time: of the instructions whose producers are all
+   placed, the one whose result is waited for longest (the longest way from it to the stretch's end, by latencies)
+   goes first among those that could issue now; when none can, the one that can soonest. A load from global
+   memory counts PX_LS_LATG cycles (400), from shared memory PX_LS_LATS (30): the loads of a whole staging
+   sequence go out together, as ptxas has them, where cl_reorder's window of 64 left nwc's eight groups of eight
+   each waiting for memory alone. What keeps it from opening everything at once is the count of 32-bit registers
+   alive: past the limit (what px_ra may name less PX_LS_MARGIN, 8, and a fourth less again where px_compile tries
+   without hoisting), only what closes as many as it opens goes, the soonest that can issue first - a load's reader
+   waits for it rather than another load going out. Predicates the same, with 6. A unit (32 bits of a register) is
+   alive at a time when the next access to it not yet placed reads it, or there is none and it is alive after the
+   stretch (cl_livein). The order among the accesses of a unit that write is kept, as is that of loads and stores
+   that may meet (cl_mswap). */
+struct ls_e {
+    int fr, to, lat, nx;
+};
+
+static int ls_lat(const struct px_minsn *mi, int msp, int w, int kd)
+{
+    static int latg = -1, lats = -1;
+    if (latg < 0) {
+        latg = getenv("PX_LS_LATG") ? atoi(getenv("PX_LS_LATG")) : 400;
+        lats = getenv("PX_LS_LATS") ? atoi(getenv("PX_LS_LATS")) : 30;
+    }
+    if (msp == 3)
+        return latg;
+    if (msp == 1)
+        return lats;
+    if (msp == 5)
+        return w > 12 ? w : 12;
+    if (msp)
+        return w > 20 ? w : 20;
+    if (kd == SS_K_BARRIER && !strncmp(mi->text, "S2R", 3))
+        return w > 20 ? w : 20;
+    return w < 1 ? 1 : w;
+}
+
+
+/* Which units (cl_op's) are alive after each block, any write ending what was there (a guarded write and its
+   complement, @p LDG r and @!p MOV r, 0, are the one value they make between them): for cl_lsched's count, where
+   cl_livein's, a register written by parts or under a guard alive from the function's start, made a thousand of
+   them alive across nwc's fp8 weight gradient kernel. The blocks as cl_livein makes them. */
+static unsigned *cl_ulive(const struct px_mfunc *o, const struct cl *c, int **blkp, int *nbp)
+{
+    int ni = o->ni, w = (c->nu + 31) / 32 + 1, nb = 0, i, k, b, ch, u;
+    int *blk = (int *)malloc(((size_t)ni + 1) * sizeof(int)), *last, *lab2blk;
+    unsigned *in, *out, *gen, *kill;
+    for (i = 0; i < ni; i++) {
+        if (i && (o->i[i].label >= 0 || o->i[i - 1].target >= 0 || !strcmp(o->i[i - 1].text, "EXIT")))
+            nb++;
+        blk[i] = nb;
+    }
+    nb = ni ? nb + 1 : 0;
+    last = (int *)malloc(((size_t)nb + 1) * sizeof(int));
+    lab2blk = (int *)malloc(((size_t)o->nlab + 1) * sizeof(int));
+    for (i = 0; i < o->nlab; i++)
+        lab2blk[i] = -1;
+    for (i = 0; i < ni; i++) {
+        last[blk[i]] = i;
+        if (o->i[i].label >= 0 && o->i[i].label < o->nlab)
+            lab2blk[o->i[i].label] = blk[i];
+    }
+    in = (unsigned *)calloc(((size_t)4 * nb + 1) * (size_t)w, sizeof(unsigned));
+    out = in + (size_t)nb * w, gen = out + (size_t)nb * w, kill = gen + (size_t)nb * w;
+#define UL_BIT(set, bb, v) ((set)[(size_t)(bb) * w + ((v) >> 5)] >> ((v) & 31) & 1)
+#define UL_SET(set, bb, v) ((set)[(size_t)(bb) * w + ((v) >> 5)] |= 1u << ((v) & 31))
+    for (i = 0; i < ni; i++) {
+        const struct px_minsn *mi = &o->i[i];
+        int pl = cl_rokind(mi) == 1, u0, n, use, def;
+        b = blk[i];
+        if (mi->guard >= 0 && !UL_BIT(kill, b, c->ub[mi->guard]))
+            UL_SET(gen, b, c->ub[mi->guard]);
+        for (k = 0; k < mi->nop; k++) {
+            cl_op(c, mi, pl, k, &u0, &n, &use, &def);
+            if (use)
+                for (u = u0; u < u0 + n; u++)
+                    if (!UL_BIT(kill, b, u))
+                        UL_SET(gen, b, u);
+        }
+        for (k = 0; k < mi->nop; k++) {
+            cl_op(c, mi, pl, k, &u0, &n, &use, &def);
+            if (def)
+                for (u = u0; u < u0 + n; u++)
+                    UL_SET(kill, b, u);
+        }
+    }
+    do {
+        ch = 0;
+        for (b = nb; b-- > 0;) {
+            const struct px_minsn *mi = &o->i[last[b]];
+            int uncond = (mi->target >= 0 || !strcmp(mi->text, "EXIT")) && mi->guard < 0 && !mi->fall, tg = mi->target >= 0 && mi->target < o->nlab ? lab2blk[mi->target] : -1;
+            if (!uncond && b + 1 < nb)
+                for (k = 0; k < w; k++)
+                    out[(size_t)b * w + k] |= in[(size_t)(b + 1) * w + k];
+            if (tg >= 0)
+                for (k = 0; k < w; k++)
+                    out[(size_t)b * w + k] |= in[(size_t)tg * w + k];
+            for (k = 0; k < w; k++) {
+                unsigned x = gen[(size_t)b * w + k] | (out[(size_t)b * w + k] & ~kill[(size_t)b * w + k]);
+                if (x != in[(size_t)b * w + k]) {
+                    in[(size_t)b * w + k] = x;
+                    ch = 1;
+                }
+            }
+        }
+    } while (ch);
+#undef UL_BIT
+#undef UL_SET
+    free(last);
+    free(lab2blk);
+    *blkp = blk;
+    *nbp = nb;
+    return in;
+}
+
+static int ls_alive(const int *acc, const int *acs, const int *aen, const int *ust, const unsigned char *done, const unsigned char *liveo,
+                    const unsigned char *pre, int u, int skip)
+{
+    /* (a unit nothing before the stretch wrote is not alive before its first write here: written by halves, a
+       64-bit register is alive by cl_livein from the function's start) */
+    int q, placed = ust[u] > acs[u];
+    for (q = ust[u]; q < aen[u]; q++) {
+        int j = acc[q] >> 2;
+        if (done[j] || j == skip) {
+            placed = 1;
+            continue;
+        }
+        return (placed || pre[u]) && (acc[q] & 1);
+    }
+    return (placed || pre[u]) && liveo[u];
+}
+
+static void cl_lsched(struct px_mfunc *o, const struct cl *c, int a, int b, const unsigned char *kind, const unsigned char *msp,
+                      const struct cl_ru *ru, const struct sass_insn *si, const unsigned char *sok, const unsigned char *liveo,
+                      const unsigned char *pre, int rlim, struct px_minsn *out)
+{
+    int n = b - a, i, j, k, x, ne = 0, cape = 4 * n + 64, nu = c->nu, t, clk = 0, pr = 0, pp = 0, plimp = getenv("PX_LS_PLIM") ? atoi(getenv("PX_LS_PLIM")) : 6, mxr = 0, mxp = 0, ncr = 0, ncp = 0;
+    struct ls_e *e = (struct ls_e *)malloc((size_t)cape * sizeof *e);
+    int *head = (int *)malloc((size_t)(6 * n + 6) * sizeof(int)), *npred = head + n + 1, *est = npred + n + 1, *hgt = est + n + 1;
+    int *lastw = (int *)malloc((size_t)(3 * nu + 3) * sizeof(int)), *nxa = lastw + nu + 1, *ucnt = nxa + nu + 1;
+    int *rd = 0, nrd = 0, caprd = 0, *rdh = (int *)malloc((size_t)(nu + 1) * sizeof(int)), *mem = (int *)malloc((size_t)(n + 1) * sizeof(int)), nmem = 0;
+    int *acc, *acs, *ust, nacc = 0, *pst, *pls, *cone, *pfr, nld = 0, ild = 0, tgt = -1, *stk, rsoft, lsk = getenv("PX_LS_K") ? atoi(getenv("PX_LS_K")) : 8, lsrc = !getenv("PX_LS_HGT");
+    unsigned char *done = (unsigned char *)calloc((size_t)n + 1, 1), *isp = (unsigned char *)calloc((size_t)nu + 1, 1);
+    int v;
+    for (v = 0; v < o->nv; v++)
+        if (o->vkind[v] == PX_R_PRED)
+            for (k = 0; k < cl_width(o->vkind[v]); k++)
+                isp[c->ub[v] + k] = 1;
+    rsoft = rlim - (getenv("PX_LS_SOFT") ? atoi(getenv("PX_LS_SOFT")) : 16);
+    for (i = 0; i < n; i++)
+        head[i] = -1, npred[i] = 0, est[i] = 0;
+    for (k = 0; k < nu; k++)
+        lastw[k] = -1, rdh[k] = -1, ucnt[k] = 0;
+#define LS_EDGE(f_, t_, l_)                                                                                            \
+    do {                                                                                                               \
+        if (ne == cape) {                                                                                              \
+            cape *= 2;                                                                                                 \
+            e = (struct ls_e *)realloc(e, (size_t)cape * sizeof *e);                                                   \
+        }                                                                                                              \
+        e[ne].fr = (f_), e[ne].to = (t_), e[ne].lat = (l_), e[ne].nx = head[f_], head[f_] = ne++, npred[t_]++;                          \
+    } while (0)
+    /* the edges, in the order selected: per unit its last writer and the readers since */
+    for (j = 0; j < n; j++) {
+        const struct cl_ru *r = &ru[a + j];
+        if (kind[a + j] == 2) {
+            for (x = 0; x < nmem; x++)
+                if (!cl_mswap(msp[a + mem[x]], msp[a + j]))
+                    LS_EDGE(mem[x], j, 0);
+            mem[nmem++] = j;
+        }
+        for (x = 0; x < r->n; x++) {
+            int u = r->u[x], d = r->d[x];
+            ucnt[u]++;
+            nacc++;
+            if ((d & 1) && lastw[u] >= 0 && lastw[u] != j) {
+                int p = lastw[u], w = 5, kd = 0;
+                if ((sok[a + p] & 1) && (sok[a + j] & 1))
+                    w = ss_gap_insn(&si[a + p], &si[a + j], &kd);
+                else if (kind[a + p] == 2)
+                    kd = SS_K_BARRIER;
+                LS_EDGE(p, j, ls_lat(&o->i[a + p], msp[a + p], w, kd));
+            }
+            if (d & 2) {
+                int q;
+                if (lastw[u] >= 0 && lastw[u] != j)
+                    LS_EDGE(lastw[u], j, 1);
+                for (q = rdh[u]; q >= 0; q = rd[2 * q + 1])
+                    if (rd[2 * q] != j)
+                        LS_EDGE(rd[2 * q], j, 0);
+                rdh[u] = -1;
+                lastw[u] = j;
+            } else {
+                if (nrd == caprd) {
+                    caprd = caprd ? 2 * caprd : 1024;
+                    rd = (int *)realloc(rd, (size_t)caprd * 2 * sizeof(int));
+                }
+                rd[2 * nrd] = j, rd[2 * nrd + 1] = rdh[u], rdh[u] = nrd++;
+            }
+        }
+    }
+    /* each unit's accesses in order: acs[u] .. acs[u + 1], ust[u] the first not placed */
+    acs = (int *)malloc((size_t)(2 * nu + 2) * sizeof(int));
+    ust = acs + nu + 1;
+    acc = (int *)malloc((size_t)(nacc + 1) * sizeof(int));
+    for (k = 0, x = 0; k < nu; k++)
+        acs[k] = x, x += ucnt[k], ust[k] = acs[k], ucnt[k] = 0;
+    acs[nu] = x;
+    for (j = 0; j < n; j++)
+        for (x = 0; x < ru[a + j].n; x++) {
+            int u = ru[a + j].u[x], f = ru[a + j].d[x] == 1 ? 1 : 2;
+            if (ucnt[u] && acc[acs[u] + ucnt[u] - 1] >> 2 == j)
+                acc[acs[u] + ucnt[u] - 1] |= f;
+            else
+                acc[acs[u] + ucnt[u]++] = j * 4 + f;
+        }
+    for (k = 0; k < nu; k++)
+        ucnt[k] += acs[k]; /* (now where the unit's accesses end) */
+#define LS_ALIVE(u_, skip_) ls_alive(acc, acs, ucnt, ust, done, liveo, pre, (u_), (skip_))
+    /* the longest way on */
+    for (i = n - 1; i >= 0; i--) {
+        int h = 1;
+        for (x = head[i]; x >= 0; x = e[x].nx)
+            if (e[x].lat + hgt[e[x].to] > h)
+                h = e[x].lat + hgt[e[x].to];
+        hgt[i] = h;
+    }
+    /* (the producers of each, for the cone of a load) */
+    pst = (int *)calloc((size_t)(4 * n + 4), sizeof(int));
+    pls = pst + n + 1;
+    cone = pls + n + 1;
+    for (x = 0; x < ne; x++)
+        pst[e[x].to + 1]++;
+    for (i = 0; i < n; i++)
+        pst[i + 1] += pst[i];
+    for (i = 0; i <= n; i++)
+        pls[i] = pst[i];
+    pfr = (int *)malloc(((size_t)ne + 1) * sizeof(int));
+    for (x = 0; x < ne; x++)
+        pfr[pls[e[x].to]++] = e[x].fr;
+    for (i = 0; i <= n; i++)
+        pls[i] = 0;
+    for (i = 0, nld = 0; i < n; i++)
+        if (msp[a + i] == 3 || (msp[a + i] == 1 && !getenv("PX_LS_NOSHCONE")))
+            pls[nld++] = i;
+    for (k = 0; k < nu; k++)
+        if (LS_ALIVE(k, -1)) {
+            if (isp[k])
+                pp++;
+            else
+                pr++;
+        }
+    if (getenv("PX_LSLOG")) {
+        /* (the most alive in the order selected) */
+        int p0 = pr, m0 = pr, q0;
+        for (q0 = 0; q0 < n; q0++) {
+            for (x = 0; x < ru[a + q0].n; x++) {
+                int u = ru[a + q0].u[x], y, dup = 0;
+                for (y = 0; y < x; y++)
+                    dup |= ru[a + q0].u[y] == u;
+                if (!dup && !isp[u])
+                    p0 += LS_ALIVE(u, q0) - LS_ALIVE(u, -1);
+            }
+            done[q0] = 1;
+            for (x = 0; x < ru[a + q0].n; x++) {
+                int u = ru[a + q0].u[x];
+                while (ust[u] < ucnt[u] && done[acc[ust[u]] >> 2])
+                    ust[u]++;
+            }
+            if (p0 > m0)
+                m0 = p0;
+        }
+        memset(done, 0, (size_t)n);
+        for (k = 0; k < nu; k++)
+            ust[k] = acs[k];
+        fprintf(stderr, "lsched: stretch %d (%d): as selected most %d\n", a, n, m0);
+    }
+    if (getenv("PX_LSLOG")) {
+        int lo_ = 0;
+        for (k = 0; k < nu; k++)
+            lo_ += liveo[k] && !isp[k];
+        fprintf(stderr, "lsched: stretch %d (%d): %d alive at the start, %d after\n", a, n, pr, lo_);
+    }
+    for (t = 0; t < n; t++) {
+        int best = -1, bd = 0, bdp = 0, bover = 0, bnow = 0, crit = pr >= rlim || pp >= plimp, bcone = 0;
+        /* (the first load not placed, and what it waits for: placed in the order selected, ahead of the rest,
+           while the registers are below the soft limit - one load's address after the other's, where the
+           longest way first began every chain of address arithmetic at once) */
+        while (ild < nld && done[pls[ild]])
+            ild++;
+        if (ild < nld && pls[ild] != tgt) {
+            int sp = 0, q;
+            tgt = pls[ild];
+            stk = cone + n + 1;
+            for (i = 0; i < n; i++)
+                cone[i] = 0;
+            for (q = ild; q < nld && q < ild + lsk; q++) {
+                if (done[pls[q]] || cone[pls[q]])
+                    continue;
+                cone[pls[q]] = 1;
+                stk[sp++] = pls[q];
+                while (sp) {
+                    int y = stk[--sp];
+                    for (x = pst[y]; x < pst[y + 1]; x++)
+                        if (!done[pfr[x]] && !cone[pfr[x]]) {
+                            cone[pfr[x]] = 1;
+                            stk[sp++] = pfr[x];
+                        }
+                }
+            }
+        } else if (ild >= nld)
+            tgt = -1;
+        if (pr >= rlim && !ncr && getenv("PX_LSDUMP")) {
+            /* (what is alive when the limit is first met: by the instruction that wrote it last) */
+            int y;
+            fprintf(stderr, "lsdump: stretch %d at %d of %d, %d alive:\n", a, t, n, pr);
+            for (k = 0; k < nu; k++)
+                if (!isp[k] && LS_ALIVE(k, -1)) {
+                    int lw2 = -1;
+                    for (y = acs[k]; y < ucnt[k]; y++)
+                        if (done[acc[y] >> 2] && (acc[y] & 2))
+                            lw2 = acc[y] >> 2;
+                    fprintf(stderr, "  u%d %s\n", k, lw2 >= 0 ? o->i[a + lw2].text : "(before)");
+                }
+        }
+        ncr += pr >= rlim;
+        ncp += pp >= plimp;
+        for (i = 0; i < n; i++) {
+            int dr = 0, dp = 0, over, now, better, ic;
+            if (done[i] || npred[i])
+                continue;
+            for (x = 0; x < ru[a + i].n; x++) {
+                int u = ru[a + i].u[x], y, dup = 0, d0, d1;
+                for (y = 0; y < x; y++)
+                    if (ru[a + i].u[y] == u)
+                        dup = 1;
+                if (dup)
+                    continue;
+                d0 = LS_ALIVE(u, -1);
+                d1 = LS_ALIVE(u, i);
+                if (isp[u])
+                    dp += d1 - d0;
+                else
+                    dr += d1 - d0;
+            }
+            over = (dr > 0 && pr + dr > rlim) || (dp > 0 && pp + dp > plimp);
+            now = est[i] <= clk;
+            /* (at the limit: what opens least, then the order selected - which closes what it opened before it
+               opens more; by the longest way, every chain of address arithmetic was begun at once) */
+            /* 2: in the cone and can issue now; 1: closes as much as it opens and can issue now (fills the wait);
+               0: the rest */
+            ic = tgt >= 0 && !over && now && cone[i] && pr + (dr > 0 ? dr : 0) <= rsoft ? 2 : !lsrc && tgt >= 0 && now && dr + dp <= 0 ? 1 : 0;
+            if (best < 0)
+                better = 1;
+            else if (crit) {
+                int ci = dr + (dp > 0 && pp + dp > plimp ? 64 : dp), cb = bd + (bdp > 0 && pp + bdp > plimp ? 64 : bdp);
+                better = ci < cb;
+            } else if (ic != bcone)
+                better = ic > bcone;
+            else if (ic == 2)
+                better = i < best;
+            else if (ic == 1)
+                better = hgt[i] > hgt[best];
+            else if (lsrc) {
+                /* (otherwise the order selected, of what can issue now; else what can soonest) */
+                if (over != bover)
+                    better = !over;
+                else if (now != bnow)
+                    better = now;
+                else if (now)
+                    better = i < best;
+                else
+                    better = est[i] < est[best] || (est[i] == est[best] && i < best);
+            } else if (tgt >= 0 && !over && !bover && (cone[i] != 0) != (cone[best] != 0) && pr <= rsoft)
+                better = cone[i] && est[i] <= est[best] + 2;
+            else if (over != bover)
+                better = !over;
+            else if (over)
+                better = dr + dp < bd + bdp;
+            else if (now != bnow)
+                better = now;
+            else if (now)
+                better = hgt[i] > hgt[best];
+            else
+                better = est[i] < est[best] || (est[i] == est[best] && hgt[i] > hgt[best]);
+            if (better)
+                best = i, bd = dr, bdp = dp, bover = over, bnow = now, bcone = ic;
+        }
+        if (best < 0)
+            break; /* (cannot be: the edges go forward) */
+        done[best] = 1;
+        pr += bd;
+        pp += bdp;
+        if (pr > mxr)
+            mxr = pr;
+        if (pp > mxp)
+            mxp = pp;
+        for (x = 0; x < ru[a + best].n; x++) {
+            int u = ru[a + best].u[x];
+            while (ust[u] < ucnt[u] && done[acc[ust[u]] >> 2])
+                ust[u]++;
+        }
+        if (est[best] > clk)
+            clk = est[best];
+        for (x = head[best]; x >= 0; x = e[x].nx) {
+            npred[e[x].to]--;
+            if (clk + e[x].lat > est[e[x].to])
+                est[e[x].to] = clk + e[x].lat;
+        }
+        clk++;
+        out[a + t] = o->i[a + best];
+        if (getenv("PX_LSTRACE") && n > 1000)
+            fprintf(stderr, "lstrace %d: [%d] pr %d pp %d %s%s clk %d est %d: %s\n", t, best, pr, pp, bcone ? "cone" : crit ? "crit" : "hgt", bnow ? "" : " wait", clk, est[best], o->i[a + best].text);
+    }
+    if (getenv("PX_LSLOG"))
+        fprintf(stderr, "lsched: stretch %d (%d): %d cycles, %d edges, limit %d, %d registers alive at the end, most %d, predicates most %d; at the limit %d, of predicates %d\n", a, n, clk, ne, rlim, pr, mxr, mxp, ncr, ncp);
+#undef LS_EDGE
+#undef LS_ALIVE
+    free(e), free(head), free(lastw), free(rd), free(rdh), free(mem), free(acs), free(acc), free(done), free(isp), free(pst), free(pfr);
+}
+
 static void cl_reorder(struct px_mfunc *o, const struct cl *c)
 {
     int cl_latg = getenv("PX_LATG") ? atoi(getenv("PX_LATG")) : 20;
@@ -5554,7 +5999,7 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
     /* (PX_SCHEDV=3: by the scheduler's own distances, ss_gap_insn - the clock counts cycles, an instruction
        whose producers are far enough back goes first if the longest way from it to the stretch's end is
        the longest; else as before, by places) */
-    int mode = getenv("PX_SCHEDV") ? atoi(getenv("PX_SCHEDV")) : 3;
+    int mode = px_isel_schedv(o->f) == 4 && px_isel_nols ? 3 : px_isel_schedv(o->f);
     int nwin[41];
     struct sass_insn *si = 0;
     unsigned char *sok = 0;
@@ -5566,10 +6011,31 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
     int ldhoist = !getenv("PX_NOLDHOIST") && !px_isel_noldhoist, farw = getenv("PX_LDHOISTW") ? atoi(getenv("PX_LDHOISTW")) : 64;
     /* (PX_LDOPEN=n: global loads may come from as far as PX_LDHOISTW while fewer than n are out and unread) */
     int ldcap = getenv("PX_LDOPEN") ? atoi(getenv("PX_LDOPEN")) : 0, ldo[64], nldo = 0;
+    /* (the longest straight line ordered as one: PX_STRETCHMAX, 600) */
+    int smax = getenv("PX_STRETCHMAX") ? atoi(getenv("PX_STRETCHMAX")) : mode == 4 ? 4000 : 600;
+    unsigned *lin = 0;
+    int lnb = 0;
+    int *lblk = 0;
+    unsigned char *liveo = 0;
+    int *fdef = 0;
     unsigned char *far_ = 0, *msp = 0;
     if (getenv("PX_NOSCHEDV") || mode <= 0 || ni < 3)
         return;
     memset(nwin, 0, sizeof nwin);
+    if (mode == 4) {
+        lin = cl_ulive(o, c, &lblk, &lnb);
+        liveo = (unsigned char *)malloc((size_t)2 * c->nu + 2);
+        fdef = (int *)malloc(((size_t)c->nu + 1) * sizeof(int));
+        for (k = 0; k < c->nu; k++)
+            fdef[k] = ni;
+        for (i = ni - 1; i >= 0; i--)
+            for (k = 0; k < o->i[i].nop; k++)
+                if (o->i[i].op[k].def) {
+                    int v = o->i[i].op[k].v, x;
+                    for (x = 0; x < cl_width(o->vkind[v]); x++)
+                        fdef[c->ub[v] + x] = i;
+                }
+    }
     if (mode >= 3) {
         int nv = o->nv, *fake = (int *)malloc((size_t)(nv + 1) * sizeof(int)), *keep = o->phys;
         char line[PX_MTEXT + 80];
@@ -5644,7 +6110,7 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
             b = a + 1;
             continue;
         }
-        for (b = a; b < ni && kind[b] && b - a < 600; b++)
+        for (b = a; b < ni && kind[b] && b - a < smax; b++)
             ;
         n = b - a;
         if (getenv("PX_STRETCHLOG"))
@@ -5664,6 +6130,45 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
             est[i] = 0;
         }
         lo = a;
+        if (mode == 4 && n > 1) {
+            /* (what is alive after the stretch: from the block's end backwards) */
+            int e2 = b, rlim, uw = (c->nu + 31) / 32 + 1, u;
+            unsigned *lv = (unsigned *)malloc((size_t)uw * sizeof(unsigned));
+            while (e2 < ni && lblk[e2] == lblk[a])
+                e2++;
+            memcpy(lv, lin + ((size_t)lnb + (size_t)lblk[a]) * (size_t)uw, (size_t)uw * sizeof(unsigned));
+            for (i = e2 - 1; i >= b; i--) {
+                const struct px_minsn *mi = &o->i[i];
+                int pl = cl_rokind(mi) == 1, u0, nn, use, def;
+                for (k = 0; k < mi->nop; k++) {
+                    cl_op(c, mi, pl, k, &u0, &nn, &use, &def);
+                    if (def)
+                        for (u = u0; u < u0 + nn; u++)
+                            lv[u >> 5] &= ~(1u << (u & 31));
+                }
+                if (mi->guard >= 0)
+                    lv[c->ub[mi->guard] >> 5] |= 1u << (c->ub[mi->guard] & 31);
+                for (k = 0; k < mi->nop; k++) {
+                    cl_op(c, mi, pl, k, &u0, &nn, &use, &def);
+                    if (use)
+                        for (u = u0; u < u0 + nn; u++)
+                            lv[u >> 5] |= 1u << (u & 31);
+                }
+            }
+            for (u = 0; u < c->nu; u++)
+                liveo[u] = (unsigned char)(lv[u >> 5] >> (u & 31) & 1);
+            free(lv);
+            rlim = px_ra_limit(o->f) - (getenv("PX_LS_MARGIN") ? atoi(getenv("PX_LS_MARGIN")) : 16);
+            if (px_isel_lsrmax > 0 && rlim > px_isel_lsrmax - (getenv("PX_LS_MARGIN") ? atoi(getenv("PX_LS_MARGIN")) : 16))
+                rlim = px_isel_lsrmax - (getenv("PX_LS_MARGIN") ? atoi(getenv("PX_LS_MARGIN")) : 16);
+            if (px_isel_noldhoist)
+                rlim -= rlim / 4;
+            for (k = 0; k < c->nu; k++)
+                liveo[c->nu + 1 + k] = (unsigned char)(fdef[k] < a);
+            cl_lsched(o, c, a, b, kind, msp, ru, si, sok, liveo, liveo + c->nu + 1, rlim, out);
+            px_isel_lsused = 1;
+            continue;
+        }
         if (mode >= 3) {
             /* the readers of each one's result within 80 places, with their distances; the longest way on */
             int clk = 0, nout = 0, outp[16], npo = 0, po[16], plim = getenv("PX_SCHEDVP") ? atoi(getenv("PX_SCHEDVP")) : 3;
@@ -5916,6 +6421,10 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
     free(kind);
     if (mode >= 3 && getenv("PX_SCHEDVLOG"))
         fprintf(stderr, "reorder: stretches left as selected %d, with reach 3: %d, 8: %d, 20: %d, 40: %d\n", nwin[0], nwin[3], nwin[8], nwin[20], nwin[40]);
+    free(lin);
+    free(lblk);
+    free(liveo);
+    free(fdef);
     free(si);
     free(sok);
     free(hgt);
@@ -5935,7 +6444,7 @@ static void cl_fold(struct px_mfunc *o)
 {
     int ni = o->ni, nv = o->nv, i, j, k, blkid = 1, nf = 0, nmk = 0, nma = 0, nmae = 0;
     int *nuse, *ndef, *defat, *stamp, *mat, *mm;
-    int npa = 0, nopand = getenv("PX_NOPAND") != 0, nofold0 = getenv("PX_NOFOLD0") != 0, nokb = getenv("PX_NOKB") != 0, nkb = 0;
+    int npa = 0, nmu = 0, nofoldmu = getenv("PX_NOFOLDMU") != 0, nopand = getenv("PX_NOPAND") != 0, nofold0 = getenv("PX_NOFOLD0") != 0, nokb = getenv("PX_NOKB") != 0, nkb = 0;
     unsigned long *kb;
     int *kbs;
     if (getenv("PX_NOFOLD"))
@@ -5965,6 +6474,50 @@ static void cl_fold(struct px_mfunc *o)
         struct px_minsn *mi = &o->i[j];
         if (mi->label >= 0)
             blkid++;
+        if (mi->guard < 0 && mi->nop == 3 && (!strcmp(mi->text, "IADD \1" "0, \1" "1, \1" "2") || !strcmp(mi->text, "IADD \1" "0, \1" "1, -\1" "2")) &&
+                   mi->op[0].def == 1 && !mi->op[1].def && !mi->op[2].def && !mi->op[0].half && o->vkind[mi->op[0].v] == PX_R_B32 && !nofoldmu) {
+            /* a product by a number (or a shift to the left) read by sums again: each sum is one IMAD of the factor, as
+               ptxas has them, "IMAD t, x, c, RZ; IADD r, b, -t" -> "IMAD r, x, -c, b", whoever else reads t - when
+               none is left, t goes (x * 10 was IMAD.SHL, IMAD.IADD, IMAD.IADD in nwc's index arithmetic, 381 IMAD in
+               its C=16 conv for ptxas's 265). PX_NOFOLDMU */
+            int neg = mi->text[strlen(mi->text) - 3] == '-', p;
+            for (p = neg ? 2 : 1; p <= 2; p++) {
+                int a = mi->op[p].v, x;
+                long c = 0;
+                const struct px_minsn *d;
+                if (mi->op[p].half || mi->op[3 - p].v == a || nuse[a] < 1 || ndef[a] != 1 || stamp[a] != blkid || o->vkind[a] != PX_R_B32)
+                    continue;
+                d = &o->i[defat[a]];
+                if (d->guard >= 0 || d->nop != 2 || d->op[0].def != 1 || d->op[1].def || d->op[0].half || d->op[1].half || d->op[0].v != a ||
+                    o->vkind[d->op[1].v] != PX_R_B32)
+                    continue;
+                if (!strncmp(d->text, "SHF.L.U32 \1" "0, \1" "1, ", 18) && (k = cl_imm(d->text + 18, &c)) != 0 && !strcmp(d->text + 18 + k, ", RZ") && c >= 1 && c <= 30) {
+                    if (nuse[a] == 1 && !neg)
+                        continue; /* (LEA, below) */
+                    c = 1L << c;
+                }
+                else if ((!strncmp(d->text, "IMAD \1" "0, \1" "1, ", 13) && (k = cl_imm(d->text + 13, &c)) != 0 && !strcmp(d->text + 13 + k, ", RZ")) ||
+                         (!strncmp(d->text, "IMAD.SHL.U32 \1" "0, \1" "1, ", 21) && (k = cl_imm(d->text + 21, &c)) != 0 && !strcmp(d->text + 21 + k, ", RZ")))
+                    c &= 0xffffffffL;
+                else
+                    continue;
+                x = d->op[1].v;
+                if (x == a || (stamp[x] == blkid && defat[x] > defat[a]))
+                    continue;
+                {
+                    struct px_mop other = mi->op[3 - p];
+                    unsigned long cc = (unsigned long)(neg ? (0 - (unsigned long)c) : (unsigned long)c) & 0xfffffffful;
+                    mi->op[1] = d->op[1];
+                    mi->op[2] = other;
+                    sprintf(mi->text, "IMAD \1" "0, \1" "1, 0x%lx, \1" "2", cc);
+                    nuse[a]--;
+                    nuse[x]++;
+                    nf++;
+                    nmu++;
+                }
+                break;
+            }
+        }
         if (mi->guard < 0 && mi->nop == 3 && !strcmp(mi->text, "IADD \1" "0, \1" "1, \1" "2") && mi->op[0].def == 1 && !mi->op[1].def && !mi->op[2].def &&
             !mi->op[0].half && o->vkind[mi->op[0].v] == PX_R_B32) {
             int p;
@@ -6081,9 +6634,9 @@ static void cl_fold(struct px_mfunc *o)
         /* a 64-bit product and what is added to it are one instruction, "IMAD.WIDE t, a, b, RZ; IADD.64 r, t, c"
            -> "IMAD.WIDE r, a, b, c", where the sum alone reads the product, in its block, with a and b not
            written between: ptxas has 334 of the 422 wide products of one of ufsm's forward kernels with
-           something added, ours had none of 425 and 277 sums of 64 bits right behind them. Only with PX_MULADD (3: as described below), not timed yet: the sums of stall counts go both ways with it. */
+           something added, ours had none of 425 and 277 sums of 64 bits right behind them. PX_NOMULADD: not (bf16 conv C=64 3% faster with it, weight gradient 5%). */
         if (mi->guard < 0 && mi->nop == 3 && !strcmp(mi->text, "IADD.64 \1" "0, \1" "1, \1" "2") && mi->op[0].def == 1 && !mi->op[1].def && !mi->op[2].def &&
-            !mi->op[0].half && !mi->op[1].half && !mi->op[2].half && getenv("PX_MULADD")) {
+            !mi->op[0].half && !mi->op[1].half && !mi->op[2].half && !getenv("PX_NOMULADD")) {
             int p;
             for (p = 1; p <= 2; p++) {
                 int a = mi->op[p].v, x, y, k;
@@ -6317,6 +6870,8 @@ static void cl_fold(struct px_mfunc *o)
     }
     free(kb);
     free(kbs);
+    if (getenv("PX_FOLDLOG") && nmu)
+        fprintf(stderr, "fold: %d sums of a product by a number made one IMAD\n", nmu);
     if (getenv("PX_FOLDLOG"))
         fprintf(stderr, "fold: sums of words with no bit in common %d\n", nkb);
     if (getenv("PX_FOLDLOG"))
@@ -9629,6 +10184,7 @@ struct px_mfunc *px_isel(const struct px_module *m, const struct px_func *f, con
     int i;
     long tot;
     sx_f = 0;
+    px_isel_lsused = 0;
     memset(&s, 0, sizeof s);
     s.selmax = getenv("PX_NOSELUR") ? 0 : 12;
     s.m = m;

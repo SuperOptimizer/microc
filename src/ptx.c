@@ -2085,6 +2085,36 @@ static int wide_mul(u32 v)
 static int vec_emit(u32 v);
 static u8 *vg_skip;
 
+/* A select of x and a number K by a comparison of x with a number C (x OP C ? x : K, or ? K : x) that is the smaller (1)
+   or the larger (2) of x and K, as a clamp writes it: x < 64 ? x : 63 is min(x, 63), x < 0 ? 0 : x max(x, 0). nwc's
+   staging code clamps every coordinate so; a setp and a selp each, where ptxas keeps both (ISETP + SEL) and nvcc writes
+   min (MCC_NOMINMAX: not). The comparison holds for x <= k (le) or for x >= k; 0: neither. */
+static int clamp_kind(int op, u32 x, u32 y, u32 sb, u32 sc, int ty)
+{
+    u64 c, kk, k, msk = ty == IT_I32 ? 0xffffffffUL : ~0UL, smin = ty == IT_I32 ? 0xffffffff80000000UL : 1UL << 63;
+    u64 smax = ty == IT_I32 ? 0x7fffffffUL : ~0UL >> 1, lo, hi;
+    int le, uns = op >= OP_ULT && op <= OP_UGE;
+    if (!((sb == x) ^ (sc == x)) || !ir_is_const(PF, y, &c) || !ir_is_const(PF, sb == x ? sc : sb, &kk))
+        return 0;
+    if (!(op >= OP_SLT && op <= OP_SGE) && !uns)
+        return 0;
+    lo = uns ? 0 : smin;
+    hi = uns ? msk : smax;
+    if (uns)
+        c &= msk, kk &= msk;
+    switch (op) {
+    case OP_SLT: case OP_ULT: if (c == lo) return 0; le = 1, k = c - 1; break;
+    case OP_SLE: case OP_ULE: le = 1, k = c; break;
+    case OP_SGT: case OP_UGT: if (c == hi) return 0; le = 0, k = c + 1; break;
+    default: le = 0, k = c; break;
+    }
+    /* K is k, or the x just past the comparison's edge (k + 1 for le, k - 1), where the select gives x = K either way;
+       x when it holds: min for le, max; x when it does not: the other */
+    if (kk != k && !(le ? k != hi && kk == k + 1 : k != lo && kk == k - 1))
+        return 0;
+    return (sb == x) == le ? 1 : 2;
+}
+
 static void emit_ins(u32 v)
 {
     Ins *i = &PF->ins[v];
@@ -2496,6 +2526,16 @@ static void emit_ins(u32 v)
                 return;
             }
         }
+        if (ci->blk && !opt_nominmax && (ty == IT_I32 || ty == IT_I64) && PF->ins[x].ty == ty) {
+            int mm = clamp_kind(ci->op, x, y, sb, sc, ty);
+            if (mm) {
+                int uns = ci->op >= OP_ULT && ci->op <= OP_UGE;
+                a = ropnd(x);
+                b = opnd(sb == x ? sc : sb);
+                P("\t%s.%s %s, %s, %s;\n", mm == 1 ? "min" : "max", ity(ty, uns ? 'u' : 's'), reg(v), a, b);
+                return;
+            }
+        }
     }
         a = opnd(i->b);
         b = opnd(i->c);
@@ -2601,6 +2641,212 @@ static void edge_moves(u32 p, u32 s, u32 nth)
                                          : (dst[k][2] == 'd' ? "mov.b64" : "mov.b32");
         P("\t%s %s, %s;\n", m, dst[k], tmp[k]);
     }
+}
+
+/* ---- an "if" without a branch ----
+   if (c) { ...; a store } as nvcc's LLVM writes it: the arithmetic of the block that only the branch enters, and that goes on
+   where the branch's other way goes, is done whatever c is (speculated) and only what touches memory is under the branch's
+   predicate (%p16); the branch goes. ptxas makes a block predicated code itself only when it is a few instructions long and
+   keeps a branch around a longer one (a convergence region: BSSY / BSYNC and two branches). nwc's direct-conv staging
+   writes every pair of channels as "if (s >= 0) xs[s] = dc_pk(lo, hi)": 17 a tile in its weight gradient, 12 of them
+   regions in what ptxas made of mcc's text and 2 in what it made of nvcc's. Every instruction under the guard instead (no
+   speculation) is no good: a register written under a guard keeps its old value where the guard does not hold, so ptxas
+   holds every one from the start of the kernel (k8 there: 96 registers and 1150 loads and stores of local memory a tile).
+   Speculation is safe for what cannot fault and writes only registers of its own: PTX arithmetic does not trap, and a
+   block whose way on has no phis gives no value out (the registers of its values are its own: coalesce and coalesce_join
+   share registers only across phis); a load is guarded, its register set to 0 first. Not done for a block with a call (but
+   the arithmetic intrinsics), inline assembly or a copy of memory, nor for one longer than MCC_PCMAX (24) instructions;
+   where a line of what it became cannot be so written after all (a label or a branch of its own, an operation of the
+   whole warp), the block is branched around in place. MCC_NOPC: never. */
+static u8 *pc_skip; /* the blocks written so, inside the block that branches to them */
+static int opt_nopc = -1, opt_pcmax;
+
+static void blk_body(u32 b, u32 *last_loc)
+{
+    u32 v;
+    for (v = PF->blk[b].first; v; v = PF->ins[v].next) {
+        if (opt_debug && PF->ins[v].loc && PF->ins[v].loc != *last_loc) {
+            /* -g: the line of what follows, for the driver's compiler to put in its line table */
+            u32 file, line, col;
+            *last_loc = PF->ins[v].loc;
+            dwarf_where(*last_loc, &file, &line, &col);
+            P("\t.loc %u %u %u\n", file, line, col);
+        }
+        emit_ins(v);
+    }
+}
+
+static int pc_ok(u32 b, u32 t, u32 j)
+{
+    Block *tb = &PF->blk[t];
+    u32 v, n = 0;
+    if (t <= b || j == b || j == t || tb->npreds != 1 || tb->preds[0] != b || tb->term != TERM_JMP || tb->succ[0] != j ||
+        tb->phis || PF->blk[j].phis || tb->nounroll || tb->lhdr)
+        return 0;
+    for (v = tb->first; v; v = PF->ins[v].next) {
+        Ins *i = &PF->ins[v];
+        if (i->op == OP_MEMCPY || i->op == OP_MEMZERO || i->op == OP_BYVAL || i->op == OP_VASTART ||
+            (i->op == OP_CALL && ((i->flags & IF_ASM) || !ptx_pure_call(PF, v))))
+            return 0;
+        if (i->op != OP_COPY && i->op != OP_NOP && ++n > (u32)opt_pcmax)
+            return 0;
+    }
+    return 1;
+}
+
+/* What the statement line (n bytes, without its newline) is: 0 one that cannot be written so, 1 arithmetic (done whatever
+   the guard), 2 a directive (.loc, kept), 3 a store or a reduction (guarded), 4 a load or an atomic (its registers set to
+   0, then guarded) */
+static int pc_line(const char *l, size_t n)
+{
+    static const char *const no[] = {"bra", "brx", "call", "ret", "exit", "bar", "membar", "fence", "shfl", "vote", "mma",
+                                     "wmma", "wgmma", "ldmatrix", "stmatrix", "cp.", "elect", "match", "redux", "activemask",
+                                     "mbarrier", "tcgen05", "griddepcontrol", "setmaxnreg", "nanosleep", "trap", "pmevent",
+                                     "tex", "tld4", "txq", "su", "ldu", "isspacep", "applypriority", "discard", "alloca",
+                                     "stacksave", "stackrestore", 0};
+    size_t k;
+    int c;
+    if (n < 2 || l[0] != '\t')
+        return 0;
+    if (l[1] == '.')
+        return 2;
+    for (k = 0; k < n; k++)
+        if (l[k] == '@' || l[k] == '{' || l[k] == '}' || l[k] == ':' ||
+            (l[k] == '%' && k + 3 < n && l[k + 1] == 'p' && l[k + 2] == '1' && l[k + 3] == '6'))
+            return (l[k] == '{' || l[k] == '}') && !strncmp(l + 1, "ld.", 3) ? 4 : 0; /* (a vector load's registers) */
+    for (c = 0; no[c]; c++)
+        if (!strncmp(l + 1, no[c], strlen(no[c])))
+            return 0;
+    for (k = 1; k + 5 <= n; k++)
+        if (!strncmp(l + k, ".sync", 5) || (k + 8 <= n && !strncmp(l + k, ".aligned", 8)))
+            return 0;
+    if (!strncmp(l + 1, "st.", 3) || !strncmp(l + 1, "red.", 4) || !strncmp(l + 1, "prefetch", 8))
+        return 3;
+    if (!strncmp(l + 1, "ld.", 3) || !strncmp(l + 1, "atom.", 5))
+        return 4;
+    return 1;
+}
+
+/* the destination registers of a load (after its opcode: %x or {%x, %y, ...}), each set to 0; 0 if they are not plain
+   registers of mcc's classes */
+static int pc_zero(Buf *o, const char *l, size_t n)
+{
+    size_t k = 1, e;
+    int vec;
+    while (k < n && l[k] != ' ' && l[k] != '\t')
+        k++;
+    while (k < n && (l[k] == ' ' || l[k] == '\t'))
+        k++;
+    vec = k < n && l[k] == '{';
+    if (vec)
+        k++;
+    for (;;) {
+        const char *m;
+        char tmp[96];
+        while (k < n && l[k] == ' ')
+            k++;
+        if (k + 2 >= n || l[k] != '%')
+            return 0;
+        for (e = k + 1; e < n && ((l[e] >= 'a' && l[e] <= 'z') || (l[e] >= '0' && l[e] <= '9')); e++)
+            ;
+        if (e - k > 40)
+            return 0;
+        if (l[k + 1] == 'r' && l[k + 2] == 'd')
+            m = "mov.b64 %.*s, 0;\n";
+        else if (l[k + 1] == 'f' && l[k + 2] == 'd')
+            m = "mov.f64 %.*s, 0d0000000000000000;\n";
+        else if (l[k + 1] == 'r')
+            m = "mov.b32 %.*s, 0;\n";
+        else if (l[k + 1] == 'f')
+            m = "mov.f32 %.*s, 0f00000000;\n";
+        else if (l[k + 1] == 'h')
+            m = "mov.b16 %.*s, 0;\n";
+        else
+            return 0;
+        buf_put(o, "\t", 1);
+        sprintf(tmp, m, (int)(e - k), l + k);
+        buf_put(o, tmp, strlen(tmp));
+        k = e;
+        while (k < n && l[k] == ' ')
+            k++;
+        if (!vec)
+            return k < n && l[k] == ',';
+        if (k < n && l[k] == '}')
+            return 1;
+        if (k >= n || l[k] != ',')
+            return 0;
+        k++;
+    }
+}
+
+/* the text written since from: memory under %p16 (neg: under its negation), or all of it branched around in place (label
+   L<lab>g) */
+static void pc_guard(size_t from, int neg, u32 lab)
+{
+    size_t n = fb.len - from, k, e;
+    char *t;
+    int ok = 1, w;
+    Buf o;
+    if (!n)
+        return;
+    t = (char *)xmalloc(n + 1);
+    memcpy(t, fb.p + from, n);
+    t[n] = 0;
+    memset(&o, 0, sizeof o);
+    for (k = 0; k < n && ok; k = e + 1) {
+        for (e = k; e < n && t[e] != '\n'; e++)
+            ;
+        w = pc_line(t + k, e - k);
+        if (!w || (w == 4 && !pc_zero(&o, t + k, e - k)))
+            ok = 0;
+        else if (w >= 3) {
+            buf_put(&o, neg ? "\t@!%p16 " : "\t@%p16 ", neg ? 8 : 7);
+            buf_put(&o, t + k + 1, e - k);
+        } else
+            buf_put(&o, t + k, e + 1 - k);
+    }
+    fb.len = from;
+    if (!ok) {
+        P("\t@%s%%p16 bra L%ug;\n", neg ? "" : "!", lab);
+        buf_put(&fb, t, n);
+        P("L%ug:\n", lab);
+    } else
+        buf_put(&fb, o.p, o.len);
+    xseg++; /* (what it worked out again is not there where the guard does not hold, if it was branched around) */
+    free(o.p);
+    free(t);
+}
+
+/* block b ends in a branch: one of its ways written here (1), or nothing done (0) */
+static int pc_try(u32 b, const u8 *live, u32 *last_loc)
+{
+    Block *bb = &PF->blk[b];
+    u32 s0 = bb->succ[0], s1 = bb->succ[1], t, j, nx;
+    int neg;
+    size_t at;
+    if (opt_nopc < 0) {
+        opt_nopc = getenv("MCC_NOPC") != 0;
+        opt_pcmax = getenv("MCC_PCMAX") ? atoi(getenv("MCC_PCMAX")) : 24;
+    }
+    if (opt_nopc || s0 == s1)
+        return 0;
+    if (live[s0] && pc_ok(b, s0, s1))
+        t = s0, j = s1, neg = 0;
+    else if (live[s1] && pc_ok(b, s1, s0))
+        t = s1, j = s0, neg = 1;
+    else
+        return 0;
+    cond_pred(bb->arg);
+    P("\tmov.pred %%p16, %%p0;\n");
+    at = fb.len;
+    blk_body(t, last_loc);
+    pc_guard(at, neg, b);
+    pc_skip[t] = 1;
+    for (nx = b + 1; nx < PF->nblk && (!live[nx] || pc_skip[nx]); nx++)
+        ;
+    if (j != nx)
+        P("\tbra.uni L%u;\n", j);
+    return 1;
 }
 
 static void mark(u32 v)
@@ -6516,26 +6762,21 @@ void ptx_gen(Func *f, Obj *o, int entry)
     sh_syms();
     remat = 1;
 
+    pc_skip = (u8 *)xmalloc(nb + 1);
+    memset(pc_skip, 0, nb + 1);
     for (b = 1; b < nb; b++) {
         Block *bb = &f->blk[b];
         u32 next;
-        if (!live[b])
+        if (!live[b] || pc_skip[b])
             continue;
-        for (next = b + 1; next < nb && !live[next]; next++)
+        for (next = b + 1; next < nb && (!live[next] || pc_skip[next]); next++)
             ;
         P("L%u:\n", b);
         if (bb->nounroll)
             P("\t.pragma \"nounroll\";\n");
-        for (v = bb->first; v; v = f->ins[v].next) {
-            if (opt_debug && f->ins[v].loc && f->ins[v].loc != last_loc) {
-                /* -g: the line of what follows, for the driver's compiler to put in its line table */
-                u32 file, line, col;
-                last_loc = f->ins[v].loc;
-                dwarf_where(last_loc, &file, &line, &col);
-                P("\t.loc %u %u %u\n", file, line, col);
-            }
-            emit_ins(v);
-        }
+        blk_body(b, &last_loc);
+        if (bb->term == TERM_BR && pc_try(b, live, &last_loc))
+            continue;
         switch (bb->term) {
         case TERM_JMP:
             edge_moves(b, bb->succ[0], 0);
@@ -6622,7 +6863,7 @@ void ptx_gen(Func *f, Obj *o, int entry)
     for (k = 0; k < 4; k++)
         if (nreg[k])
             BP(&head, "\t.reg %s %s<%u>;\n", cls_reg[k], cls_stem[k], nreg[k]);
-    BP(&head, "\t.reg .pred %%p<16>;\n\t.reg .b16 %%h<12>;\n");
+    BP(&head, "\t.reg .pred %%p<17>;\n\t.reg .b16 %%h<12>;\n");
     if (frame)
         BP(&head, "\t.reg .b64 %%SP;\n\t.reg .b64 %%SPL;\n\t.local .align 16 .b8 __local_depot[%u];\n", frame);
     buf_put(&body, head.p, head.len);
@@ -6661,6 +6902,8 @@ void ptx_gen(Func *f, Obj *o, int entry)
     free(byoff);
     free(live);
     free(stack);
+    free(pc_skip);
+    pc_skip = 0;
 }
 
 /* Puts bytes into a section and returns a new symbol for them. */

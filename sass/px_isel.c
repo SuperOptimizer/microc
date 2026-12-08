@@ -42,6 +42,14 @@
 #include "sched.h"
 #include "roles.h"
 
+/* What differs on Ampere and Ada (sm_80 .. sm_89; docs/sass-ampere-ada.md, read off ptxas's code for them): the
+   parameters stand from 0x160 in bank 0, %ntid at 0x0, %nctaid at 0xc, the generic windows of shared and
+   local memory are 64-bit bases at 0x18 and 0x20 (added to an address and taken off it), the stack pointer
+   at 0x28, the dynamic shared memory's size at 0x2c, the base of bank 3 at 0x50; shared variables from 0
+   (nothing reserved below them, no block number in the address); no clusters. The rest of the instructions
+   are sm_120's here and px_sm8x.c makes them the target's at the end. */
+#define PX_CB0 (SASS_SM8X ? 0x160L : 0x380L)
+
 struct is {
     const struct px_module *m;
     const struct px_func *f;
@@ -492,11 +500,11 @@ static long shared_off(struct is *s, const char *name)
         }
         off = (off + al - 1) / al * al;
         if (!strcmp(v->name, name))
-            found = 0x400 + off;
+            found = (SASS_SM8X ? 0 : 0x400) + off;
         off += sz;
     }
     if (dyn)
-        return 0x400 + (off + fal - 1) / fal * fal;
+        return (SASS_SM8X ? 0 : 0x400) + (off + fal - 1) / fal * fal;
     return found;
 }
 
@@ -1412,7 +1420,7 @@ static void sel(struct is *s, const struct px_stmt *st)
     if (!strcmp(op, "ld") && has(&o, "param") && !s->depth && arg(s, st, 1) && arg(s, st, 1)->kind == PX_O_MEM && arg(s, st, 1)->reg >= 0) {
         /* (through the address of a kernel's parameter: its place among the parameters) */
         const struct px_opnd *a = arg(s, st, 1);
-        sprintf(fmt, "LDC%s @0, c[0x0][$1+0x%lx]", sfx_ld(t), 0x380 + a->off);
+        sprintf(fmt, "LDC%s @0, c[0x0][$1+0x%lx]", sfx_ld(t), PX_CB0 + a->off);
         E(s, fmt, 2, V(s, st, 0), R(s->rb + a->reg));
         return;
     }
@@ -1423,7 +1431,7 @@ static void sel(struct is *s, const struct px_stmt *st)
             fail(s, "a parameter that is not the function's", st);
             return;
         }
-        sprintf(fmt, "LDC%s @0, c[0x0][0x%lx]", sfx_ld(t), 0x380 + off + a->off);
+        sprintf(fmt, "LDC%s @0, c[0x0][0x%lx]", sfx_ld(t), PX_CB0 + off + a->off);
         E(s, fmt, 1, V(s, st, 0));
         return;
     }
@@ -1496,9 +1504,20 @@ static void sel(struct is *s, const struct px_stmt *st)
                                                 {"%ctaid.x", "SR_CTAID.X"}, {"%ctaid.y", "SR_CTAID.Y"}, {"%ctaid.z", "SR_CTAID.Z"},
                                                 {"%laneid", "SR_LANEID"}, {"%cluster_ctarank", "SR_CgaCtaId"},
                                                 {"%globaltimer_lo", "SR_GLOBALTIMERLO"}, {"%globaltimer_hi", "SR_GLOBALTIMERHI"}, {0, 0}};
-            static const char *const cb[][2] = {{"%ntid.x", "0x360"}, {"%ntid.y", "0x364"}, {"%ntid.z", "0x368"},
-                                                {"%nctaid.x", "0x370"}, {"%nctaid.y", "0x374"}, {"%nctaid.z", "0x378"}, {0, 0}};
+            static const char *const cb120[][2] = {{"%ntid.x", "0x360"}, {"%ntid.y", "0x364"}, {"%ntid.z", "0x368"},
+                                                   {"%nctaid.x", "0x370"}, {"%nctaid.y", "0x374"}, {"%nctaid.z", "0x378"}, {0, 0}};
+            static const char *const cb8x[][2] = {{"%ntid.x", "0x0"}, {"%ntid.y", "0x4"}, {"%ntid.z", "0x8"},
+                                                  {"%nctaid.x", "0xc"}, {"%nctaid.y", "0x10"}, {"%nctaid.z", "0x14"}, {0, 0}};
+            const char *const(*cb)[2] = SASS_SM8X ? cb8x : cb120;
             int k;
+            if (SASS_SM8X && (!strcmp(a->sym, "%cluster_ctarank") || !strcmp(a->sym, "%cluster_nctarank"))) {
+                fail(s, "sm_8x: no clusters", st);
+                return;
+            }
+            if (SASS_SM8X && !strcmp(a->sym, "%dynamic_smem_size")) {
+                E(s, "LDC @0, c[0x0][0x2c]", 1, V(s, st, 0));
+                return;
+            }
             for (k = 0; sr[k][0]; k++)
                 if (!strcmp(a->sym, sr[k][0])) {
                     sprintf(fmt, "S2R @0, %s", sr[k][1]);
@@ -1633,6 +1652,8 @@ static void sel(struct is *s, const struct px_stmt *st)
             if (s->shb >= 0) {
                 s->shused = 1;
                 E(s, "IADD @0, $1, $2", 3, d, R(s->shb), I((px_u64)(off + a->off) & 0xffffffffUL));
+            } else if (SASS_SM8X) {
+                E(s, "MOV @0, $1", 2, d, I((px_u64)(off + a->off) & 0xffffffffUL));
             } else {
                 E(s, "S2R @0, SR_CgaCtaId", 1, tmp);
                 E(s, "MOV @0, $1", 2, d, I((px_u64)(off + a->off)));
@@ -2064,7 +2085,7 @@ static void sel(struct is *s, const struct px_stmt *st)
     /* an address in local memory to a generic one and back: the window's base is c[0x0][0x2f8] (64 bits) */
     if (na == 2 && (!strcmp(st->name, "cvta.local.u64") || !strcmp(st->name, "cvta.to.local.u64"))) {
         struct val b = R(newv(s, PX_R_B64));
-        E(s, "LDC.64 @0, c[0x0][0x2f8]", 1, b);
+        E(s, SASS_SM8X ? "LDC.64 @0, c[0x0][0x20]" : "LDC.64 @0, c[0x0][0x2f8]", 1, b);
         E(s, st->name[5] == 'l' ? "IADD.64 @0, $1, $2" : "IADD.64 @0, $1, -$2", 3, V(s, st, 0), VR(s, st, 1, PX_R_B64), b);
         return;
     }
@@ -2072,6 +2093,12 @@ static void sel(struct is *s, const struct px_stmt *st)
     /* a generic address as a shared one: its lower 32 bits; as a global one: itself */
     if (na == 2 && !strcmp(st->name, "cvta.to.shared.u64")) {
         struct val tt = R(newv(s, PX_R_B32)), d = V(s, st, 0);
+        if (SASS_SM8X) {
+            /* (sm_8x: the window's base taken off) */
+            struct val b = R(newv(s, PX_R_B32));
+            E(s, "LDC @0, c[0x0][0x18]", 1, b);
+            E(s, "IADD @0, $1, -$2", 3, tt, VR(s, st, 1, PX_R_B64), b);
+        } else
         E(s, "MOV @0, $1", 2, tt, VR(s, st, 1, PX_R_B64));
         E(s, "MOV ^0, $1", 2, d, tt);
         E(s, "MOV @0h, RZ", 1, d);
@@ -2079,6 +2106,15 @@ static void sel(struct is *s, const struct px_stmt *st)
     }
     if (na == 2 && (!strcmp(st->name, "cvta.to.global.u64") || !strcmp(st->name, "cvta.global.u64"))) {
         E(s, "MOV.64 @0, $1", 2, V(s, st, 0), VR(s, st, 1, PX_R_B64));
+        return;
+    }
+    if (na == 2 && !strcmp(st->name, "cvta.shared.u64") && SASS_SM8X) {
+        /* (sm_8x: the window's 64-bit base added) */
+        struct val b = R(newv(s, PX_R_B64)), a = VR(s, st, 1, PX_R_B64), z = R(newv(s, PX_R_B64));
+        E(s, "LDC.64 @0, c[0x0][0x18]", 1, b);
+        E(s, "MOV ^0, $1", 2, z, a);
+        E(s, "MOV @0h, RZ", 1, z);
+        E(s, "IADD.64 @0, $1, $2", 3, V(s, st, 0), z, b);
         return;
     }
     if (na == 2 && !strcmp(st->name, "cvta.shared.u64")) {
@@ -2800,7 +2836,7 @@ static void sel(struct is *s, const struct px_stmt *st)
     }
     if (na == 2 && !strcmp(st->name, "cvta.const.u64")) {
         struct val b = R(newv(s, PX_R_B64));
-        E(s, "LDC.64 @0, c[0x0][0x120]", 1, b);
+        E(s, SASS_SM8X ? "LDC.64 @0, c[0x0][0x50]" : "LDC.64 @0, c[0x0][0x120]", 1, b);
         E(s, "IADD.64 @0, $1, $2", 3, V(s, st, 0), VR(s, st, 1, PX_R_B64), b);
         return;
     }
@@ -3256,7 +3292,7 @@ static void sel(struct is *s, const struct px_stmt *st)
         E(s, "CCTL.IVALL", 0);
         return;
     }
-    if (na == 2 && (!strncmp(st->name, "st.shared::cluster.", 19) || !strncmp(st->name, "ld.shared::cluster.", 19)) && !st->guard &&
+    if (na == 2 && (!strncmp(st->name, "st.shared::cluster.", 19) || !strncmp(st->name, "ld.shared::cluster.", 19)) && !st->guard && !SASS_SM8X &&
         (!strcmp(t, "u32") || !strcmp(t, "s32") || !strcmp(t, "b32") || !strcmp(t, "f32"))) {
         /* (a block's shared memory from another block of the cluster: the address with the shared window's
            upper half, as any memory) */
@@ -3375,6 +3411,10 @@ static void sel(struct is *s, const struct px_stmt *st)
             {"mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32", "HMMA.16816.F32.BF16 @0, $1, $2, $3", 4, 4, 2, 0},
             {"mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32", "HMMA.1688.F32.TF32 @0, $1, $2, $3", 4, 4, 2, 0},
             {"mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32", "IMMA.16832.S8.S8 @0, $1.ROW, $2.COL, $3", 4, 4, 2, 0},
+            {"mma.sync.aligned.m16n8k32.row.col.f32.e4m3.e4m3.f32", "QMMA.16832.F32.E4M3.E4M3 @0, $1, $2, $3", 4, 4, 2, 0},
+            {"mma.sync.aligned.m16n8k32.row.col.f32.e4m3.e5m2.f32", "QMMA.16832.F32.E4M3.E5M2 @0, $1, $2, $3", 4, 4, 2, 0},
+            {"mma.sync.aligned.m16n8k32.row.col.f32.e5m2.e4m3.f32", "QMMA.16832.F32.E5M2.E4M3 @0, $1, $2, $3", 4, 4, 2, 0},
+            {"mma.sync.aligned.m16n8k32.row.col.f32.e5m2.e5m2.f32", "QMMA.16832.F32.E5M2.E5M2 @0, $1, $2, $3", 4, 4, 2, 0},
             {"mma.sync.aligned.m16n8k64.row.col.kind::mxf4.block_scale.scale_vec::2X.f32.e2m1.e2m1.f32.ue8m0",
              "OMMA.SF.16864.F32.E2M1.E2M1.E8 @0, $1, $2, $3, $4, $5, URZ", 4, 4, 2, 1},
             {"mma.sync.aligned.m16n8k64.row.col.kind::mxf4nvf4.block_scale.scale_vec::4X.f32.e2m1.e2m1.f32.ue8m0",
@@ -8311,7 +8351,7 @@ static int ldl_root(const struct px_mfunc *o, const int *nd, const int *di, int 
     if (d->guard >= 0 || d->nop != 3 || strcmp(d->text, "IADD.64 \1" "0, \1" "1, -\1" "2") || d->op[0].half || d->op[1].half || nd[d->op[2].v] != 1)
         return v;
     w = &o->i[di[d->op[2].v]];
-    if (w->guard >= 0 || w->nop != 1 || strcmp(w->text, "LDC.64 \1" "0, c[0x0][0x2f8]"))
+    if (w->guard >= 0 || w->nop != 1 || strcmp(w->text, SASS_SM8X ? "LDC.64 \1" "0, c[0x0][0x20]" : "LDC.64 \1" "0, c[0x0][0x2f8]"))
         return v;
     return d->op[1].v;
 }
@@ -10205,7 +10245,7 @@ struct px_mfunc *px_isel(const struct px_module *m, const struct px_func *f, con
     s.top = tot;
     /* (where shared memory begins, block number << 24, once: PX_NOSHB: at each address) */
     s.shb = -1;
-    if (!getenv("PX_NOSHB")) {
+    if (!getenv("PX_NOSHB") && !SASS_SM8X) {
         s.shb = newv(&s, PX_R_B32);
         E(&s, "S2R @0, SR_CgaCtaId", 1, R(s.shb));
         E(&s, "SHF.L.U32 @0, $0, 0x18, RZ", 1, R(s.shb));

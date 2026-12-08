@@ -57,11 +57,20 @@ struct ss_pair {
     unsigned short type;
     unsigned char gap;
 };
-extern const struct ss_tkey ss_tab_keys[];
-extern const int ss_tab_nkeys;
-extern const struct ss_pair ss_tab_pairs[]; /* sorted by p, c, type */
-extern const long ss_tab_npairs;
-extern const int ss_tab_anti; /* the gap between a reader and a writer of its register, for pairs not in the table */
+/* the table in use (ss_tab): sm_120's (schedtab.c) by default, sm_80 / sm_86 / sm_89's (schedtab89.c) */
+extern const struct ss_tkey *ss_tab_keys;
+extern int ss_tab_nkeys;
+extern const struct ss_pair *ss_tab_pairs; /* sorted by p, c, type */
+extern long ss_tab_npairs;
+extern int ss_tab_anti; /* the gap between a reader and a writer of its register, for pairs not in the table */
+extern const struct ss_tkey ss120_tab_keys[], ss89_tab_keys[];
+extern const int ss120_tab_nkeys, ss89_tab_nkeys, ss120_tab_anti, ss89_tab_anti;
+extern const struct ss_pair ss120_tab_pairs[], ss89_tab_pairs[];
+extern const long ss120_tab_npairs, ss89_tab_npairs;
+/* the table for sm (as sass_tab: 120, or 80 / 86 / 89); returns the one before */
+int ss_tab(int sm);
+/* the names ss_stat_write gives the arrays it writes: "ss120" (the default) or "ss89" */
+extern const char *ss_stat_pre;
 
 /* Sets the scheduling fields of every instruction of f.  *nstalled (if not 0) grows by the instructions
  * that got a stall count instead of the drain. */

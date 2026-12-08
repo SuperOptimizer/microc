@@ -16,6 +16,7 @@
 #include "px_cc.h"
 #include "cubin.h"
 #include "pass.h"
+#include "px_sm8x.h"
 
 void px_code_free(struct px_code *c)
 {
@@ -112,9 +113,13 @@ static int px_compile1b(const struct px_module *m, const struct px_func *f, stru
     static char errbuf[400];
     int nls3 = -1;
     struct px_mfunc *o;
-    int j, n = 0, pre, *pos, *labpos, ok = 0, reach = 0, raok, noweb = 0;
-    char line[PX_MTEXT + 80];
+    int j, n = 0, pre, *pos, *labpos, ok = 0, reach = 0, raok, noweb = 0, *nx = 0, sm8x = SASS_SM8X, q;
+    char line[PX_MTEXT + 80], (*xl)[PX_XLINE] = 0;
     memset(out, 0, sizeof *out);
+    /* (selection and registers in sm_120's instructions with its tables, whatever the target: px_sm8x.c makes
+       them the target's below) */
+    sass_tab(120);
+    ss_tab(120);
     if (!f->entry) {
         *err = "not a kernel";
         return 0;
@@ -459,6 +464,27 @@ static int px_compile1b(const struct px_module *m, const struct px_func *f, stru
     }
     pre = 1 + (o->frame != 0) + (o->uses_desc != 0) + o->nselur;
     out->frame = o->frame;
+    sass_tab(sass_sm);
+    ss_tab(sass_sm);
+    if (sm8x) {
+        /* the target's instructions for each: nx[j] of them, from xl[PX_XMAX * j] */
+        char why[160];
+        nx = (int *)calloc((size_t)o->ni + 1, sizeof *nx);
+        xl = (char (*)[PX_XLINE])malloc(((size_t)o->ni + 1) * PX_XMAX * sizeof *xl);
+        for (j = 0; j < o->ni; j++) {
+            if (!o->i[j].text[0])
+                continue;
+            px_mprint_phys(o, &o->i[j], line);
+            if ((nx[j] = px_sm8x(line, xl + (size_t)PX_XMAX * j, why)) < 0) {
+                sprintf(errbuf, "%.100s: %.250s", f->name, why);
+                *err = errbuf;
+                free(nx);
+                free(xl);
+                px_mfree(o);
+                return 0;
+            }
+        }
+    }
     pos = (int *)malloc((size_t)(o->ni + 1) * sizeof *pos);
     labpos = (int *)malloc((size_t)(o->nlab + 1) * sizeof *labpos);
     for (j = 0; j < o->nlab; j++)
@@ -467,7 +493,7 @@ static int px_compile1b(const struct px_module *m, const struct px_func *f, stru
         pos[j] = pre + n;
         if (o->i[j].label >= 0)
             labpos[o->i[j].label] = pre + n;
-        n += o->i[j].text[0] != 0;
+        n += sm8x ? nx[j] : o->i[j].text[0] != 0;
     }
     out->n = pre + n;
     out->nregs = o->nregs < 2 ? 2 : o->nregs;
@@ -479,14 +505,15 @@ static int px_compile1b(const struct px_module *m, const struct px_func *f, stru
     out->tgt = (int *)malloc((size_t)out->n * sizeof *out->tgt);
     for (j = 0; j < out->n; j++)
         out->tgt[j] = -1;
-    if (!px_asm("LDC R1, c[0x0][0x37c]", 0, &out->in[0], err))
+    /* (the stack pointer, the frame below it, the descriptor of global memory: sm_8x's places in bank 0) */
+    if (!px_asm(sm8x ? "MOV R1, c[0x0][0x28]" : "LDC R1, c[0x0][0x37c]", 0, &out->in[0], err))
         goto done;
     if (o->frame) {
-        sprintf(line, "IADD R1, R1, -0x%lx", o->frame);
+        sprintf(line, sm8x ? "IADD3 R1, R1, -0x%lx, RZ" : "IADD R1, R1, -0x%lx", o->frame);
         if (!px_asm(line, 16, &out->in[1], err))
             goto done;
     }
-    if (o->uses_desc && !px_asm("LDCU.64 UR4, c[0x0][0x358]", 0, &out->in[pre - 1 - o->nselur], err))
+    if (o->uses_desc && !px_asm(sm8x ? "ULDC.64 UR4, c[0x0][0x118]" : "LDCU.64 UR4, c[0x0][0x358]", 0, &out->in[pre - 1 - o->nselur], err))
         goto done;
     for (j = 0; j < o->nselur; j++) {
         sprintf(line, "UMOV UR%d, 0x%x", px_selur(j), (unsigned)o->selur[j]);
@@ -499,7 +526,10 @@ static int px_compile1b(const struct px_module *m, const struct px_func *f, stru
         if (!mi->text[0])
             continue;
         k = px_mprint_phys(o, mi, line);
-        if (mi->target >= 0) {
+        if (sm8x)
+            strcpy(line, xl[(size_t)PX_XMAX * j]);
+        /* (sm_8x: WARPSYNC.COLLECTIVE's became a WARPSYNC, which names no place) */
+        if (mi->target >= 0 && !(sm8x && !strstr(line, ".L"))) {
             char *p = strrchr(line, '.');
             int t = mi->target < o->nlab ? labpos[mi->target] : -1;
             if (t < 0 || t >= out->n || !p || p[1] != 'L') {
@@ -511,11 +541,20 @@ static int px_compile1b(const struct px_module *m, const struct px_func *f, stru
             out->tgt[pos[j]] = t;
         }
         (void)k;
-        if (!px_asm(line, (sass_u64)pos[j] * 16, &out->in[pos[j]], err))
-            goto done;
+        if (!px_asm(line, (sass_u64)pos[j] * 16, &out->in[pos[j]], err)) {
+            if (!getenv("PX_ASMALL_TMP")) goto done;
+            fprintf(stderr, "ASMFAIL %s\n", line);
+        }
+        for (q = 1; sm8x && q < nx[j]; q++)
+            if (!px_asm(xl[(size_t)PX_XMAX * j + q], (sass_u64)(pos[j] + q) * 16, &out->in[pos[j] + q], err)) {
+                if (!getenv("PX_ASMALL_TMP")) goto done;
+                fprintf(stderr, "ASMFAIL %s\n", xl[(size_t)PX_XMAX * j + q]);
+            }
     }
     ok = 1;
 done:
+    free(nx);
+    free(xl);
     free(pos);
     free(labpos);
     px_mfree(o);
@@ -564,7 +603,7 @@ static int px_compile2(const struct px_module *m, const struct px_func *f, struc
    registers. ultra's forward conv kernels are 3 to 6% faster with it and some backward-data ones 15 to 20%
    slower, which the count of frame operations alone did not tell apart. PX_NOREGIONTRY: with it always;
    PX_NOREGION: never; PX_TIGHTLOG. */
-int px_compile(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err)
+static int px_compile0(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err)
 {
     struct px_code o3;
     const char *e3 = 0;
@@ -586,6 +625,15 @@ int px_compile(const struct px_module *m, const struct px_func *f, struct px_cod
         *out = o3;
     } else if (r3)
         px_code_free(&o3);
+    return r;
+}
+
+int px_compile(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err)
+{
+    int r = px_compile0(m, f, out, err);
+    /* (the target's tables again, whatever px_compile1b left: the scheduler and px_elf read the code with them) */
+    sass_tab(sass_sm);
+    ss_tab(sass_sm);
     return r;
 }
 

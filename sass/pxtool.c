@@ -567,6 +567,11 @@ int main(int argc, char **argv)
 {
     int a, bad = 0, ops, shapes;
     long nfn = 0, nst = 0;
+    /* (SASS_SM=86 and the like: code for Ampere / Ada; default sm_120) */
+    if (getenv("SASS_SM") && !sass_set_sm(atoi(getenv("SASS_SM")))) {
+        fprintf(stderr, "pxtool: SASS_SM=%s: no tables for it\n", getenv("SASS_SM"));
+        return 2;
+    }
     if (argc == 5 && !strcmp(argv[1], "cc")) {
         size_t n, pn, on;
         char *img = slurp(argv[2], &n), *ptx = slurp(argv[3], &pn), why[256];

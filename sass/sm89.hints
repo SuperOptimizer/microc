@@ -1,0 +1,41 @@
+# hints for gen/draft.py (sm_80, sm_86, sm_89: one table; CUDA 13.3 nvdisasm -b SM89)
+
+# IMAD with an immediate: nvdisasm decorates the mnemonic by value
+#   .MOV  when Ra is RZ, or the immediate is 0, or it is 1 and Rc is RZ
+#   .IADD when the immediate is 1 (and Rc is a register)
+#   .SHL  when Rc is RZ and the immediate is 2^1..2^30 except 2^16
+# and not at all in the .X form.
+sub IMAD_824* #IMAD{@73=0?.U32}{@74?.X}#IMAD{@74=0?{@24=255?.MOV}{@24!=255?{@32=0?.MOV}{@32=1?{@64=255?.MOV}{@64!=255?.IADD}}{@64=255?{@32^?{@32!=1?{@32!=65536?{@32!=2147483648?.SHL}}}}}}}{@73=0?.U32}{@74?.X}#
+sub IMAD_824* #IMAD{@73=0?.U32} #IMAD{@24=255?.MOV}{@24!=255?{@32=0?.MOV}{@32=1?{@64=255?.MOV}{@64!=255?.IADD}}{@64=255?{@32^?{@32!=1?{@32!=65536?{@32!=2147483648?.SHL}}}}}}{@73=0?.U32} #
+# a constant-bank address with no index register and offset 0 prints "RZ"
+sub LDC_b82* #c[{@54}][{@38}]#c[{@54}][{@38=0?RZ}{@38!=0?{@38}}]#
+# IMAD with registers: .MOV when a multiplicand is RZ
+sub IMAD_224 #IMAD{@73=0?.U32} #IMAD{@24=255?.MOV}{@24!=255?{@32=255?.MOV}}{@73=0?.U32} #
+sub IMAD_424 #IMAD{@73=0?.U32}{@74?.X}#IMAD{@74=0?{@24=255?.MOV}{@24!=255?{@64=255?.MOV}}}{@73=0?.U32}{@74?.X}#
+# the .X form's carry operand comes after the addend's .reuse
+sub IMAD_824* #{@74?, !PT}{r2?.reuse}#{r2?.reuse}{@74?, !PT}#
+# MOV.64 has no write mask operand
+sub MOV_202 #{@72}#{@80=0?{@72}}#
+sub MOV_1c02 #{@72}#{@80=0?{@72}}#
+sub LDCU_17ac* #c[{@54}][{@37}]#c[{@54}][{@37=0?URZ}{@37!=0?{@37}}]#
+# the same class when the corpus has LDCU with an index register
+sub LDCU_17ac* #{@37=0?RZ}#{@37=0?URZ}#
+
+# --- sm_80 / sm_86 / sm_89 (docs/sass-ampere-ada.md) ---
+# IMAD with an immediate: its mnemonic's decoration depends on the immediate's value (.MOV, .SHL, .IADD), and the
+# deriver split the opcode on the immediate's bits; one class for each value of bit 74 (.X) instead, as sm_120 has
+nosplit 824
+split 824 74
+base 824/74=0 000fe400078e02ff7f4a7c1502057824
+nosplit 424
+split 424 74
+# IMAD with registers and with an immediate addend: .MOV where a multiplicand is RZ (sm_120's hints, the
+# classes split on bits sm_120 does not split on)
+sub IMAD_224_0 #IMAD{@73=0?.U32} #IMAD{@24=255?.MOV}{@24!=255?{@32=255?.MOV}}{@73=0?.U32} #
+sub IMAD_424_0 #IMAD{@73=0?.U32} #IMAD{@24=255?.MOV}{@24!=255?{@64=255?.MOV}}{@73=0?.U32} #
+# ISETP.EX: the carry-in predicate (bits 68..71) was taken for a constant: the corpus had one value per class
+sub ISETP_* #{@72?, P0}#{@72?, {@68}}#
+sub ISETP_* #{@72?, P1}#{@72?, {@68}}#
+sub UISETP_* #{@72?, UP0}#{@72?, {@68}}#
+# LDC: an index register RZ is not printed (c[0x0][0x160]), RZ alone where the offset is 0 too
+sub LDC_b82* %c[{@54}][{@24}{@38}]%c[{@54}][{@24=255?{@38=0?RZ}{@38!=0?{@38#x}}}{@24!=255?{@24}{@38}}]%

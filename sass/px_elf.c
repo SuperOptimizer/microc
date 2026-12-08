@@ -225,7 +225,11 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
     long (*gslot0)(const char *) = px_isel_gslot;
     static const unsigned char compat[] = {0x02, 0x09, 0x01, 0x00, 0x02, 0x02, 0x01, 0x00, 0x03, 0x0d, 0x01, 0x01, 0x03, 0x07, 0x01, 0x01,
                                            0x02, 0x03, 0x00, 0x00, 0x04, 0x0b, 0x08, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
-    static const char tool[] = "mcc px", descr[] = "microc sass/px_elf.c", build[] = "", opts[] = "-arch sm_120a ";
+    static const char tool[] = "mcc px", descr[] = "microc sass/px_elf.c", build[] = "";
+    /* (sm_80 .. sm_89: what ptxas writes for them differs in the machine's number, the place of the parameters
+       (0x160), no shared memory reserved below the variables, no .nv.compat, and a few attributes) */
+    int sm8x = SASS_SM8X, cb0 = sm8x ? 0x160 : 0x380;
+    char opts[24];
     struct px_module *mod[64];
     struct kern *k = 0;
     struct elf e;
@@ -237,6 +241,7 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
     struct var *va = 0;
     int nva = 0, ng = 0, nx = 0, sx = 0, rela4 = 0, c4 = 0, c3 = 0, gi = 0, gb = 0;
     long sz3 = 0, szi = 0, szb = 0;
+    sprintf(opts, "-arch sm_%d%s ", sass_sm, sm8x ? "" : "a");
     memset(&e, 0, sizeof e);
     memset(&o, 0, sizeof o);
     memset(&shstr, 0, sizeof shstr);
@@ -327,7 +332,7 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
                     so = (so + al - 1) / al * al + sz;
                 }
                 /* (with the 0x400 bytes below them that are the system's) */
-                k[nk].shsize = anysh ? 0x400 + so : 0;
+                k[nk].shsize = anysh ? (sm8x ? 0 : 0x400) + so : 0;
                 if (log)
                     fprintf(log, "px: %s: %d instructions, %d registers\n", f->name, k[nk].code.n, k[nk].code.nregs);
                 nk++;
@@ -340,7 +345,7 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
     tk = new_sec(&e, "", ".note.nv.tkinfo", 7, 0x02000000, 4);
     cu = new_sec(&e, "", ".note.nv.cuinfo", 7, 0x01000040, 4);
     ninfo = new_sec(&e, "", ".nv.info", 0x70000000, 0, 4);
-    compat_s = new_sec(&e, "", ".nv.compat", 0x70000086, 0, 4);
+    compat_s = sm8x ? 0 : new_sec(&e, "", ".nv.compat", 0x70000086, 0, 4);
     for (i = 0; i < nk; i++)
         k[i].info = new_sec(&e, ".nv.info.", k[i].f->name, 0x70000000, 0x40, 4);
     cg = new_sec(&e, "", ".nv.callgraph", 0x70000001, 0, 4);
@@ -359,7 +364,7 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
         gi = new_sec(&e, "", ".nv.global.init", 1, 3, 8);
     for (i = 0; i < nk; i++)
         k[i].shared = k[i].shsize ? new_sec(&e, ".nv.shared.", k[i].f->name, 8, 0x43, 16) : 0;
-    resv = new_sec(&e, "", ".nv.shared.reserved.0", 8, 3, 1);
+    resv = sm8x ? 0 : new_sec(&e, "", ".nv.shared.reserved.0", 8, 3, 1);
     if (szb) {
         gb = new_sec(&e, "", ".nv.global", 8, 3, 8);
         e.s[gb].nobits = 1;
@@ -374,8 +379,10 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
     e.s[ninfo].link = 3;
     e.s[cg].link = 3;
     e.s[cg].entsize = 8;
-    e.s[resv].nobits = 1;
-    e.s[resv].size = 0x40;
+    if (resv) {
+        e.s[resv].nobits = 1;
+        e.s[resv].size = 0x40;
+    }
     for (i = 0; i < nk; i++) {
         e.s[k[i].info].link = 3;
         e.s[k[i].info].info = (unsigned)k[i].text;
@@ -398,10 +405,12 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
     for (i = 0; i < nk; i++)
         if (k[i].shared)
             new_sym(&e, e.s[k[i].shared].name, 3, 0, (unsigned)k[i].shared, 0, 0);
-    new_sym(&e, ".nv.reservedSmem.offset0", 0x21, 0, 0, 0x40, 4);
-    ssmem_alias = new_sym(&e, "__nv_reservedSMEM_offset_0_alias", 0x20, 0xa0, (unsigned)resv, 0x40, 0);
-    (void)ssmem_alias;
-    for (i = 0; i < nk; i++)
+    if (!sm8x) {
+        new_sym(&e, ".nv.reservedSmem.offset0", 0x21, 0, 0, 0x40, 4);
+        ssmem_alias = new_sym(&e, "__nv_reservedSMEM_offset_0_alias", 0x20, 0xa0, (unsigned)resv, 0x40, 0);
+        (void)ssmem_alias;
+    }
+    for (i = 0; i < nk && !sm8x; i++)
         if (k[i].shared) {
             new_sym(&e, ".nv.reservedSmem.cap", 0x21, 0, 0, 0x400, 4);
             break;
@@ -469,7 +478,7 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
         put(b, tool, sizeof tool);
         put(b, descr, sizeof descr);
         put(b, build, sizeof build);
-        put(b, opts, sizeof opts);
+        put(b, opts, strlen(opts) + 1);
         while (b->n & 3)
             putn(b, 0, 1);
         b->p[4] = (unsigned char)(b->n - d0);
@@ -480,10 +489,11 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
         putn(b, 1000, 4);
         put(b, "NVIDIA Corp\0", 12);
         putn(b, 2, 2);
-        putn(b, 120, 2);
+        putn(b, (u64)sass_sm, 2);
         putn(b, 0x85, 4);
     }
-    put(&e.s[compat_s].d, compat, sizeof compat);
+    if (compat_s)
+        put(&e.s[compat_s].d, compat, sizeof compat);
     for (i = 1; i <= 4; i++) {
         putn(&e.s[cg].d, 0, 4);
         putn(&e.s[cg].d, (u64)(unsigned)-i, 4);
@@ -527,7 +537,7 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
             /* (the call of the driver's function: nothing is in flight when it goes, and it and the return
                address in front of it stall as ptxas has them, 5 and 7) */
             for (j = 0; j < k[i].code.n; j++)
-                if (raw_is(&k[i].code.in[j], 0x343) || raw_is(&k[i].code.in[j], 0x94e)) {
+                if (raw_is(&k[i].code.in[j], 0x343) || raw_is(&k[i].code.in[j], sm8x ? 0x34e : 0x94e)) {
                     struct sass_insn *xi = &k[i].code.in[j];
                     xi->raw_hi &= ~((((u64)1 << 20) - 1) << 41);
                     xi->raw_hi |= (u64)(raw_is(xi, 0x343) ? 0x1fff5 : 0x7e7) << 41;
@@ -630,7 +640,8 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
                 attr_words(b, 0x3d, w, 3);
             }
         }
-        attr_val(b, 3, 0x50, 0);
+        if (!sm8x)
+            attr_val(b, 3, 0x50, 0);
         {
             /* (the registers a thread may have: what .maxntid and .minnctapersm leave of 65536, in eights,
                at most 255; px_ra.c keeps to it) */
@@ -655,14 +666,15 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
             w[0] = (unsigned)sx;
             attr_words(b, 0x0f, w, 1);
         }
-        attr_val(b, 3, 0x5f, 0x101);
+        attr_val(b, 3, 0x5f, sm8x ? 0 : 0x101);
         if (nww)
             attr_words(b, 0x31, ww, nww);
         if (nco) {
             attr_words(b, 0x29, on, nco);
             attr_words(b, 0x28, co, nco);
         }
-        attr_val(b, 2, 0x4a, 0);
+        if (!sm8x)
+            attr_val(b, 2, 0x4a, 0);
         if (ncs)
             attr_words(b, 0x46, sy + 4 * k[i].code.n + 4, ncs);
         if (nsy) {
@@ -683,11 +695,15 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
         attr_words(b, 0x1e, w, 1);
         attr_val(b, 3, 0x19, (unsigned)k[i].psize);
         w[0] = (unsigned)k[i].sc0;
-        w[1] = 0x380u | (unsigned)k[i].psize << 16;
+        w[1] = (unsigned)cb0 | (unsigned)k[i].psize << 16;
         attr_words(b, 0x0a, w, 2);
-        w[0] = 0;
-        attr_words(b, 0x36, w, 1);
-        attr_val(b, 3, 0x6b, 1);
+        if (sm8x)
+            attr_val(b, 1, 0x35, 0);
+        else {
+            w[0] = 0;
+            attr_words(b, 0x36, w, 1);
+            attr_val(b, 3, 0x6b, 1);
+        }
         free(ex);
         /* the module's record of it */
         b = &e.s[ninfo].d;
@@ -697,7 +713,7 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
         w[1] = (unsigned)k[i].code.frame;
         attr_words(b, 0x11, w, 2);
         attr_words(b, 0x12, w, 2);
-        put(&e.s[k[i].c0].d, 0, (size_t)(0x380 + k[i].psize));
+        put(&e.s[k[i].c0].d, 0, (size_t)(cb0 + k[i].psize));
     }
     /* names, then the places of everything */
     for (i = 0; i < e.ns; i++) {
@@ -728,7 +744,7 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
     putn(&o, 0, 8);
     putn(&o, phoff, 8);
     putn(&o, shoff, 8);
-    putn(&o, 0x06007802, 4);
+    putn(&o, sm8x ? 0x06000004u | (unsigned)sass_sm << 8 : 0x06007802u, 4);
     putn(&o, 64, 2);
     putn(&o, 56, 2);
     putn(&o, 0, 2); /* (the number of segments: below) */

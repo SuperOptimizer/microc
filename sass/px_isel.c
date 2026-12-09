@@ -3923,12 +3923,25 @@ static void sel(struct is *s, const struct px_stmt *st)
     /* vectors: loads into, and stores from, registers that follow each other */
     if ((!strcmp(op, "ld") || !strcmp(op, "st") || !strcmp(op, "ldmatrix")) && (has(&o, "v2") || has(&o, "v4") || op[2] == 'm') && na == 2) {
         int ld = op[0] == 'l', mat = op[2] == 'm', w64 = !mat && is64(t) && has(&o, "v2");
-        int n4 = mat || has(&o, "v4") || w64, shared = has(&o, "shared"), k;
+        /* (ldmatrix .x2: two matrices into a pair, LDSM.16.M88.2 - ultra's 32-wide dgrad and wgrad kernels
+           load their b fragments so, and the whole kernel went to ptxas) */
+        int mat2 = mat && (!strcmp(st->name, "ldmatrix.sync.aligned.m8n8.x2.shared.b16") || !strcmp(st->name, "ldmatrix.sync.aligned.m8n8.x2.trans.shared.b16"));
+        int n4 = (mat && !mat2) || has(&o, "v4") || w64, shared = has(&o, "shared"), k;
         const struct px_opnd *a = arg(s, st, ld ? 1 : 0), *vec = arg(s, st, ld ? 0 : 1);
         struct val q = R(newv(s, n4 ? PX_R_B128 : PX_R_B64));
         static const char *const out4[] = {"MOV @0, $1", "MOV @0, $1x", "MOV @0, $1y", "MOV @0, $1z"};
         static const char *const in4[] = {"MOV ^0, $1", "MOV @0x, $1", "MOV @0y, $1", "MOV @0z, $1"};
         char offs[40];
+        if (mat && a && a->kind == PX_O_MEM && a->reg >= 0 && vec && vec->kind == PX_O_VEC && vec->n == 1 && vec[1].kind == PX_O_REG &&
+            (!strcmp(st->name, "ldmatrix.sync.aligned.m8n8.x1.shared.b16") || !strcmp(st->name, "ldmatrix.sync.aligned.m8n8.x1.trans.shared.b16"))) {
+            /* (ldmatrix .x1: one matrix into one register) */
+            offs[0] = 0;
+            if (a->off)
+                sprintf(offs, a->off < 0 ? "-0x%lx" : "+0x%lx", a->off < 0 ? -a->off : a->off);
+            sprintf(fmt, "LDSM.16.%s @0, [$1%s]", has(&o, "trans") ? "MT88" : "M88", offs);
+            E(s, fmt, 2, R(s->rb + vec[1].reg), R(s->rb + a->reg));
+            return;
+        }
         if (!mat && a && a->kind == PX_O_MEM && a->reg >= 0 && vec && vec->kind == PX_O_VEC && vec->n <= 4 &&
             (!strcmp(t, "u8") || !strcmp(t, "s8") || !strcmp(t, "u16") || !strcmp(t, "s16") || !strcmp(t, "b8") || !strcmp(t, "b16"))) {
             /* members smaller than a register: one load or store each (loads into registers of their own
@@ -3961,7 +3974,7 @@ static void sel(struct is *s, const struct px_stmt *st)
             return;
         }
         if (!a || a->kind != PX_O_MEM || a->reg < 0 || !vec || vec->kind != PX_O_VEC || vec->n != (w64 ? 2 : n4 ? 4 : 2) ||
-            (mat && strcmp(st->name, "ldmatrix.sync.aligned.m8n8.x4.shared.b16") && strcmp(st->name, "ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16")) ||
+            (mat && !mat2 && strcmp(st->name, "ldmatrix.sync.aligned.m8n8.x4.shared.b16") && strcmp(st->name, "ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16")) ||
             (!mat && !w64 && strcmp(t, "b32") && strcmp(t, "f32") && strcmp(t, "u32") && strcmp(t, "s32"))) {
             fail(s, "a vector load or store of a kind not selected yet", st);
             return;
@@ -3991,7 +4004,7 @@ static void sel(struct is *s, const struct px_stmt *st)
             for (k = 0; k < vec->n; k++)
                 E(s, n4 ? in4[k] : k ? "MOV @0h, $1" : "MOV ^0, $1", 2, q, R(s->rb + vec[k + 1].reg));
         if (mat)
-            sprintf(fmt, "LDSM.16.%s.4 @0, [$1%s]", has(&o, "trans") ? "MT88" : "M88", offs);
+            sprintf(fmt, "LDSM.16.%s.%d @0, [$1%s]", has(&o, "trans") ? "MT88" : "M88", mat2 ? 2 : 4, offs);
         else if (shared)
             sprintf(fmt, ld ? "LDS%s @0, [$1%s]" : "STS%s [$1%s], $0", n4 ? ".128" : ".64", offs);
         else

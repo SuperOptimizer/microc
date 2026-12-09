@@ -705,6 +705,7 @@ int px_super(const char *const *text, int ntext, const char *kname, const struct
        (for measuring a change of px's on the kernel's own inputs: MCUDA_SUPER_LOG=2 prints each one's time) */
     if (o->knobs && getenv("PX_SUPER_KNOBS") && r != 2) {
         const char *q = getenv("PX_SUPER_KNOBS");
+        int nk;
         while (*q && r != 2) {
             char one[300], *w;
             size_t n = strcspn(q, ";");
@@ -716,15 +717,20 @@ int px_super(const char *const *text, int ntext, const char *kname, const struct
             if (*q)
                 q++;
             px_env_clear();
-            for (w = one; *w;) {
-                char nm[100], *eq;
+            for (w = one, nk = 0; *w;) {
+                /* (each switch in a buffer of its own that outlives the compile: px_env_set keeps the pointers -
+                   with one buffer for all, "PX_LDHOISTW=600 PX_LDREGS=96" was PX_LDREGS alone, the first's name
+                   overwritten by the second's) */
+                static char nms[16][100];
+                char *nm = nms[nk], *eq;
                 size_t m = strcspn(w, " ");
-                if (m > 0 && m < sizeof nm) {
+                if (m > 0 && m < sizeof nms[0] && nk < 16) {
                     memcpy(nm, w, m);
                     nm[m] = 0;
                     if ((eq = strchr(nm, '=')) != 0) {
                         *eq = 0;
                         px_env_set(nm, eq + 1);
+                        nk++;
                     }
                 }
                 w += m;

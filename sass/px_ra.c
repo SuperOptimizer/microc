@@ -3571,6 +3571,12 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
                     !mi->op[1].def && o->vkind[mi->op[0].v] != PX_R_PRED && o->vkind[mi->op[1].v] != PX_R_PRED &&
                     o->phys[mi->op[0].v] >= 0 && o->phys[mi->op[0].v] + mi->op[0].half == o->phys[mi->op[1].v] + mi->op[1].half)
                     continue;
+                /* (a predicate's copy to itself, "PLOP3.LUT P3, PT, P3, PT, PT, 0x80, 0x8": 80 in nwc's mxf4 forward conv,
+                   the front end's "mov.pred %p16, %p0" in front of each guarded store; PX_NOPSELF) */
+                if (mi->nop == 2 && !strcmp(mi->text, "PLOP3.LUT \1" "0, PT, \1" "1, PT, PT, 0x80, 0x8") && mi->guard < 0 && mi->label < 0 &&
+                    mi->target < 0 && mi->op[0].def == 1 && !mi->op[1].def && o->phys[mi->op[0].v] >= 0 &&
+                    o->phys[mi->op[0].v] == o->phys[mi->op[1].v] && !getenv("PX_NOPSELF"))
+                    continue;
                 o->i[n2++] = *mi;
             }
             o->ni = n2;

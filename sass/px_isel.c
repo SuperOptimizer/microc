@@ -6603,6 +6603,41 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
     free(ew);
 }
 
+/* Whether px_asm takes mi as it stands, with made-up machine registers (a form a fold would make) */
+static int asm_ok(struct px_mfunc *o, const struct px_minsn *mi)
+{
+    static int *fake;
+    static int nfake;
+    int *keep = o->phys, x, np = 0, nr = 0, ok;
+    char line[PX_MTEXT + 80];
+    const char *er;
+    struct sass_insn si;
+    if (nfake < o->nv + 1) {
+        free(fake);
+        nfake = o->nv + 1;
+        fake = (int *)malloc((size_t)nfake * sizeof(int));
+        for (x = 0; x < nfake; x++)
+            fake[x] = -1;
+    }
+    for (x = 0; x < mi->nop; x++)
+        if (fake[mi->op[x].v] < 0)
+            fake[mi->op[x].v] = o->vkind[mi->op[x].v] == PX_R_PRED ? np++ : 8 + 8 * nr++;
+    if (mi->guard >= 0 && fake[mi->guard] < 0)
+        fake[mi->guard] = np++;
+    ok = np <= 6;
+    if (ok) {
+        o->phys = fake;
+        px_mprint_phys(o, mi, line);
+        o->phys = keep;
+        ok = px_asm(line, 0, &si, &er) != 0 && si.cls >= 0;
+    }
+    for (x = 0; x < mi->nop; x++)
+        fake[mi->op[x].v] = -1;
+    if (mi->guard >= 0)
+        fake[mi->guard] = -1;
+    return ok;
+}
+
 /* Two instructions as one, where the first's result is read by the second alone, in its block, with what the
    first read not written between (PX_NOFOLD: none):
      SHF.L.U32 a, x, k, RZ; IADD r, a, b   ->  LEA r, x, b, k         (r = (x << k) + b)
@@ -6687,6 +6722,28 @@ static void cl_fold(struct px_mfunc *o)
                     nmu++;
                 }
                 break;
+            }
+        }
+        if (mi->guard < 0 && mi->nop == 2 && !strncmp(mi->text, "IADD \1" "0, \1" "1, 0x", 15) && mi->op[0].def == 1 && !mi->op[1].def &&
+            !mi->op[0].half && !mi->op[1].half && o->vkind[mi->op[0].v] == PX_R_B32 && !getenv("PX_NOLEAI")) {
+            /* a shifted value plus a number: "SHF.L.U32 a, x, k, RZ; IADD r, a, c" -> "LEA r, x, c, k", as ptxas has
+               the exponent of each fp4 value nwc's mxf4 epilogues decode (PX_NOLEAI) */
+            int a = mi->op[1].v, x;
+            long c = 0, sh = 0;
+            const struct px_minsn *d;
+            if (cl_imm(mi->text + 13, &c) && !mi->text[13 + cl_imm(mi->text + 13, &c)] && nuse[a] == 1 && ndef[a] == 1 && stamp[a] == blkid &&
+                o->vkind[a] == PX_R_B32 && (d = &o->i[defat[a]])->guard < 0 && d->nop == 2 && d->op[0].def == 1 && !d->op[1].def && !d->op[1].half &&
+                o->vkind[d->op[1].v] == PX_R_B32 && !strncmp(d->text, "SHF.L.U32 \1" "0, \1" "1, ", 18) && (k = cl_imm(d->text + 18, &sh)) != 0 &&
+                !strcmp(d->text + 18 + k, ", RZ") && sh >= 1 && sh <= 31 && (x = d->op[1].v) != a && !(stamp[x] == blkid && defat[x] > defat[a])) {
+                struct px_minsn t = *mi;
+                t.op[1] = d->op[1];
+                sprintf(t.text, "LEA \1" "0, \1" "1, 0x%lx, 0x%lx", (unsigned long)c & 0xfffffffful, (unsigned long)sh);
+                if (asm_ok(o, &t)) {
+                    *mi = t;
+                    nuse[a]--;
+                    nuse[x]++;
+                    nf++;
+                }
             }
         }
         if (mi->guard < 0 && mi->nop == 3 && !strcmp(mi->text, "IADD \1" "0, \1" "1, \1" "2") && mi->op[0].def == 1 && !mi->op[1].def && !mi->op[2].def &&
@@ -7625,6 +7682,11 @@ static int gvn_wide(const struct px_minsn *mi)
         return 0;
     if (!strncmp(mi->text, "IADD.64 \1" "0, ", 12) && !strchr(mi->text, '[') && !strstr(mi->text, "UR"))
         return 1;
+    /* (a comparison of 64-bit values into a predicate: nwc's quantising epilogues compare the same row index with
+       the tile's bound 32 times; PX_NOGVNCMP64) */
+    if (!strncmp(mi->text, "ISETP.", 6) && (strstr(mi->text, ".S64.") || strstr(mi->text, ".U64.")) && !strchr(mi->text, '[') &&
+        !strstr(mi->text, "UR") && !strstr(mi->text, ".EX") && !getenv("PX_NOGVNCMP64"))
+        return 2;
     return mi->nop == 1 && !strncmp(mi->text, "LDC.64 \1" "0, c[0x0][0x", 20);
 }
 
@@ -10337,6 +10399,8 @@ static void cleanup(struct px_mfunc *o)
         j++;
     }
     o->ni = ni = j;
+    if (!getenv("PX_NOGVN2"))
+        cl_gvn(o); /* (again: the arms if-conversion took in are one block with what was around them now) */
     cl_selfold(o);
     cl_lop3(o); /* (after cl_fold: an OR of a shifted value is LEA there, one instruction too) */
     cl_fabs(o);

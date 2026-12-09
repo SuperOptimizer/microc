@@ -1711,6 +1711,30 @@ typedef struct {
    read its line: src/ptx.c) */
 void __mcuda_sass_own(void) {}
 
+/* A kernel MCUDA_SASS=own leaves to the driver's compiler: said on stderr, and a line "kernel sm_XY reason" appended to
+   MCUDA_SASS_FALLBACKS when set (every process of a program: each line written whole), so the gaps can be counted. */
+static void sass_fallback(const char *kname, const char *why)
+{
+    const char *f = getenv("MCUDA_SASS_FALLBACKS");
+    int major = 0, minor = 0;
+    hw.DeviceGetAttribute(&major, 75, hw_dev);
+    hw.DeviceGetAttribute(&minor, 76, hw_dev);
+    fprintf(stderr, "mcuda: own SASS fallback: %s (sm_%d%d): %s: the driver's compiler instead\n", kname, major, minor, why);
+    fflush(stderr);
+    if (f && *f) {
+        char line[1024];
+        int n = snprintf(line, sizeof line - 1, "%.400s sm_%d%d %.500s\n", kname, major, minor, why);
+        int fd = open(f, O_WRONLY | O_CREAT | O_APPEND, 0644);
+        if (fd >= 0) {
+            if (n > (int)sizeof line - 1)
+                n = (int)sizeof line - 1;
+            if (write(fd, line, (size_t)n) < 0) {
+            }
+            close(fd);
+        }
+    }
+}
+
 static int job_own(const Job *J)
 {
     static int env = -1;
@@ -1728,8 +1752,42 @@ static int job_own(const Job *J)
     {
         /* (our code is sm_120's only: another GPU's kernels go to the driver's compiler) */
         int major = 0;
-        if (hw.DeviceGetAttribute(&major, 75 /* COMPUTE_CAPABILITY_MAJOR */, hw_dev) || major != 12)
+        if (hw.DeviceGetAttribute(&major, 75 /* COMPUTE_CAPABILITY_MAJOR */, hw_dev) || major != 12) {
+            static int said;
+            if (env == 1 && !said++) /* (asked for: once a process, the whole GPU is the gap) */
+                sass_fallback("*", "no own SASS assembler for this GPU");
             return 0;
+        }
+    }
+    if (env == 1 && getenv("MCUDA_SASS_BISECT")) {
+        /* MCUDA_SASS_BISECT=MASK:VALUE (hexadecimal): our code only for the kernels whose texts' hash has VALUE in the
+           bits of MASK, the driver's for the others - halving the set until one kernel is left finds the one our code
+           makes wrong; MCUDA_VERBOSE names who is made how */
+        unsigned long long mask = 0, val = 0, h = 1469598103934665603ULL;
+        const char *b = getenv("MCUDA_SASS_BISECT");
+        mask = strtoull(b, 0, 16);
+        if (strchr(b, ':'))
+            val = strtoull(strchr(b, ':') + 1, 0, 16);
+        for (i = 0; i < J->ntext; i++)
+            if (J->texts[i].p)
+                h = fnv(h, J->texts[i].p, J->texts[i].len);
+        h = fnv(h, J->kname, strlen(J->kname));
+        if ((h & mask) != val)
+            return 0;
+        if (getenv("MCUDA_VERBOSE"))
+            fprintf(stderr, "mcuda: bisect: %s (hash %016llx) ours\n", J->kname, h);
+        if (getenv("MCUDA_SASS_BISECT_DUMP")) { /* (the texts of each kernel ours: DIR/HASH.N.ptx) */
+            char fn[1200];
+            FILE *df;
+            for (i = 0; i < J->ntext; i++)
+                if (J->texts[i].p) {
+                    snprintf(fn, sizeof fn, "%s/%016llx.%d.ptx", getenv("MCUDA_SASS_BISECT_DUMP"), h, i);
+                    if ((df = fopen(fn, "w")) != 0) {
+                        fwrite(J->texts[i].p, 1, J->texts[i].len, df);
+                        fclose(df);
+                    }
+                }
+        }
     }
     if (env != 2)
         return env;
@@ -1757,7 +1815,7 @@ static void job_path(Job *J)
     h1 = fnv(h1, dn, strlen(dn));
     h2 = fnv(h2, (const char *)&ver, sizeof ver);
     if (job_own(J)) { /* (our code, and of this build of it) */
-        h1 = fnv(h1, "sass own", 8);
+        h1 = fnv(h1, getenv("PX_FAST") && atoi(getenv("PX_FAST")) > 0 ? "sass own fast" : "sass own", getenv("PX_FAST") && atoi(getenv("PX_FAST")) > 0 ? 13 : 8);
         h2 = fnv(h2, hw_sass_stamp, strlen(hw_sass_stamp));
     }
     J->have_path = cache_path(J->path, sizeof J->path, h1, h2);
@@ -2047,15 +2105,27 @@ static int job_compile(Job *J, CUhandle *link, void **cubin, size_t *size)
         r = hw_sass_cubin(tx, n, &out, size, why);
         jit_leave();
         free(tx);
-        if (r < 0) {
-            fprintf(stderr, "mcuda: fatal: %s: no code of our own for it: %s (MCUDA_SASS=driver: the driver's compiler for the program)\n", J->kname, why);
-            fflush(stderr);
-            exit(1);
+        if (r >= 0) {
+            free(J->own);
+            J->own = out;
+            *cubin = out;
+            return 0;
         }
-        free(J->own);
-        J->own = out;
-        *cubin = out;
-        return 0;
+        /* A kernel our code refuses: the driver's compiler makes it (kept in the cache under our key all the same: we
+           refuse the same text again). MCUDA_SASS_STRICT=1: stop instead, the instruction named. */
+        {
+            static int strict = -1;
+            if (strict < 0)
+                strict = getenv("MCUDA_SASS_STRICT") && atoi(getenv("MCUDA_SASS_STRICT"));
+            if (strict) {
+                fprintf(stderr, "mcuda: fatal: %s: no code of our own for it: %s (MCUDA_SASS=driver: the driver's compiler for the program)\n", J->kname, why);
+                fflush(stderr);
+                exit(1);
+            }
+            sass_fallback(J->kname, why);
+        }
+        if ((r = hw_enter())) /* (a precompile worker of our code has no context until it needs the driver's compiler) */
+            return r;
     }
     jit_enter();
     job_check_version(J);
@@ -3112,11 +3182,22 @@ static int pre_spawn(int n, double t0)
    program with a large module at run time (a JIT's) starts itself again `parts` times, each child calling this with its
    part, and launches after they finish. Returns the kernels of its part (those found in a cache too); -1 without a device. */
 static int mod_of(struct __mcuda_module *m);
+/* MCUDA_SASS=own on a GPU our code is for: precompiling needs no context */
+static int pre_own(void)
+{
+    const char *e = getenv("MCUDA_SASS");
+    int major = 0;
+    if (!e || strcmp(e, "own") || hw_open())
+        return 0;
+    return !hw.DeviceGetAttribute(&major, 75, hw_dev) && major == 12;
+}
 int __mcuda_precompile(struct __mcuda_module *m, int part, int parts)
 {
     PreJob *L = 0;
     int n = 0, cap = 0, k, mi, made = 0;
-    if (!m || parts < 1 || part < 0 || part >= parts || hw_enter())
+    /* (our own code generator needs no context: a worker that makes only ours starts in milliseconds, not the tenths of a
+       second of the driver's lock and 300 MB of the GPU a context takes; job_compile makes one if it falls back) */
+    if (!m || parts < 1 || part < 0 || part >= parts || (pre_own() ? hw_open() : hw_enter()))
         return -1;
     hw_lock();
     mi = mod_of(m);

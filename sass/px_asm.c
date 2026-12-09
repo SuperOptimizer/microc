@@ -467,6 +467,54 @@ static int go(struct st *s, const struct seg *q, const char *t)
     }
 }
 
+/* The classes a text can be of, by its first two characters: those whose format starts so, and those whose fixed head
+   is shorter than two characters (which any text may be), in the table's order - px_asm tried every one of the table's
+   classes for each instruction, which was a fifth of the time own SASS took to make a kernel (cl_narrow assembles
+   every instruction in each of its rounds). Made again when the table changes (sass_tab). */
+static struct {
+    const struct sass_class *tab;
+    int n;
+    unsigned short *head;   /* each class's fixed head's length */
+    int *start, *list;      /* the candidates for the key k: list[start[k] .. start[k + 1]) */
+} ix;
+static int ix_key(const char *t) { return (unsigned char)t[0] & 127 ? ((unsigned char)t[0] & 127) << 7 | ((unsigned char)t[1] & 127) : 0; }
+static void ix_build(void)
+{
+    enum { NK = 128 * 128 };
+    int ci, k, nshort = 0, tot = 0, *cnt;
+    free(ix.head), free(ix.start), free(ix.list);
+    ix.tab = sass_classes, ix.n = sass_nclasses;
+    ix.head = (unsigned short *)malloc((size_t)(ix.n + 1) * sizeof *ix.head);
+    ix.start = (int *)calloc(NK + 1, sizeof *ix.start);
+    cnt = (int *)calloc(NK, sizeof *cnt);
+    for (ci = 0; ci < ix.n; ci++) {
+        const char *f = sass_classes[ci].fmt;
+        size_t h = 0;
+        while (f[h] && f[h] != '{' && f[h] != ' ')
+            h++;
+        ix.head[ci] = (unsigned short)h;
+        if (h < 2)
+            nshort++;
+        else
+            cnt[ix_key(f)]++;
+    }
+    for (k = 0; k < NK; k++)
+        ix.start[k] = tot, tot += cnt[k] + nshort;
+    ix.start[NK] = tot;
+    ix.list = (int *)malloc((size_t)(tot + 1) * sizeof *ix.list);
+    memset(cnt, 0, NK * sizeof *cnt);
+    for (ci = 0; ci < ix.n; ci++) {
+        if (ix.head[ci] < 2) {
+            for (k = 0; k < NK; k++)
+                ix.list[ix.start[k] + cnt[k]++] = ci;
+        } else {
+            k = ix_key(sass_classes[ci].fmt);
+            ix.list[ix.start[k] + cnt[k]++] = ci;
+        }
+    }
+    free(cnt);
+}
+
 int px_asm(const char *line, sass_u64 pc, struct sass_insn *out, const char **err)
 {
     static char errbuf[300];
@@ -552,21 +600,36 @@ int px_asm(const char *line, sass_u64 pc, struct sass_insn *out, const char **er
     }
     if (sass_nclasses < 0)
         sass_tab(120);
-    for (ci = 0; ci < sass_nclasses; ci++) {
-        const struct sass_class *c = &sass_classes[ci];
+    if (ix.tab != sass_classes || ix.n != sass_nclasses)
+        ix_build();
+    {
+        /* (a class of its own guard reads the whole text, the others what follows the guard: both keys) */
+        const int kb = ix_key(body), kt = ix_key(text);
+        int ib = ix.start[kb], eb = ix.start[kb + 1], it = ix.start[kt], et = ix.start[kt + 1];
+    for (;;) {
+        const struct sass_class *c;
         struct st s;
         struct seg q;
         const char *src = body;
-        size_t head = 0;
+        size_t head;
         int k;
         sass_u64 lo, hi;
         struct sass_insn in, back;
+        /* (the next class in the table's order of the two lists: one of its own guard from the text's, another
+           from the body's) */
+        while (ib < eb && (sass_classes[ix.list[ib]].flags & SASS_CF_OWNGUARD))
+            ib++;
+        while (it < et && !(sass_classes[ix.list[it]].flags & SASS_CF_OWNGUARD))
+            it++;
+        if (ib >= eb && it >= et)
+            break;
+        ci = it >= et || (ib < eb && ix.list[ib] < ix.list[it]) ? ix.list[ib++] : ix.list[it++];
+        c = &sass_classes[ci];
         if (c->flags & SASS_CF_OWNGUARD)
             src = text;
         else if (guard && (!!(c->flags & SASS_CF_UGUARD)) != gu)
             continue;
-        while (c->fmt[head] && c->fmt[head] != '{' && c->fmt[head] != ' ')
-            head++;
+        head = ix.head[ci];
         if (strncmp(src, c->fmt, head))
             continue;
         memset(&s, 0, sizeof s);
@@ -635,6 +698,7 @@ int px_asm(const char *line, sass_u64 pc, struct sass_insn *out, const char **er
             continue;
         *out = in;
         return 1;
+    }
     }
     sprintf(errbuf, "px_asm: no instruction is written so: %.240s", text);
     *err = errbuf;

@@ -3628,6 +3628,33 @@ static void sel(struct is *s, const struct px_stmt *st)
         E(s, "BPT.TRAP 0x1", 0);
         return;
     }
+    /* a 64-bit add to shared memory that gives the old value (nwc's quantisers count with it): no instruction adds 64
+       bits there, so read, add, and write if nobody wrote in between, as red.shared.add.u64 below; the value read is
+       the result */
+    if (na == 3 && (!strcmp(st->name, "atom.shared.add.u64") || !strcmp(st->name, "atom.shared.add.s64")) && !st->guard) {
+        const struct px_opnd *a = arg(s, st, 1);
+        if (a && a->kind == PX_O_MEM && a->reg >= 0) {
+            struct val old = R(newv(s, PX_R_B64)), nw = R(newv(s, PX_R_B64)), p = R(newv(s, PX_R_PRED)), ad = R(newv(s, PX_R_B32));
+            struct val x = VR(s, st, 2, PX_R_B64);
+            int again = s->o->nlab++;
+            struct px_minsn *mi;
+            if (a->off)
+                E(s, "IADD @0, $1, $2", 3, ad, R(s->rb + a->reg), I((px_u64)a->off & 0xffffffffUL));
+            else
+                E(s, "MOV @0, $1", 2, ad, R(s->rb + a->reg));
+            mi = newi(s);
+            mi->label = again;
+            E(s, "LDS.64 @0, [$1]", 2, old, ad);
+            E(s, "IADD.64 @0, $1, $2", 3, nw, old, x);
+            E(s, "ATOMS.CAST.SPIN.64 @0, [$1], $2, $3", 4, p, ad, old, nw);
+            mi = E(s, "BRA", 0);
+            mi->target = again;
+            mi->guard = p.v;
+            mi->gneg = 1;
+            E(s, "MOV.64 @0, $1", 2, V(s, st, 0), old);
+            return;
+        }
+    }
     /* shared memory updated in place */
     if (na == 2 && !strcmp(op, "red") && has(&o, "shared") && o.n == 4) {
         const struct px_opnd *a = arg(s, st, 0);

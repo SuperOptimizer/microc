@@ -1598,12 +1598,63 @@ static int sy_dest(const struct sy *y, int u, int j, int x)
 static void sync_points(struct px_mfunc *o)
 {
     struct sy y;
-    int ni = o->ni, nb = 0, i, b, r, X, changed, *stack, *cnt, *order, nsame = 0, ndup = 0;
+    int ni = o->ni, nb = 0, i, b, r, X, changed, *stack, *cnt, *order, nsame = 0, ndup = 0, *pst = 0, *pl = 0, *lstack = 0;
+    unsigned char *inloop = 0;
     unsigned long *dom, *pd, *tmp;
     unsigned char *syu = getenv("PX_SYNCALL") ? 0 : uniform(o);
     size_t w, k;
     if (getenv("PX_NOSYNC") || ni < 2)
         return;
+    if (!getenv("PX_NOHEADSPLIT")) {
+        /* A loop whose head's block ends in a branch of two ways (an if at the top of the body) would be one region,
+           that branch's, and the loop none: the threads leaving the loop at different counts met nowhere (nwc's unary
+           gradient, a warp's shuffle after a strided loop over clamped indices). Such a head gets a place of its own
+           in front, which takes its label (the loop's entry and its way back): a block that is only the loop's.
+           PX_NOHEADSPLIT: as it was. */
+        int *lp = (int *)malloc(((size_t)o->nlab + 1) * sizeof(int)), nadd = 0, q;
+        unsigned char *split = (unsigned char *)calloc((size_t)ni + 1, 1);
+        for (i = 0; i < o->nlab; i++)
+            lp[i] = -1;
+        for (i = 0; i < ni; i++)
+            if (o->i[i].label >= 0 && o->i[i].label < o->nlab)
+                lp[o->i[i].label] = i;
+        for (i = 0; i < ni; i++) {
+            int t = o->i[i].target, p, e;
+            if (t < 0 || t >= o->nlab || (p = lp[t]) < 0 || p > i || split[p])
+                continue;
+            for (e = p; e < ni - 1 && !ends_block(&o->i[e]) && o->i[e + 1].label < 0; e++)
+                ;
+            if (getenv("PX_SYNCLOG"))
+                fprintf(stderr, "sync: loop head %d (back from %d): its block ends at %d, %s (guard %d, target %d, head label %d, text \"%s\")\n", p, i, e, o->i[e].text, o->i[e].guard, o->i[e].target, t, o->i[p].text);
+            if (!(o->i[e].target >= 0 && o->i[e].guard >= 0 && o->i[e].target != t && e < i))
+                continue;
+            if (o->i[p].text[0])
+                split[p] = 1, nadd++;
+            else if (p < e) /* (the head is a place of its own already: what follows it, a block of its own) */
+                o->i[p + 1].label = o->nlab++;
+        }
+        if (nadd) {
+            struct px_minsn *n2 = (struct px_minsn *)malloc((size_t)(ni + nadd) * sizeof *n2);
+            for (i = 0, q = 0; i < ni; i++) {
+                if (split[i]) {
+                    memset(&n2[q], 0, sizeof n2[q]);
+                    n2[q].label = o->i[i].label;
+                    n2[q].target = n2[q].guard = -1;
+                    n2[q].stmt = o->i[i].stmt;
+                    q++;
+                    n2[q] = o->i[i];
+                    n2[q].label = o->nlab++;
+                    q++;
+                } else
+                    n2[q++] = o->i[i];
+            }
+            free(o->i);
+            o->i = n2;
+            o->ni = ni = q;
+        }
+        free(lp);
+        free(split);
+    }
     memset(&y, 0, sizeof y);
     y.o = o;
     y.bs = (int *)malloc((size_t)ni * sizeof(int));
@@ -1701,19 +1752,74 @@ static void sync_points(struct px_mfunc *o)
             c += (int)SBIT(pd + (size_t)b * w, i);
         cnt[b] = c;
     }
+    /* the blocks' predecessors (pst[b] .. pst[b + 1] in pl), for the loops below */
+    pst = (int *)calloc((size_t)nb + 2, sizeof(int));
+    for (b = 0; b < nb; b++) {
+        if (y.s0[b] >= 0 && y.s0[b] < nb)
+            pst[y.s0[b] + 1]++;
+        if (y.s1[b] >= 0 && y.s1[b] < nb)
+            pst[y.s1[b] + 1]++;
+    }
+    for (b = 0; b < nb; b++)
+        pst[b + 1] += pst[b];
+    pl = (int *)malloc(((size_t)pst[nb] + 1) * sizeof(int));
+    {
+        int *fill = (int *)calloc((size_t)nb + 1, sizeof(int));
+        for (b = 0; b < nb; b++) {
+            if (y.s0[b] >= 0 && y.s0[b] < nb)
+                pl[pst[y.s0[b]] + fill[y.s0[b]]++] = b;
+            if (y.s1[b] >= 0 && y.s1[b] < nb)
+                pl[pst[y.s1[b]] + fill[y.s1[b]]++] = b;
+        }
+        free(fill);
+    }
+    inloop = (unsigned char *)malloc((size_t)nb + 1);
+    lstack = (int *)malloc(((size_t)nb + 1) * sizeof(int));
     /* the regions */
     y.rows = (unsigned long *)calloc((size_t)nb * w + 1, sizeof *y.rows);
     for (b = 0; b < nb; b++) {
         const struct px_minsn *l = &o->i[y.be[b]];
         unsigned long *row = y.rows + (size_t)y.nr * w;
-        int j = -1, sp = 0, cyc = 0, ok = 1, two = y.s1[b] >= 0 && strncmp(l->text, "WARPSYNC", 8);
+        int j = -1, sp = 0, cyc = 0, ok = 1, two = y.s1[b] >= 0 && strncmp(l->text, "WARPSYNC", 8), head = 0, q2;
         if (!two && o->i[y.bs[b]].label < 0)
             continue;
+        /* A loop's head (a block a later one it dominates branches back to): its threads meet where the loop is left,
+           the nearest block every path from the head comes to that is not in the loop - not the nearest of all, which
+           is in the body when the body is more than one block (the threads of a strided loop that leave it at
+           different counts met nowhere, and a warp's shuffle after it read lanes still in it). PX_NOLOOPJOIN: the
+           nearest of all, as it was. */
+        if (!getenv("PX_NOLOOPJOIN")) {
+            int lsp = 0;
+            memset(inloop, 0, (size_t)nb + 1);
+            for (q2 = pst[b]; q2 < pst[b + 1]; q2++) {
+                int u = pl[q2];
+                if (SBIT(dom + (size_t)u * w, b) && !inloop[u])
+                    inloop[u] = 1, lstack[lsp++] = u, head = 1;
+            }
+            inloop[b] = 1;
+            while (lsp) {
+                int u = lstack[--lsp];
+                if (u == b)
+                    continue;
+                for (q2 = pst[u]; q2 < pst[u + 1]; q2++)
+                    if (!inloop[pl[q2]])
+                        inloop[pl[q2]] = 1, lstack[lsp++] = pl[q2];
+            }
+        }
         for (i = 0; i < nb; i++)
-            if (i != b && SBIT(pd + (size_t)b * w, i) && cnt[i] == cnt[b] - 1)
+            if (i != b && SBIT(pd + (size_t)b * w, i) && (head ? !inloop[i] && (j < 0 || cnt[i] > cnt[j]) : cnt[i] == cnt[b] - 1))
                 j = i;
+        if (j >= 0 && o->i[y.bs[j]].label < 0 && !getenv("PX_NOJOINLABEL")) {
+            /* (a join that nothing branches to - the way out of a loop that falls through - is given a label: its
+               threads met nowhere, and a shuffle after a loop the lanes leave at different counts read lanes still
+               in it - nwc's pooling gradient, a warp's sum after a strided loop. PX_NOJOINLABEL: as it was) */
+            int nl = o->nlab++;
+            o->i[y.bs[j]].label = nl;
+            y.lab2blk = (int *)realloc(y.lab2blk, ((size_t)o->nlab + 1) * sizeof(int));
+            y.lab2blk[nl] = j;
+        }
         if (j < 0 || o->i[y.bs[j]].label < 0) {
-            if (two && getenv("PX_SYNCLOG"))
+            if ((two || (getenv("PX_SYNCLOG") && atoi(getenv("PX_SYNCLOG")) > 1)) && getenv("PX_SYNCLOG"))
                 fprintf(stderr, "sync: block %d (statement %d, %s): %s\n", b, l->stmt, l->text, j < 0 ? "no block all its paths come to" : "its join has no label");
             continue;
         }
@@ -1740,7 +1846,7 @@ static void sync_points(struct px_mfunc *o)
             }
         }
         if (!ok || (!two && !cyc) || (cyc && o->i[y.bs[b]].label < 0)) {
-            if (two && getenv("PX_SYNCLOG"))
+            if ((two || (getenv("PX_SYNCLOG") && atoi(getenv("PX_SYNCLOG")) > 1)) && getenv("PX_SYNCLOG"))
                 fprintf(stderr, "sync: block %d (statement %d, %s): between it and block %d something is reached from elsewhere\n", b, l->stmt, l->text, j);
             continue;
         }
@@ -1875,6 +1981,7 @@ done:
     free(y.regof);
     free(y.rb);
     free(stack);
+    free(pst), free(pl), free(inloop), free(lstack);
     free(dom);
     free(y.rows);
     free(syu);

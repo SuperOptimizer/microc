@@ -30,4 +30,7 @@ int px_install(const unsigned char *img, size_t len, const char *ptx, size_t ptx
 int px_install_texts(const char *const *text, int ntext, const unsigned char *img, size_t len, unsigned char **out,
                      size_t *olen, FILE *log, char *why);
 
+/* PX_FAST=1: every kernel made once, without the tries for faster code (px_cc.c) */
+int px_fast(void);
+
 #endif

@@ -76,7 +76,9 @@ int pg_finish(struct pg_ctx *c, struct pg_kernel *k)
     int *lo = (int *)malloc((size_t)(nv + 1) * sizeof(int)), *hi = (int *)malloc((size_t)(nv + 1) * sizeof(int));
     int *phys = (int *)malloc((size_t)(nv + 1) * sizeof(int)), *order = (int *)malloc((size_t)(nv + 1) * sizeof(int));
     int *slot = (int *)malloc((size_t)(nv + 1) * sizeof(int)), nslot = 0;
-    int maxv = 0, nord = 0, base, top = c->spill ? c->t->maxvgpr - PG_RELOAD : c->t->maxvgpr;
+    /* (a block of up to .maxntid / .reqntid threads, else 256: a launch of more that does not fit fails, amd.c) */
+    int lim = gcn_vbudget(c->t, c->maxntid ? c->maxntid : 256);
+    int maxv = 0, nord = 0, base, top = c->spill ? lim - PG_RELOAD : lim;
     for (b = 0; b < nb; b++)
         first[b] = -1, last[b] = -1;
     for (i = 0; i < c->nmi; i++) {
@@ -196,9 +198,9 @@ int pg_finish(struct pg_ctx *c, struct pg_kernel *k)
     }
     base = PG_VMASK + c->nmaskv;
     {
-        int busy[256], align2 = c->t->fam == GFX942;
+        int busy[512], align2 = c->t->fam == GFX942;
         int *act = (int *)malloc((size_t)(nord + 1) * sizeof(int)), na = 0, x;
-        for (i = 0; i < 256; i++)
+        for (i = 0; i < 512; i++)
             busy[i] = i < base;
         for (x = 0; x < nord; x++) {
             int v = order[x], nd = c->vr[v].nd, r;
@@ -268,7 +270,7 @@ int pg_finish(struct pg_ctx *c, struct pg_kernel *k)
     if (maxv < base)
         maxv = base;
     if (nslot > 1024 || c->sfirst + 4u * (unsigned)nslot > 65536) {
-        snprintf(c->why, 256, "%s: %d registers' worth do not fit in 256 vector registers and 4 KB of memory", c->kf->name, nslot);
+        snprintf(c->why, 256, "%s: %d registers' worth do not fit in %d vector registers and 4 KB of memory", c->kf->name, nslot, lim);
         goto fail;
     }
     if (nslot) {

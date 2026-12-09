@@ -110,6 +110,7 @@ struct pg_ctx {
 #define PG_ST 8     /* s8 ... s39: the lowering's scalar temporaries */
 #define PG_SCC 40   /* the carry of add.cc / addc */
 #define PG_SAPER 42 /* s[42:43]: the shared aperture (src_shared_base) */
+/* (s[44:45]: the assembler's, GCN_SFAR) */
 #define PG_SNUM 48
 
 void pg_fail(struct pg_ctx *c, const char *fmt, ...);

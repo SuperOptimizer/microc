@@ -795,11 +795,18 @@ static CUresult a_LaunchKernel(CUhandle fh, unsigned gx, unsigned gy, unsigned g
     unsigned long long q, threads = (unsigned long long)gx * gy * gz * bx * by * bz;
     struct amd_dispatch D0;
     long long id;
+    static int trace = -1;
     (void)st;
+    if (trace < 0)
+        trace = getenv("MCUDA_AMD_TRACE") && getenv("MCUDA_AMD_TRACE")[0] == '1';
+    if (trace) /* (each launch, with MCUDA_AMD_SYNC=1 the one that hangs is the last) */
+        fprintf(stderr, "amd: launch %s grid %u %u %u block %u %u %u shared %u\n", k->name, gx, gy, gz, bx, by, bz, shared);
     if (!gx || !gy || !gz || !bx || !by || !bz)
         return 1;
     if ((unsigned long long)bx * by * bz > 1024 || k->lds + shared > 65536)
         return 1; /* CUDA_ERROR_INVALID_VALUE */
+    if (gcn_vbudget(&tgt[d], bx * by * bz) < k->nvgpr)
+        return 701; /* CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES: its waves would not all be resident (the GPU would hang at a barrier) */
     if (h + PG_H_SIZE > KA_SIZE)
         return 1;
     pthread_mutex_lock(&lock);
@@ -931,10 +938,14 @@ static CUresult a_Occupancy(int *n, CUhandle f, int bs, size_t dyn, unsigned fl)
 }
 
 const char *hw_amd_why(void) { return why; }
+/* the cache of compiled modules (mod.c) keeps this build's code apart: our compiler is the driver */
+const char hw_amd_stamp[] = __DATE__ " " __TIME__;
+int hw_amd_on;
 
 /* fills hw with these; 0, or a cudaError_t number when there is no AMD GPU */
 int hw_amd_open(void)
 {
+    hw_amd_on = 1;
 #define A(m) hw.m = a_##m;
     A(Init) A(DriverGetVersion) A(DeviceGetCount) A(DeviceGet) A(DeviceGetName) A(DeviceGetUuid) A(DeviceTotalMem) A(DeviceGetAttribute)
     A(PrimaryCtxRetain) A(PrimaryCtxSetFlags) A(PrimaryCtxGetState) A(CtxSetCurrent) A(CtxEnablePeerAccess) A(CtxDisablePeerAccess)

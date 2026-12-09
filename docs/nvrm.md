@@ -31,11 +31,11 @@ compiler).
 | milestone | state |
 |---|---|
 | 1. graph replay | done: capture into persistent chained QMDs plus a command buffer of the graph's own; a replay is one GPFIFO entry and one doorbell. Host 0.34-0.36 µs a replay (cuGraphLaunch 1.9-3 µs); GPU 0.488 µs a kernel (libcuda's graph 0.406) |
-| 2. mcuda on nvrm | done for sm_120: tests/x64cuda.sh GPU=1 61 of 63 (RTX 5060 Ti), nwc suite: SUITE |
+| 2. mcuda on nvrm | done for sm_120: tests/x64cuda.sh GPU=1 61 of 63 (RTX 5060 Ti), nwc suite (main ff6762b, RTX PRO 4500 pod, -j 2): 77 of 95 pass. 13 of the 18 failures are own-SASS gaps (atom.shared.add.u64, atom.add.u64, ldmatrix x2), 3 are freeze_* (CPU mode, same with libcuda: environment), jit_gpu has 4 wrong results (unary, conv3d_s, unfold, pool; not yet split between nvrm and own SASS), and 2 hang when run beside another test (act_quant_tp, conv_variants_fp8: a submission never completes, 'not done in 10 minutes'; the same tests alone do not hang) |
 | 3. one client per process | done: one RM client, one UVM VA space, one VA allocator for all GPUs; tests/cuda multidev passes on 2x 5060 Ti |
 | 4. QMD V03 (Ampere, Ada) | written (fields from tinygrad's V03_00 table, sm_8x bank 0 as our SASS reads it), not yet run on such a GPU |
 | 5. MIG | done: attaches to the B300 1g.34gb slice of pod b300a (GPU and compute instance from the capability nodes, C637/C638, UVM by the instance UUID): open 38 ms, 18 SMs, a semaphore round trip 4.9 µs. Kernels there need sm_100 SASS, which we do not make |
-| 6. P2 memory clock | P2RESULT |
+| 6. P2 memory clock | not measured: nvrmtool `info` (CE bandwidth + pstate) and `NVRM_CUDALIMIT` (NV0080 PERF_CUDA_LIMIT_SET_CONTROL) are in, the pod run was not done |
 
 How mcuda runs on it (`nv.c`):
 - **One channel, in order.** Every stream of a device is its compute channel. A stream's work waits for all the
@@ -57,7 +57,8 @@ How mcuda runs on it (`nv.c`):
 - `MCUDA_NVRM_SYNC=1`: each launch waited for, and the one that fails named.
 - `CUDA_VISIBLE_DEVICES` (numbers) is honoured.
 
-Not done yet: device `printf` (our SASS calls the driver's `vprintf`, which nvrm does not have: tests/cuda e2e);
+Not done yet: a hang under concurrency (above); a captured copy to or from pageable host memory (cudaErrorStreamCaptureUnsupported; libcuda takes it); Hopper; device `printf` is done (records in pinned host memory, printed at synchronisation); a forked child opens its own client.
+Was: device `printf` (our SASS calls the driver's `vprintf`, which nvrm does not have: tests/cuda e2e);
 a `trap` does not stop the channel (tests/cuda trap: libcuda has a trap handler, `SET_TRAP_HANDLER`); peer access
 (copies between GPUs go through the host); Hopper (QMD V04); concurrent streams.
 

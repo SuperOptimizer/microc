@@ -2109,6 +2109,16 @@ static void job_check_version(Job *J)
         if (getenv("MCUDA_PTXVER") && strlen(getenv("MCUDA_PTXVER")) == 3)
             dv = getenv("MCUDA_PTXVER");
     }
+    /* MCUDA_PTXDOWN=1: every text under the version the driver reads, no message (a 13.0-driver pod: kernels that use
+       nothing of PTX 9.1, nwc's, load; what the older ptxas does not know, it says) */
+    if (dv && getenv("MCUDA_PTXDOWN") && strcmp(getenv("MCUDA_PTXDOWN"), "0")) {
+        for (i = 0; i < J->ntext; i++) {
+            char *p = J->texts[i].p, *v = p ? strstr(p, "\n.version ") : 0;
+            if (v && v - p <= 256 && strcspn(v + 10, "\n") == 3 && strncmp(v + 10, dv, 3) > 0)
+                memcpy(v + 10, dv, 3);
+        }
+        return;
+    }
     if (!dv || told)
         return;
     for (i = 0; i < J->ntext; i++) {

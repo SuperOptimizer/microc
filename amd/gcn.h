@@ -21,9 +21,12 @@ struct gcn_target {
     int wave;           /* 32 or 64 */
     int maxsgpr;        /* addressable SGPRs, not counting VCC */
     int maxvgpr;
+    int vfile, simds, vgran; /* a SIMD's VGPRs (each lane), the SIMDs a workgroup runs on, the granule a wave gets them in */
     const char *name;   /* gfx1036 */
 };
 int gcn_target_of(unsigned gfxv, struct gcn_target *t);
+/* the most VGPRs a wave of a workgroup of n threads may have, all its waves resident at once (a barrier waits for them all) */
+int gcn_vbudget(const struct gcn_target *t, unsigned n);
 
 struct gcn_opinfo {
     unsigned char fmt;
@@ -33,6 +36,7 @@ struct gcn_opinfo {
 extern const struct gcn_opinfo gcn_ops[G_COUNT];
 
 /* operand codes: the 9-bit source encoding, and above it registers not yet allocated */
+#define GCN_SFAR 44          /* s[44:45]: the assembler's, for branches too far (gcn_asm.c) */
 #define GR_S(n) (n)          /* s0 ... s105 */
 #define GR_VCC 106
 #define GR_VCC_HI 107

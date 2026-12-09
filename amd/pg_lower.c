@@ -148,7 +148,7 @@ static int has(const struct opn *o, const char *m)
 static int istype(const char *t)
 {
     static const char *ty[] = {"s8", "s16", "s32", "s64", "u8", "u16", "u32", "u64", "b8", "b16", "b32", "b64", "b128", "f16", "f16x2",
-                               "bf16", "bf16x2", "f32", "f64", "pred", "tf32", 0};
+                               "bf16", "bf16x2", "f32", "f64", "pred", "tf32", "e4m3", "e5m2", 0};
     int i;
     for (i = 0; ty[i]; i++)
         if (!strcmp(ty[i], t))
@@ -1570,6 +1570,32 @@ static void lower_cvt(struct pg_ctx *c, const struct opn *o)
             E(c, "v_mov_b32 %s, %s", R1(d), w);
         else
             E(c, "%s %s, %s, 0, %d", TSIGNED(dt) ? "v_bfe_i32" : "v_bfe_u32", R1(d), w, db);
+        return;
+    }
+    if ((!strcmp(dt, "bf16x2") || !strcmp(dt, "f16x2")) && !strcmp(st, "f32")) {
+        /* two floats into a pair: the first operand the upper half */
+        int h, r[2], relu = has(o, "relu");
+        if (strcmp(rnd, "rn") || cur->nop != 3)
+            unsupported(c, o->buf);
+        for (h = 0; h < 2; h++) {
+            int a = opv(c, A(c, 1 + h), 1), x = T(c, 1);
+            r[h] = T(c, 1);
+            E(c, "v_mov_b32 %s, %s", R1(x), R1(a));
+            if (relu)
+                E(c, "v_max_f32 %s, 0, %s", R1(x), R1(x));
+            if (dt[0] == 'b') {
+                int t = T(c, 1);
+                E(c, "v_bfe_u32 %s, %s, 16, 1", R1(t), R1(x));
+                E(c, "v_add3_u32 %s, %s, %s, 0x7fff", R1(r[h]), R1(x), R1(t));
+                E(c, "v_lshrrev_b32 %s, 16, %s", R1(r[h]), R1(r[h]));
+            } else {
+                E(c, "v_cvt_f16_f32 %s, %s%s", R1(r[h]), R1(x), sat ? " clamp" : "");
+                E(c, "v_and_b32 %s, 0xffff, %s", R1(r[h]), R1(r[h]));
+            }
+            E(c, "v_cmp_u_f32 vcc_lo, %s, %s", R1(a), R1(a));
+            E(c, "v_cndmask_b32 %s, %s, 0x7fff, vcc_lo", R1(r[h]), R1(r[h]));
+        }
+        E(c, "v_lshl_or_b32 %s, %s, 16, %s", R1(d), R1(r[0]), R1(r[1]));
         return;
     }
     if (df && sf) {

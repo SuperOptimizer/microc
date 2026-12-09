@@ -16,7 +16,31 @@ static int laneid(struct pg_ctx *c)
     return l;
 }
 
-enum { MK_F16, MK_BF16, MK_TF32, MK_S8, MK_U8 };
+enum { MK_F16, MK_BF16, MK_TF32, MK_S8, MK_U8, MK_E4M3, MK_E5M2 };
+
+/* the 8-bit floats of x as f16: bytes 0, 1 in lo and 2, 3 in hi. e5m2 is an f16's top byte; e4m3's bits go to
+   the f16's with its exponent 8 short (the value / 256: exact, subnormals too; dot2's products are then / 65536) */
+static void f8pairs(struct pg_ctx *c, int k, int x, int lo, int hi)
+{
+    int t = T(c, 1), u = T(c, 1);
+    if (k == MK_E5M2) {
+        E(c, "v_perm_b32 %s, 0, %s, 0x010c000c", R1(lo), R1(x)); /* bytes: 0 -> 1, 1 -> 3, the rest 0 */
+        E(c, "v_perm_b32 %s, 0, %s, 0x030c020c", R1(hi), R1(x));
+        return;
+    }
+    E(c, "v_and_b32 %s, 0x80808080, %s", R1(t), R1(x));        /* signs */
+    E(c, "v_and_b32 %s, 0x7f7f7f7f, %s", R1(u), R1(x));        /* the rest */
+    /* element b: sign << (8 + 8b') , rest << (7 + 8b'), b' its place in the f16 pair (bit 16 for the second) */
+    E(c, "v_perm_b32 %s, 0, %s, 0x010c000c", R1(lo), R1(t));
+    E(c, "v_perm_b32 %s, 0, %s, 0x030c020c", R1(hi), R1(t));
+    {
+        int a = T(c, 1), b = T(c, 1);
+        E(c, "v_perm_b32 %s, 0, %s, 0x0c010c00", R1(a), R1(u));  /* rest bytes 0, 1 at 0 and 2 */
+        E(c, "v_perm_b32 %s, 0, %s, 0x0c030c02", R1(b), R1(u));
+        E(c, "v_lshl_or_b32 %s, %s, 7, %s", R1(lo), R1(a), R1(lo));
+        E(c, "v_lshl_or_b32 %s, %s, 7, %s", R1(hi), R1(b), R1(hi));
+    }
+}
 
 /* d += the dot of the registers a and b (their elements of kind k) */
 static void dot2(struct pg_ctx *c, int k, int d, int a, int b)
@@ -27,6 +51,20 @@ static void dot2(struct pg_ctx *c, int k, int d, int a, int b)
     }
     if (k == MK_S8 || k == MK_U8) {
         E(c, "%s %s, %s, %s, %s", k == MK_S8 ? "v_dot4_i32_i8" : "v_dot4_u32_u8", R1(d), R1(a), R1(b), R1(d));
+        return;
+    }
+    if (k == MK_E4M3 || k == MK_E5M2) {
+        int al = T(c, 1), ah = T(c, 1), bl = T(c, 1), bh = T(c, 1), z = T(c, 1);
+        f8pairs(c, k, a, al, ah);
+        f8pairs(c, k, b, bl, bh);
+        if (k == MK_E5M2) {
+            E(c, "v_dot2_f32_f16 %s, %s, %s, %s", R1(d), R1(al), R1(bl), R1(d));
+            E(c, "v_dot2_f32_f16 %s, %s, %s, %s", R1(d), R1(ah), R1(bh), R1(d));
+            return;
+        }
+        E(c, "v_dot2_f32_f16 %s, %s, %s, 0", R1(z), R1(al), R1(bl));
+        E(c, "v_dot2_f32_f16 %s, %s, %s, %s", R1(z), R1(ah), R1(bh), R1(z));
+        E(c, "v_fmac_f32 %s, 0x47800000, %s", R1(d), R1(z)); /* 65536 */
         return;
     }
     if (k == MK_TF32) { /* (the device ignores the 13 bits tf32 has not) */
@@ -51,8 +89,8 @@ static void lower_mma(struct pg_ctx *c, const struct opn *o)
 {
     const char *td = otype(o, 0), *ta = otype(o, 1), *tb = otype(o, 2), *tc = otype(o, 3);
     int K = has(o, "m16n8k32") ? 32 : has(o, "m16n8k16") ? 16 : has(o, "m16n8k8") ? 8 : 0;
-    int kind = !strcmp(ta, "f16") ? MK_F16 : !strcmp(ta, "bf16") ? MK_BF16 : !strcmp(ta, "tf32") ? MK_TF32 : !strcmp(ta, "s8") ? MK_S8 : !strcmp(ta, "u8") ? MK_U8 : -1;
-    int epr = kind == MK_TF32 ? 1 : kind >= MK_S8 ? 4 : 2, KR = K / (4 * epr), ints = kind >= MK_S8;
+    int kind = !strcmp(ta, "f16") ? MK_F16 : !strcmp(ta, "bf16") ? MK_BF16 : !strcmp(ta, "tf32") ? MK_TF32 : !strcmp(ta, "s8") ? MK_S8 : !strcmp(ta, "u8") ? MK_U8 : !strcmp(ta, "e4m3") ? MK_E4M3 : !strcmp(ta, "e5m2") ? MK_E5M2 : -1;
+    int epr = kind == MK_TF32 ? 1 : kind >= MK_S8 ? 4 : 2, KR = K / (4 * epr), ints = kind == MK_S8 || kind == MK_U8;
     int dv[4], av[4], bv[2], cv[4], nd, na, nb, nc, acc[4], lane, ga, tb4, q, j, h, e, x;
     if (!K || kind < 0 || has(o, "sp") || strcmp(ta, tb) || (KR != 1 && KR != 2) || !has(o, "row") || !has(o, "col") ||
         (ints ? strcmp(td, "s32") || strcmp(tc, "s32") || has(o, "satfinite")

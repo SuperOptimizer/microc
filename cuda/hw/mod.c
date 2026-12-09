@@ -1856,6 +1856,8 @@ static int job_own(const Job *J)
 }
 
 /* the cache's file for the job's texts as they are now, on this device under this driver */
+extern const char hw_amd_stamp[];
+extern int hw_amd_on;
 static void job_path(Job *J)
 {
     u64 h1 = J->h1, h2 = J->h2;
@@ -1872,6 +1874,8 @@ static void job_path(Job *J)
     hw.DriverGetVersion(&ver);
     h1 = fnv(h1, dn, strlen(dn));
     h2 = fnv(h2, (const char *)&ver, sizeof ver);
+    if (hw_amd_on) /* (an AMD GPU: our compiler's code, of this build) */
+        h2 = fnv(h2, hw_amd_stamp, strlen(hw_amd_stamp));
     if (job_own(J)) { /* (our code, and of this build of it) */
         h1 = fnv(h1, getenv("PX_FAST") && atoi(getenv("PX_FAST")) > 0 ? "sass own fast" : "sass own", getenv("PX_FAST") && atoi(getenv("PX_FAST")) > 0 ? 13 : 8);
         h2 = fnv(h2, hw_sass_stamp, strlen(hw_sass_stamp));

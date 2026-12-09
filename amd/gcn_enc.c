@@ -20,6 +20,7 @@ int gcn_target_of(unsigned gfxv, struct gcn_target *t)
     t->name = name;
     t->maxsgpr = 106;
     t->maxvgpr = 256;
+    t->vfile = 1024, t->simds = 2, t->vgran = 16; /* (RDNA, wave32, CU mode: a workgroup on one CU's two SIMDs) */
     if (gfxv >= 100100 && gfxv < 110000)
         t->fam = GFX10, t->wave = 32;
     else if (gfxv >= 110000 && gfxv < 120000)
@@ -27,10 +28,16 @@ int gcn_target_of(unsigned gfxv, struct gcn_target *t)
     else if (gfxv >= 120000 && gfxv < 130000)
         t->fam = GFX12, t->wave = 32;
     else if (gfxv >= 90400 && gfxv < 90500)
-        t->fam = GFX942, t->wave = 64, t->maxsgpr = 102, t->maxvgpr = 512;
+        t->fam = GFX942, t->wave = 64, t->maxsgpr = 102, t->maxvgpr = 512, t->vfile = 512, t->simds = 4, t->vgran = 8;
     else
         return 0;
     return 1;
+}
+int gcn_vbudget(const struct gcn_target *t, unsigned n)
+{
+    int waves = (int)((n ? n : 1) + (unsigned)t->wave - 1) / t->wave, per = (waves + t->simds - 1) / t->simds;
+    int b = t->vfile / per / t->vgran * t->vgran;
+    return b > t->maxvgpr ? t->maxvgpr : b;
 }
 
 static int has_lit(const struct gmi *m)

@@ -125,6 +125,7 @@ int hw_cur(void); /* the calling thread's device */
 /* Before anything that needs the device: opens the driver once, and makes the primary context of the thread's
    device the thread's. Returns a cudaError_t number (0, 100 no device, 3 no driver ...). */
 int hw_enter(void);
+int hw_open(void);
 /* Makes device d the calling thread's (its context retained on first use): 0 or a cudaError_t number (101 no such device). */
 int hw_set_device(int d);
 /* The primary context of device d, retained (0 if d is no device or it fails). */

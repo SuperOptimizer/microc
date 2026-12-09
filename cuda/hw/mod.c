@@ -2094,6 +2094,8 @@ static int job_compile(Job *J, CUhandle *link, void **cubin, size_t *size)
             }
             sass_fallback(J->kname, why);
         }
+        if ((r = hw_enter())) /* (a precompile worker of our code has no context until it needs the driver's compiler) */
+            return r;
     }
     jit_enter();
     job_check_version(J);
@@ -3150,11 +3152,22 @@ static int pre_spawn(int n, double t0)
    program with a large module at run time (a JIT's) starts itself again `parts` times, each child calling this with its
    part, and launches after they finish. Returns the kernels of its part (those found in a cache too); -1 without a device. */
 static int mod_of(struct __mcuda_module *m);
+/* MCUDA_SASS=own on a GPU our code is for: precompiling needs no context */
+static int pre_own(void)
+{
+    const char *e = getenv("MCUDA_SASS");
+    int major = 0;
+    if (!e || strcmp(e, "own") || hw_open())
+        return 0;
+    return !hw.DeviceGetAttribute(&major, 75, hw_dev) && major == 12;
+}
 int __mcuda_precompile(struct __mcuda_module *m, int part, int parts)
 {
     PreJob *L = 0;
     int n = 0, cap = 0, k, mi, made = 0;
-    if (!m || parts < 1 || part < 0 || part >= parts || hw_enter())
+    /* (our own code generator needs no context: a worker that makes only ours starts in milliseconds, not the tenths of a
+       second of the driver's lock and 300 MB of the GPU a context takes; job_compile makes one if it falls back) */
+    if (!m || parts < 1 || part < 0 || part >= parts || (pre_own() ? hw_open() : hw_enter()))
         return -1;
     hw_lock();
     mi = mod_of(m);

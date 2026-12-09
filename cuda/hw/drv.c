@@ -156,6 +156,9 @@ static int opened(void)
     return 0;
 }
 
+/* the driver opened and its devices known, no context made (what our own code generator needs) */
+int hw_open(void) { return opened(); }
+
 int hw_cur(void)
 {
     Tls *t = tls();

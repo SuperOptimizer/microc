@@ -1290,6 +1290,28 @@ static int locals_fn(Str *o, const char *b, const char *e)
     return changed;
 }
 
+/* the '}' that closes the first { .. } at or after p (a function's body: an asm statement's own "{ .. }" lines, a "}"
+   at the start of a line too, are inside it), or 0 */
+static const char *body_end(const char *p)
+{
+    int d = 0;
+    for (; *p; p++) {
+        if (p[0] == '/' && p[1] == '/') {
+            while (p[1] && p[1] != '\n')
+                p++;
+        } else if (*p == '"') {
+            while (p[1] && p[1] != '"' && p[1] != '\n')
+                p++;
+            if (p[1] == '"')
+                p++;
+        } else if (*p == '{')
+            d++;
+        else if (*p == '}' && d > 0 && --d == 0)
+            return p;
+    }
+    return 0;
+}
+
 static char *locals(const char *text)
 {
     Str o;
@@ -1298,9 +1320,8 @@ static char *locals(const char *text)
     if (!locals_on())
         return 0;
     memset(&o, 0, sizeof o);
-    while ((b = strstr(p, "\n{\n")) != 0 && (e = strstr(b, "\n}\n")) != 0) {
+    while ((b = strstr(p, "\n{\n")) != 0 && (e = body_end(b + 1)) != 0) {
         b += 3;
-        e += 1;
         put(&o, copied, (size_t)(b - copied));
         if (locals_fn(&o, b, e)) {
             did = 1;
@@ -1449,8 +1470,8 @@ static void index_mod(int i)
             if (p < M->body)
                 item_add(M, &cap, ext ? IT_EXT : IT_PROTO, q, len, p, e);
             else {
-                const char *x = strstr(p, "\n}\n");
-                e = x ? x + 3 : p + strlen(p);
+                const char *x = body_end(p);
+                e = x ? x + 1 + (x[1] == '\n') : p + strlen(p);
                 item_add(M, &cap, entry ? IT_ENTRY : IT_FUNC, q, len, p, e);
             }
         } else if (starts(l, ".global") || starts(l, ".shared") || starts(l, ".const")) {

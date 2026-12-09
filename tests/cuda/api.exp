@@ -4,7 +4,7 @@ event done: no error
 time: no error, not negative
 chain -1972706428: 598 544 -16843008 -16843008 304 11986
 rows 2843298: 0 1 3365
-shared 9954688
+shared ok
 2048 threads: invalid argument
 then: no error
 no blocks: invalid argument

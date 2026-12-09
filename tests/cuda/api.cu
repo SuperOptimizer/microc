@@ -66,13 +66,17 @@ int main(void)
     sum = 0; for (int i = 0; i < 60; i++) sum += (long)back[i / 10][i % 10] * (i + 1);
     printf("rows %ld: %d %d %d\n", sum, back[0][0], back[0][1], back[5][9]);
 
-    /* 96 KB of shared memory for one block */
-    OK(cudaFuncSetAttribute(big, cudaFuncAttributeMaxDynamicSharedMemorySize, 96 * 1024));
-    big<<<1, 64, 96 * 1024>>>(d1, 24 * 1024);
+    /* 96 KB of shared memory for one block, or the device's most when that is less (64 KB of LDS on an RDNA2 GPU) */
+    int optin = 0; OK(cudaDeviceGetAttribute(&optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev));
+    const int shb = optin < 96 * 1024 ? optin & ~255 : 96 * 1024, shn = shb / 4;
+    OK(cudaFuncSetAttribute(big, cudaFuncAttributeMaxDynamicSharedMemorySize, shb));
+    big<<<1, 64, shb>>>(d1, shn);
     OK(cudaDeviceSynchronize()); OK(cudaGetLastError());
     OK(cudaMemcpy(h1, d1, 64 * sizeof(int), cudaMemcpyDeviceToHost));
-    sum = 0; for (int i = 0; i < 64; i++) sum += h1[i];
-    printf("shared %ld\n", sum);
+    sum = 0; long want = 0;
+    for (int t = 0; t < 64; t++) { long a = 0; for (int i = t; i < shn; i += 64) a += (long)(shn - 1 - i) * 3 + 1; want += (int)(a % 1000003); }
+    for (int i = 0; i < 64; i++) sum += h1[i];
+    printf("shared %s\n", sum == want ? "ok" : "WRONG");
 
     /* launches that cannot be made */
     nothing<<<1, 2048>>>(d1);

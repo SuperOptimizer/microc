@@ -169,7 +169,9 @@ struct chan {
     volatile u64 *ring; /* GPFIFO entries */
     volatile u32 *gpput, *gpget;
     u32 put;         /* entries written */
-    u32 got;         /* GPGet as last read (reading it is a PCIe round trip: only when the ring looks full) */
+    u64 entval[GPFIFO_ENTRIES]; /* the semaphore value that says entry i is done (USERD's GPGet is not kept up to
+                                   date on GB20x: read 0 with 1022 entries done) */
+    u32 relpos;      /* pbpos after the last semaphore release */
     u32 *pb;         /* command buffer (host memory) */
     u64 pbva;
     u32 pbpos, pbstart; /* dwords: the next free one; the start of what is not yet submitted */
@@ -190,6 +192,8 @@ struct nvrm_dev {
     u64 qmdva;
     u32 qmdpos;
     u8 *prev_qmd;        /* the last launch of the submission being built: the next one chains to it */
+    u8 prev_shadow[384], build[QMD_SLOT]; /* (QMDs are made in CPU memory and copied: the slots are write-combined VRAM,
+                                             where a read costs a PCIe round trip) */
     char desc[256], drv[64];
     u64 lo_next, hi_next; /* address bump allocators: below 2^40 (the CPU maps it), above */
 };
@@ -440,6 +444,7 @@ static void sem_release(struct chan *c, u64 va, u64 v)
     pb_put(c, 1 /* RELEASE */ | (1u << 20) /* RELEASE_WFI */ | (1u << 24) /* PAYLOAD 64 bit */);
     mth(c, 0, NVC56F_NON_STALL_INTERRUPT, 1);
     pb_put(c, 0);
+    c->relpos = c->pbpos;
 }
 
 static void kick(struct nvrm_dev *d, struct chan *c)
@@ -447,8 +452,10 @@ static void kick(struct nvrm_dev *d, struct chan *c)
     u64 va = c->pbva + 4ull * c->pbstart, len = c->pbpos - c->pbstart;
     if (!len)
         return;
-    while ((c->put - c->got) % GPFIFO_ENTRIES >= GPFIFO_ENTRIES - 2) /* (the ring is full: wait for the GPU) */
-        c->got = *c->gpget;
+    if (c->put >= GPFIFO_ENTRIES - 2) /* (the ring is full: wait for the GPU to be done with the oldest entry) */
+        while (*c->sem < c->entval[(c->put - (GPFIFO_ENTRIES - 2)) % GPFIFO_ENTRIES])
+            ;
+    c->entval[c->put % GPFIFO_ENTRIES] = c->value + (c->relpos != c->pbpos);
     c->ring[c->put % GPFIFO_ENTRIES] = va | (len << 42) | (1ull << 41);
     c->put++;
     __sync_synchronize(); /* (the entry and the commands before GPPut; sfence for the write-combined ring) */
@@ -576,9 +583,13 @@ int nvrm_open(int ordinal, struct nvrm_dev **out, char *why)
     memset(cards, 0, sizeof cards);
     if (nv_ioctl(d->fd_ctl, NV_ESC_CARD_INFO, cards, sizeof cards) < 0)
         return fail("card info: %s", strerror(errno));
-    for (i = 0; i < 64; i++)
-        if (cards[i].valid && n++ == ordinal)
+    for (i = 0; i < 64; i++) {
+        char node[32];
+        /* (a container shows every card of the host here, but only its own /dev/nvidiaN nodes) */
+        snprintf(node, sizeof node, "/dev/nvidia%u", cards[i].minor_number);
+        if (cards[i].valid && access(node, R_OK | W_OK) == 0 && n++ == ordinal)
             idx = i;
+    }
     if (idx < 0)
         return fail("no GPU %d (%d of them)", ordinal, n);
     d->minor = cards[idx].minor_number;
@@ -710,7 +721,10 @@ int nvrm_open(int ordinal, struct nvrm_dev **out, char *why)
         if (!nvrm_alloc(d, d->lmem_size, NVRM_VRAM, &d->lmem_va) && !d->lmem_va)
             return -1;
     }
-    if (!(d->qmd = nvrm_alloc(d, QMD_RING, NVRM_HOST, &d->qmdva)))
+    /* QMDs and constant banks in VRAM (written through the CPU's write-combined mapping): the GPU fetches a chained
+       QMD after the previous one is done, and from host memory that is a PCIe round trip a launch (measured: 1.86
+       against 0.67 us an empty kernel); NVRM_QMDHOST=1 puts them in host memory */
+    if (!(d->qmd = nvrm_alloc(d, QMD_RING, getenv("NVRM_QMDHOST") ? NVRM_HOST : NVRM_VRAM_MAPPED, &d->qmdva)))
         return -1;
     {
         struct chan *c = &d->cc;
@@ -903,7 +917,8 @@ int nvrm_launch(struct nvrm_dev *d, struct nvrm_kernel *k, const unsigned grid[3
         return fail("parameters of %u bytes", psize);
     if (d->qmdpos + QMD_SLOT > QMD_RING)
         d->qmdpos = 0; /* (the spike: launches in flight stay under QMD_RING / QMD_SLOT) */
-    q = d->qmd + d->qmdpos;
+    u8 *slot = d->qmd + d->qmdpos;
+    q = d->build;
     qva = d->qmdva + d->qmdpos;
     d->qmdpos += QMD_SLOT;
     cb = (u32 *)(q + 512);
@@ -927,13 +942,20 @@ int nvrm_launch(struct nvrm_dev *d, struct nvrm_kernel *k, const unsigned grid[3
     qf(q, 1141, 1137, k->barriers ? k->barriers : 1); /* BARRIER_COUNT */
     qf(q, 1162, 1152, k->shmem >> 7); /* SHARED_MEMORY_SIZE_SHIFTED7 */
     qf(q, 1215, 1200, 0x400 >> 4); /* SHADER_LOCAL_MEMORY_HIGH_SIZE_SHIFTED4 (what lmem was sized for) */
-    qf(q, 472, 472, 1);            /* INVALIDATE_TEXTURE_HEADER_CACHE */
-    qf(q, 473, 473, 1);            /* .._SAMPLER_CACHE */
-    qf(q, 474, 474, 1);            /* .._TEXTURE_DATA_CACHE */
-    qf(q, 475, 475, 1);            /* .._SHADER_DATA_CACHE */
+    {
+        static int inv = -1, mb = -1;
+        if (inv < 0)
+            inv = getenv("NVRM_INV") ? atoi(getenv("NVRM_INV")) : 1, mb = getenv("NVRM_MEMBAR") ? atoi(getenv("NVRM_MEMBAR")) : 1;
+        if (inv) {
+            qf(q, 472, 472, 1);            /* INVALIDATE_TEXTURE_HEADER_CACHE */
+            qf(q, 473, 473, 1);            /* .._SAMPLER_CACHE */
+            qf(q, 474, 474, 1);            /* .._TEXTURE_DATA_CACHE */
+            qf(q, 475, 475, 1);            /* .._SHADER_DATA_CACHE */
+        }
+        qf(q, 625, 624, mb);               /* CWD_MEMBAR_TYPE: 0 none, 1 L1_SYSMEMBAR, 3 L1_MEMBAR */
+    }
     qf(q, 456, 456, 1);            /* API_VISIBLE_CALL_LIMIT NO_CHECK */
     qf(q, 457, 457, 1);            /* SAMPLER_INDEX VIA_HEADER_INDEX */
-    qf(q, 625, 624, 1);            /* CWD_MEMBAR_TYPE L1_SYSMEMBAR */
     qf(q, 1168, 1163, smem_cfg);   /* MIN_SM_CONFIG_SHARED_MEM_SIZE */
     qf(q, 1180, 1175, smem_cfg);   /* TARGET_.. */
     qf(q, 1174, 1169, 0x1a);       /* MAX_.. */
@@ -963,11 +985,24 @@ int nvrm_launch(struct nvrm_dev *d, struct nvrm_kernel *k, const unsigned grid[3
         qf(q, 1407 + j * 64, 1395 + j * 64, k->cb[i].size);
         qf(q, 1856 + j * 4, 1856 + j * 4, 1);
     }
-    if (d->prev_qmd) { /* after the previous launch of this submission: it schedules this one when done */
-        qf(d->prev_qmd, 415, 384, qva >> 8); /* DEPENDENT_QMD0_POINTER */
-        qf(d->prev_qmd, 339, 337, 1);        /* DEPENDENT_QMD0_ACTION QMD_SCHEDULE */
-        qf(d->prev_qmd, 340, 340, 1);        /* DEPENDENT_QMD0_PREFETCH */
-        qf(d->prev_qmd, 336, 336, 1);        /* DEPENDENT_QMD0_ENABLE */
+    static int chain = -1;
+    if (chain < 0) /* NVRM_CHAIN (measuring): 1 dependent QMDs, 0 WAIT_FOR_IDLE between launches, 2 nothing (unordered) */
+        chain = getenv("NVRM_CHAIN") ? atoi(getenv("NVRM_CHAIN")) : 1;
+    if (d->prev_qmd && chain != 1) {
+        pb_room(d, c, 64);
+        if (chain == 0) {
+            mth(c, SUBC_COMPUTE, 0x110 /* WAIT_FOR_IDLE */, 1);
+            pb_put(c, 0);
+        }
+        mth(c, SUBC_COMPUTE, NVC6C0_SEND_PCAS_A, 1);
+        pb_put(c, (u32)(qva >> 8));
+        mth(c, SUBC_COMPUTE, NVC6C0_SEND_SIGNALING_PCAS2_B, 1);
+        pb_put(c, 9);
+    } else if (d->prev_qmd) { /* after the previous launch of this submission: it schedules this one when done */
+        qf(d->prev_shadow, 415, 384, qva >> 8); /* DEPENDENT_QMD0_POINTER */
+        qf(d->prev_shadow, 339, 337, 1);        /* DEPENDENT_QMD0_ACTION QMD_SCHEDULE */
+        qf(d->prev_shadow, 340, 340, 1);        /* DEPENDENT_QMD0_PREFETCH */
+        qf(d->prev_shadow, 336, 336, 1);        /* DEPENDENT_QMD0_ENABLE */
     } else {
         pb_room(d, c, 64);
         mth(c, SUBC_COMPUTE, NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI, 1);
@@ -977,7 +1012,11 @@ int nvrm_launch(struct nvrm_dev *d, struct nvrm_kernel *k, const unsigned grid[3
         mth(c, SUBC_COMPUTE, NVC6C0_SEND_SIGNALING_PCAS2_B, 1);
         pb_put(c, 9); /* PREFETCH_SCHEDULE */
     }
-    d->prev_qmd = q;
+    if (d->prev_qmd && chain == 1)
+        memcpy(d->prev_qmd + 32, d->prev_shadow + 32, 32); /* (the dependent-QMD words: bits 256..511) */
+    memcpy(slot, q, 512 + cbsize);
+    memcpy(d->prev_shadow, q, 384);
+    d->prev_qmd = slot;
     return 0;
 }
 
@@ -1035,6 +1074,7 @@ nvrm_u64 nvrm_copy(struct nvrm_dev *d, nvrm_u64 dst, nvrm_u64 src, nvrm_u64 n)
     pb_put(c, (u32)c->value);
     mth(c, SUBC_COPY, NVC6B5_LAUNCH_DMA, 1);
     pb_put(c, (1u << 2) /* FLUSH */ | (1u << 3) /* RELEASE_ONE_WORD_SEMAPHORE */);
+    c->relpos = c->pbpos;
     kick(d, c);
     return c->value;
 }

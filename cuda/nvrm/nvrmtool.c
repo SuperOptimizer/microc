@@ -150,11 +150,12 @@ static int run(const char *path, int N, int gpu)
     for (i = 0; i < N; i++)
         nvrm_launch(d, ke, g1, b32, &zero, 8);
     t1 = now();
-    v = nvrm_submit(d);
     printf("launch into one batch     %9.3f us each (%d chained QMDs, one submit)\n", (t1 - t0) * 1e6 / N, N);
+    t0 = now();
+    v = nvrm_submit(d);
     nvrm_wait(d, v, 10000);
     t1 = now();
-    printf("  ..all %d done           %9.3f us each (GPU, chained)\n", N, (t1 - t0) * 1e6 / N);
+    printf("  ..submit to all done    %9.3f us each (GPU time of the batch)\n", (t1 - t0) * 1e6 / N);
     t0 = now();
     for (i = 0; i < 1000; i++) {
         nvrm_launch(d, ke, g1, b32, &zero, 8);

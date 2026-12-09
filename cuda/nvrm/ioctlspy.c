@@ -46,6 +46,8 @@ int ioctl(int fd, unsigned long req, ...)
     char path[256];
     unsigned nr = req & 0xff, size = (req >> 16) & 0x3fff;
     struct { u32 hRoot, hParent, hNew, hClass; u64 pParams; u32 paramsSize, status; } *a;
+    /* (libcuda allocates with NVOS64: 48 bytes, the access rights and flags before the size) */
+    struct { u32 hRoot, hParent, hNew, hClass; u64 pParams, pRights; u32 paramsSize, flags, status; } *a64;
     struct { u32 hClient, hObject, cmd, flags; u64 params; u32 paramsSize, status; } *c;
     unsigned char pre[512];
     va_start(ap, req);
@@ -65,8 +67,11 @@ int ioctl(int fd, unsigned long req, ...)
         return real_ioctl(fd, req, arg);
     /* the parameters as they went in (RM writes outputs into the same struct) */
     a = arg;
+    a64 = arg;
     c = arg;
-    if (!strstr(path, "uvm") && nr == 0x2b && a->pParams && a->paramsSize <= sizeof pre)
+    if (!strstr(path, "uvm") && nr == 0x2b && size == 48 && a64->pParams && a64->paramsSize <= sizeof pre)
+        memcpy(pre, (void *)(size_t)a64->pParams, a64->paramsSize);
+    else if (!strstr(path, "uvm") && nr == 0x2b && a->pParams && a->paramsSize <= sizeof pre)
         memcpy(pre, (void *)(size_t)a->pParams, a->paramsSize);
     if (!strstr(path, "uvm") && nr == 0x2a && c->params && c->paramsSize <= sizeof pre)
         memcpy(pre, (void *)(size_t)c->params, c->paramsSize);
@@ -76,7 +81,12 @@ int ioctl(int fd, unsigned long req, ...)
         return r;
     }
     fprintf(out, "fd=%d %s nr=0x%x size=%u ret=%d", fd, path, nr, size, r);
-    if (nr == 0x2b) {
+    if (nr == 0x2b && size == 48) {
+        fprintf(out, " ALLOC64 class=0x%x parent=0x%x new=0x%x psize=%u flags=0x%x status=0x%x in=", a64->hClass, a64->hParent,
+                a64->hNew, a64->paramsSize, a64->flags, a64->status);
+        if (a64->pParams && a64->paramsSize <= sizeof pre)
+            hexdump(pre, a64->paramsSize);
+    } else if (nr == 0x2b) {
         fprintf(out, " ALLOC class=0x%x parent=0x%x new=0x%x psize=%u status=0x%x in=", a->hClass, a->hParent, a->hNew,
                 a->paramsSize, a->status);
         if (a->pParams && a->paramsSize <= sizeof pre)

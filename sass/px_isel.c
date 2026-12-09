@@ -5697,6 +5697,68 @@ static int cl_clash(const struct cl_ru *a, const struct cl_ru *b)
     return 0;
 }
 
+/* The register clashes of the stretch a .. b as a graph (what cl_clash says of every pair, by units): for each
+   instruction how many before it it clashes with directly - the last write of a unit it reads or writes, the reads
+   of a unit since its last write where it writes it - and the instructions after it that wait so for it. An
+   instruction none of whose predecessors is left may go: as cl_clash against every one before it not placed, in
+   time linear in the stretch. *np, *sh (n + 1 starts) and *sl are malloc'ed, indexed from a. */
+static void cl_clashdag(const struct cl_ru *ru, int a, int b, int **np, int **sh, int **sl)
+{
+    int n = b - a, i, x, mu = 0, ne = 0, cap = 4 * n + 16, *lastw, *rh, *pool, np2 = 0, pcap = 4 * n + 16, *ef, *et, *cnt;
+    for (i = a; i < b; i++)
+        for (x = 0; x < ru[i].n; x++)
+            if (ru[i].u[x] + 1 > mu)
+                mu = ru[i].u[x] + 1;
+    lastw = (int *)malloc(((size_t)mu + 1) * 2 * sizeof(int));
+    rh = lastw + mu + 1;
+    for (x = 0; x <= mu; x++)
+        lastw[x] = -1, rh[x] = -1;
+    pool = (int *)malloc((size_t)pcap * 2 * sizeof(int));
+    ef = (int *)malloc((size_t)cap * 2 * sizeof(int));
+    et = ef + cap;
+#define CD_EDGE(f_, t_) do { if (ne == cap) { int *n2_ = (int *)malloc((size_t)cap * 4 * sizeof(int)); memcpy(n2_, ef, (size_t)ne * sizeof(int)); \
+        memcpy(n2_ + 2 * cap, et, (size_t)ne * sizeof(int)); free(ef); ef = n2_; et = n2_ + 2 * cap; cap *= 2; } ef[ne] = (f_); et[ne++] = (t_); } while (0)
+    for (i = a; i < b; i++)
+        for (x = 0; x < ru[i].n; x++) {
+            int u = ru[i].u[x], d = ru[i].d[x], q;
+            if (u < 0)
+                continue;
+            if (lastw[u] >= 0 && lastw[u] != i)
+                CD_EDGE(lastw[u], i);
+            if (d & 2) {
+                for (q = rh[u]; q >= 0; q = pool[2 * q + 1])
+                    if (pool[2 * q] != i)
+                        CD_EDGE(pool[2 * q], i);
+                rh[u] = -1;
+                lastw[u] = i;
+            } else {
+                if (np2 == pcap) {
+                    int *p2 = (int *)malloc((size_t)pcap * 4 * sizeof(int));
+                    memcpy(p2, pool, (size_t)np2 * 2 * sizeof(int));
+                    free(pool);
+                    pool = p2;
+                    pcap *= 2;
+                }
+                pool[2 * np2] = i, pool[2 * np2 + 1] = rh[u], rh[u] = np2++;
+            }
+        }
+#undef CD_EDGE
+    *np = (int *)calloc((size_t)n + 1, sizeof(int));
+    *sh = (int *)calloc((size_t)n + 2, sizeof(int));
+    *sl = (int *)malloc(((size_t)ne + 1) * sizeof(int));
+    cnt = (int *)calloc((size_t)n + 1, sizeof(int));
+    for (x = 0; x < ne; x++)
+        (*np)[et[x] - a]++, (*sh)[ef[x] - a + 1]++;
+    for (i = 0; i < n; i++)
+        (*sh)[i + 1] += (*sh)[i];
+    for (x = 0; x < ne; x++)
+        (*sl)[(*sh)[ef[x] - a] + cnt[ef[x] - a]++] = et[x];
+    free(cnt);
+    free(ef);
+    free(pool);
+    free(lastw);
+}
+
 /* The memory a load or store of cl_reorder's names: 1 a load from shared memory (LDS, LDSM), 2 a store to it, 3 a
    load from global memory, 4 a store to it, 5 a load of a constant, 6 anything else (LD, ST: any space). */
 static int cl_mspace(const char *t)
@@ -6220,6 +6282,7 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
     unsigned char *liveo = 0;
     int *fdef = 0;
     unsigned char *far_ = 0, *msp = 0;
+    int *cdnp = 0, *cdsh = 0, *cdsl = 0;
     if (getenv("PX_NOSCHEDV") || mode <= 0 || ni < 3)
         return;
     memset(nwin, 0, sizeof nwin);
@@ -6436,8 +6499,11 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
             static const int wl[5] = {0, 3, 8, 20, 40};
             int tr, bestc = -1, bestw = -1, ntr = getenv("PX_SCHEDVW") || !getenv("PX_SCHEDVTRY") ? 1 : px_isel_safe ? 2 : 5;
             for (tr = 0; tr <= ntr; tr++) {
-            int last = tr == ntr;
-            if (last) {
+            /* (one reach only: the order is made once, not once to weigh it and once more to keep it) */
+            int last = tr == ntr || ntr == 1;
+            if (ntr == 1)
+                bestw = win;
+            else if (last) {
                 if (bestw < 0)
                     break;
                 win = bestw;
@@ -6455,6 +6521,10 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
             nout = 0;
             npo = 0;
             nldo = 0;
+            if (cdnp)
+                free(cdnp), free(cdsh), free(cdsl), cdnp = 0;
+            if (!getenv("PX_NOCLASHDAG"))
+                cl_clashdag(ru, a, b, &cdnp, &cdsh, &cdsl);
             for (t = 0; t < n; t++) {
                 int best = -1, mem1 = -1, e1;
                 while (lo < b && done[lo])
@@ -6493,9 +6563,12 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                     }
                     if (i != lo && npo >= plim && (sok[i] & 4))
                         continue;
-                    for (j = lo; j < i && ok; j++)
-                        if (!done[j] && cl_clash(&ru[j], &ru[i]))
-                            ok = 0;
+                    if (cdnp)
+                        ok = !cdnp[i - a];
+                    else
+                        for (j = lo; j < i && ok; j++)
+                            if (!done[j] && cl_clash(&ru[j], &ru[i]))
+                                ok = 0;
                     if (!ok)
                         continue;
                     if (best < 0) {
@@ -6516,6 +6589,9 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                 if (best < 0)
                     best = lo;
                 done[best] = 1;
+                if (cdnp)
+                    for (k = cdsh[best - a]; k < cdsh[best - a + 1]; k++)
+                        cdnp[cdsl[k] - a]--;
                 if (last)
                     out[a + t] = o->i[best];
                 if (est[best] > clk)
@@ -6568,6 +6644,8 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
             }
             if (!last && getenv("PX_SCHEDVLOG") && n > 30)
                 fprintf(stderr, "reorder: stretch at %d of %d: reach %d: %d cycles\n", a, n, win, clk);
+            if (ntr == 1)
+                break;
             }
             if (bestw >= 0 && bestw < 41)
                 nwin[bestw]++;
@@ -6623,6 +6701,7 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
     if (mode >= 3 && getenv("PX_SCHEDVLOG"))
         fprintf(stderr, "reorder: stretches left as selected %d, with reach 3: %d, 8: %d, 20: %d, 40: %d\n", nwin[0], nwin[3], nwin[8], nwin[20], nwin[40]);
     free(lin);
+    free(cdnp), free(cdsh), free(cdsl);
     free(lblk);
     free(liveo);
     free(fdef);

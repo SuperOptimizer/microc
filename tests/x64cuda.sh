@@ -8,7 +8,7 @@
 #   GPU=1   the machine has NVIDIA's driver and a GPU: the NAME.cu programs alone, on the GPU's run time
 #           (MCUDA_BACKEND=gpu: the driver loaded by our C library's dlopen, cublasLt our own kernel); e2e's
 #           lines are compared sorted (a device prints its threads' lines in the order it runs them)
-#   GPU_SKIP="mx ldg"   programs left out with GPU=1. By default mx, which is for sm_120a (a Blackwell GPU), and
+#   GPU_SKIP="mx spmma ldg"   programs left out with GPU=1. By default mx and spmma, which are for sm_120a (a Blackwell GPU; build them with MCUDA_ARCH=1200a), and
 #           ldg, which reads a uint2 at an address that is a multiple of 4 and not of 8: ld.global.nc.v2.u32
 #           faults there on a real device ("misaligned address"), the CPU's run time does not mind.
 D=$1; shift
@@ -26,7 +26,7 @@ if [ -n "$GPU" ]; then backend=gpu; label="cuda (x86-64, GPU)"; fi
 if [ $# -gt 0 ]; then tests="$*"; elif [ -n "$GPU" ]; then
     tests=$(for f in $S/*.cu; do
         n=$(basename $f .cu)
-        case " ${GPU_SKIP-mx ldg} " in (*" $n "*) continue;; esac
+        case " ${GPU_SKIP-mx spmma ldg} " in (*" $n "*) continue;; esac
         [ -f $S/$n.exp ] && echo $n
     done)
 else

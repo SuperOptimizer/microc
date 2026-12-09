@@ -1,0 +1,4 @@
+bf16 k32                     wrong 0 sum -49696.0000
+e4m3 k64, a power a row      wrong 0 sum 2323870.2012
+e2m1 k128, a power every 32  wrong 0 sum -261424.7383
+e2m1 k128, a power every 64  wrong 0 sum 4051712.7188

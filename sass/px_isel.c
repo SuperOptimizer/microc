@@ -6946,11 +6946,11 @@ static void cl_fold(struct px_mfunc *o)
             }
         }
         /* the bits that may be set in what this instruction writes (before defat and stamp are its own) */
-        if (!nokb && mi->nop >= 1 && mi->op[0].def == 1 && !mi->op[0].half && o->vkind[mi->op[0].v] == PX_R_B32) {
+        if (!nokb && mi->nop >= 1 && mi->op[0].def == 1 && !mi->op[0].half && o->vkind[mi->op[0].v] <= PX_R_B32) {
             unsigned long m = 0xfffffffful;
             long c;
             int r = mi->op[0].v, known = 0;
-#define KB(q_) (mi->op[q_].half || o->vkind[mi->op[q_].v] != PX_R_B32 || stamp[mi->op[q_].v] != blkid || kbs[mi->op[q_].v] != blkid ? 0xfffffffful : kb[mi->op[q_].v])
+#define KB(q_) (mi->op[q_].half || o->vkind[mi->op[q_].v] > PX_R_B32 || stamp[mi->op[q_].v] != blkid || kbs[mi->op[q_].v] != blkid ? 0xfffffffful : kb[mi->op[q_].v])
             if (mi->guard >= 0)
                 ;
             else if (mi->nop == 2 && !mi->op[1].def && !strncmp(mi->text, "LOP3.LUT \1" "0, \1" "1, ", 17) && (k = cl_imm(mi->text + 17, &c)) != 0 &&
@@ -6962,10 +6962,16 @@ static void cl_fold(struct px_mfunc *o)
                     nf++;
                 }
             }
-            else if (mi->nop == 2 && !mi->op[1].def && !strcmp(mi->text, "PRMT \1" "0, \1" "1, 0x7710, RZ"))
-                m = KB(1) & 0xfffful, known = 1;
-            else if (mi->nop == 2 && !mi->op[1].def && !strcmp(mi->text, "PRMT \1" "0, \1" "1, 0x7770, RZ"))
-                m = KB(1) & 0xfful, known = 1;
+            else if (mi->nop == 2 && !mi->op[1].def && (!strcmp(mi->text, "PRMT \1" "0, \1" "1, 0x7710, RZ") || !strcmp(mi->text, "PRMT \1" "0, \1" "1, 0x7770, RZ"))) {
+                const unsigned long w = mi->text[strlen(mi->text) - 6] == '1' ? 0xfffful : 0xfful;
+                m = KB(1) & w, known = 1;
+                /* (the byte or half of a value with nothing above it is a copy: cvt.u32.u8 of an fp4 pair's F2FP) */
+                if (!(KB(1) & ~w & 0xfffffffful) && mi->op[0].v != mi->op[1].v && o->vkind[mi->op[1].v] <= PX_R_B32 && !mi->op[1].half &&
+                    o->vkind[mi->op[0].v] == PX_R_B32 && !getenv("PX_NOPRMTCP")) {
+                    strcpy(mi->text, "MOV \1" "0, \1" "1");
+                    nf++;
+                }
+            }
             else if (mi->nop == 2 && !mi->op[1].def && !strncmp(mi->text, "SHF.L.U32 \1" "0, \1" "1, ", 18) && (k = cl_imm(mi->text + 18, &c)) != 0 &&
                      !strcmp(mi->text + 18 + k, ", RZ") && c >= 0 && c <= 31)
                 m = (KB(1) << c) & 0xfffffffful, known = 1;
@@ -8775,7 +8781,7 @@ static void cl_web(struct px_mfunc *o)
     for (i = 0; i < nv; i++) {
         int kd = o->vkind[i];
         cidx[i] = -1;
-        if (!bad[i] && nd[i] >= 2 && (kd == PX_R_B32 || kd == PX_R_F32))
+        if (!bad[i] && nd[i] >= 2 && (kd <= PX_R_B32 || kd == PX_R_F32))
             cidx[i] = nc++;
     }
     if (!nc) {
@@ -9668,6 +9674,7 @@ static void cl_fabs(struct px_mfunc *o)
     free(ndef), free(dix), free(nuse), free(fake);
 }
 
+static void cl_rzprop(struct px_mfunc *o);
 static void cleanup(struct px_mfunc *o)
 {
     int navmax = getenv("PX_CSEWIN") ? atoi(getenv("PX_CSEWIN")) : 200;
@@ -10310,6 +10317,7 @@ static void cleanup(struct px_mfunc *o)
     cl_selfold(o);
     cl_lop3(o); /* (after cl_fold: an OR of a shifted value is LEA there, one instruction too) */
     cl_fabs(o);
+    cl_rzprop(o);
     cl_deadlab(o);
     cl_reorder(o, &c);
     free(gone);
@@ -10323,6 +10331,128 @@ static void cleanup(struct px_mfunc *o)
     cl_layout(o); /* (again: for what the steps between have left) */
     cl_coalesce(o);
     cl_packcp(o); /* (again: the copies cl_gvn's work leaves are there now) */
+}
+
+/* A register that holds zero, written once by "MOV r, RZ" without a guard, is the zero register where a plain
+   instruction (plain()) reads it, the form asked of px_asm first; the MOV goes when nothing reads it any more
+   (PX_NORZ; PX_RZLOG). mcc writes "mov.f32 %f, 0f00000000" for the empty half of an fp4 pair, and
+   "F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C R, Rz, x, RZ" then waited on that copy, 64 of them in nwc's mxf4
+   forward conv, where ptxas names RZ. */
+static void cl_rzprop(struct px_mfunc *o)
+{
+    int ni = o->ni, nv = o->nv, i, k, nrz = 0, ngone = 0;
+    int *ndef, *nuse, *fake, *keep = o->phys;
+    unsigned char *zero;
+    if (getenv("PX_NORZ") || ni < 2)
+        return;
+    ndef = (int *)calloc((size_t)nv + 1, sizeof(int));
+    nuse = (int *)calloc((size_t)nv + 1, sizeof(int));
+    fake = (int *)malloc(((size_t)nv + 1) * sizeof(int));
+    zero = (unsigned char *)calloc((size_t)nv + 1, 1);
+    for (i = 0; i < ni; i++) {
+        const struct px_minsn *mi = &o->i[i];
+        for (k = 0; k < mi->nop; k++)
+            if (mi->op[k].def)
+                ndef[mi->op[k].v] += mi->op[k].half || mi->op[k].def != 1 || mi->guard >= 0 ? 2 : 1;
+            else
+                nuse[mi->op[k].v]++;
+        if (mi->guard >= 0)
+            nuse[mi->guard]++;
+    }
+    for (i = 0; i < nv; i++)
+        fake[i] = -1;
+    for (i = 0; i < ni; i++) {
+        const struct px_minsn *mi = &o->i[i];
+        if (mi->guard < 0 && mi->nop == 1 && mi->op[0].def == 1 && !mi->op[0].half &&
+            (!strcmp(mi->text, "MOV \1" "0, RZ") || !strcmp(mi->text, "MOV \1" "0, 0x0")) &&
+            (o->vkind[mi->op[0].v] == PX_R_B32 || o->vkind[mi->op[0].v] == PX_R_F32))
+            zero[mi->op[0].v] = 1;
+    }
+    for (i = 0; i < nv; i++)
+        if (ndef[i] != 1)
+            zero[i] = 0;
+    for (i = 0; i < ni; i++) {
+        struct px_minsn *mi = &o->i[i], t;
+        int ntok = 0;
+        const char *q;
+        if (!mi->text[0] || !plain(mi) || !strncmp(mi->text, "MOV ", 4))
+            continue;
+        for (q = mi->text; *q; q++)
+            ntok += *q == 1;
+        if (ntok != mi->nop)
+            continue; /* (operands the text does not name: a pack's) */
+        for (k = 1; k < mi->nop; k++) {
+            char line[PX_MTEXT + 80], *w;
+            const char *er;
+            struct sass_insn si;
+            int x, np = 0, nr = 0, ok;
+            if (mi->op[k].def || mi->op[k].half || !zero[mi->op[k].v] || k > 9)
+                continue;
+            /* (the text with "RZ" for operand k, the later operands one down) */
+            t = *mi;
+            w = t.text;
+            for (q = mi->text; *q && (size_t)(w - t.text) < PX_MTEXT - 4; q++) {
+                if (q[0] == 1 && q[1] - '0' == k) {
+                    memcpy(w, "RZ", 2), w += 2, q++;
+                } else if (q[0] == 1 && q[1] - '0' > k) {
+                    *w++ = 1, *w++ = (char)(q[1] - 1), q++;
+                } else
+                    *w++ = *q;
+            }
+            *w = 0;
+            if (*q)
+                continue;
+            for (x = k; x + 1 < t.nop; x++)
+                t.op[x] = t.op[x + 1];
+            t.nop--;
+            for (x = 0; x < t.nop; x++)
+                fake[t.op[x].v] = -1;
+            if (t.guard >= 0)
+                fake[t.guard] = -1;
+            for (x = 0; x < t.nop; x++)
+                if (fake[t.op[x].v] < 0)
+                    fake[t.op[x].v] = o->vkind[t.op[x].v] == PX_R_PRED ? np++ : 8 + 8 * nr++;
+            if (t.guard >= 0 && fake[t.guard] < 0)
+                fake[t.guard] = np++;
+            ok = np <= 6;
+            if (ok) {
+                o->phys = fake;
+                px_mprint_phys(o, &t, line);
+                o->phys = keep;
+                ok = px_asm(line, 0, &si, &er) != 0 && si.cls >= 0;
+            }
+            for (x = 0; x < t.nop; x++)
+                fake[t.op[x].v] = -1;
+            if (t.guard >= 0)
+                fake[t.guard] = -1;
+            if (!ok)
+                continue;
+            nuse[mi->op[k].v]--;
+            *mi = t;
+            nrz++;
+            k--; /* (the operand that is k now) */
+        }
+    }
+    for (i = 0; i < ni; i++) {
+        struct px_minsn *mi = &o->i[i];
+        if (mi->guard < 0 && mi->nop == 1 && mi->label < 0 && zero[mi->op[0].v] && !nuse[mi->op[0].v] && mi->op[0].def) {
+            mi->text[0] = 0;
+            mi->nop = 0;
+            ngone++;
+        }
+    }
+    if (ngone) {
+        for (i = 0, k = 0; i < ni; i++)
+            if (o->i[i].text[0] || o->i[i].label >= 0 || o->i[i].target >= 0)
+                o->i[k++] = o->i[i];
+        o->ni = k;
+    }
+    if (getenv("PX_RZLOG"))
+        fprintf(stderr, "rz: %d operands are the zero register, %d copies of zero gone\n", nrz, ngone);
+    free(ndef);
+    free(nuse);
+    free(fake);
+    free(zero);
 }
 
 struct px_mfunc *px_isel(const struct px_module *m, const struct px_func *f, const char **err)

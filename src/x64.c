@@ -6412,7 +6412,7 @@ static void sel_asm(u32 v)
 {
     Ins *i = &f->ins[v];
     const AsmStmt *st = &asm_stmts[f->ins[i->c].a];
-    u8 regs[32];
+    u8 regs[64];
     u32 k, arg = 0, o;
     u64 pmask = 0, defs = st->clobbers;
     MIns *m;
@@ -6480,7 +6480,7 @@ static void asm_regname(char *to, u32 r, u32 size)
 static void asm_emit(MIns *i)
 {
     const AsmStmt *st = &asm_stmts[i->imm];
-    u8 regs[32];
+    u8 regs[64];
     Buf b;
     const char *t, *file;
     char tmp[24];

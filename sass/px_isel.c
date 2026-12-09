@@ -3711,6 +3711,36 @@ static void sel(struct is *s, const struct px_stmt *st)
             return;
         }
     }
+    if (na == 3 && (!strcmp(st->name, "atom.shared.add.u64") || !strcmp(st->name, "atom.shared.add.s64")) && !st->guard) {
+        /* (an add of 64 bits there that gives the old value: read, add, and write if nobody wrote in between - the old
+           value is what was read when the write was made. nwc's mxf4tp data gradient, under NWC_PROFILE) */
+        const struct px_opnd *a = arg(s, st, 1);
+        struct val old, nw, p, ad, x;
+        int again;
+        struct px_minsn *mi;
+        if (!a || a->kind != PX_O_MEM || a->reg < 0) {
+            fail(s, "a shared address that is not a register: not selected yet", st);
+            return;
+        }
+        old = R(newv(s, PX_R_B64)), nw = R(newv(s, PX_R_B64)), p = R(newv(s, PX_R_PRED)), ad = R(newv(s, PX_R_B32));
+        x = VR(s, st, 2, PX_R_B64);
+        again = s->o->nlab++;
+        if (a->off)
+            E(s, "IADD @0, $1, $2", 3, ad, R(s->rb + a->reg), I((px_u64)a->off & 0xffffffffUL));
+        else
+            E(s, "MOV @0, $1", 2, ad, R(s->rb + a->reg));
+        mi = newi(s);
+        mi->label = again;
+        E(s, "LDS.64 @0, [$1]", 2, old, ad);
+        E(s, "IADD.64 @0, $1, $2", 3, nw, old, x);
+        E(s, "ATOMS.CAST.SPIN.64 @0, [$1], $2, $3", 4, p, ad, old, nw);
+        mi = E(s, "BRA", 0);
+        mi->target = again;
+        mi->guard = p.v;
+        mi->gneg = 1;
+        E(s, "MOV.64 @0, $1", 2, V(s, st, 0), old);
+        return;
+    }
     if (na == 3 && !strcmp(st->name, "atom.global.add.u64")) {
         const struct px_opnd *a = arg(s, st, 1);
         char offs[40];

@@ -330,22 +330,25 @@ static int isimm(struct is *s, const struct px_stmt *st, int k)
     return o && (o->kind == PX_O_IMM || o->kind == PX_O_FIMM);
 }
 
-/* Whether register reg of f is written once, and by a mov of all ones: the mask of a collective that mcc writes as
-   "mov.b32 %r, -1" before it (PX_NOONESMASK: not looked for) */
-static int reg_allones(const struct px_func *f, int reg)
+/* Whether register reg of f is written once, and by a mov of a number (*val: that number, 32 bits): the mask of a
+   collective that mcc writes as "mov.b32 %r, -1" before it, a shuffle's lane and clamp ("mov.b32 %r, 8") */
+static int reg_const(const struct px_func *f, int reg, unsigned long *val)
 {
     static const struct px_func *cf;
     static const struct px_stmt *cst;
-    static unsigned char *ones;
+    static unsigned char *isc;
+    static unsigned long *cv;
     static int cn;
     int i;
-    if (getenv("PX_NOONESMASK") || reg < 0 || reg >= f->nreg)
+    if (reg < 0 || reg >= f->nreg)
         return 0;
     if (cf != f || cst != f->st || cn != f->nreg) {
         int *nd;
-        free(ones);
+        free(isc);
+        free(cv);
         cf = f, cst = f->st, cn = f->nreg;
-        ones = (unsigned char *)calloc((size_t)f->nreg + 1, 1);
+        isc = (unsigned char *)calloc((size_t)f->nreg + 1, 1);
+        cv = (unsigned long *)calloc((size_t)f->nreg + 1, sizeof *cv);
         nd = (int *)calloc((size_t)f->nreg + 1, sizeof *nd);
         for (i = 0; i < f->nst; i++) {
             const struct px_stmt *st = &f->st[i];
@@ -357,9 +360,9 @@ static int reg_allones(const struct px_func *f, int reg)
                 const struct px_opnd *q = &f->op[st->op0];
                 if (q->kind == PX_O_REG && q->reg >= 0 && q->reg < f->nreg) {
                     nd[q->reg]++;
-                    if (!st->guard && st->nop == 2 && !strncmp(st->name, "mov.", 4) && f->op[st->op0 + 1].kind == PX_O_IMM &&
-                        (f->op[st->op0 + 1].v & 0xfffffffful) == 0xfffffffful)
-                        ones[q->reg] = 1;
+                    if (!st->guard && st->nop == 2 && (!strcmp(st->name, "mov.b32") || !strcmp(st->name, "mov.u32") || !strcmp(st->name, "mov.s32")) &&
+                        f->op[st->op0 + 1].kind == PX_O_IMM && q->reg2 < 0)
+                        isc[q->reg] = 1, cv[q->reg] = (unsigned long)(f->op[st->op0 + 1].v & 0xfffffffful);
                 }
                 /* (any other operand that is written: vectors, pairs) */
                 for (j = st->op0; j < st->op0 + st->nop; j++)
@@ -374,10 +377,30 @@ static int reg_allones(const struct px_func *f, int reg)
             }
         }
         for (i = 0; i < f->nreg; i++)
-            ones[i] = ones[i] && nd[i] == 1;
+            isc[i] = isc[i] && nd[i] == 1;
         free(nd);
     }
-    return ones[reg];
+    if (isc[reg] && val)
+        *val = cv[reg];
+    return isc[reg];
+}
+
+/* (PX_NOONESMASK: not looked for) */
+static int reg_allones(const struct px_func *f, int reg)
+{
+    unsigned long v;
+    return !getenv("PX_NOONESMASK") && reg_const(f, reg, &v) && v == 0xfffffffful;
+}
+
+/* operand k of st as a number where it is a register written once by a mov of one (PX_NOSHFIMM: as it is) */
+static struct val V(struct is *s, const struct px_stmt *st, int k);
+static struct val VC(struct is *s, const struct px_stmt *st, int k)
+{
+    const struct px_opnd *q = arg(s, st, k);
+    unsigned long v;
+    if (q && q->kind == PX_O_REG && !getenv("PX_NOSHFIMM") && reg_const(s->f, q->reg, &v))
+        return I((px_u64)v);
+    return V(s, st, k);
 }
 
 /* ---- the statements ---- */
@@ -3038,10 +3061,10 @@ static void sel(struct is *s, const struct px_stmt *st)
             }
             if (d->reg2 >= 0) {
                 sprintf(fmt, "SHFL.%s @0, @1, $2, $3, $4", mn);
-                E(s, fmt, 5, R(s->rb + d->reg2), R(s->rb + d->reg), VR(s, st, 1, PX_R_B32), V(s, st, 2), V(s, st, 3));
+                E(s, fmt, 5, R(s->rb + d->reg2), R(s->rb + d->reg), VR(s, st, 1, PX_R_B32), VC(s, st, 2), VC(s, st, 3));
             } else {
                 sprintf(fmt, "SHFL.%s PT, @0, $1, $2, $3", mn);
-                E(s, fmt, 4, R(s->rb + d->reg), VR(s, st, 1, PX_R_B32), V(s, st, 2), V(s, st, 3));
+                E(s, fmt, 4, R(s->rb + d->reg), VR(s, st, 1, PX_R_B32), VC(s, st, 2), VC(s, st, 3));
             }
         } else if (!strcmp(op, "redux")) {
             const char *ro = o.n > 2 ? o.w[2] : "", *form = 0;

@@ -36,7 +36,18 @@ for k in 0 3; do
         grep -q '^ok' $T/tma$k.out && ok || bad "tma kind $k: $(grep -v '^tma kind' $T/tma$k.out | head -3)"
     else bad "tma kind $k build: $(tail -2 $T/tma$k.log)"; fi
 done
+# the persistent GEMM (tmp.cu): 3 CTAs walking 9 tiles, two accumulators; a cluster of one (barrier.cluster, the multicast
+# forms); ptxas takes its 2 x 2 cluster form
+for k in 0 1; do
+    if $CC $CU --cuda-arch=1030a -DKIND=$k -DCM=1 -DCN=1 -DCL=1 -c tests/tc5/tmp.cu -o $T/tmp$k.o > $T/tmp$k.log 2>&1 &&
+       $CC -static -o $T/tmp$k $T/tmp$k.o -L$L -lcudart -lstdc++ -lpthread -lm >> $T/tmp$k.log 2>&1; then
+        MCUDA_BACKEND=${BACKEND:-cpu} timeout ${SECS:-600} $T/tmp$k 128 384 256 3 1 3 > $T/tmp$k.out 2>&1
+        grep -q '^ok' $T/tmp$k.out && ok || bad "tmp kind $k: $(grep -v '^tmp ' $T/tmp$k.out | head -3)"
+    else bad "tmp kind $k build: $(tail -2 $T/tmp$k.log)"; fi
+done
 if [ -x "$P" ]; then
+    $CC $CU --cuda-arch=1030a -DCM=2 -DCN=2 -DCL=4 -c tests/tc5/tmp.cu -o $T/tmc.o --ptx-out=$T/tmc.ptx > $T/tmc.log 2>&1 &&
+        "$P" -arch=sm_103a $T/tmc.ptx -o $T/tmc.cubin >> $T/tmc.log 2>&1 && ok || bad "tmp.cu 2 x 2: $(tail -2 $T/tmc.log)"
     "$P" -arch=sm_103a $T/tmap.ptx -o $T/tmap.cubin > $T/tmap.pas 2>&1 && ok || bad "tmap: ptxas: $(head -2 $T/tmap.pas)"
     $CC $CU --cuda-arch=1030a -DKIND=4 -c tests/tc5/tma.cu -o $T/tma.o --ptx-out=$T/tma.ptx > $T/tma.log 2>&1 &&
         "$P" -arch=sm_103a $T/tma.ptx -o $T/tma.cubin >> $T/tma.log 2>&1 && ok || bad "tma.cu: $(tail -2 $T/tma.log)"

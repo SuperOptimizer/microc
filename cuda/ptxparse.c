@@ -811,8 +811,12 @@ static void func_decl(P *p, int is_entry, int is_extern)
             v[1] = v[2] = 1;
             for (i = 1; i < 3 && accept(p, ','); i++)
                 v[i] = (u32)uint_lit(p);
+        } else if (streq(w, ".reqnctapercluster")) {
+            f->cluster = (u32)uint_lit(p);
+            for (i = 1; i < 3 && accept(p, ','); i++)
+                f->cluster *= (u32)uint_lit(p);
         } else if (streq(w, ".minnctapersm") || streq(w, ".maxnctapersm") || streq(w, ".maxnreg") ||
-                   streq(w, ".reqnctapercluster") || streq(w, ".maxclusterrank") || streq(w, ".abi_preserve") ||
+                   streq(w, ".maxclusterrank") || streq(w, ".abi_preserve") ||
                    streq(w, ".abi_preserve_control"))
             uint_lit(p);
         else if (streq(w, ".noreturn"))
@@ -1181,6 +1185,11 @@ int mc_func_facts(McFunc *f, unsigned v[7])
     }
     memcpy(v, f->facts, 7 * sizeof(unsigned));
     return f->facts_mask;
+}
+
+u32 mc_func_cluster(McFunc *f)
+{
+    return f->cluster;
 }
 
 void mc_func_limits(McFunc *f, u32 maxntid[3], u32 reqntid[3], u64 *static_shared)
@@ -2354,6 +2363,21 @@ static void do_bar(P *p, Mn *m, Opd *o, int n)
     s32 d = 0, a, b = NOSLOT, c = 0;
     mod(m, "cta");
     mod(m, "aligned");
+    if (mod(m, "cluster")) {
+        /* barrier.cluster.arrive / wait (a cluster of one CTA here: the launch refuses larger ones): every thread
+           arrives then waits, so the wait is the block's barrier */
+        int wt = mod(m, "wait");
+        if (!wt && !mod(m, "arrive"))
+            perr(p, "unknown instruction %s", p->mn);
+        mod(m, "release") || mod(m, "relaxed") || mod(m, "acquire");
+        mn_done(p, m);
+        nops(p, n, 0);
+        if (wt) {
+            emit(p, OP_BAR, 0, 0, cslot(p, 0, 0), NOSLOT, 0, 0);
+            p->f->uses_sync = 1;
+        }
+        return;
+    }
     if (mod(m, "warp")) {
         s32 x;
         if (!mod(m, "sync"))
@@ -2628,7 +2652,9 @@ static void do_tc5(P *p, Mn *m, Opd *o, int n, const char *b)
                      streq(t, "cta_group::1") || streq(t, "L2::cache_hint") || streq(t, "shared::cluster") ||
                      streq(t, "shared::cta") || streq(t, "global"))
                 m->used[i] = 1;
-            else if (!strncmp(t, "im2col", 6) || streq(t, "multicast::cluster") || streq(t, "cta_group::2"))
+            else if (streq(t, "multicast::cluster"))
+                m->used[i] = 1; /* (the mask names CTAs of a cluster of one: this one) */
+            else if (!strncmp(t, "im2col", 6) || streq(t, "cta_group::2"))
                 perr(p, "%s: not run on the CPU", p->mn);
         }
         mn_done(p, m);

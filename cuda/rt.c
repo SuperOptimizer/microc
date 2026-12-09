@@ -1273,6 +1273,8 @@ int mcuda_launch_check(void *func, const unsigned grid[3], const unsigned block[
     if (threads > MC_DEV_MAX_THREADS)
         return cudaErrorInvalidValue; /* what the driver says today, not cudaErrorInvalidConfiguration */
     mc_func_limits(f, maxntid, reqntid, &sshared);
+    if (mc_func_cluster(f) > 1)
+        return cudaErrorNotSupported; /* (the CPU runs clusters of one CTA: no distributed shared memory) */
     if (maxntid[0] && threads > (u64)maxntid[0] * (maxntid[1] ? maxntid[1] : 1) * (maxntid[2] ? maxntid[2] : 1))
         return cudaErrorInvalidValue; /* what the driver says today, not cudaErrorInvalidConfiguration */
     if (reqntid[0])

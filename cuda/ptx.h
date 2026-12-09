@@ -191,6 +191,7 @@ struct McFunc {
     s32 *xtra;
     u32 nxtra;
     u32 maxntid[3], reqntid[3];
+    u32 cluster; /* .reqnctapercluster: the CTAs of its cluster (the CPU runs clusters of one) */
     int uses_sync;
     Gvar **srefs; /* the .shared variables it names */
     struct McFunc **callees;

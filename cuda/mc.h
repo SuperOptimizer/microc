@@ -41,6 +41,8 @@ u64 mc_func_param_bytes(McFunc *f);
 const char *mc_func_name(McFunc *f);
 /* The .maxntid / .reqntid of an entry (0, 0, 0 if absent) and its static shared memory in bytes. */
 void mc_func_limits(McFunc *f, u32 maxntid[3], u32 reqntid[3], u64 *static_shared);
+/* the CTAs of the kernel's cluster (.reqnctapercluster), 0 if it names none */
+u32 mc_func_cluster(McFunc *f);
 /* The launch facts of f's text (facts.h): the mask, the numbers in v. Read once; the caller holds MC_LOCK_RT. */
 int mc_func_facts(McFunc *f, unsigned v[7]);
 

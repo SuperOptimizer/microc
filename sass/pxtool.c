@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "px.h"
 #include "px_isel.h"
 #include "px_asm.h"
@@ -632,6 +633,56 @@ int main(int argc, char **argv)
             return 2;
         }
         printf("%d kernels\n", r);
+        return 0;
+    }
+    if (argc >= 4 && !strcmp(argv[1], "bench")) {
+        /* pxtool bench OUTDIR FILE.ptx...: each text alone a cubin, as the run time makes a kernel's (px_cubin, no
+           log), written to OUTDIR/NAME.cubin (OUTDIR "-": none); the processor time of each and the sum. What the
+           speed of the assembler is measured on (nwc's kernels: MCUDA_SASS_BISECT_DUMP) and its output compared
+           byte for byte before and after a change. BENCH_REPS=n: each n times (the last one written). */
+        int reps = getenv("BENCH_REPS") ? atoi(getenv("BENCH_REPS")) : 1, nk = 0, nbad = 0, k;
+        double tot = 0, mx = 0;
+        for (a = 3; a < argc; a++) {
+            size_t n, on = 0;
+            char *t = slurp(argv[a], &n), why[256], out[2048];
+            const char *tx[1], *base = strrchr(argv[a], '/') ? strrchr(argv[a], '/') + 1 : argv[a];
+            unsigned char *o = 0;
+            clock_t c0;
+            double dt;
+            int r = -1;
+            FILE *fo;
+            if (!t) {
+                fprintf(stderr, "pxtool: cannot read %s\n", argv[a]);
+                return 2;
+            }
+            tx[0] = t;
+            c0 = clock();
+            for (k = 0; k < (reps > 0 ? reps : 1); k++) {
+                if (o)
+                    free(o);
+                o = 0;
+                why[0] = 0;
+                r = px_cubin(tx, 1, &o, &on, 0, why);
+            }
+            dt = (double)(clock() - c0) / CLOCKS_PER_SEC / (reps > 0 ? reps : 1);
+            tot += dt;
+            if (dt > mx)
+                mx = dt;
+            nk++;
+            printf("%-40s %9.3f ms %s\n", base, dt * 1e3, r < 0 ? why : "");
+            if (r < 0)
+                nbad++;
+            else if (strcmp(argv[2], "-")) {
+                sprintf(out, "%.1000s/%.1000s.cubin", argv[2], base);
+                if (!(fo = fopen(out, "wb")) || fwrite(o, 1, on, fo) != on || fclose(fo)) {
+                    fprintf(stderr, "pxtool: cannot write %s\n", out);
+                    return 2;
+                }
+            }
+            free(o);
+            free(t);
+        }
+        printf("bench: %d texts, %d refused, %.3f s, %.3f ms a text, largest %.3f ms\n", nk, nbad, tot, nk ? tot * 1e3 / nk : 0.0, mx * 1e3);
         return 0;
     }
     if (argc >= 4 && !strcmp(argv[1], "superdry")) {

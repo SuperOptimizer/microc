@@ -35,6 +35,7 @@ test: $(MCC) $(LIBC)
 	@sh tests/attr.sh build/stage$(STAGE)/mcc
 	@sh tests/cuarch.sh build/stage$(STAGE)
 	@sh tests/tc5.sh build/stage$(STAGE)
+	@if command -v python3 > /dev/null 2>&1; then python3 tests/evalorder.py sass/*.c; fi
 
 # The rest of the toolchain, all built by mcc: the C libraries for Linux programs and for programs of this
 # machine, and mbox (the shell and the Unix tools a build needs). build/stage$(STAGE)/bin then holds every
@@ -133,6 +134,10 @@ test-fastrepro: x64
 # mcc's output does not depend on the compiler that built mcc (cc-built against mcc-built, every src/*.c at -O3 / -O0; x86-64 Linux)
 test-selfrepro: x64
 	@sh tests/selfrepro.sh build/stage$(STAGE)
+# the own SASS assembler's cubins do not depend on the compiler that built it (pxtool built by mcc against cc -O2 on nwc's
+# kernels and ultra's; x86-64 Linux, no GPU)
+test-pxhost: x64
+	@sh tests/pxhost.sh build/stage$(STAGE)
 # x86-64 Linux with the machine's GNU C library (--sysroot / -mglibc): mcc self-hosting and the C and thread
 # tests there; the third-party libraries built that way and their tests. GLIBC_SYSROOT: the machine's
 # /usr/include mirrored here (tests/x64glibc.sh fetches it).
@@ -248,4 +253,4 @@ STAGE = 0
 clean:
 	rm -rf build
 
-.PHONY: bootstrap-linux test-pxdiff test-dyn desk-install dlcheck hostfs test-hostfs test-x64-cuda all libc test tools test-tools test-threads ulibs test-ulibs cuda test-cuda test-mangle test-lto test-cuerr bootstrap clean
+.PHONY: bootstrap-linux test-pxdiff test-pxhost test-dyn desk-install dlcheck hostfs test-hostfs test-x64-cuda all libc test tools test-tools test-threads ulibs test-ulibs cuda test-cuda test-mangle test-lto test-cuerr bootstrap clean

@@ -102,6 +102,9 @@ E U_2 |.U|.C|.I
 E WAKEUP |.WAKEUP|.2CTA|.2CTA
 E X2 |.x2|.x4|.x8|.x16|.x32|.x64|.x128
 E X4 |.X4|.X8|.X16
+E 1688SP .1688|.16816|<bad>|.16832
+E BF16TF32 |.BF16|.TF32|<bad>
+E UP6_2 |UP6, |UP5, |UP4, |UP3, |UP2, |UP1, |UP0, |!UPT, |!UP6, |!UP5, |!UP4, |!UP3, |!UP2, |!UP1, |!UP0, 
 
 C MOV_202 0x202
 # base 000fe20000000f000000000000217202  MOV R33, R0
@@ -536,32 +539,79 @@ F f10 E:F32 78+1,85+1
 F f11 FLAG 80+1
 T HADD2{f10}{f11?.FTZ}{f9?.SAT} {f0}, {f6?-}{f7?|}{f1}{f7?|}{r0?.reuse}{f8}, {f5?-}{f4?|}{f2}{f4?|}{r2?.reuse}{f3}
 
-# bits [63, 72, 73, 76, 78, 82, 83, 87, 88, 89, 90] pinned: constant in the corpus, flipping gives another operand form (.1688.F32.TF32 R12, R20, R34, R12)
-C HMMA_23c_0 0x23c 63=0 72=0 73=0 75=0 76=1 78=0 82=0 83=1 87=0 88=0 89=0 90=0
-# base 001fe2000008100c00000022140c723c  HMMA.1688.F32.TF32 R12, R20, R34, R12
+# bits [63, 72, 73, 78, 82, 83, 87, 88, 89, 90] pinned: constant in the corpus, flipping gives another operand form (.1688.F16 R6, R6, R0, R8)
+C HMMA_23c_00 0x23c 63=0 72=0 73=0 75=0 76=0 78=0 82=0 83=0 87=0 88=0 89=0 90=0
+# base 008fe20000000008000000000606723c  HMMA.1688.F16 R6, R6, R0, R8
+F f0 R 32+8
+F f1 R 64+8
+F f2 R 16+8
+F f3 R 24+8
+T HMMA.1688.F16 {f2}, {f3}{r0?.reuse}, {f0}{r1?.reuse}, {f1}
+
+# bits [63, 72, 73, 78, 82, 87, 88, 89, 90] pinned: constant in the corpus, flipping gives another operand form (.1688.F32 R8, R6, R0, R8)
+C HMMA_23c_010 0x23c 63=0 72=0 73=0 75=0 76=1 78=0 82=0 83=0 87=0 88=0 89=0 90=0
+# base 008fe20000001008000000000608723c  HMMA.1688.F32 R8, R6, R0, R8
+F f0 R 32+8
+F f1 R 64+8
+F f2 R 16+8
+F f3 R 24+8
+T HMMA.1688.F32 {f2}, {f3}{r0?.reuse}, {f0}{r1?.reuse}, {f1}
+
+# bits [63, 72, 73, 78, 82, 87, 88, 89, 90] pinned: constant in the corpus, flipping gives another operand form (.1688.F32.TF32 R8, R8, R6, R12)
+C HMMA_23c_011 0x23c 63=0 72=0 73=0 75=0 76=1 78=0 82=0 83=1 87=0 88=0 89=0 90=0
+# base 008fe2000008100c000000060808723c  HMMA.1688.F32.TF32 R8, R8, R6, R12
 F f0 R 32+8
 F f1 R 64+8
 F f2 R 16+8
 F f3 R 24+8
 T HMMA.1688.F32.TF32 {f2}, {f3}{r0?.reuse}, {f0}{r1?.reuse}, {f1}
 
-# bits [63, 72, 73, 76, 78, 83, 87, 88, 89, 90] pinned: constant in the corpus, flipping gives another operand form (.16816.F32 R32, R12, R82, R32)
-C HMMA_23c_10 0x23c 63=0 72=0 73=0 75=1 76=1 78=0 82=0 83=0 87=0 88=0 89=0 90=0
-# base 000fe20000001820000000520c20723c  HMMA.16816.F32 R32, R12, R82, R32
+# bits [63, 72, 73, 78, 82, 83, 87, 88, 89, 90] pinned: constant in the corpus, flipping gives another operand form (.16816.F16 R36, R4, R10, R36)
+C HMMA_23c_10 0x23c 63=0 72=0 73=0 75=1 76=0 78=0 82=0 83=0 87=0 88=0 89=0 90=0
+# base 000fe200000008240000000a0424723c  HMMA.16816.F16 R36, R4, R10, R36
+F f0 R 32+8
+F f1 R 64+8
+F f2 R 16+8
+F f3 R 24+8
+T HMMA.16816.F16 {f2}, {f3}{r0?.reuse}, {f0}{r1?.reuse}, {f1}
+
+# bits [63, 72, 73, 78, 83, 87, 88, 89, 90] pinned: constant in the corpus, flipping gives another operand form (.16816.F32 R12, R4, R2, R12)
+C HMMA_23c_110 0x23c 63=0 72=0 73=0 75=1 76=1 78=0 82=0 83=0 87=0 88=0 89=0 90=0
+# base 000fe2000000180c00000002040c723c  HMMA.16816.F32 R12, R4, R2, R12
 F f0 R 32+8
 F f1 R 64+8
 F f2 R 16+8
 F f3 R 24+8
 T HMMA.16816.F32 {f2}, {f3}{r0?.reuse}, {f0}{r1?.reuse}, {f1}
 
-# bits [63, 72, 73, 76, 78, 83, 87, 88, 89, 90] pinned: constant in the corpus, flipping gives another operand form (.16816.F32.BF16 R52, R20, R48, R52)
-C HMMA_23c_11 0x23c 63=0 72=0 73=0 75=1 76=1 78=0 82=1 83=0 87=0 88=0 89=0 90=0
-# base 004fe20000041834000000301434723c  HMMA.16816.F32.BF16 R52, R20, R48, R52
+# bits [63, 72, 73, 78, 83, 87, 88, 89, 90] pinned: constant in the corpus, flipping gives another operand form (.16816.F32.BF16 R12, R12, R16, R20)
+C HMMA_23c_111 0x23c 63=0 72=0 73=0 75=1 76=1 78=0 82=1 83=0 87=0 88=0 89=0 90=0
+# base 004fe20000041814000000100c0c723c  HMMA.16816.F32.BF16 R12, R12, R16, R20
 F f0 R 32+8
 F f1 R 64+8
 F f2 R 16+8
 F f3 R 24+8
 T HMMA.16816.F32.BF16 {f2}, {f3}{r0?.reuse}, {f0}{r1?.reuse}, {f1}
+
+# (sm_120's class: ptxas writes the same bits for sm_103a, checked on a probe of every mma.sync / mma.sp form;
+# sm_103 also reuses A)
+# the sparse products (mma.sp::ordered_metadata), added by hand from a draft.py derivation on a probe
+# cubin (every mma.sp shape and type ptxas writes as HMMA.SP): R40 the metadata, 48+2 its selector
+C HMMA_23c_1 0x23c 73=1 81=0
+# base 004fe2000008120c000109060a10723c  HMMA.SP.1688.F32.TF32 R16, R10, R6, R12, R9, 0x1
+F f0 R 32+8
+F f1 R 64+8
+F f2 R 40+8
+F f3 X 48+2
+F f4 R 16+8
+F f5 R 24+8
+F f6 FLAG 63+1
+F f7 FLAG 72+1
+F f8 E:1688SP 75+1,78+1
+F f9 FLAG 76+1
+F f10 E:BF16TF32 82+2
+F f11 E:UP6_2 87+4
+T HMMA.SP{f8}{f9?.F32}{f9=0?.F16}{f10} {f4}, {f7?-}{f5}{r0?.reuse}, {f6?-}{f0}{r1?.reuse}, {f1}, {f11}{f2}, {f3}
 
 # bit 64: always 1, no visible effect
 # bit 65: always 1, no visible effect

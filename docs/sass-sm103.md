@@ -29,6 +29,12 @@ has a table of its own (260 classes), derived like sm_89's (**confirmed**):
 
 `sass_set_sm(100..109)` selects the table (sass.c); the run time takes `sasstab103.c` through `cuda/hw/sx_sasstab103.c`.
 
+Added by hand (2026-12-09): sm_120's HMMA classes (.1688 / .16816 with f16 sums, and the sparse HMMA.SP of
+mma.sp::ordered_metadata), which the corpus lacked; ptxas writes the same bits for sm_103a (a probe of every mma.sync /
+mma.sp form, decoded with sm_120's classes, prints as nvdisasm does), and sm_103 marks A's reuse as on its other HMMAs.
+Bit 125 of HMMA.SP (the metadata's reuse, which nvdisasm does not print) is left to 0. The corpus check above is
+unchanged (0 opaque, 0 stray, 0 re-encode differences).
+
 ## 1a. The scheduler's table (`schedtab103.c`)
 
 `SASS_SM=103 sasstool lat` over the same 2,294 cubins: 1,061 keys, 49,525 pairs (sm_120's: from 781 cubins). `ss_tab(100..109)`

@@ -1556,7 +1556,10 @@ static int sel_tc5(struct is *s, const struct px_stmt *st, int na)
     }
     if (!strcmp(n, "mbarrier.expect_tx.shared::cta.b64") && na == 2) {
         /* (bytes expected, no arrival) */
-        E(s, "SYNCS.ARRIVE.TRANS64.RED.A0TR RZ, [$0+URZ], $1 %r1", 2, t5_addr(s, st, 0), VR(s, st, 1, PX_R_B32));
+        {   /* (each operand made in turn: the order of a call's arguments is the host compiler's) */
+            struct val a0 = t5_addr(s, st, 0), a1 = VR(s, st, 1, PX_R_B32);
+            E(s, "SYNCS.ARRIVE.TRANS64.RED.A0TR RZ, [$0+URZ], $1 %r1", 2, a0, a1);
+        }
         E(s, "NOP %b1", 0);
         return 1;
     }
@@ -1675,7 +1678,10 @@ static void sel(struct is *s, const struct px_stmt *st)
         own = arg(s, st, 1)->kind == PX_O_REG && arg(s, st, 1)->reg == arg(s, m, 0)->reg ? 1 : 2;
         /* a * b + c, a * b - c, c - a * b */
         sprintf(fmt, "%s%s @0, %s$1, $2, %s$3", d64 ? "DFMA" : "FFMA", ftz ? ".FTZ" : "", sub && own == 2 ? "-" : "", sub && own == 1 ? "-" : "");
-        E(s, fmt, 4, V(s, st, 0), VR(s, m, 1, kind), VR(s, m, 2, kind), VR(s, st, 3 - own, kind));
+        {   /* (each operand made in turn: the order of a call's arguments is the host compiler's) */
+            struct val a1 = VR(s, m, 1, kind), a2 = VR(s, m, 2, kind), a3 = VR(s, st, 3 - own, kind);
+            E(s, fmt, 4, V(s, st, 0), a1, a2, a3);
+        }
         return;
     }
 
@@ -2233,7 +2239,10 @@ static void sel(struct is *s, const struct px_stmt *st)
             return;
         }
         sprintf(fmt, "FMNMX%s%s%s @0, %s, %s, %s", ftz ? ".FTZ" : "", nan ? ".NAN" : "", xs ? ".XORSIGN" : "", xs ? "|$1|" : "$1", xs ? "|$2|" : "$2", op[1] == 'i' ? "PT" : "!PT");
-        E(s, fmt, 3, V(s, st, 0), VR(s, st, 1, PX_R_F32), VR(s, st, 2, PX_R_F32));
+        {   /* (each operand made in turn: the order of a call's arguments is the host compiler's) */
+            struct val a1 = VR(s, st, 1, PX_R_F32), a2 = VR(s, st, 2, PX_R_F32);
+            E(s, fmt, 3, V(s, st, 0), a1, a2);
+        }
         return;
     }
     if (na == 3 && (!strcmp(op, "min") || !strcmp(op, "max")) && (!strcmp(t, "s32") || !strcmp(t, "u32"))) {
@@ -2470,12 +2479,16 @@ static void sel(struct is *s, const struct px_stmt *st)
             cc[k] = (char)(o.w[1][k] - 'a' + 'A');
         cc[k] = 0;
         sprintf(fmt, "FSETP.%s%s.AND @0, PT, $1, $2, PT", cc, ftz ? ".FTZ" : "");
-        E(s, fmt, 3, V(s, st, 0), VR(s, st, 1, PX_R_F32),
-          !getenv("PX_NOFIMM") && isimm(s, st, 2) && V(s, st, 2).imm ? V(s, st, 2) : VR(s, st, 2, PX_R_F32));
+        {   /* (each operand made in turn: the order of a call's arguments is the host compiler's) */
+            struct val a1 = VR(s, st, 1, PX_R_F32);
+            struct val a2 = !getenv("PX_NOFIMM") && isimm(s, st, 2) && V(s, st, 2).imm ? V(s, st, 2) : VR(s, st, 2, PX_R_F32);
+            E(s, fmt, 3, V(s, st, 0), a1, a2);
+        }
         return;
     }
     if (na == 4 && !strcmp(op, "selp") && is64(t) && strcmp(t, "f64")) {
-        E(s, "SEL.64 @0, $1, $2, $3", 4, V(s, st, 0), VR(s, st, 1, PX_R_B64), VR(s, st, 2, PX_R_B64), V(s, st, 3));
+        struct val a1 = VR(s, st, 1, PX_R_B64), a2 = VR(s, st, 2, PX_R_B64);   /* (in turn: a call's arguments are in the host compiler's order) */
+        E(s, "SEL.64 @0, $1, $2, $3", 4, V(s, st, 0), a1, a2, V(s, st, 3));
         return;
     }
     if (na == 3 && (!strcmp(op, "and") || !strcmp(op, "or")) && !strcmp(t, "pred")) {
@@ -2517,7 +2530,8 @@ static void sel(struct is *s, const struct px_stmt *st)
         return;
     }
     if (na == 4 && !strcmp(st->name, "fma.rn.f16x2")) {
-        E(s, "HFMA2 @0, $1, $2, $3", 4, V(s, st, 0), VR(s, st, 1, PX_R_B32), VR(s, st, 2, PX_R_B32), VR(s, st, 3, PX_R_B32));
+        struct val a1 = VR(s, st, 1, PX_R_B32), a2 = VR(s, st, 2, PX_R_B32), a3 = VR(s, st, 3, PX_R_B32);   /* (in turn) */
+        E(s, "HFMA2 @0, $1, $2, $3", 4, V(s, st, 0), a1, a2, a3);
         return;
     }
     /* an address in local memory to a generic one and back: the window's base is c[0x0][0x2f8] (64 bits) */
@@ -3181,7 +3195,10 @@ static void sel(struct is *s, const struct px_stmt *st)
             cc[k] = (char)(o.w[1][k] - 'a' + 'A');
         cc[k] = 0;
         sprintf(fmt, "DSETP.%s.AND @0, PT, $1, $2, PT", cc);
-        E(s, fmt, 3, V(s, st, 0), VR(s, st, 1, PX_R_B64), VR(s, st, 2, PX_R_B64));
+        {
+            struct val a1 = VR(s, st, 1, PX_R_B64), a2 = VR(s, st, 2, PX_R_B64);   /* (in turn) */
+            E(s, fmt, 3, V(s, st, 0), a1, a2);
+        }
         return;
     }
     if (na == 3 && !strcmp(op, "setp") && o.n == 3 && !strcmp(t, "u64")) {
@@ -3190,7 +3207,10 @@ static void sel(struct is *s, const struct px_stmt *st)
         for (k = 0; cc[k][0]; k++)
             if (!strcmp(o.w[1], cc[k][0])) {
                 sprintf(fmt, "ISETP.%s.U64.AND @0, PT, $1, $2, PT", cc[k][1]);
-                E(s, fmt, 3, V(s, st, 0), VR(s, st, 1, PX_R_B64), VR(s, st, 2, PX_R_B64));
+                {
+                    struct val a1 = VR(s, st, 1, PX_R_B64), a2 = VR(s, st, 2, PX_R_B64);   /* (in turn) */
+                    E(s, fmt, 3, V(s, st, 0), a1, a2);
+                }
                 return;
             }
     }
@@ -3424,12 +3444,27 @@ static void sel(struct is *s, const struct px_stmt *st)
                 fail(s, "a shuffle of a kind not selected yet", st);
                 return;
             }
-            if (d->reg2 >= 0) {
-                sprintf(fmt, "SHFL.%s @0, @1, $2, $3, $4", mn);
-                E(s, fmt, 5, R(s->rb + d->reg2), R(s->rb + d->reg), VR(s, st, 1, PX_R_B32), VC(s, st, 2), VC(s, st, 3));
-            } else {
-                sprintf(fmt, "SHFL.%s PT, @0, $1, $2, $3", mn);
-                E(s, fmt, 4, R(s->rb + d->reg), VR(s, st, 1, PX_R_B32), VC(s, st, 2), VC(s, st, 3));
+            {
+                struct val lb = VC(s, st, 2), cl = VC(s, st, 3);
+                /* (the instruction holds a lane of 5 bits and a clamp of 13: a larger constant in a register, as ptxas -
+                   shfl.sync.bfly with b = -1 is a lane past the warp's, not 31) */
+                if (lb.kind == 1 && (lb.imm & 0xffffffffUL) > 0x1f) {
+                    struct val r = R(newv(s, PX_R_B32));
+                    E(s, "MOV @0, $1", 2, r, lb);
+                    lb = r;
+                }
+                if (cl.kind == 1 && (cl.imm & 0xffffffffUL) > 0x1fff) {
+                    struct val r = R(newv(s, PX_R_B32));
+                    E(s, "MOV @0, $1", 2, r, cl);
+                    cl = r;
+                }
+                if (d->reg2 >= 0) {
+                    sprintf(fmt, "SHFL.%s @0, @1, $2, $3, $4", mn);
+                    E(s, fmt, 5, R(s->rb + d->reg2), R(s->rb + d->reg), VR(s, st, 1, PX_R_B32), lb, cl);
+                } else {
+                    sprintf(fmt, "SHFL.%s PT, @0, $1, $2, $3", mn);
+                    E(s, fmt, 4, R(s->rb + d->reg), VR(s, st, 1, PX_R_B32), lb, cl);
+                }
             }
         } else if (!strcmp(op, "redux")) {
             const char *ro = o.n > 2 ? o.w[2] : "", *form = 0;
@@ -3960,10 +3995,14 @@ static void sel(struct is *s, const struct px_stmt *st)
                     E(s, um, 0);
                     sprintf(strstr(mf, "URZ"), "UR%d", s->selmax ? 8 : 6);
                 }
-                E(s, mf, 6, d, a, b, c, VR(s, st, 4, PX_R_B32), VR(s, st, 6, PX_R_B32));
-            } else if (mm[k].scaled)
-                E(s, mm[k].fmt, 6, d, a, b, c, VR(s, st, 4, PX_R_B32), VR(s, st, 6, PX_R_B32));
-            else
+                {
+                    struct val sa = VR(s, st, 4, PX_R_B32), sb = VR(s, st, 6, PX_R_B32);   /* (in turn) */
+                    E(s, mf, 6, d, a, b, c, sa, sb);
+                }
+            } else if (mm[k].scaled) {
+                struct val sa = VR(s, st, 4, PX_R_B32), sb = VR(s, st, 6, PX_R_B32);   /* (in turn) */
+                E(s, mm[k].fmt, 6, d, a, b, c, sa, sb);
+            } else
                 E(s, mm[k].fmt, 4, d, a, b, c);
             scatter(s, st, 0, d);
             return;

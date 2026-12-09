@@ -912,6 +912,14 @@ static int mig_attach(struct nvrm_dev *d)
     return 0;
 }
 
+void nvrm_forget(void)
+{
+    /* (a child of fork: the parent's client, devices and allocations are not this process's; the address bump
+       allocators go on, the parent's mappings are still here) */
+    memset(&client, 0, sizeof client);
+    nallocs = 0;
+}
+
 int nvrm_count(void)
 {
     static nv_card_info cards[64];

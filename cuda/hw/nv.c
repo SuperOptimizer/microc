@@ -11,7 +11,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <time.h>
+#include <unistd.h>
 
 typedef unsigned long long u64;
 typedef unsigned char u8;
@@ -109,11 +111,21 @@ static const char copy_ptx[] =
     "add.u64 %rd9, %rd1, %rd4;\nst.global.u8 [%rd9], %h1;\n"
     "add.u64 %rd4, %rd4, %rd6;\nbra L1;\nL2:\nret;\n}\n";
 
+static u8 *pfbuf; /* device printf's buffer */
+
 /* CUDA_VISIBLE_DEVICES (numbers): the driver's GPUs, by our ordinal */
 static int vis[HW_MAXDEV];
 
 static int count(void)
 {
+    static int pid;
+    if (pid && pid != (int)getpid()) { /* (forked: the parent's devices are not ours) */
+        memset(devs, 0, sizeof devs);
+        if (pfbuf)
+            munmap(pfbuf, NVRM_PRINTF_SIZE), pfbuf = 0;
+        nvrm_forget();
+    }
+    pid = (int)getpid();
     if (ndev < 0) {
         const char *e = getenv("CUDA_VISIBLE_DEVICES");
         int all = nvrm_count(), i;
@@ -137,7 +149,6 @@ static int count(void)
 }
 
 /* ---- device printf (mod.c's __mcuda_nvprintf): records in pinned host memory at NVRM_PRINTF_VA ---- */
-static u8 *pfbuf;
 
 /* a string of the device's: where the CPU cannot read it (VRAM it does not map: mcuda's globals), a copy */
 static int copy(struct dev *v, u64 dst, u64 src, u64 n, int sync);
@@ -366,6 +377,7 @@ static int werr(struct dev *v)
 static struct dev *D(void)
 {
     int i = cur();
+    count(); /* (after a fork: starts again) */
     if (dev_open(i))
         return 0;
     return &devs[i];

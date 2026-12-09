@@ -12771,7 +12771,7 @@ static int x64_asm_constraint(const char *cs, AsmOp *o)
    The current token follows "asm". Inside a function it becomes a call
    (IF_ASM) whose arguments are the values the template reads, followed by
    one OP_ASMOUT for each register it writes. */
-#define ASM_MAXOPS 30
+#define ASM_MAXOPS 64 /* (gcc allows 30; tcgen05.ld .x32 reads 32 registers and its address) */
 static void asm_statement(int top)
 {
     Buf b, c;

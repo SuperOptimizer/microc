@@ -2112,3 +2112,334 @@ int mc_builtin_call(Blk *b, Thr *t, int id, Ins *ip)
         put_ret(t, rets, r);
     return 0;
 }
+
+/* ---- tcgen05, mbarrier and TMA (ptxparse.c do_tc5): every asynchronous operation is done when it is issued ---- */
+
+/* the block's shared memory at a shared-window offset or a generic address of it; 0 outside */
+static u8 *tc5_sh(Blk *b, u64 a, u64 n)
+{
+    if (a + n <= b->shared_size)
+        return b->shared + a;
+    if (a >= (u64)b->shared && a + n <= (u64)b->shared + b->shared_size)
+        return (u8 *)a;
+    return 0;
+}
+/* an mbarrier (our own layout of its 64 bits: arrivals pending 0..19, expected 20..39, the transaction bytes pending
+   40..61 (signed: a copy may complete before its bytes are expected), the phase 63). Its phase completes when no
+   arrival and no byte is pending. */
+static void mb_update(u64 *w, u32 cnt, s64 tx)
+{
+    u64 v = *w, pend = v & 0xfffff, exp = v >> 20 & 0xfffff;
+    s64 t = (s64)(v << 2) >> 42; /* bits 40..61, sign-extended */
+    pend = pend > cnt ? pend - cnt : 0;
+    t += tx;
+    if (!pend && !t)
+        v ^= 1ULL << 63, pend = exp;
+    *w = (v & (1ULL << 63)) | (u64)(t & 0x3fffff) << 40 | exp << 20 | pend;
+}
+static void mb_arrive(u64 *w, u32 cnt)
+{
+    mb_update(w, cnt, 0);
+}
+/* a shared address (a window offset or a generic address of the block's shared memory) as a window offset */
+static u64 tc5_off(Blk *b, u64 a)
+{
+    return a >= (u64)b->shared && a < (u64)b->shared + b->shared_size ? a - (u64)b->shared : a;
+}
+/* cp.async.bulk.tensor: the box at coordinates c of tensor map m between global memory and shared memory at window
+   offset so (dense, the innermost dimension first, its 16-byte pieces swizzled as the map says). Loads fill outside
+   the tensor with zeros (NaN with the map's NaN fill); stores leave it. The box's bytes, or -1 for a bad address. */
+static s64 tma_copy(Blk *b, const McTmap *m, u64 so, const s32 *c, int ld)
+{
+    u32 n[5] = {1, 1, 1, 1, 1}, j[5] = {0, 0, 0, 0, 0}, i, k, d, rowb;
+    u64 tot = 1, off = 0;
+    for (d = 0; d < m->rank; d++)
+        n[d] = (m->box[d] + m->estr[d] - 1) / m->estr[d], tot *= n[d];
+    rowb = n[0] * m->esz;
+    for (;;) {
+        /* one row of the innermost dimension at the outer indices j[1..] */
+        int outer = 1;
+        u64 g = m->g;
+        for (d = 1; d < m->rank; d++) {
+            s64 cc = (s64)c[d] + (s64)j[d] * m->estr[d];
+            if (cc < 0 || cc >= m->dim[d])
+                outer = 0;
+            g += (u64)cc * m->str[d];
+        }
+        for (i = 0; i < n[0]; i++) {
+            s64 c0 = (s64)c[0] + (s64)i * m->estr[0];
+            u64 a = so + off + (u64)i * m->esz;
+            u8 *sp;
+            if (m->swz)
+                a ^= (a >> 7 & (m->swz / 16 - 1)) << 4;
+            if (!(sp = tc5_sh(b, a, m->esz)))
+                return -1;
+            if (outer && c0 >= 0 && c0 < m->dim[0]) {
+                u8 *gp = (u8 *)(g + (u64)c0 * m->esz);
+                if ((u64)gp < 4096)
+                    return -1;
+                if (ld)
+                    memcpy(sp, gp, m->esz);
+                else
+                    memcpy(gp, sp, m->esz);
+            } else if (ld) {
+                memset(sp, 0, m->esz);
+                if (m->nanfill && (m->dtype == 6 || m->dtype == 9))
+                    sp[0] = 0xff, sp[1] = 0x7f;
+                else if (m->nanfill && (m->dtype == 7 || m->dtype >= 10))
+                    sp[0] = sp[1] = sp[2] = 0xff, sp[3] = 0x7f;
+                else if (m->nanfill && m->dtype == 8)
+                    memset(sp, 0xff, 7), sp[7] = 0x7f;
+            }
+        }
+        off += rowb;
+        for (k = 1; k < m->rank; k++) {
+            if (++j[k] < n[k])
+                break;
+            j[k] = 0;
+        }
+        if (k >= m->rank)
+            break;
+    }
+    return (s64)(tot * m->esz);
+}
+/* byte i of row `row` of an mma operand in shared memory, by its descriptor (start, leading and stride byte offsets):
+   K-major, no swizzle (cores of 8 rows x 16 bytes) or the 128-byte one (rows of 128 bytes, their 16-byte pieces
+   exchanged: an address's bits 4..6 xor its bits 7..9) */
+static u8 *tc5_elt(Blk *b, u64 desc, u32 row, u32 byte, int *bad)
+{
+    u64 st = (desc & 0x3fff) << 4, lbo = (desc >> 16 & 0x3fff) << 4, sbo = (desc >> 32 & 0x3fff) << 4, a;
+    int sw = (int)(desc >> 61 & 7);
+    u8 *p;
+    if (sw == 0)
+        a = st + (row / 8) * sbo + (byte / 16) * lbo + (row % 8) * 16 + byte % 16;
+    else if (sw == 2) {
+        a = st + (row / 8) * sbo + (row % 8) * 128 + byte;
+        a ^= (a >> 7 & 7) << 4;
+    } else {
+        *bad = 1;
+        return 0;
+    }
+    p = tc5_sh(b, a, 1);
+    if (!p)
+        *bad = 1;
+    return p;
+}
+
+int mc_tc5(Blk *b, Thr *t, Ins *ip)
+{
+    Slot *R = t->R;
+    const s32 *x = t->f->xtra + ip->e + 1;
+    u64 a;
+    u8 *p;
+    if (!b->tmem && ip->aux < T5_COMMIT) {
+        b->tmem = (u32 *)calloc(128 * 512, 4);
+        if (!b->tmem) {
+            mc_fault(b, t, "tcgen05: no memory for the tensor memory%s", "", 0);
+            return -1;
+        }
+    }
+#define XA() (R[x[0]].u + (u64)(s64)x[1])
+    switch (ip->aux) {
+    case T5_ALLOC: {
+        u32 n = R[x[2]].w, c = b->tmem_next;
+        if (t->lane)
+            return 0; /* (a warp's: its lane 0 takes the columns) */
+        if (n < 32 || (n & (n - 1)) || n > 512 || c + n > 512) {
+            mc_fault(b, t, "tcgen05.alloc%s: a power of 2 from 32 to 512 columns, in all 512 a block (asked %lu)", "", n);
+            return -1;
+        }
+        b->tmem_next = c + n;
+        a = XA();
+        if (!(p = tc5_sh(b, a, 4)))
+            goto bad;
+        *(u32 *)p = c;
+        return 0;
+    }
+    case T5_DEALLOC: {
+        u32 c = R[x[0]].w & 0xffff, n = R[x[1]].w;
+        if (!t->lane && c + n == b->tmem_next)
+            b->tmem_next = c;
+        return 0;
+    }
+    case T5_LD:
+    case T5_ST: {
+        u32 ta = (u32)XA(), lane = (ta >> 16) + t->lane, col = ta & 0xffff, n = (u32)x[2], i;
+        if (lane >= 128 || col + n > 512)
+            goto badt;
+        for (i = 0; i < n; i++)
+            if (ip->aux == T5_LD)
+                R[x[3 + i]].u = b->tmem[lane * 512 + col + i];
+            else
+                b->tmem[lane * 512 + col + i] = R[x[3 + i]].w;
+        return 0;
+    }
+    case T5_CP: {
+        u64 d = R[x[3]].u;
+        u32 ta = R[x[1]].w + (u32)x[2], col = ta & 0xffff, rows = x[0] ? 128 : 32, r, q, w;
+        int bad = 0;
+        if (col + 4 > 512 || (ta >> 16) + rows + (x[0] ? 0 : 96) > 128)
+            goto badt;
+        for (r = 0; r < rows; r++) {
+            u8 *s = tc5_elt(b, d & ~(7ULL << 61), r, 0, &bad);
+            if (bad)
+                goto bad;
+            for (q = 0; q < (x[0] ? 1u : 4u); q++)
+                for (w = 0; w < 4; w++)
+                    memcpy(&b->tmem[((ta >> 16) + r + q * 32) * 512 + col + w], s + 4 * w, 4);
+        }
+        return 0;
+    }
+    case T5_MMA: {
+        int kind = x[0], vec = x[1], eb, ta, tb, kind4 = kind >= 4, bad = 0;
+        u32 dt = (u32)(R[x[2]].u + (u64)(s64)x[3]), id = R[x[6]].w, M = (id >> 24 & 31) << 4, N = (id >> 17 & 63) << 3, K, i, j, k;
+        u64 ad = R[x[4]].u, bd = R[x[5]].u;
+        int acc = (int)(R[x[11]].w & 1), bs = kind >= 3;
+        u32 sfa = bs ? (u32)(R[x[7]].u + (u64)(s64)x[8]) : 0, sfb = bs ? (u32)(R[x[9]].u + (u64)(s64)x[10]) : 0, nsc = 1;
+        u32 asf = id >> 29 & 3, bsf = id >> 4 & 3;
+        int fa = (int)(id >> 7 & 7), fb = (int)(id >> 10 & 7), ue8 = (int)(id >> 23 & 1);
+        if (M != 128 || N < 8 || N > 256 || (id >> 15 & 3) || (!bs && (id >> 4 & 3) != 1)) {
+            mc_fault(b, t, "tcgen05.mma%s: only M 128, K-major A and B and f32 sums run on the CPU (instruction descriptor %lx)", "", id);
+            return -1;
+        }
+        switch (kind) { /* the elements: their bits and kind for mma_dec */
+        case 0: eb = 16, ta = fa == 1, tb = fb == 1; break;
+        case 1: eb = 32, ta = tb = 2; break;
+        case 2: case 3: eb = 8, ta = fa == 0 ? 5 : fa == 1 ? 6 : -1, tb = fb == 0 ? 5 : fb == 1 ? 6 : -1; break;
+        default: eb = 4, ta = tb = 7; break;
+        }
+        if (ta < 0 || tb < 0) {
+            mc_fault(b, t, "tcgen05.mma%s: only e4m3 / e5m2 run on the CPU under kind::f8f6f4 (descriptor %lx)", "", id);
+            return -1;
+        }
+        K = 256 / (u32)eb;
+        if (bs)
+            nsc = vec > 0 ? (u32)vec : vec < 0 ? K / (u32)-vec : kind == 3 ? 1 : kind == 4 ? 2 : 4;
+        if ((dt & 0xffff) + N > 512 || (dt >> 16))
+            goto badt;
+        for (i = 0; i < M; i++)
+            for (j = 0; j < N; j++) {
+                double s = 0;
+                u32 *d = &b->tmem[i * 512 + (dt & 0xffff) + j];
+                float r;
+                for (k = 0; k < K; k++) {
+                    u32 bo = k * (u32)eb / 8, ea, eb2;
+                    u8 *pa = tc5_elt(b, ad, i, bo, &bad), *pb = tc5_elt(b, bd, j, bo, &bad);
+                    double va, vb;
+                    if (bad)
+                        goto bad;
+                    ea = eb == 32 ? *(u32 *)pa : eb == 16 ? *(u16 *)pa : eb == 8 ? *pa : (u32)(*pa >> (k & 1) * 4 & 15);
+                    eb2 = eb == 32 ? *(u32 *)pb : eb == 16 ? *(u16 *)pb : eb == 8 ? *pb : (u32)(*pb >> (k & 1) * 4 & 15);
+                    va = mma_dec(ta, ea, kind4), vb = mma_dec(tb, eb2, kind4);
+                    if (id >> 13 & 1)
+                        va = -va;
+                    if (id >> 14 & 1)
+                        vb = -vb;
+                    if (bs) {
+                        /* row i's scales: lane i, column sfa + i / 32 (as a 32x128b.warpx4 copy of a chunk leaves them),
+                           the byte of K block q from the descriptor's scale id */
+                        u32 q = k / (K / nsc), ca = (b->tmem[i * 512 + (sfa & 0xffff) + i / 32] >> 8 * (asf + q)) & 0xff,
+                            cb = (b->tmem[(j % 128) * 512 + (sfb & 0xffff) + j / 32] >> 8 * (bsf + q)) & 0xff;
+                        va *= ue8 ? mc_dec_ue8m0(ca) : mc_dec(&mc_fmt_e4m3, ca & 0x7f);
+                        vb *= ue8 ? mc_dec_ue8m0(cb) : mc_dec(&mc_fmt_e4m3, cb & 0x7f);
+                    }
+                    s += va * vb;
+                }
+                r = (float)((acc ? (double)mc_bitsf(*d) : 0.0) + s);
+                memcpy(d, &r, 4);
+            }
+        return 0;
+    }
+    case T5_COMMIT:
+    case MB_ARRIVE:
+    case MB_EXPECT:
+    case MB_INVAL:
+    case MB_INIT:
+    case MB_WAIT: {
+        u64 *w;
+        a = XA();
+        if (!(p = tc5_sh(b, a, 8)) || ((u64)p & 7))
+            goto bad;
+        w = (u64 *)p;
+        switch (ip->aux) {
+        case MB_INIT:
+            *w = (u64)(R[x[2]].w & 0xfffff) << 20 | (R[x[2]].w & 0xfffff);
+            break;
+        case MB_ARRIVE: {
+            u32 v = x[2] == NOSLOT ? 1 : R[x[2]].w;
+            if (ip->d)
+                R[ip->d].u = *w >> 63;
+            if (x[3])
+                mb_update(w, 1, v); /* arrive.expect_tx: the bytes, then the arrival */
+            else
+                mb_update(w, v, 0);
+            break;
+        }
+        case MB_EXPECT:
+            mb_update(w, 0, R[x[2]].w);
+            break;
+        case T5_COMMIT:
+            mb_arrive(w, 1);
+            break;
+        case MB_WAIT:
+            R[ip->d].u = (*w >> 63) != (R[x[2]].u & 1);
+            break;
+        default:
+            break;
+        }
+        return 0;
+    }
+    case TMA_LD:
+    case TMA_ST: {
+        u64 so = tc5_off(b, XA()), ga = R[x[2]].u + (u64)(s64)x[3];
+        const McTmap *m = (const McTmap *)ga;
+        s32 c[5] = {0, 0, 0, 0, 0};
+        int d, nd = x[6];
+        s64 nb;
+        u8 *mp = 0;
+        if (x[4] != NOSLOT && (!(mp = tc5_sh(b, R[x[4]].u + (u64)(s64)x[5], 8)) || ((u64)mp & 7)))
+            goto bad;
+        if (ga < 4096 || (ga & 63) || m->magic != MC_TMAP_MAGIC || (u32)nd != m->rank) {
+            mc_fault(b, t, "cp.async.bulk.tensor%s: not a tensor map of as many dimensions (cuTensorMapEncodeTiled)", "", 0);
+            return -1;
+        }
+        if (m->swz && (so & (m->swz == 128 ? 1023 : m->swz == 64 ? 511 : 255))) {
+            mc_fault(b, t, "cp.async.bulk.tensor%s: a swizzled box's shared memory not aligned to its pattern", "", 0);
+            return -1;
+        }
+        for (d = 0; d < nd; d++)
+            c[d] = (s32)R[x[7 + d]].w;
+        if ((nb = tma_copy(b, m, so, c, ip->aux == TMA_LD)) < 0)
+            goto bad;
+        if (mp)
+            mb_update((u64 *)mp, 0, -nb);
+        return 0;
+    }
+    case BULK_LD:
+    case BULK_ST: {
+        u64 a0 = XA(), a1 = R[x[2]].u + (u64)(s64)x[3], nb = R[x[4]].w;
+        u8 *sp = tc5_sh(b, ip->aux == BULK_LD ? a0 : a1, nb), *gp = (u8 *)(ip->aux == BULK_LD ? a1 : a0), *mp = 0;
+        if (!sp || (nb & 15))
+            goto bad;
+        if (x[5] != NOSLOT && (!(mp = tc5_sh(b, R[x[5]].u + (u64)(s64)x[6], 8)) || ((u64)mp & 7)))
+            goto bad;
+        if (nb && (u64)gp < 4096)
+            goto bad;
+        if (ip->aux == BULK_LD)
+            memcpy(sp, gp, nb);
+        else
+            memcpy(gp, sp, nb);
+        if (mp)
+            mb_update((u64 *)mp, 0, -(s64)nb);
+        return 0;
+    }
+    }
+    return 0;
+bad:
+    mc_fault(b, t, "tcgen05 / mbarrier%s: an address outside the block's shared memory", "", 0);
+    return -1;
+badt:
+    mc_fault(b, t, "tcgen05%s: a tensor memory address outside 128 lanes x 512 columns", "", 0);
+    return -1;
+#undef XA
+}

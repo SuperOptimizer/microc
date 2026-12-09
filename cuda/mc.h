@@ -41,6 +41,8 @@ u64 mc_func_param_bytes(McFunc *f);
 const char *mc_func_name(McFunc *f);
 /* The .maxntid / .reqntid of an entry (0, 0, 0 if absent) and its static shared memory in bytes. */
 void mc_func_limits(McFunc *f, u32 maxntid[3], u32 reqntid[3], u64 *static_shared);
+/* the CTAs of the kernel's cluster (.reqnctapercluster), 0 if it names none */
+u32 mc_func_cluster(McFunc *f);
 /* The launch facts of f's text (facts.h): the mask, the numbers in v. Read once; the caller holds MC_LOCK_RT. */
 int mc_func_facts(McFunc *f, unsigned v[7]);
 
@@ -65,7 +67,8 @@ void mc_mma_hw(int on);
 #define MC_DEV_SM_MAJOR 8
 #define MC_DEV_SM_MINOR 6
 #define MC_DEV_NSM 82
-#define MC_DEV_MAX_SHARED 102400UL /* bytes of shared memory a block may ask for: more than this fails the launch */
+#define MC_DEV_MAX_SHARED 102400UL /* bytes of shared memory a block may ask for, as the device reports it */
+#define MC_DEV_MAX_SHARED_LAUNCH 232448UL /* what a launch may ask for (sm_100's 227 KB): more fails it */
 #define MC_DEV_MAX_THREADS 1024
 
 /* lock.c: every lock of the library. No-ops until there are host threads. */
@@ -90,4 +93,16 @@ u32 mc_bf16_to_f32(u32 bf16bits);
 /* a * b + c with one rounding */
 float mc_fmaf(float a, float b, float c);
 double mc_fma(double a, double b, double c);
+/* A tensor map as cuTensorMapEncodeTiled (driver.c) fills it on the CPU, read by cp.async.bulk.tensor (ptxops.c): our own
+   layout of the 128 bytes */
+#define MC_TMAP_MAGIC 0x4d544d43u /* "CMTM" */
+typedef struct McTmap {
+    u32 magic, rank, esz, swz; /* swz: the swizzle's span in bytes, 0 (none), 32, 64, 128 */
+    u32 nanfill, dtype;
+    u64 g;       /* the tensor's first byte */
+    u32 dim[5];  /* elements in each dimension, the innermost first */
+    u64 str[5];  /* bytes between neighbours in each dimension (str[0]: the element) */
+    u32 box[5];  /* the box's elements in each dimension */
+    u8 estr[5];  /* the box's traversal stride in each dimension */
+} McTmap;
 #endif

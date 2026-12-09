@@ -1881,6 +1881,19 @@ static int run(Blk *b, Thr *t)
             ip++;
             break;
         }
+        case OP_TC5:
+            t->ip = ip;
+            t->R = R;
+            if (mc_tc5(b, t, ip) < 0)
+                goto fault;
+            ip++;
+            if (ip[-1].aux == MB_WAIT && !R[ip[-1].d].u) {
+                /* a wait on a phase not done: the others go first (their arrivals and commits), it tries again */
+                t->state = TS_SPIN;
+                ret = RUN_PARK;
+                goto out;
+            }
+            break;
         case OP_CVTA_TO_SHARED:
             ea = RA.u;
             RD.u = ea - (u64)sh < shsz ? ea - (u64)sh : ea;
@@ -2161,6 +2174,7 @@ static int run_block(Blk *b, int sync)
     McFunc *f = b->L->f;
     u32 i, w;
     b->live = b->nthr;
+    b->tmem_next = 0;
     memset(b->bars, 0, sizeof b->bars);
     if (b->shared_size)
         memset(b->shared, 0, b->shared_size);
@@ -2190,6 +2204,9 @@ static int run_block(Blk *b, int sync)
                 return -1;
             any |= r;
         }
+        for (i = 0; i < b->nthr; i++) /* (who waited on an mbarrier tries again) */
+            if (b->thr[i].state == TS_SPIN)
+                b->thr[i].state = TS_RUN, any = 1;
         if (!any && b->live) {
             deadlock(b);
             return -1;
@@ -2268,7 +2285,7 @@ static void job_run(void *arg, int w)
         wk->frames = (u8 *)malloc(need);
         wk->frames_cap = wk->frames ? need : 0;
     }
-    need = L->shared_bytes + 256;
+    need = L->shared_bytes + 1024; /* (aligned to 1024 bytes: the 128-byte swizzle's pattern, as on the GPU) */
     if (wk->shared_cap < need) {
         free(wk->shared);
         wk->shared = (u8 *)malloc(need);
@@ -2290,7 +2307,7 @@ static void job_run(void *arg, int w)
     b->nthr = nthr;
     b->nwarp = (nthr + 31) / 32;
     b->frames = (u8 *)(((u64)wk->frames + 15) & ~15UL);
-    b->shared = (u8 *)(((u64)wk->shared + 127) & ~127UL);
+    b->shared = (u8 *)(((u64)wk->shared + 1023) & ~1023UL);
     b->shared_size = L->shared_bytes;
     for (i = 0; i < nthr; i++) {
         Thr *t = &b->thr[i];
@@ -2333,6 +2350,7 @@ static void job_run(void *arg, int w)
         t->stk = 0;
         t->sp = t->stk_end = 0;
     }
+    free(b->tmem);
     free(b);
 }
 

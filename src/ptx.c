@@ -1749,9 +1749,9 @@ static void emit_asm(u32 v)
     Ins *i = &PF->ins[v];
     u64 idx;
     AsmStmt *st;
-    const char *ops[32], *post[32];
-    char *names[32];
-    u32 k, a = 0, w, nh = 1, vals[32];
+    const char *ops[64], *post[64];
+    char *names[64];
+    u32 k, a = 0, w, nh = 1, vals[64];
     ir_is_const(PF, i->c, &idx);
     st = &asm_stmts[idx];
     for (k = 0; k < st->nops; k++) {
@@ -7672,6 +7672,15 @@ static const char *ptx_find(const char *s, size_t n, const char *w, size_t m)
             return s + i;
     return 0;
 }
+/* an instruction's name starting with w: not inside another's ("mma." of "tcgen05.mma.") */
+static const char *ptx_find_op(const char *s, size_t n, const char *w, size_t m)
+{
+    size_t i;
+    for (i = 0; i + m <= n; i++)
+        if (!memcmp(s + i, w, m) && (i == 0 || !((s[i - 1] >= 'a' && s[i - 1] <= 'z') || (s[i - 1] >= '0' && s[i - 1] <= '9') || s[i - 1] == '.' || s[i - 1] == '_')))
+            return s + i;
+    return 0;
+}
 static void ptx_arch_check(const char *t)
 {
     int sm = atoi(opt_cuda_target + 3), own = opt_cuda_target[strlen(opt_cuda_target) - 1] == 'a';
@@ -7683,7 +7692,7 @@ static void ptx_arch_check(const char *t)
             l++;
         if (l < t + n && *l != '.' && *l != '/')
             for (i = 0; i < sizeof ptx_need / sizeof *ptx_need; i++) {
-                const char *a = ptx_find(l, n - (size_t)(l - t), ptx_need[i].p1, strlen(ptx_need[i].p1));
+                const char *a = ptx_find_op(l, n - (size_t)(l - t), ptx_need[i].p1, strlen(ptx_need[i].p1));
                 if (!a || (*ptx_need[i].p2 && !ptx_find(a, n - (size_t)(a - t), ptx_need[i].p2, strlen(ptx_need[i].p2))))
                     continue;
                 if (sm < ptx_need[i].sm || (ptx_need[i].a && !own) || (ptx_need[i].hi && sm > ptx_need[i].hi))

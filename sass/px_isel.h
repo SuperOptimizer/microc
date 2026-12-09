@@ -69,6 +69,7 @@ extern int px_isel_nopweb;
 extern int px_isel_noldhoist; /* 1: cl_reorder does not hoist global loads (px_compile's try where the registers did not suffice) */ /* 1: one predicate register for all conditions, as PTX has it (see cl_pweb) */
 extern int px_isel_nols, px_isel_lsused, px_isel_lsrmax;
 int px_isel_schedv(const struct px_func *f); /* the order cl_reorder makes (PX_SCHEDV) */
+int px_isel_ffma(const struct px_func *f);   /* an f32 multiply-add product from shared memory (list order, stretches over the limit in order 3) */
 /* whether conditions get registers of their own (cl_pweb): by default since 2026-12-07 (nwc's weight gradient kernel:
    the guarded loads of its staging steps go ahead of each other only so); PX_NOPWEB: not */
 int px_pweb_on(void);

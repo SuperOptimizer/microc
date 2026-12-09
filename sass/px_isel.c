@@ -99,6 +99,28 @@ int px_isel_noldhoist;
 /* Which order cl_reorder makes: PX_SCHEDV, else 4 (the list scheduler, cl_lsched) for a kernel with 16-bit
    matrix products - nwc's bf16 convs, 6-12% faster with it on an RTX 5060 Ti - and 3 for the rest, where it
    was 1-2% slower (fp8 store, map, the m16n8k32 fp8 products). */
+/* A product of f32 multiply-adds from shared memory (no matrix instruction; 512 FMAs or more and a barrier): nwc's f32
+   convs. The list scheduler for its stretches, those it keeps more alive in than the limit (the products) in the order
+   of PX_SCHEDV=3: the staging loads go out together - ink3d's f32 weight gradient 23.3 -> 21.7 ms on an RTX PRO 4500
+   (ptxas 17.5). PX_NOFFMALS: not. */
+int px_isel_ffma(const struct px_func *f)
+{
+    static const struct px_func *last;
+    static int v;
+    int k, nf = 0, bar = 0;
+    if (f == last)
+        return v;
+    for (k = 0; k < f->nst; k++)
+        if (f->st[k].kind == PX_S_INSN && f->st[k].name) {
+            if (!strncmp(f->st[k].name, "mma.", 4) || !strncmp(f->st[k].name, "wgmma", 5) || !strncmp(f->st[k].name, "tcgen05", 7))
+                break;
+            nf += !strncmp(f->st[k].name, "fma.rn", 6) && strstr(f->st[k].name, ".f32") != 0;
+            bar |= !strncmp(f->st[k].name, "bar.sync", 8) || !strncmp(f->st[k].name, "barrier.sync", 12);
+        }
+    last = f;
+    v = k == f->nst && nf >= 512 && bar && !getenv("PX_NOFFMALS");
+    return v;
+}
 int px_isel_schedv(const struct px_func *f)
 {
     int k;
@@ -107,7 +129,7 @@ int px_isel_schedv(const struct px_func *f)
     for (k = 0; k < f->nst; k++)
         if (f->st[k].kind == PX_S_INSN && f->st[k].name && !strncmp(f->st[k].name, "mma.", 4) && (strstr(f->st[k].name, ".bf16") || strstr(f->st[k].name, ".f16")))
             return 4;
-    return 3;
+    return px_isel_ffma(f) ? 4 : 3;
 }
 int px_isel_nols;   /* the list scheduler (PX_SCHEDV=4) is not used: its order did not fit the registers */
 int px_isel_lsrmax; /* >0: the list scheduler keeps at most this many alive (px_compile: occupancy) */
@@ -6430,7 +6452,7 @@ static int ls_alive(const int *acc, const int *acs, const int *aen, const int *u
     return (placed || pre[u]) && liveo[u];
 }
 
-static void cl_lsched(struct px_mfunc *o, const struct cl *c, int a, int b, const unsigned char *kind, const unsigned char *msp,
+static int cl_lsched(struct px_mfunc *o, const struct cl *c, int a, int b, const unsigned char *kind, const unsigned char *msp,
                       const struct cl_ru *ru, const struct ss_gi *gi, const unsigned char *sok, const unsigned char *liveo,
                       const unsigned char *pre, int rlim, struct px_minsn *out)
 {
@@ -6716,6 +6738,7 @@ static void cl_lsched(struct px_mfunc *o, const struct cl *c, int a, int b, cons
 #undef LS_EDGE
 #undef LS_ALIVE
     free(e), free(head), free(lastw), free(rd), free(rdh), free(mem), free(acs), free(acc), free(done), free(isp), free(pst), free(pfr);
+    return mxr;
 }
 
 static void cl_reorder(struct px_mfunc *o, const struct cl *c)
@@ -6947,7 +6970,7 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
         lo = a;
         if (mode == 4 && n > 1) {
             /* (what is alive after the stretch: from the block's end backwards) */
-            int e2 = b, rlim, uw = (c->nu + 31) / 32 + 1, u;
+            int e2 = b, rlim, uw = (c->nu + 31) / 32 + 1, u, lsover = getenv("PX_LS_OVER") ? atoi(getenv("PX_LS_OVER")) : px_isel_ffma(o->f) ? 0 : 1 << 20;
             unsigned *lv = (unsigned *)malloc((size_t)uw * sizeof(unsigned));
             while (e2 < ni && lblk[e2] == lblk[a])
                 e2++;
@@ -6980,9 +7003,14 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                 rlim -= rlim / 4;
             for (k = 0; k < c->nu; k++)
                 liveo[c->nu + 1 + k] = (unsigned char)(fdef[k] < a);
-            cl_lsched(o, c, a, b, kind, msp, ru, gi, sok, liveo, liveo + c->nu + 1, rlim, out);
-            px_isel_lsused = 1;
-            continue;
+            if (cl_lsched(o, c, a, b, kind, msp, ru, gi, sok, liveo, liveo + c->nu + 1, rlim, out) <= rlim + lsover || lsover < 0) {
+                px_isel_lsused = 1;
+                continue;
+            }
+            /* (a stretch its order keeps more alive in than the limit - the matrix product of nwc's f32 weight
+               gradient, 146 for 78 - goes in the order below, and the others keep the list order: else the whole
+               function went to the order below, its staging loads each waited for alone. PX_LS_OVER=n: n over
+               the limit are kept; -1: every stretch keeps the list order) */
         }
         if (mode >= 3) {
             /* the readers of each one's result within 80 places, with their distances; the longest way on */

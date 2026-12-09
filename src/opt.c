@@ -934,6 +934,44 @@ static void pure_add(u32 v)
 
 static int opt_noselcse = -1;
 
+/* ---- reads of threadIdx, blockIdx, blockDim, gridDim ----
+   Device code: what one of them holds never changes in a kernel, so a read that an earlier one alike dominates is that
+   one. mem_tab forgot it: a staging sequence of 35 loads and stores pushed %tid.x out of its 32 entries, so each
+   element read it again, and each S2R ended own SASS's straight line there (ultra's f32 weight gradient: its loads went
+   two at a time). MCC_NOSPCSE: off. */
+#define SPLD_CAP 64
+static u32 spld_tab[SPLD_CAP], spld_blk[SPLD_CAP], nspld;
+static int opt_nospcse = -1;
+
+static int spld_is(u32 v)
+{
+    Ins *i = &f->ins[v], *a;
+    if (!opt_dev_fn || opt_nospcse || i->op != OP_LOAD)
+        return 0;
+    a = &f->ins[ir_resolve(f, i->a)];
+    if (a->op != OP_ADDR || !opt_obj || !opt_obj->syms[a->a].name)
+        return 0;
+    {
+        const char *n = intern_str(opt_obj->syms[a->a].name);
+        return !strcmp(n, "threadIdx") || !strcmp(n, "blockIdx") || !strcmp(n, "blockDim") || !strcmp(n, "gridDim");
+    }
+}
+
+static u32 spld_find(u32 v, u32 b)
+{
+    Ins *i = &f->ins[v], *a = &f->ins[ir_resolve(f, i->a)];
+    u32 k;
+    for (k = nspld; k-- > 0;) {
+        Ins *j = &f->ins[spld_tab[k]], *ja;
+        if (j->op != OP_LOAD || j->mem != i->mem || j->ty != i->ty)
+            continue;
+        ja = &f->ins[ir_resolve(f, j->a)];
+        if (ja->op == OP_ADDR && ja->a == a->a && ja->b == a->b && dominates(spld_blk[k], b))
+            return spld_tab[k];
+    }
+    return 0;
+}
+
 /* ---- a load made of the constants stored there ----
    A record of constants handed over by value: its fields are stored one by one (or eight bytes at a time, as a copy
    of a constant table's row is) and the function, once it is part of its caller, reads them back in other widths
@@ -1060,6 +1098,9 @@ static void gvn(void)
     memset(vn_tab, 0, n * sizeof(u32));
     mask = n - 1; /* only this much of the table is in use for this function */
     npure = 0;
+    nspld = 0;
+    if (opt_nospcse < 0)
+        opt_nospcse = getenv("MCC_NOSPCSE") != 0;
 
     for (k = 0; k < nrpo; k++) {
         u32 b = rpo[k];
@@ -1121,6 +1162,15 @@ static void gvn(void)
             }
             switch (i->op) {
             case OP_LOAD:
+                if (spld_is(v)) {
+                    u32 o = spld_find(v, b);
+                    if (o) {
+                        ir_replace(f, v, o);
+                        continue;
+                    }
+                    if (nspld < SPLD_CAP)
+                        spld_blk[nspld] = b, spld_tab[nspld++] = v;
+                }
                 for (j = nmem; j-- > 0;) {
                     MemEntry *e = &mem_tab[j];
                     if (e->addr != i->a)

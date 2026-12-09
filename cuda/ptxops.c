@@ -692,13 +692,13 @@ static u32 mma_hw_sum(const double *a, const int *ea, const double *b, const int
 
 static int do_mma(Blk *b, Thr **grp)
 {
-    double Af[16 * 64], Bf[64 * 8];
-    int Ea[16 * 64], Eb[64 * 8];
-    s32 Ai[16 * 64], Bi[64 * 8];
+    double Af[16 * 64], Bf[128 * 8]; /* (B: 128 rows for the sparse e2m1 products of K 128) */
+    int Ea[16 * 64], Eb[128 * 8];
+    s32 Ai[16 * 64], Bi[128 * 8];
     u32 out[32][4];
     Thr *t0 = grp[0];
     s32 *x;
-    int K, ta, tb, acc, sat, bs, na, nb, nc, ebits, epr, lane, r, w, i, j, k, isint, kind4, hw, hwnf = 0;
+    int K, ta, tb, acc, sat, bs, na, nb, nc, ebits, epr, lane, r, w, i, j, k, isint, kind4, hw, hwnf = 0, sp;
     u32 emask;
     for (lane = 0; lane < 32; lane++)
         if (!grp[lane]) {
@@ -712,18 +712,20 @@ static int do_mma(Blk *b, Thr **grp)
     ta = x[2];
     tb = x[3];
     acc = x[4];
-    sat = x[5];
+    sat = x[5] & 1;
+    sp = x[5] >> 1 & 1;
     bs = x[6];
     na = x[7];
     nb = x[8];
     nc = x[9];
     isint = acc == 2;
-    ebits = 32 * 32 * na / (16 * K); /* the 16 K elements of A lie in the na registers of 32 threads */
+    ebits = 32 * 32 * na / (16 * (sp ? K / 2 : K)); /* the 16 K elements of A lie in the na registers of 32 threads
+                                                        (sparse: the K / 2 kept ones of each row) */
     kind4 = ebits == 4;
     epr = 32 / ebits;
     emask = ebits == 32 ? 0xffffffffU : (1U << ebits) - 1;
-    hw = !isint && mma_hw();
-    if (!isint && !bs && acc == 0 && ebits == 16 && ta == 0 && tb == 0 && K == 16 && na == 4 && nb == 2 && nc == 4 &&
+    hw = !isint && !sp && mma_hw(); /* (the sparse ones: plain sums) */
+    if (!sp && !isint && !bs && acc == 0 && ebits == 16 && ta == 0 && tb == 0 && K == 16 && na == 4 && nb == 2 && nc == 4 &&
         !mma_scalar()) {
         /* m16n8k16 of f16 with sums in f32, by far the most frequent: the operands are laid out as matrices,
            and mc_mma_f16 does the rest. (Its sums round as the ones below do, because a product of two f16
@@ -782,7 +784,7 @@ static int do_mma(Blk *b, Thr **grp)
         }
         x -= 10;
     }
-    if (isint && !sat && (ta == 3 || ta == 4) && (tb == 3 || tb == 4) && K == 32 && na == 4 && nb == 2 && nc == 4 &&
+    if (!sp && isint && !sat && (ta == 3 || ta == 4) && (tb == 3 || tb == 4) && K == 32 && na == 4 && nb == 2 && nc == 4 &&
         !mma_scalar()) {
         /* m16n8k32 of bytes with sums in s32 that wrap: the same way, by mc_mma_s8 */
         u32 A8[128], C32[128];
@@ -890,7 +892,7 @@ static int do_mma(Blk *b, Thr **grp)
             }
         }
     }
-    if (!isint && !bs && acc == 0 && nc == 4 && !mma_scalar() && !hw) {
+    if (!sp && !isint && !bs && acc == 0 && nc == 4 && !mma_scalar() && !hw) {
         /* f32 sums, the usual case: all 128 of them by mc_mma_rows. It adds each product to its sum in one
            step, which rounds as multiplying and then adding does, because the products of these formats are
            exact in a double. */
@@ -985,7 +987,54 @@ static int do_mma(Blk *b, Thr **grp)
                 else
                     sd[j] = (double)t->R[xs[(i >> 3) * 2 + (j & 1)]].f;
             }
-            if (hw && !bs) {
+            if (sp) {
+                /* The sparse products: column k of A's compressed row is the dense column km[k], from the
+                   metadata, a nibble a group of 4 (e2m1: of 8, pairs kept) with the two 2-bit indices of what
+                   is kept, the lower one low. Its place (found on an RTX 5060 Ti): 16-bit kinds, row i, group q,
+                   the thread 4 (i mod 8) + the selector (K 16) or 4 (i mod 8) + 2 selector + q / 4 (K 32),
+                   nibble q mod 4 + 4 (i / 8); 8-bit and 4-bit floats, thread 4 (i mod 8) + i / 8 + 2 (q / 8),
+                   nibble q mod 8. */
+                const s32 *sx = t0->f->xtra + t0->ip->e + 10 + 2 * nc + na + nb, *xm = sx + (bs ? 6 : 0);
+                int km[64], q, h, c, gw = kind4 ? 8 : 4, chunk = bs ? K / bs : K;
+                u32 ra = 0;
+                for (q = 0; q < K / gw; q++) {
+                    int ln = ebits == 16 ? (i & 7) * 4 + (K == 16 ? xm[1] : 2 * xm[1] + (q >> 2)) : (i & 7) * 4 + (i >> 3) + 2 * (q >> 3);
+                    int sh = ebits == 16 ? 4 * ((q & 3) + 4 * (i >> 3)) : 4 * (q & 7);
+                    Thr *lm = grp[ln & 31];
+                    u32 nib = lm->R[(lm->f->xtra + lm->ip->e + 10 + 2 * nc + na + nb + (bs ? 6 : 0))[0]].w >> sh & 15;
+                    for (h = 0; h < 2; h++) {
+                        int ix = h ? (int)(nib >> 2) : (int)(nib & 3);
+                        if (kind4) {
+                            km[4 * q + 2 * h] = 8 * q + 2 * ix;
+                            km[4 * q + 2 * h + 1] = 8 * q + 2 * ix + 1;
+                        } else
+                            km[2 * q + h] = 4 * q + ix;
+                    }
+                }
+                if (bs) {
+                    Thr *la = grp[(i & 7) * 4 + 2 * (sx[2] & 1) + (i >> 3)];
+                    ra = la->R[(la->f->xtra + la->ip->e + 10 + 2 * nc + na + nb)[0]].w;
+                }
+                for (c = 0; c < (bs ? bs : 1); c++) {
+                    double ps[8];
+                    for (j = 0; j < 8; j++)
+                        ps[j] = bs ? 0 : sd[j];
+                    for (k = 0; k < K / 2; k++)
+                        if (km[k] / chunk == c) {
+                            double a = Af[i * 64 + k];
+                            const double *bp = &Bf[km[k] * 8];
+                            for (j = 0; j < 8; j++)
+                                ps[j] += a * bp[j];
+                        }
+                    for (j = 0; j < 8; j++)
+                        if (bs) {
+                            Thr *lb = grp[j * 4 + (sx[5] & 3)];
+                            u32 rbv = lb->R[(lb->f->xtra + lb->ip->e + 10 + 2 * nc + na + nb)[3]].w;
+                            sd[j] += ps[j] * mc_dec_ue8m0(ra >> (8 * ((sx[1] + c) & 3))) * mc_dec_ue8m0(rbv >> (8 * ((sx[4] + c) & 3)));
+                        } else
+                            sd[j] = ps[j];
+                }
+            } else if (hw && !bs) {
                 /* an infinity or a NaN among the terms: the sum says which of the two comes out */
                 for (j = 0; j < 8; j++) {
                     double c = sd[j], s = c;

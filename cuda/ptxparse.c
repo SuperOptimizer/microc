@@ -2462,18 +2462,20 @@ static int mma_elem(const char *s)
     return -1;
 }
 
-/* xtra of an mma: mask (none), K, element kind of A, of B, accumulator (0 f32, 1 f16 pairs, 2 s32), saturate,
-   block scaling (0, or the number of scales per row), registers of A, of B, of C and D, then the slots of
-   D, A, B, C, and with block scaling: scale A, byte id, thread id, scale B, byte id, thread id */
+/* xtra of an mma: mask (none), K, element kind of A, of B, accumulator (0 f32, 1 f16 pairs, 2 s32), saturate
+   (bit 0) and sparse (bit 1: mma.sp, A 2:4 along K and stored compressed), block scaling (0, or the number of
+   scales per row), registers of A, of B, of C and D, then the slots of D, A, B, C, with block scaling: scale A,
+   byte id, thread id, scale B, byte id, thread id, and sparse: the metadata, its selector */
 static void do_mma(P *p, Mn *m, Opd *o, int n)
 {
-    int i, k = 0, shape = 0, sat, nt = 0, acc, na, nb, nc, ebits, bscale = 0, kind = 0;
+    int i, k = 0, shape = 0, sat, nt = 0, acc, na, nb, nc, ebits, bscale = 0, kind = 0, sp, os;
     int ty[5];
     s32 x;
     const char *tn[5];
     if (!mod(m, "sync") || !mod(m, "aligned") || !mod(m, "row") || !mod(m, "col"))
         perr(p, "unsupported instruction %s", p->mn);
     sat = mod(m, "satfinite");
+    sp = mod(m, "sp::ordered_metadata") || mod(m, "sp");
     if (mod(m, "block_scale"))
         bscale = 1;
     for (i = 1; i < m->n; i++) {
@@ -2518,12 +2520,19 @@ static void do_mma(P *p, Mn *m, Opd *o, int n)
     if (ty[1] <= 2 ? (ty[1] != ty[2] || acc == 2 || (acc == 1 && ty[1] != 0))
                    : (ty[1] == 3 || ty[1] == 4 || ty[1] >= 10) ? (acc != 2 || !(ty[2] == 3 || ty[2] == 4 || ty[2] >= 10)) : (acc != 0 || ty[2] < 5 || ty[2] > 9))
         perr(p, "unsupported instruction %s", p->mn);
-    na = 16 * k * ebits / 32 / 32;
+    /* (sparse: A holds half of K; the 16-bit kinds of 16 and 32 and the 8-bit and 4-bit floats of 64 and
+       128, not tf32 nor the integers) */
+    if (sp && (acc == 2 || ty[1] == 2 || !(ty[1] <= 1 ? k == 16 || k == 32 : ebits == 8 ? k == 64 : k == 128)))
+        perr(p, "unsupported instruction %s", p->mn);
+    na = 16 * (sp ? k / 2 : k) * ebits / 32 / 32;
     nb = 8 * k * ebits / 32 / 32;
     nc = acc == 1 ? 2 : 4;
-    if (na * 32 * 32 != 16 * k * ebits || na < 1 || na > 4 || nb < 1)
+    if (na * 32 * 32 != 16 * (sp ? k / 2 : k) * ebits || na < 1 || na > 4 || nb < 1 || nb > 4)
         perr(p, "unsupported shape in %s", p->mn);
-    nops(p, n, bscale ? 8 : 4);
+    os = sp ? 6 : 4; /* the first operand after the selector of the metadata */
+    nops(p, n, os + (bscale ? 4 : 0));
+    if (sp && (o[5].kind != O_IMM || o[5].imm > (u64)(ty[1] <= 1 ? (k == 16 ? 3 : 1) : 0)))
+        perr(p, "%s: bad sparsity selector", p->mn);
     for (i = 0; i < 4; i++)
         if (o[i].kind != O_VEC || o[i].nvec != (i == 1 ? na : i == 2 ? nb : nc))
             perr(p, "%s: wrong number of registers in a { } list", p->mn);
@@ -2532,7 +2541,7 @@ static void do_mma(P *p, Mn *m, Opd *o, int n)
     xadd(p, ty[1]);
     xadd(p, ty[2]);
     xadd(p, acc);
-    xadd(p, sat);
+    xadd(p, sat | sp << 1);
     xadd(p, bscale);
     xadd(p, na);
     xadd(p, nb);
@@ -2546,7 +2555,7 @@ static void do_mma(P *p, Mn *m, Opd *o, int n)
     for (i = 0; i < nc; i++)
         xadd(p, S(p, &p->vpool[o[3].vec + i], acc == 0 ? T_F32 : T_B32));
     if (bscale) {
-        for (i = 4; i < 8; i += 2) {
+        for (i = os; i < os + 4; i += 2) {
             Opd *v = &p->vpool[o[i + 1].vec];
             if (o[i + 1].kind != O_VEC || o[i + 1].nvec != 2 || v[0].kind != O_IMM || v[1].kind != O_IMM)
                 perr(p, "%s: bad scale selector", p->mn);
@@ -2554,6 +2563,10 @@ static void do_mma(P *p, Mn *m, Opd *o, int n)
             xadd(p, (s32)v[0].imm);
             xadd(p, (s32)v[1].imm);
         }
+    }
+    if (sp) {
+        xadd(p, S(p, &o[4], T_B32));
+        xadd(p, (s32)o[5].imm);
     }
     emit(p, OP_WSYNC, WS_MMA, 0, 0, 0, 0, x);
     p->f->uses_sync = 1;

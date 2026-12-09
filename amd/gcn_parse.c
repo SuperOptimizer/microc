@@ -53,6 +53,17 @@ static int operand(const char *s, int *r, int *wd, unsigned *lit, int *neg, int 
         *abs = 1;
         s++;
     }
+    /* virtual registers (the lowering's): %vN, %vN.k (its k-th dword), %vN:w (w dwords), %vN.k:w; %sN likewise */
+    if (s[0] == '%' && (s[1] == 'v' || s[1] == 's') && isdigit((unsigned char)s[2])) {
+        long id = strtol(s + 2, &e, 10);
+        int part = 0;
+        if (*e == '.')
+            part = (int)strtol(e + 1, &e, 10);
+        if (*e == ':')
+            *wd = (int)strtol(e + 1, &e, 10);
+        *r = (s[1] == 'v' ? GR_VV(0) : GR_VS(0)) + (int)(id * 4 + part);
+        return 1;
+    }
     if (sscanf(s, "v[%d:%d]", &a, &b) == 2) {
         *r = GR_V(a), *wd = b - a + 1;
         return 1;
@@ -74,6 +85,8 @@ static int operand(const char *s, int *r, int *wd, unsigned *lit, int *neg, int 
     if (!strncmp(s, "m0", 2)) return *r = GR_M0, 1;
     if (!strncmp(s, "null", 4)) return *r = GR_NULL, 1;
     if (!strncmp(s, "scc", 3)) return *r = GR_SCC, 1;
+    if (!strncmp(s, "src_shared_base", 15)) return *r = 235, 1;
+    if (!strncmp(s, "src_private_base", 16)) return *r = 237, 1;
     if (!strncmp(s, "0.5", 3)) return *r = GR_F05, 1;
     if (!strncmp(s, "-0.5", 4)) return *r = GR_FM05, 1;
     if (!strncmp(s, "1.0", 3)) return *r = GR_F1, 1;
@@ -213,7 +226,7 @@ int gcn_parse(const struct gcn_target *t, const char *line, struct gmi *m, int (
                 m->omod = 2;
             else if (!strcmp(tok, "div:2"))
                 m->omod = 3;
-            else if (!strcmp(tok, "off") && fmt == GF_GLOBAL)
+            else if (!strcmp(tok, "off") && (fmt == GF_GLOBAL || fmt == GF_FLAT))
                 ; /* (the base address is the VGPR pair) */
             else {
                 snprintf(ebuf, sizeof ebuf, "%s: modifier %s", mn, tok);
@@ -263,7 +276,9 @@ int gcn_parse(const struct gcn_target *t, const char *line, struct gmi *m, int (
         }
         return 0;
     }
-    if (fmt == GF_GLOBAL) {
+    if (fmt == GF_MUBUF)
+        return 0;
+    if (fmt == GF_GLOBAL || fmt == GF_FLAT) {
         int k = 0, isstore = strstr(gcn_ops[op].name[0], "store") != 0, isatom = strstr(gcn_ops[op].name[0], "atomic") != 0;
         if (!isstore && (!isatom || m->glc)) {
             operand(f[k++], &r, &wd, &lit, &neg, &abs);
@@ -277,7 +292,7 @@ int gcn_parse(const struct gcn_target *t, const char *line, struct gmi *m, int (
             m->s[1] = r, m->sw[1] = (unsigned char)wd;
         }
         m->ns = 3;
-        if (k < n && strcmp(skipws(f[k]), "off")) {
+        if (fmt == GF_GLOBAL && k < n && strcmp(skipws(f[k]), "off")) {
             operand(f[k], &r, &wd, &lit, &neg, &abs);
             m->s[2] = r, m->sw[2] = 2, m->saddr = 1;
         }

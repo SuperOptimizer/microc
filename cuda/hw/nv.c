@@ -136,6 +136,160 @@ static int count(void)
     return ndev;
 }
 
+/* ---- device printf (mod.c's __mcuda_nvprintf): records in pinned host memory at NVRM_PRINTF_VA ---- */
+static u8 *pfbuf;
+
+/* a string of the device's: where the CPU cannot read it (VRAM it does not map: mcuda's globals), a copy */
+static int copy(struct dev *v, u64 dst, u64 src, u64 n, int sync);
+static const char *pf_str(u64 p, int w) /* (w: which buffer: the format's, an argument's) */
+{
+    static char b[2][4096];
+    struct nvrm_dev *o;
+    u64 base, size, n;
+    int kind, i;
+    if (nvrm_range(p, &base, &size, &kind, &o) || kind != NVRM_VRAM)
+        return (const char *)(size_t)p;
+    for (i = 0; i < HW_MAXDEV && !(devs[i].open > 0 && devs[i].d == o); i++)
+        ;
+    if (i == HW_MAXDEV)
+        return "(?)";
+    n = base + size - p < sizeof b[0] - 1 ? base + size - p : sizeof b[0] - 1;
+    if (copy(&devs[i], (u64)(size_t)b[w], p, n, 1))
+        return "(?)";
+    b[w][n] = 0;
+    return b[w];
+}
+
+static void do_vprintf(const char *fmt, const u8 *buf, int slots) /* (cuda/ptxops.c's) */
+{
+    u64 off = 0;
+    char spec[40], out[400];
+    if (!fmt)
+        return;
+    while (*fmt) {
+        int n = 0, wide = 0;
+        if (*fmt != '%') {
+            fputc(*fmt++, stdout);
+            continue;
+        }
+        spec[n++] = *fmt++;
+        while (*fmt && strchr("-+ #0123456789.", *fmt) && n < 30)
+            spec[n++] = *fmt++;
+        while (*fmt == 'l' || *fmt == 'h' || *fmt == 'z' || *fmt == 'j' || *fmt == 't') {
+            if (*fmt != 'h')
+                wide = 1;
+            fmt++;
+        }
+        if (!*fmt)
+            break;
+        switch (*fmt) {
+        case '%':
+            fputc('%', stdout);
+            break;
+        case 'd':
+        case 'i':
+        case 'u':
+        case 'x':
+        case 'X':
+        case 'o':
+        case 'c':
+            if (wide) {
+                u64 v;
+                off = (off + 7) & ~7UL;
+                memcpy(&v, buf + off, 8);
+                off += 8;
+                spec[n++] = 'l';
+                spec[n++] = *fmt;
+                spec[n] = 0;
+                sprintf(out, spec, v);
+            } else {
+                unsigned v;
+                off = (off + (slots ? 7 : 3)) & (slots ? ~7UL : ~3UL);
+                memcpy(&v, buf + off, 4);
+                off += slots ? 8 : 4;
+                spec[n++] = *fmt;
+                spec[n] = 0;
+                if (*fmt == 'd' || *fmt == 'i')
+                    sprintf(out, spec, (int)v);
+                else
+                    sprintf(out, spec, v);
+            }
+            fputs(out, stdout);
+            break;
+        case 'f':
+        case 'F':
+        case 'e':
+        case 'E':
+        case 'g':
+        case 'G': {
+            double v;
+            off = (off + 7) & ~7UL;
+            memcpy(&v, buf + off, 8);
+            off += 8;
+            spec[n++] = *fmt;
+            spec[n] = 0;
+            sprintf(out, spec, v);
+            fputs(out, stdout);
+            break;
+        }
+        case 's':
+        case 'p': {
+            u64 v;
+            off = (off + 7) & ~7UL;
+            memcpy(&v, buf + off, 8);
+            off += 8;
+            if (*fmt == 's')
+                fputs(v ? pf_str(v, 1) : "(null)", stdout);
+            else {
+                sprintf(out, "0x%llx", v);
+                fputs(out, stdout);
+            }
+            break;
+        }
+        default:
+            fputc(*fmt, stdout);
+            break;
+        }
+        fmt++;
+    }
+}
+
+/* the records the device wrote, printed (the device is idle: after a synchronisation), and the buffer emptied */
+static void pf_drain(void)
+{
+    volatile u64 *h = (volatile u64 *)pfbuf;
+    u64 head, off = 0, cap;
+    if (!pfbuf || !(head = h[0]))
+        return;
+    cap = h[1];
+    if (head > cap)
+        head = cap;
+    while (off + 16 <= head) {
+        unsigned len;
+        u64 fmt;
+        memcpy(&len, pfbuf + 64 + off, 4);
+        if (!len)
+            break;
+        memcpy(&fmt, pfbuf + 64 + off + 8, 8);
+        if (getenv("MCUDA_NVRM_PFDEBUG"))
+            fprintf(stderr, "pf: head %llu off %llu len %u fmt 0x%llx\n", head, off, len, fmt);
+        do_vprintf(pf_str(fmt, 0), pfbuf + 64 + off + 16, 0);
+        off += len;
+    }
+    fflush(stdout);
+    memset(pfbuf + 64, 0, (size_t)head);
+    h[0] = 0;
+}
+
+static void pf_exit(void)
+{
+    int i;
+    for (i = 0; i < HW_MAXDEV; i++)
+        if (devs[i].open > 0)
+            nvrm_sync(devs[i].d);
+    pf_drain();
+}
+
 /* device i, opened (with its copy kernels, staging buffer, timestamps): 0 or an error */
 static int dev_open(int i)
 {
@@ -179,6 +333,14 @@ static int dev_open(int i)
         return EUNKNOWN_;
     }
     free(cubin);
+    if (!pfbuf) {
+        if ((pfbuf = nvrm_alloc_host_at(v->d, NVRM_PRINTF_VA, NVRM_PRINTF_SIZE))) {
+            ((u64 *)pfbuf)[1] = NVRM_PRINTF_SIZE - 64;
+            atexit(pf_exit);
+        } else
+            fprintf(stderr, "mcuda: nvrm: no printf buffer: %s\n", why);
+    } else
+        nvrm_host_register(v->d, pfbuf, NVRM_PRINTF_SIZE);
     if (!(v->stage = nvrm_alloc(v->d, 2 * STAGE, NVRM_HOST, &v->stageva)) ||
         !(v->ts = nvrm_alloc(v->d, 4096 * 16, NVRM_HOST, &v->tsva))) {
         fprintf(stderr, "mcuda: nvrm: GPU %d: %s\n", i, why);
@@ -465,6 +627,8 @@ static CUresult nv_CtxSynchronize(void)
         RET(EUNKNOWN_);
     if (!v->cap && nvrm_sync(v->d))
         r = werr(v);
+    if (!v->cap)
+        pf_drain();
     RET(r);
 }
 static CUresult nv_CtxGetStreamPriorityRange(int *least, int *greatest)

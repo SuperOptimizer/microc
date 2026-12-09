@@ -21,6 +21,46 @@ Build (Linux, no NVIDIA headers or libraries; the sass sources are those of `sas
     cc -O2 -shared -fPIC -o ioctlspy.so cuda/nvrm/ioctlspy.c -ldl
     ./nvrmtool cubin cuda/nvrm/t/vadd.ptx vadd.cubin && ./nvrmtool run vadd.cubin 1000 0
 
+## 0. nvrm2: mcuda's back end (status, 2026-12-09)
+
+`MCUDA_DRIVER=nvrm` makes mcudahw run on `cuda/nvrm` instead of libcuda (`cuda/hw/nv.c`: every driver function
+of `HW_DRIVER`, done on nvrm). libcuda is not even opened (checked with `MCUDA_LIBCUDA=/nonexistent`).
+`MCUDA_DRIVER=libcuda` or nothing: as before. `MCUDA_SASS` is `own` by default under nvrm (there is no driver
+compiler).
+
+| milestone | state |
+|---|---|
+| 1. graph replay | done: capture into persistent chained QMDs plus a command buffer of the graph's own; a replay is one GPFIFO entry and one doorbell. Host 0.34-0.36 µs a replay (cuGraphLaunch 1.9-3 µs); GPU 0.488 µs a kernel (libcuda's graph 0.406) |
+| 2. mcuda on nvrm | done for sm_120: tests/x64cuda.sh GPU=1 61 of 63 (RTX 5060 Ti), nwc suite: SUITE |
+| 3. one client per process | done: one RM client, one UVM VA space, one VA allocator for all GPUs; tests/cuda multidev passes on 2x 5060 Ti |
+| 4. QMD V03 (Ampere, Ada) | written (fields from tinygrad's V03_00 table, sm_8x bank 0 as our SASS reads it), not yet run on such a GPU |
+| 5. MIG | done: attaches to the B300 1g.34gb slice of pod b300a (GPU and compute instance from the capability nodes, C637/C638, UVM by the instance UUID): open 38 ms, 18 SMs, a semaphore round trip 4.9 µs. Kernels there need sm_100 SASS, which we do not make |
+| 6. P2 memory clock | P2RESULT |
+
+How mcuda runs on it (`nv.c`):
+- **One channel, in order.** Every stream of a device is its compute channel. A stream's work waits for all the
+  device's work before it, not only its own (legal, less concurrent). `cudaStreamWaitEvent` on the same device is
+  nothing; another device's event is waited for by the host.
+- **Copies and memsets are kernels of our own** (16-byte and byte loops, PTX compiled by our SASS at device open)
+  on the compute channel, not the copy engine: they are ordered with the launches for free, and a captured graph
+  holds them (nwc's graphs end in DtoH / DtoD copies). Memory the GPU does not see (malloc's) goes through a
+  2x16 MiB pinned staging buffer.
+- **Launch**: parameters laid out from `EIATTR_KPARAM_INFO`, dynamic shared memory, eager submission (a launch
+  goes at once when the GPU is idle, else with the next ones, at most 64 in one chained submission).
+- **Modules**: every allocated section in one VRAM image, relocated (bank 0's bytes too: `&__constant__` is a
+  relocated word there), bank 3's base at `c[0x0][0x120]` (sm_8x: 0x50), globals by symbol.
+- **Local memory grows** when a kernel needs more: per thread the frame plus 0x240 (the stack starts at
+  0xfffdc0, 0x240 below the window's top; a 0x400 reserve broke kernels with 500-byte frames).
+- **Events** are semaphore releases with the GPU's timestamp (16 bytes), for `cudaEventElapsedTime`.
+- **Errors**: the channels' error notifier is mapped; a fault (an MMU fault is error 0x1f) ends waits at once
+  and becomes `cudaErrorLaunchFailure`.
+- `MCUDA_NVRM_SYNC=1`: each launch waited for, and the one that fails named.
+- `CUDA_VISIBLE_DEVICES` (numbers) is honoured.
+
+Not done yet: device `printf` (our SASS calls the driver's `vprintf`, which nvrm does not have: tests/cuda e2e);
+a `trap` does not stop the channel (tests/cuda trap: libcuda has a trap handler, `SET_TRAP_HANDLER`); peer access
+(copies between GPUs go through the host); Hopper (QMD V04); concurrent streams.
+
 ## 1. What works
 
 On forlindesk2's RTX 5060 Ti (GB206, sm_120; driver 595.99.02, the open kernel module; native Linux, as the user,

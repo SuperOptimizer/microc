@@ -440,6 +440,8 @@ static u32 alloc_obj(struct nvrm_dev *d, u64 size, int sysmem, u64 page, int con
     return rm_alloc(d, d->device, sysmem ? NV01_MEMORY_SYSTEM : NV1_MEMORY_USER, &p, sizeof p);
 }
 
+static u64 fixed_va; /* (nvrm_alloc_host_at) */
+
 /* memory with its object handle (*h) */
 static void *alloc_h(struct nvrm_dev *d, size_t size, int kind, u64 *va, u32 *h, u32 mapflags)
 {
@@ -447,7 +449,7 @@ static void *alloc_h(struct nvrm_dev *d, size_t size, int kind, u64 *va, u32 *h,
     u64 sz = (size + page - 1) & ~(page - 1), v;
     void *cpu = 0;
     *va = 0;
-    v = va_take(d, sz, page, kind != NVRM_VRAM);
+    v = fixed_va && kind == NVRM_HOST ? fixed_va : va_take(d, sz, page, kind != NVRM_VRAM);
     if (kind == NVRM_HOST) {
         static u32 next_h = 0xcf000000; /* (the handle of an OS descriptor is the client's choice) */
         NVOS02_FD m;
@@ -540,6 +542,16 @@ void *nvrm_alloc(struct nvrm_dev *d, size_t size, int kind, nvrm_u64 *va)
         u64 page = kind == NVRM_HOST ? 4096 : size >= (8u << 20) ? (2u << 20) : 4096;
         track(d, *va, (size + page - 1) & ~(page - 1), h, kind);
     }
+    return p;
+}
+
+void *nvrm_alloc_host_at(struct nvrm_dev *d, nvrm_u64 va, size_t size)
+{
+    nvrm_u64 got;
+    void *p;
+    fixed_va = va;
+    p = nvrm_alloc(d, size, NVRM_HOST, &got);
+    fixed_va = 0;
     return p;
 }
 

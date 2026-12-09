@@ -874,6 +874,34 @@ static char *inline_calls(const char *text)
     return o.p;
 }
 
+/* MCUDA_DRIVER=nvrm: no driver's vprintf. A call appends a record to a buffer of pinned host memory at a fixed
+   address (cuda/nvrm/nvrm.h: NVRM_PRINTF_VA; the first 64 bytes: the next free offset, the capacity), which nv.c
+   prints after a synchronisation: a record is its length (written last), 0, the format's address, the arguments. */
+static int nvrm_printf(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("MCUDA_DRIVER");
+        v = e && !strcmp(e, "nvrm");
+    }
+    return v;
+}
+static const char nvprintf_ptx[] =
+    ".func (.param .b32 r) __mcuda_nvprintf(.param .b64 f, .param .b64 a, .param .b32 n)\n{\n"
+    "\t.reg .b64 %x<12>;\n\t.reg .b32 %y<8>;\n\t.reg .pred %q<3>;\n"
+    "\tld.param.u64 %x1, [f];\n\tld.param.u64 %x2, [a];\n\tld.param.u32 %y1, [n];\n"
+    "\tadd.u32 %y2, %y1, 23;\n\tand.b32 %y2, %y2, -8;\n\tcvt.u64.u32 %x4, %y2;\n"
+    "\tmov.u64 %x3, 64424509440;\n" /* NVRM_PRINTF_VA */
+    "\tatom.global.add.u64 %x5, [%x3], %x4;\n\tld.global.u64 %x6, [%x3+8];\n"
+    "\tadd.u64 %x7, %x5, %x4;\n\tsetp.gt.u64 %q1, %x7, %x6;\n\t@%q1 bra $NVP_done;\n"
+    "\tadd.u64 %x8, %x3, 64;\n\tadd.u64 %x8, %x8, %x5;\n"
+    "\tst.global.u64 [%x8+8], %x1;\n\tmov.u32 %y3, 0;\n"
+    "$NVP_loop:\n\tsetp.ge.u32 %q2, %y3, %y1;\n\t@%q2 bra $NVP_end;\n"
+    "\tcvt.u64.u32 %x9, %y3;\n\tadd.u64 %x10, %x2, %x9;\n\tld.u32 %y4, [%x10];\n"
+    "\tadd.u64 %x11, %x8, %x9;\n\tst.global.u32 [%x11+16], %y4;\n\tadd.u32 %y3, %y3, 4;\n\tbra $NVP_loop;\n"
+    "$NVP_end:\n\tmembar.sys;\n\tst.global.u32 [%x8], %y2;\n"
+    "$NVP_done:\n\tmov.u32 %y5, 0;\n\tst.param.b32 [r], %y5;\n\tret;\n}\n";
+
 /* ---- printf ----
    The compiler calls __mcuda_printf with the arguments as they are after C's promotions. The driver has
    vprintf(format, arguments), the arguments in memory laid out as the members of a record are. Each call
@@ -891,7 +919,10 @@ static char *printf_calls(const char *text)
     d = strstr(text, decl);
     if (d && (d == text || d[-1] == '\n') && (e = strchr(d, '\n')) != 0) {
         put(&o, text, (size_t)(d - text));
-        puts_(&o, ".extern .func (.param .b32 func_retval0) vprintf (.param .b64 vprintf_param_0, .param .b64 vprintf_param_1);\n");
+        if (nvrm_printf())
+            puts_(&o, nvprintf_ptx);
+        else
+            puts_(&o, ".extern .func (.param .b32 func_retval0) vprintf (.param .b64 vprintf_param_0, .param .b64 vprintf_param_1);\n");
         copied = p = e + 1;
     }
     while ((blk = strstr(p, "\n\t{\n")) != 0) {
@@ -965,7 +996,13 @@ static char *printf_calls(const char *text)
         put(&o, reg[0], (size_t)(rege[0] - reg[0]));
         puts_(&o, ";\n\t.param .b64 param1;\n\tst.param.b64 [param1+0], %pf");
         puts_(&o, num);
-        puts_(&o, ";\n\t.param .b32 retval0;\n\tcall.uni (retval0), vprintf, (param0, param1);\n");
+        if (nvrm_printf()) { /* (the record's size too: the buffer takes a copy) */
+            char sz[96];
+            sprintf(sz, ";\n\t.param .b32 param2;\n\tst.param.b32 [param2+0], %lu", off);
+            puts_(&o, sz);
+            puts_(&o, ";\n\t.param .b32 retval0;\n\tcall.uni (retval0), __mcuda_nvprintf, (param0, param1, param2);\n");
+        } else
+            puts_(&o, ";\n\t.param .b32 retval0;\n\tcall.uni (retval0), vprintf, (param0, param1);\n");
         if (ret)
             put(&o, ret, (size_t)(strchr(ret, '\n') + 1 - ret));
         puts_(&o, "\t}\n");

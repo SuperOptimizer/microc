@@ -47,6 +47,10 @@ const char *nvrm_desc(struct nvrm_dev *d);
 void *nvrm_alloc(struct nvrm_dev *d, size_t size, int kind, nvrm_u64 *va);
 
 int nvrm_free(struct nvrm_dev *d, nvrm_u64 va);
+/* pinned host memory at the address va (the same for the CPU and the GPU), or 0 */
+void *nvrm_alloc_host_at(struct nvrm_dev *d, nvrm_u64 va, size_t size);
+#define NVRM_PRINTF_VA 0xf00000000ull /* device printf's buffer (cuda/hw/nv.c, mod.c's __mcuda_nvprintf) */
+#define NVRM_PRINTF_SIZE (8u << 20)
 /* the caller's host memory, for the GPU at the same address (page-aligned outward) */
 int nvrm_host_register(struct nvrm_dev *d, void *p, size_t size);
 int nvrm_host_unregister(struct nvrm_dev *d, void *p);

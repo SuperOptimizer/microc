@@ -291,6 +291,12 @@ void mc_jit_free(McFunc *f);
 void mc_fault(Blk *b, Thr *t, const char *fmt, const char *arg, u64 val);
 u8 *mc_stack_alloc(Blk *b, Thr *t, u64 n, u64 align);
 
+#ifdef MC_METAL
+int mc_metal_inarena(const void *p);
+/* 1: the launch was run on the GPU (or failed there), its result in *rc; 0: the CPU is to run it */
+int mc_metal_launch(McFunc *f, const u32 grid[3], const u32 block[3], u64 dyn_shared, const void *params, int *rc);
+#endif
+
 /* ptxops.c */
 int mc_wsync(Blk *b, u32 warp, Thr **grp, u32 mask, u32 n); /* run a warp-synchronous instruction for the lanes that wait at it */
 u64 mc_cvt(u32 spec, u64 a, u64 b, u64 c);
@@ -377,6 +383,17 @@ enum {
 /* OP_CVT: the conversion is described by three words in xtra */
 /* OP_ATOM spec: op | type << 8 */
 enum { AT_AND, AT_OR, AT_XOR, AT_CAS, AT_EXCH, AT_ADD, AT_INC, AT_DEC, AT_MIN, AT_MAX };
+
+/* the functions the engine provides (ptxops.c, mc_builtin_id): OP_CALLB has the number, shifted left by one, with
+   bit 0 set for the float flavour, in aux */
+enum {
+    BF_SIN, BF_COS, BF_TAN, BF_ASIN, BF_ACOS, BF_ATAN, BF_SINH, BF_COSH, BF_TANH, BF_EXP, BF_EXP2, BF_EXP10, BF_EXPM1, BF_LOG,
+    BF_LOG2, BF_LOG10, BF_LOG1P, BF_SQRT, BF_RSQRT, BF_CBRT, BF_ERF, BF_ERFC, BF_FLOOR, BF_CEIL, BF_TRUNC, BF_ROUND, BF_RINT,
+    BF_FABS, BF_SINPI, BF_COSPI, BF_ASINH, BF_ACOSH, BF_ATANH,
+    BF_POW, BF_ATAN2, BF_FMOD, BF_REMAINDER, BF_HYPOT, BF_FMIN, BF_FMAX, BF_COPYSIGN, BF_FDIM,
+    BF_LDEXP, BF_FREXP, BF_ILOGB, BF_LRINT, BF_LROUND, BF_SINCOS, BF_FMA, BF_MODF,
+    BF_NAN, BF_ISNAN, BF_ISINF, BF_ISFINITE, BF_SIGNBIT, BF_PRINTF, BF_VPRINTF, BF_MALLOC, BF_FREE, BF_ASSERT, BF_MEMCPY, BF_MEMSET, BF_MEMMOVE, BF_BZERO, BF_DIVMOD128, BF_TGAMMA, BF_LGAMMA, BF_LOGB
+};
 
 /* mma descriptors, in xtra: kind, then the slots */
 enum { MMA_F16_F32, MMA_F16_F16, MMA_BF16_F32, MMA_TF32_K8, MMA_S8_K32, MMA_U8_K32, MMA_F16_K8, MMA_BF16_K8, MMA_TF32_K4, MMA_S8_K16, MMA_FP8_K32 };

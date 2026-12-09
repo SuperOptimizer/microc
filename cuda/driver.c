@@ -321,7 +321,11 @@ CUresult cuCtxGetDevice(CUdevice *dev)
 CUresult cuCtxSynchronize(void)
 {
     NEED_CTX();
+#ifdef MC_METAL
+    return (CUresult)mc_metal_sync(1);
+#else
     return CUDA_SUCCESS;
+#endif
 }
 
 CUresult cuDevicePrimaryCtxRetain(CUcontext *pctx, CUdevice dev)
@@ -541,6 +545,7 @@ static CUresult dcopy(void *dst, const void *src, size_t n)
         return CUDA_SUCCESS;
     if (!dst || !src)
         return CUDA_ERROR_INVALID_VALUE;
+    MC_QUEUE_RUN();
     memmove(dst, src, n);
     return CUDA_SUCCESS;
 }
@@ -554,6 +559,7 @@ CUresult cuMemsetD8(CUdeviceptr dst, unsigned char v, size_t n)
     NEED_CTX();
     if (n && !dst)
         return CUDA_ERROR_INVALID_VALUE;
+    MC_QUEUE_RUN();
     if (n)
         memset((void *)(u64)dst, v, n);
     return CUDA_SUCCESS;
@@ -566,6 +572,7 @@ CUresult cuMemsetD32(CUdeviceptr dst, unsigned int v, size_t n)
     NEED_CTX();
     if (n && (!dst || (dst & 3)))
         return CUDA_ERROR_INVALID_VALUE;
+    MC_QUEUE_RUN();
     for (i = 0; i < n; i++)
         p[i] = v;
     return CUDA_SUCCESS;
@@ -994,6 +1001,10 @@ CUresult cuStreamDestroy(CUstream s)
 CUresult cuStreamSynchronize(CUstream s)
 {
     NEED_CTX();
+#ifdef MC_METAL
+    if (mcuda_stream_ok(s))
+        return (CUresult)mc_metal_sync(1);
+#endif
     return mcuda_stream_ok(s) ? CUDA_SUCCESS : CUDA_ERROR_INVALID_HANDLE;
 }
 

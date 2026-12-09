@@ -678,7 +678,18 @@ static void global_decl(P *p, int space, int is_extern)
             m->shared_static = g->off + g->size;
         } else {
             u64 a = g->align < 16 ? 16 : g->align;
+#ifdef MC_METAL
+            /* where the GPU sees it too (it stays when the module goes) */
+            g->addr = (u8 *)mc_dev_malloc(g->size + a + 16);
+            if (g->addr && mc_metal_inarena(g->addr))
+                memset(g->addr, 0, g->size + a + 16);
+            else {
+                mc_dev_free(g->addr);
+                g->addr = (u8 *)aalloc(&m->arena, g->size + a + 16);
+            }
+#else
             g->addr = (u8 *)aalloc(&m->arena, g->size + a + 16);
+#endif
             g->addr = (u8 *)alignup((u64)g->addr, a);
             g->owned = 1;
         }

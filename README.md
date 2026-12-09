@@ -708,6 +708,49 @@ ufsm's C23 uses (`[[gnu::...]]` attributes, `constexpr`, `nullptr`, `typeof`, mu
 `thread_local`, atomics, `#pragma once`, `__builtin_*g` bit functions), and the Linux libc `rand()` gives
 the GNU library's sequence, which tests with fixed seeds depend on.
 
+### On the GPU of a Mac
+
+On macOS the run time uses the Mac's own GPU through Metal (`cuda/metal.c`, `cuda/msl.c`; `mkcuda.sh` builds the
+host library with `-DMC_METAL`). It is not a second run time: the same `libmcuda.a`, in which
+
+- device memory comes from one arena that Metal sees without a copy (`cudaMalloc`, `cudaMallocManaged`, module
+  globals);
+- a kernel's decoded PTX is translated to the Metal Shading Language at its first launch and compiled by the
+  system; grid and block become thread groups and their threads, `__syncthreads` a thread-group barrier, shared
+  memory thread-group memory. Branches are written as ifs and loops where they have that shape, otherwise as a
+  switch in a loop;
+- what Metal cannot express runs in the CPU engine on the same memory, kernel by kernel, with one line on stderr
+  that says why: double precision, the warp-synchronous instructions (shuffles, votes, `mma`), 64-bit `atom`,
+  arithmetic on halves, rounding modes other than to nearest, `printf`;
+- launches are queued and not waited for. What is queued has run before any function of the run time reads or
+  frees device memory or returns the last error, and in `cudaDeviceSynchronize` / `cudaStreamSynchronize`, which
+  return the error of a kernel that failed, as on any GPU. A program that reads `cudaMalloc` memory through the
+  pointer without one of these sees what was there before. While managed memory is allocated every launch waits;
+- `cublasLtMatmul` on floats and halves in device memory (any mix, transposes, batches, bias and ReLU, beta with
+  C) is computed on the GPU by Metal Performance Shaders between two kernels of ours, queued like a launch;
+  smaller products and the other types by Accelerate's `sgemm`. Neither adds in the order `cublasLt.h` gives, so
+  results differ from the CPU's in the last bits (`MCUDA_BLAS=exact`: the CPU's loop).
+
+Float results follow Metal's mathematical library and not the CPU engine's bit for bit; `erf`, `expm1`, `log1p`,
+`cbrt`, `hypot` and `fdim`, which Metal has not, are the translation's own, within a few units in the last place.
+The Neural Engine is not used: it runs whole networks that Core ML has compiled, not a kernel or a product.
+
+    MCUDA_BACKEND=cpu|metal   cpu: never the GPU; metal: a kernel that cannot run there is an error
+    MCUDA_VERBOSE=1           the device, and each kernel as it is compiled
+    MCUDA_METAL_ARENA=n       megabytes of the arena (default: the largest buffer the device allows)
+    MCUDA_METAL_SRC=dir       the Metal source of each kernel, to dir/NAME.metal
+    MCUDA_METAL_CHECK=0       no check of device accesses against the arena's bounds
+    MCUDA_METAL_ASYNC=0|1     0: every launch waits; 1: launches are queued also while managed memory is allocated
+    MCUDA_METAL_STRUCT=0      every function with the switch in a loop
+    MCUDA_BLAS=exact|accelerate|mps, MCUDA_MPS_MIN=n   which library multiplies, and from how many multiplications the GPU
+
+On an M4 (`LINUX=0 sh tests/cuda.sh build/stage0`: 87 of 90, the three that fail fail on the CPU of a Mac too:
+`h16rt`, `lfacts`, `lfbad`): a 256^3 stencil kernel 2.6 to 2.9 ms a launch (at 128^3 the CPU engine took 496 ms a launch, the GPU 2.7); a
+launch that does next to nothing 0.04 ms; `cublasLtMatmul` of halves 1.5 to 2.7 TFLOP/s on products of a ViT's
+size; `bench/gpu/vitblock.cu`, one ViT block of 1024 tokens, 768 wide, 12 heads, 12.5 ms (the CPU engine at a
+sixteenth of the size: 963 ms against 2.8). `make tools` does not build on macOS yet (mbox and desk want headers
+Darwin's C library lacks): `sh mkhostlibc.sh`, `sh mkcuda.sh` and the tests are run directly.
+
 ### On a real GPU
 
 `cuda/hw` is a second run time with the same interface to compiled code (`__mcuda_register`,

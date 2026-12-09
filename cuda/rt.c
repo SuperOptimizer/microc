@@ -45,6 +45,9 @@ static int err_read(int clear)
     return e;
 }
 
+int mc_managed_live; /* allocations of managed memory, which the host reads and writes without a call (metal.c) */
+void mcuda_async_error(int e) { err_record(e); }
+
 /* Every API function returns through here. */
 static cudaError_t ret(int e)
 {
@@ -206,20 +209,21 @@ static int mem_alloc(void **out, u64 n, int type, u32 flags)
     mcuda_unlock(MC_LOCK_RT);
     if (full)
         return cudaErrorMemoryAllocation;
-    raw = malloc(n + align);
+    raw = type == MCUDA_MEM_HOST ? malloc(n + align) : mc_dev_malloc(n + align); /* (metal.c: the arena, on a Mac) */
     if (!raw)
         return cudaErrorMemoryAllocation;
     base = (u8 *)(((u64)raw + align - 1) & ~(align - 1));
     mcuda_lock(MC_LOCK_RT);
     if (tab_insert(base, n, raw, type, flags)) {
         mcuda_unlock(MC_LOCK_RT);
-        free(raw);
+        mc_dev_free(raw);
         return cudaErrorMemoryAllocation;
     }
     if (type == MCUDA_MEM_HOST)
         host_used += n;
     else
         dev_used += n;
+    mc_managed_live += type == MCUDA_MEM_MANAGED;
     mcuda_unlock(MC_LOCK_RT);
     *out = base;
     return 0;
@@ -235,6 +239,7 @@ int mcuda_mem_free(void *p, int types)
     i = tab_floor((u8 *)p);
     if (i >= 0 && tab[i].base == (u8 *)p && tab[i].raw && (types >> tab[i].type & 1)) {
         raw = tab[i].raw;
+        mc_managed_live -= tab[i].type == MCUDA_MEM_MANAGED;
         if (tab[i].type == MCUDA_MEM_HOST)
             host_used -= tab[i].size;
         else
@@ -244,7 +249,7 @@ int mcuda_mem_free(void *p, int types)
     mcuda_unlock(MC_LOCK_RT);
     if (!raw)
         return -1;
-    free(raw);
+    mc_dev_free(raw);
     return 0;
 }
 
@@ -562,7 +567,11 @@ cudaError_t cudaGetDeviceFlags(unsigned int *flags)
 cudaError_t cudaDeviceSynchronize(void)
 {
     NEED_DEVICE();
+#ifdef MC_METAL
+    return ret(mc_metal_sync(1));
+#else
     return cudaSuccess;
+#endif
 }
 
 cudaError_t cudaDeviceReset(void) { return cudaSuccess; }
@@ -838,6 +847,7 @@ static int copy(void *dst, const void *src, size_t n, enum cudaMemcpyKind kind)
         return 0;
     if (!dst || !src)
         return cudaErrorInvalidValue;
+    MC_QUEUE_RUN();
     memmove(dst, src, n);
     return 0;
 }
@@ -853,6 +863,7 @@ static int copy2d(void *dst, size_t dpitch, const void *src, size_t spitch, size
         return cudaErrorInvalidValue;
     if (w > dpitch || w > spitch)
         return cudaErrorInvalidPitchValue;
+    MC_QUEUE_RUN();
     for (y = 0; y < h; y++)
         memmove((u8 *)dst + y * dpitch, (const u8 *)src + y * spitch, w);
     return 0;
@@ -989,6 +1000,7 @@ cudaError_t cudaMemset(void *p, int value, size_t n)
         return cudaSuccess;
     if (!p)
         return ret(cudaErrorInvalidValue);
+    MC_QUEUE_RUN();
     memset(p, value, n);
     return cudaSuccess;
 }
@@ -1008,6 +1020,7 @@ cudaError_t cudaMemset2D(void *p, size_t pitch, int value, size_t w, size_t h)
         return ret(cudaErrorInvalidValue);
     if (w > pitch)
         return ret(cudaErrorInvalidPitchValue);
+    MC_QUEUE_RUN();
     for (y = 0; y < h; y++)
         memset((u8 *)p + y * pitch, value, w);
     return cudaSuccess;
@@ -1119,7 +1132,11 @@ cudaError_t cudaStreamGetFlags(cudaStream_t s, unsigned int *flags)
 cudaError_t cudaStreamSynchronize(cudaStream_t s)
 {
     NEED_STREAM(s);
+#ifdef MC_METAL
+    return ret(mc_metal_sync(1));
+#else
     return cudaSuccess;
+#endif
 }
 
 cudaError_t cudaStreamQuery(cudaStream_t s)
@@ -1390,19 +1407,37 @@ int __mcuda_precompile(struct __mcuda_module *m, int part, int parts)
     (void)m, (void)part, (void)parts;
     return 0;
 }
+static int launch1(struct __mcuda_module *m, const char *kernel, const unsigned grid[3], const unsigned block[3],
+                   unsigned long shared_bytes, void *stream, void **args);
 
 int __mcuda_launch(struct __mcuda_module *m, const char *kernel, const unsigned grid[3], const unsigned block[3],
+                   unsigned long shared_bytes, void *stream, void **args)
+{
+    int e;
+#ifdef MC_METAL
+    mc_metal_hold++; /* (what is queued on the GPU need not have run for this one to be queued behind it) */
+#endif
+    e = launch1(m, kernel, grid, block, shared_bytes, stream, args);
+#ifdef MC_METAL
+    mc_metal_hold--;
+    mc_metal_blocks_done();
+#endif
+    return ret(e);
+}
+
+static int launch1(struct __mcuda_module *m, const char *kernel, const unsigned grid[3], const unsigned block[3],
                    unsigned long shared_bytes, void *stream, void **args)
 {
     McModule *h;
     McFunc *f;
     int e;
     if (!m || !kernel || !grid || !block)
-        return ret(cudaErrorInvalidValue);
-    NEED_DEVICE();
+        return cudaErrorInvalidValue;
+    if (!dev_count())
+        return cudaErrorNoDevice;
     h = module_get(m);
     if (!h)
-        return ret(cudaErrorInvalidPtx);
+        return (cudaErrorInvalidPtx);
     mc_more_modules = load_registered;
     f = mc_module_func(h, kernel);
     if (!mc_func_defined(f))
@@ -1410,12 +1445,13 @@ int __mcuda_launch(struct __mcuda_module *m, const char *kernel, const unsigned 
     if (!f) {
         fprintf(stderr, "mcuda: %s: the kernel %s is defined in no module that is loaded or registered\n",
                 m->name ? m->name : "module", kernel);
-        return ret(cudaErrorInvalidDeviceFunction);
+        return (cudaErrorInvalidDeviceFunction);
     }
-    NEED_STREAM(stream);
+    if (!mcuda_stream_ok(stream))
+        return cudaErrorInvalidResourceHandle;
     e = mcuda_launch_check(f, grid, block, shared_bytes);
     if (e)
-        return ret(e);
+        return (e);
     { /* the launch facts in the text of the module that defines the kernel (facts.h), read once a kernel */
         unsigned fv[7];
         int fm;
@@ -1426,11 +1462,25 @@ int __mcuda_launch(struct __mcuda_module *m, const char *kernel, const unsigned 
             mcuda_facts_hold(kernel, fm, fv, grid, block, shared_bytes);
     }
     if (!args && mc_func_nparams(f) > 0)
-        return ret(cudaErrorInvalidValue);
-    return ret(mc_launch(f, grid, block, shared_bytes, args));
+        return (cudaErrorInvalidValue);
+    return mc_launch(f, grid, block, shared_bytes, args);
 }
 
 /* (the driver's profiler: there is none to start or stop here) */
+/* A launch's argument that is a block of memory (a struct passed by value, as mcc passes one on arm64: by the address
+   of a copy): where the kernel is to read it. On the GPU of a Mac that is a copy in the arena, which lasts until the
+   launch is over; everywhere else the block itself. */
+void *__mcuda_block(void *p, unsigned long n);
+void *__mcuda_block(void *p, unsigned long n)
+{
+#ifdef MC_METAL
+    return mc_metal_block(p, n);
+#else
+    (void)n;
+    return p;
+#endif
+}
+
 cudaError_t cudaProfilerStart(void);
 cudaError_t cudaProfilerStop(void);
 cudaError_t cudaProfilerStart(void) { return cudaSuccess; }

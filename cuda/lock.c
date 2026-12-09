@@ -152,7 +152,17 @@ void mcuda_par(int n, void (*fn)(void *arg, int worker), void *arg)
 
 #else
 
+#ifdef MC_METAL
+/* Launches on the GPU of a Mac are queued (metal.c): before the run time's tables or its error are looked at, which
+   every function does that reads or frees device memory, what is queued has run. (Not for a launch's own looks.) */
+void mcuda_lock(int which)
+{
+    if (mc_metal_pending && !mc_metal_hold && (which == MC_LOCK_RT || which == MC_LOCK_ERR))
+        mc_metal_sync(0);
+}
+#else
 void mcuda_lock(int which) { (void)which; }
+#endif
 void mcuda_unlock(int which) { (void)which; }
 void mcuda_lock_addr(const void *p) { (void)p; }
 void mcuda_unlock_addr(const void *p) { (void)p; }

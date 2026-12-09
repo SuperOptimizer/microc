@@ -2455,6 +2455,12 @@ int mc_launch_buf(McFunc *f, const u32 grid[3], const u32 block[3], u64 shared_b
         }
     }
     mcuda_unlock(MC_LOCK_MODULE);
+#ifdef MC_METAL
+    if (mc_metal_launch(f, grid, block, shared_bytes, params, &rc)) {
+        free(j);
+        return rc;
+    }
+#endif
     if (stats_on)
         t0 = now_usec();
     L.f = f;

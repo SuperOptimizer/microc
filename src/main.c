@@ -815,8 +815,15 @@ static void target_macros(void)
         pp_define("__LP64__");
         pp_define("__aarch64__");
     }
-    if (opt_target != TARGET_LINUX)
+    if (opt_target != TARGET_LINUX) {
+        /* the memory orders of the __atomic builtins are no matter of the system: a program of this machine
+           (cuda/ptxops.c, built with --hosted on macOS) names them as one for Linux does */
+        static const char *const orders[] = {"__ATOMIC_RELAXED=0", "__ATOMIC_CONSUME=1", "__ATOMIC_ACQUIRE=2",
+                                             "__ATOMIC_RELEASE=3", "__ATOMIC_ACQ_REL=4", "__ATOMIC_SEQ_CST=5", 0};
+        for (k = 0; orders[k]; k++)
+            pp_define(orders[k]);
         return;
+    }
     for (k = 0; linux_defs[k]; k++)
         pp_define(linux_defs[k]);
     if (opt_gnu && !opt_cxx) {

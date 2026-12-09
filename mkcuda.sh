@@ -43,6 +43,8 @@ for flavour in host linux linux-x64; do
     T=$D/$flavour/obj/cuda
     L=$D/$flavour/cuda
     if [ $flavour = host ]; then CC="$MCC --hosted"; AS="$MCC as"; asm=cuda/fp_darwin.s
+        # on a Mac the kernels run on its GPU, through Metal (cuda/metal.c, cuda/msl.c)
+        if [ "$(uname -s)" = Darwin ]; then CC="$CC -DMC_METAL"; fi
     elif [ $flavour = linux-x64 ]; then CC="$MCC --target=x86_64-linux-gnu -mno-glibc"; asm= # (cuda/fp_c.c instead)
     else CC="$MCC --target=aarch64-linux-gnu"; AS="$MCC --target=aarch64-linux-gnu -c"; asm=cuda/fp_linux.s; fi
     [ -d $D/$flavour/lib ] || continue

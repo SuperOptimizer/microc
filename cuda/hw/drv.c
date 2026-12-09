@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 struct HwDriver hw;
 int hw_ndev;
@@ -74,6 +75,8 @@ static const char *const names[] = {HW_DRIVER(HW_NAME) 0};
 static char why[600];
 const char *hw_why(void) { return why; }
 
+int hw_amd_open(void);
+const char *hw_amd_why(void);
 static int open_driver(void)
 {
     void *lib, **slot = (void **)(void *)&hw;
@@ -93,7 +96,22 @@ static int open_driver(void)
         }
         setenv("CUDA_CACHE_MAXSIZE", "4294967296", 0);
     }
+    /* an AMD GPU, through our own (amd.c): asked for, or when there is no NVIDIA driver and the KFD is there */
+    {
+        const char *be = getenv("MCUDA_BACKEND");
+        if (be && !strcmp(be, "amd")) {
+            hw_amd_open();
+            goto start;
+        }
+    }
     lib = dlopen(name, RTLD_NOW | RTLD_GLOBAL);
+    if (!lib && access("/dev/kfd", R_OK | W_OK) == 0 && !(path && path[0])) {
+        hw_amd_open();
+        r = hw.Init(0);
+        if (r)
+            return r == 100 ? 100 : r;
+        goto counted;
+    }
     if (!lib) {
         /* no such library ("...: libcuda.so.1", "libcuda.so.1: cannot open shared object file..."): absent */
         msg = dlerror();
@@ -123,12 +141,16 @@ static int open_driver(void)
         slot[i] = f; /* (the members are all pointers to functions, in the order of the names) */
     }
     hw.lib = lib;
+start:
     r = hw.Init(0);
     if (r) {
-        if (r != 100)
+        if (!hw.lib && r == 100 && hw_amd_why()[0])
+            snprintf(why, sizeof why, "no AMD GPU: %s", hw_amd_why());
+        else if (r != 100)
             snprintf(why, sizeof why, "the driver (%s) does not start: cuInit gives error %d", name, r);
         return r == 100 ? 100 : r == 999 ? 999 : r;
     }
+counted:
     n = 0;
     r = hw.DeviceGetCount(&n);
     if (r || n < 1)

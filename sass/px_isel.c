@@ -7499,6 +7499,40 @@ static void cl_fold(struct px_mfunc *o)
                 }
                 break;
             }
+        }
+        if (mi->guard < 0 && mi->nop == 3 && !strcmp(mi->text, "IADD \1" "0, \1" "1, \1" "2") && mi->op[0].def == 1 && !mi->op[1].def && !mi->op[2].def &&
+            !mi->op[0].half && o->vkind[mi->op[0].v] == PX_R_B32 && !getenv("PX_NOLEAHI")) {
+            /* a word's top bits plus another: "SHF.R.U32.HI a, RZ, n, x; IADD r, a, y" -> "LEA.HI r, x, y, RZ, 32 - n",
+               as ptxas has a signed division's rounding (x + (x >> 31 >>> 32 - k)): nwc's conv staging index arithmetic.
+               PX_NOLEAHI */
+            int p;
+            for (p = 1; p <= 2; p++) {
+                int a = mi->op[p].v, x;
+                long sh;
+                const struct px_minsn *d;
+                struct px_minsn t;
+                if (mi->op[p].half || mi->op[3 - p].half || mi->op[3 - p].v == a || nuse[a] != 1 || ndef[a] != 1 || stamp[a] != blkid || o->vkind[a] != PX_R_B32 ||
+                    o->vkind[mi->op[3 - p].v] != PX_R_B32)
+                    continue;
+                d = &o->i[defat[a]];
+                if (d->guard >= 0 || d->nop != 2 || d->op[0].def != 1 || d->op[1].def || d->op[0].half || d->op[1].half || d->op[0].v != a ||
+                    strncmp(d->text, "SHF.R.U32.HI \1" "0, RZ, ", 21) || !(k = cl_imm(d->text + 21, &sh)) || strcmp(d->text + 21 + k, ", \1" "1") || sh < 1 || sh > 31)
+                    continue;
+                x = d->op[1].v;
+                if (x == a || (stamp[x] == blkid && defat[x] > defat[a]) || o->vkind[x] != PX_R_B32)
+                    continue;
+                t = *mi;
+                t.op[1] = d->op[1];
+                t.op[2] = mi->op[3 - p];
+                sprintf(t.text, "LEA.HI \1" "0, \1" "1, \1" "2, RZ, 0x%lx", 32 - sh);
+                if (asm_ok(o, &t)) {
+                    *mi = t;
+                    nuse[a] = 0;
+                    nuse[x]++;
+                    nf++;
+                }
+                break;
+            }
         } else if (mi->guard < 0 && mi->nop == 2 && !strncmp(mi->text, "IADD \1" "0, \1" "1, 0x", 15) && mi->op[0].def == 1 && !mi->op[1].def && !mi->op[0].half &&
                    !mi->op[1].half && o->vkind[mi->op[0].v] == PX_R_B32) {
             int a = mi->op[1].v, x;

@@ -332,9 +332,12 @@ static int isimm(struct is *s, const struct px_stmt *st, int k)
 
 /* Whether register reg of f is written once, and by a mov of a number (*val: that number, 32 bits): the mask of a
    collective that mcc writes as "mov.b32 %r, -1" before it, a shuffle's lane and clamp ("mov.b32 %r, 8") */
+/* (rc_f, ru_f: the function the tables below are of, 0 at each px_isel - a function of the next module can stand where
+   one of the last stood, with as many registers: its tables are made again) */
+static const struct px_func *rc_f;
 static int reg_const(const struct px_func *f, int reg, unsigned long *val)
 {
-    static const struct px_func *cf;
+    const struct px_func *cf = rc_f;
     static const struct px_stmt *cst;
     static unsigned char *isc;
     static unsigned long *cv;
@@ -346,7 +349,7 @@ static int reg_const(const struct px_func *f, int reg, unsigned long *val)
         int *nd;
         free(isc);
         free(cv);
-        cf = f, cst = f->st, cn = f->nreg;
+        rc_f = f, cst = f->st, cn = f->nreg;
         isc = (unsigned char *)calloc((size_t)f->nreg + 1, 1);
         cv = (unsigned long *)calloc((size_t)f->nreg + 1, sizeof *cv);
         nd = (int *)calloc((size_t)f->nreg + 1, sizeof *nd);
@@ -11292,6 +11295,8 @@ struct px_mfunc *px_isel(const struct px_module *m, const struct px_func *f, con
     int i;
     long tot;
     sx_f = 0;
+    rc_f = 0;
+    ru_f = 0;
     px_isel_lsused = 0;
     memset(&s, 0, sizeof s);
     s.selmax = getenv("PX_NOSELUR") ? 0 : 12;

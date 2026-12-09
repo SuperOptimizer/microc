@@ -58,6 +58,7 @@ int nvrm_mem_info(struct nvrm_dev *d, nvrm_u64 *total, nvrm_u64 *free_);
 int nvrm_props(struct nvrm_dev *d, int *sms, int *bus, int *devno, int *domain, int *buswidth, int *l2);
 void nvrm_uuid(struct nvrm_dev *d, unsigned char uuid[16]);
 const char *nvrm_name(struct nvrm_dev *d);
+int nvrm_pstate(struct nvrm_dev *d); /* the GPU's performance state now: 0 (P0), 2 (P2), ..., -1 */
 int nvrm_count(void); /* the GPUs this process can open */
 void nvrm_cc(struct nvrm_dev *d, int *major, int *minor);
 /* 1: [p, p + n) is in one allocation that the GPU of d sees */

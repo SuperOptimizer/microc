@@ -233,7 +233,7 @@ static int run(const char *path, int N, int gpu)
                 v = nvrm_copy(d, t, s, sz);
             nvrm_copy_wait(d, v, 20000);
             t1 = now();
-            printf("copy engine 1 GiB DtoD    %9.1f GB/s (read+write)\n", 2.0 * 10 * sz / (t1 - t0) / 1e9);
+            printf("copy engine 1 GiB DtoD    %9.1f GB/s (read+write), P%d after\n", 2.0 * 10 * sz / (t1 - t0) / 1e9, nvrm_pstate(d));
         }
     }
     nvrm_close(d);
@@ -264,7 +264,27 @@ int main(int argc, char **argv)
     }
     if (argc >= 2 && !strcmp(argv[1], "info")) {
         struct nvrm_dev *d;
-        return open_dev(argc > 2 ? atoi(argv[2]) : 0, &d) ? 1 : 0;
+        nvrm_u64 a, b, v = 0;
+        double t0;
+        int i;
+        if (open_dev(argc > 2 ? atoi(argv[2]) : 0, &d))
+            return 1;
+        /* (no kernel: the channels alone, a semaphore round trip and the copy engine) */
+        t0 = now();
+        for (i = 0; i < 1000; i++)
+            if (nvrm_wait(d, nvrm_record(d, 0), 2000))
+                return fprintf(stderr, "nvrmtool: the compute channel does not answer\n"), 1;
+        printf("semaphore round trip      %9.3f us\n", (now() - t0) * 1e6 / 1000);
+        if (nvrm_alloc(d, 256u << 20, NVRM_VRAM, &a), nvrm_alloc(d, 256u << 20, NVRM_VRAM, &b), a && b) {
+            nvrm_copy_wait(d, nvrm_copy(d, b, a, 256u << 20), 5000);
+            t0 = now();
+            for (i = 0; i < 10; i++)
+                v = nvrm_copy(d, b, a, 256u << 20);
+            if (nvrm_copy_wait(d, v, 20000))
+                return fprintf(stderr, "nvrmtool: the copy channel does not answer\n"), 1;
+            printf("copy engine 256 MiB DtoD  %9.1f GB/s (read+write), P%d\n", 2.0 * 10 * (256u << 20) / (now() - t0) / 1e9, nvrm_pstate(d));
+        }
+        return 0;
     }
     if (argc >= 3 && !strcmp(argv[1], "run"))
         return run(argv[2], argc > 3 ? atoi(argv[3]) : 1000, argc > 4 ? atoi(argv[4]) : 0);

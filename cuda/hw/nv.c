@@ -73,7 +73,6 @@ static int cur(void) { return hw_cur(); }
 
 /* ---- the copy kernels: PTX, compiled by our own code generator ---- */
 static const char copy_ptx[] =
-    ".version 8.7\n.target sm_120\n.address_size 64\n"
     ".visible .entry __nvrm_cp16(.param .u64 d, .param .u64 s, .param .u64 n)\n{\n"
     ".reg .u64 %rd<12>;\n.reg .u32 %r<12>;\n.reg .pred %p<2>;\n"
     "ld.param.u64 %rd1, [d];\nld.param.u64 %rd2, [s];\nld.param.u64 %rd3, [n];\n"
@@ -157,7 +156,13 @@ static int dev_open(int i)
     }
     nvrm_set_eager(v->d, 1);
     v->open = 1; /* (the code generator asks for the device's attributes) */
-    tx[0] = copy_ptx;
+    {
+        static char text[sizeof copy_ptx + 64];
+        int maj, min;
+        nvrm_cc(v->d, &maj, &min);
+        snprintf(text, sizeof text, ".version 8.7\n.target sm_%d%d\n.address_size 64\n%s", maj, min, copy_ptx);
+        tx[0] = text;
+    }
     UNLOCK();
     if (hw_sass_cubin(tx, 1, &cubin, &len, why) < 0) {
         LOCK();

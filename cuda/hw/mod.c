@@ -2047,15 +2047,26 @@ static int job_compile(Job *J, CUhandle *link, void **cubin, size_t *size)
         r = hw_sass_cubin(tx, n, &out, size, why);
         jit_leave();
         free(tx);
-        if (r < 0) {
-            fprintf(stderr, "mcuda: fatal: %s: no code of our own for it: %s (MCUDA_SASS=driver: the driver's compiler for the program)\n", J->kname, why);
-            fflush(stderr);
-            exit(1);
+        if (r >= 0) {
+            free(J->own);
+            J->own = out;
+            *cubin = out;
+            return 0;
         }
-        free(J->own);
-        J->own = out;
-        *cubin = out;
-        return 0;
+        /* A kernel our code refuses: the driver's compiler makes it (kept in the cache under our key all the same: we
+           refuse the same text again). MCUDA_SASS_STRICT=1: stop instead, the instruction named. */
+        {
+            static int strict = -1, said;
+            if (strict < 0)
+                strict = getenv("MCUDA_SASS_STRICT") && atoi(getenv("MCUDA_SASS_STRICT"));
+            if (strict) {
+                fprintf(stderr, "mcuda: fatal: %s: no code of our own for it: %s (MCUDA_SASS=driver: the driver's compiler for the program)\n", J->kname, why);
+                fflush(stderr);
+                exit(1);
+            }
+            if (getenv("MCUDA_VERBOSE") || said++ < 3)
+                fprintf(stderr, "mcuda: %s: no code of our own for it (%s): the driver's compiler's instead\n", J->kname, why);
+        }
     }
     jit_enter();
     job_check_version(J);

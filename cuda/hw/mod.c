@@ -1776,6 +1776,18 @@ static int job_own(const Job *J)
             return 0;
         if (getenv("MCUDA_VERBOSE"))
             fprintf(stderr, "mcuda: bisect: %s (hash %016llx) ours\n", J->kname, h);
+        if (getenv("MCUDA_SASS_BISECT_DUMP")) { /* (the texts of each kernel ours: DIR/HASH.N.ptx) */
+            char fn[1200];
+            FILE *df;
+            for (i = 0; i < J->ntext; i++)
+                if (J->texts[i].p) {
+                    snprintf(fn, sizeof fn, "%s/%016llx.%d.ptx", getenv("MCUDA_SASS_BISECT_DUMP"), h, i);
+                    if ((df = fopen(fn, "w")) != 0) {
+                        fwrite(J->texts[i].p, 1, J->texts[i].len, df);
+                        fclose(df);
+                    }
+                }
+        }
     }
     if (env != 2)
         return env;

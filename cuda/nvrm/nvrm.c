@@ -241,6 +241,12 @@ struct nvrm_module {
 };
 
 static int wait_sem(struct nvrm_dev *d, volatile u64 *s, u64 v, unsigned ms);
+/* the process's one RM client and UVM address space, which every device opened shares */
+static struct {
+    int refs, fd_ctl, fd_uvm, fd_uvm2;
+    unsigned root;
+    char drv[64];
+} client;
 static int lmem_grow(struct nvrm_dev *d, u64 slm);
 struct nvrm_graph *nvrm_graph_pause(struct nvrm_dev *d);
 void nvrm_graph_resume(struct nvrm_dev *d, struct nvrm_graph *g);
@@ -355,7 +361,7 @@ static void *cpu_map(struct nvrm_dev *d, u32 h, u64 size, u64 va, u32 flags, int
 
 /* the GPU mapping of memory object h at va in our VA space: an external range of UVM's, the RM's DMA mapping,
    and UVM's mapping of the allocation (as tinygrad does it) */
-static int gpu_map(struct nvrm_dev *d, u32 h, u64 size, u64 va)
+static int gpu_map_r(struct nvrm_dev *d, u32 h, u64 size, u64 va, int range)
 {
     UVM_CREATE_EXTERNAL_RANGE_PARAMS r;
     NVOS46 m;
@@ -363,7 +369,7 @@ static int gpu_map(struct nvrm_dev *d, u32 h, u64 size, u64 va)
     memset(&r, 0, sizeof r);
     r.base = va;
     r.length = size;
-    if (uvm(d, d->fd_uvm, UVM_CREATE_EXTERNAL_RANGE, &r, &r.rmStatus))
+    if (range && uvm(d, d->fd_uvm, UVM_CREATE_EXTERNAL_RANGE, &r, &r.rmStatus))
         return -1;
     memset(&m, 0, sizeof m);
     m.hClient = d->root;
@@ -398,6 +404,8 @@ static int gpu_map(struct nvrm_dev *d, u32 h, u64 size, u64 va)
     x.hMemory = h;
     return uvm(d, d->fd_uvm, UVM_MAP_EXTERNAL_ALLOCATION, &x, &x.rmStatus);
 }
+
+static int gpu_map(struct nvrm_dev *d, u32 h, u64 size, u64 va) { return gpu_map_r(d, h, size, va, 1); }
 
 static u64 va_take(struct nvrm_dev *d, u64 size, u64 align, int low)
 {
@@ -493,11 +501,15 @@ static void track(struct nvrm_dev *d, u64 va, u64 size, u32 h, int kind)
 
 static int find_alloc(u64 p)
 {
-    int i;
+    int i, reg = -1;
     for (i = nallocs - 1; i >= 0; i--)
-        if (p >= allocs[i].va && p < allocs[i].va + allocs[i].size)
-            return i;
-    return -1;
+        if (p >= allocs[i].va && p < allocs[i].va + allocs[i].size) {
+            if (allocs[i].kind != 3)
+                return i; /* (the owner's, before another device's registration of the same) */
+            if (reg < 0)
+                reg = i;
+        }
+    return reg;
 }
 
 int nvrm_range(nvrm_u64 p, nvrm_u64 *base, nvrm_u64 *size, int *kind, struct nvrm_dev **d)
@@ -529,7 +541,9 @@ void *nvrm_alloc(struct nvrm_dev *d, size_t size, int kind, nvrm_u64 *va)
 
 int nvrm_free(struct nvrm_dev *d, nvrm_u64 va)
 {
-    int i = find_alloc(va);
+    int i;
+    for (i = nallocs - 1; i >= 0 && !(allocs[i].d == d && allocs[i].va == va); i--)
+        ;
     struct { u64 base; u32 rmStatus; } f;
     NVOS00 o;
     if (i < 0 || allocs[i].va != va)
@@ -567,22 +581,40 @@ int nvrm_host_register(struct nvrm_dev *d, void *p, size_t size)
     m.fd = -1;
     if (nv_ioctl(d->fd_dev, NV_ESC_RM_ALLOC_MEMORY, &m, sizeof m) < 0 || m.p.status)
         return fail("host register 0x%llx: status 0x%x errno %d", a, m.p.status, errno);
-    if (gpu_map(d, m.p.hObjectNew, e - a, a))
-        return -1;
+    {
+        /* (memory another device sees already: its range is there, this GPU is mapped into it) */
+        int i, there = 0;
+        for (i = 0; i < nallocs; i++)
+            there |= allocs[i].d != d && allocs[i].va == a && allocs[i].size == e - a;
+        if (gpu_map_r(d, m.p.hObjectNew, e - a, a, !there))
+            return -1;
+    }
     track(d, a, e - a, m.p.hObjectNew, 3);
     return 0;
 }
 
 int nvrm_host_unregister(struct nvrm_dev *d, void *p)
 {
-    int i = find_alloc((u64)(size_t)p);
+    int i, j, there = 0;
     NVOS00 o;
     struct { u64 base; u32 rmStatus; } f;
+    for (i = nallocs - 1; i >= 0; i--)
+        if (allocs[i].d == d && (u64)(size_t)p >= allocs[i].va && (u64)(size_t)p < allocs[i].va + allocs[i].size)
+            break;
     if (i < 0 || allocs[i].kind != 3)
         return fail("not registered");
-    memset(&f, 0, sizeof f);
-    f.base = allocs[i].va;
-    ioctl(d->fd_uvm, 34, &f);
+    for (j = 0; j < nallocs; j++)
+        there |= j != i && allocs[j].va == allocs[i].va;
+    if (there) { /* (the others keep the range: this GPU leaves it) */
+        struct { u64 base, length; nv_uuid gpu; u32 rmStatus; } u;
+        memset(&u, 0, sizeof u);
+        u.base = allocs[i].va, u.length = allocs[i].size, u.gpu = d->uuid;
+        ioctl(d->fd_uvm, 66 /* UVM_UNMAP_EXTERNAL */, &u);
+    } else {
+        memset(&f, 0, sizeof f);
+        f.base = allocs[i].va;
+        ioctl(d->fd_uvm, 34, &f);
+    }
     memset(&o, 0, sizeof o);
     o.hRoot = d->root;
     o.hObjectParent = d->device;
@@ -804,6 +836,11 @@ int nvrm_open(int ordinal, struct nvrm_dev **out, char *why)
     *out = 0;
     if (!d)
         return fail("out of memory");
+    if (client.refs) { /* (one client, one UVM address space for the process: every GPU's objects in it) */
+        d->fd_ctl = client.fd_ctl, d->fd_uvm = client.fd_uvm, d->fd_uvm2 = client.fd_uvm2, d->root = client.root;
+        snprintf(d->drv, sizeof d->drv, "%s", client.drv);
+        goto cards;
+    }
     if ((d->fd_ctl = open("/dev/nvidiactl", O_RDWR | O_CLOEXEC)) < 0)
         return fail("/dev/nvidiactl: %s", strerror(errno));
     if ((d->fd_uvm = open("/dev/nvidia-uvm", O_RDWR | O_CLOEXEC)) < 0 || (d->fd_uvm2 = open("/dev/nvidia-uvm", O_RDWR | O_CLOEXEC)) < 0)
@@ -831,6 +868,10 @@ int nvrm_open(int ordinal, struct nvrm_dev **out, char *why)
         m.uvmFd = d->fd_uvm;
         ioctl(d->fd_uvm2, UVM_MM_INITIALIZE, &m); /* (fails as it does for libcuda: no matter) */
     }
+    client.fd_ctl = d->fd_ctl, client.fd_uvm = d->fd_uvm, client.fd_uvm2 = d->fd_uvm2, client.root = d->root;
+    snprintf(client.drv, sizeof client.drv, "%s", d->drv);
+cards:
+    client.refs++;
     memset(cards, 0, sizeof cards);
     if (nv_ioctl(d->fd_ctl, NV_ESC_CARD_INFO, cards, sizeof cards) < 0)
         return fail("card info: %s", strerror(errno));
@@ -1021,11 +1062,13 @@ int nvrm_open(int ordinal, struct nvrm_dev **out, char *why)
 
 void nvrm_close(struct nvrm_dev *d)
 {
-    /* (the client's objects go with the fds) */
+    /* (the client's objects go with the fds: when the last device is closed) */
     close(d->fd_dev);
-    close(d->fd_uvm2);
-    close(d->fd_uvm);
-    close(d->fd_ctl);
+    if (--client.refs == 0) {
+        close(d->fd_uvm2);
+        close(d->fd_uvm);
+        close(d->fd_ctl);
+    }
 }
 
 /* ---- kernels ---- */

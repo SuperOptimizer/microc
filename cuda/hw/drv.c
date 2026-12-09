@@ -81,6 +81,21 @@ static int open_driver(void)
     int i, n, r;
     size_t ml, nl;
     name = path && path[0] ? path : "libcuda.so.1";
+    {
+        /* MCUDA_DRIVER=nvrm: NVIDIA's kernel driver directly (nv.c), our own code for the kernels */
+        const char *drv = getenv("MCUDA_DRIVER");
+        if (drv && !strcmp(drv, "nvrm")) {
+            int hw_nvrm_fill(struct HwDriver *);
+            setenv("MCUDA_SASS", "own", 0);
+            if (hw_nvrm_fill(&hw))
+                return 100;
+            hw.lib = 0;
+            goto opened;
+        } else if (drv && drv[0] && strcmp(drv, "libcuda")) {
+            snprintf(why, sizeof why, "MCUDA_DRIVER=%s: it is nvrm or libcuda", drv);
+            return 35;
+        }
+    }
     /* The driver's own cache of compiled programs holds the kernels that are loaded whole (mod.c, job_whole: most):
        beside mcuda's where MCUDA_CACHE names one, and as large as the driver lets it be (its 1 GiB is less than
        ufsm's kernels take; what does not fit is compiled again by every process). The user's own settings stay. */
@@ -123,6 +138,7 @@ static int open_driver(void)
         slot[i] = f; /* (the members are all pointers to functions, in the order of the names) */
     }
     hw.lib = lib;
+opened:
     r = hw.Init(0);
     if (r) {
         if (r != 100)

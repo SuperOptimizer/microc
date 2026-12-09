@@ -160,8 +160,8 @@ typedef struct {
 #define LOCAL_WINDOW 0x729300000000ull
 #define GPFIFO_ENTRIES 0x400
 #define PB_SIZE (4u << 20)   /* a channel's command buffer (ring of pushbuffer space) */
-#define QMD_SLOT 2048u       /* a launch's QMD (384 bytes, then constant bank 0 at +512) */
-#define QMD_RING (64u << 20) /* launches in flight: 32768 */
+#define QMD_SLOT 8192u       /* a launch's QMD (384 bytes, then constant bank 0 at +512: 0x380 bytes, 4 KiB of parameters) */
+#define QMD_RING (64u << 20) /* launches in flight: 8192 */
 
 struct chan {
     u32 h;           /* the channel */
@@ -186,7 +186,7 @@ struct nvrm_dev {
     u32 sm_version, gpcs, tpc_per_gpc, sm_per_tpc, warps_per_sm;
     volatile u32 *mmio;
     nv_uuid uuid;
-    u64 lmem_va, lmem_per_tpc, lmem_size;
+    u64 lmem_va, lmem_per_tpc, lmem_size, lmem_slm; /* local memory: lmem_slm bytes a thread */
     struct chan cc, dc;  /* compute, copy */
     u8 *qmd;             /* ring of QMD slots (host memory) */
     u64 qmdva;
@@ -195,14 +195,23 @@ struct nvrm_dev {
     u8 prev_shadow[384], build[QMD_SLOT]; /* (QMDs are made in CPU memory and copied: the slots are write-combined VRAM,
                                              where a read costs a PCIe round trip) */
     struct nvrm_graph *cap; /* being captured into, or 0 */
+    int eager;           /* nvrm_set_eager */
+    volatile u32 *note;  /* error notifier */
+    int fault;
+    int pending;         /* launches not yet submitted */
+    u32 sms, pci_domain, pci_bus, pci_slot, buswidth, l2;
+    char name[128];
     char desc[256], drv[64];
-    u64 lo_next, hi_next; /* address bump allocators: below 2^40 (the CPU maps it), above */
 };
 
+#define GRAPH_CHUNK (512u * QMD_SLOT)
 struct nvrm_graph {
-    u8 *qmd;           /* its QMDs and bank-0 blocks (VRAM, the CPU's write-combined mapping), kept for every replay */
-    u64 qmdva;
+    u8 *qmd;           /* its QMDs and bank-0 blocks (VRAM, the CPU's write-combined mapping), kept for every replay: */
+    u64 qmdva;         /* the chunk being filled */
     u32 qpos, qcap;
+    u64 chunk[4096];   /* (each chunk's address, for nvrm_graph_free) */
+    int nchunk;
+    u8 *sprev, sshadow[384]; /* (its chain while paused) */
     struct chan ch;    /* (only the command-buffer fields: its own commands, sent whole at each replay) */
     u32 vpos;          /* the dword of the semaphore value in them */
     u64 last;          /* the value its last replay releases */
@@ -210,15 +219,32 @@ struct nvrm_graph {
 };
 
 struct nvrm_kernel {
+    struct nvrm_kinfo info;
     u64 image_va;
     u8 *image;
     u64 prog_off, prog_size;
     u32 regs, shmem, slm, cb0size, barriers;
-    u8 cb0init[0x380];   /* .nv.constant0's bytes, if any (driver's part is set at launch) */
+    u8 cb0init[QMD_SLOT - 512]; /* .nv.constant0's bytes, if any (the driver's part and the parameters are set at launch) */
     int ncb;
     struct { int idx; u64 off, size; } cb[8]; /* other constant banks in the image */
 };
 
+struct nvrm_module {
+    struct nvrm_dev *d;
+    u64 va, size;        /* the image in VRAM */
+    u8 *cpu;             /* (its CPU mapping) */
+    struct cubin c;
+    u64 *secoff;         /* each section's place in the image, ~0 if none */
+    struct cu_sym *syms;
+    int nsym;
+    struct nvrm_kernel **k; /* by symbol, made at the first nvrm_module_kernel */
+};
+
+static int wait_sem(struct nvrm_dev *d, volatile u64 *s, u64 v, unsigned ms);
+static int lmem_grow(struct nvrm_dev *d, u64 slm);
+struct nvrm_graph *nvrm_graph_pause(struct nvrm_dev *d);
+void nvrm_graph_resume(struct nvrm_dev *d, struct nvrm_graph *g);
+int nvrm_sync(struct nvrm_dev *d);
 static char *why_buf;
 static int fail(const char *fmt, ...)
 {
@@ -375,7 +401,11 @@ static int gpu_map(struct nvrm_dev *d, u32 h, u64 size, u64 va)
 
 static u64 va_take(struct nvrm_dev *d, u64 size, u64 align, int low)
 {
-    u64 *n = low ? &d->lo_next : &d->hi_next, v = (*n + align - 1) & ~(align - 1);
+    /* (one address space for the process: the devices' allocations must not meet, each is the CPU's address too) */
+    static u64 lo_next = 0x1000000000ull, hi_next = 0x10000000000ull;
+    u64 *n = low ? &lo_next : &hi_next, v;
+    (void)d;
+    v = (*n + align - 1) & ~(align - 1);
     *n = v + size;
     return v;
 }
@@ -440,10 +470,126 @@ static void *alloc_h(struct nvrm_dev *d, size_t size, int kind, u64 *va, u32 *h,
     return cpu;
 }
 
+/* the allocations nvrm_alloc and nvrm_host_register made: what nvrm_free and nvrm_range look up */
+struct alloc {
+    u64 va, size;
+    u32 h;
+    int kind; /* NVRM_*, or 3: host memory registered (the caller's) */
+    struct nvrm_dev *d;
+};
+static struct alloc *allocs;
+static int nallocs, capallocs;
+
+static void track(struct nvrm_dev *d, u64 va, u64 size, u32 h, int kind)
+{
+    if (nallocs == capallocs) {
+        capallocs = capallocs ? 2 * capallocs : 256;
+        allocs = realloc(allocs, capallocs * sizeof *allocs);
+    }
+    allocs[nallocs].va = va, allocs[nallocs].size = size, allocs[nallocs].h = h, allocs[nallocs].kind = kind;
+    allocs[nallocs].d = d;
+    nallocs++;
+}
+
+static int find_alloc(u64 p)
+{
+    int i;
+    for (i = nallocs - 1; i >= 0; i--)
+        if (p >= allocs[i].va && p < allocs[i].va + allocs[i].size)
+            return i;
+    return -1;
+}
+
+int nvrm_range(nvrm_u64 p, nvrm_u64 *base, nvrm_u64 *size, int *kind, struct nvrm_dev **d)
+{
+    int i = find_alloc(p);
+    if (i < 0)
+        return -1;
+    if (base)
+        *base = allocs[i].va;
+    if (size)
+        *size = allocs[i].size;
+    if (kind)
+        *kind = allocs[i].kind;
+    if (d)
+        *d = allocs[i].d;
+    return 0;
+}
+
 void *nvrm_alloc(struct nvrm_dev *d, size_t size, int kind, nvrm_u64 *va)
 {
     u32 h;
-    return alloc_h(d, size, kind, va, &h, kind == NVRM_VRAM_MAPPED ? 2u << 23 /* WRITECOMBINED */ : 0);
+    void *p = alloc_h(d, size, kind, va, &h, kind == NVRM_VRAM_MAPPED ? 2u << 23 /* WRITECOMBINED */ : 0);
+    if (*va) {
+        u64 page = kind == NVRM_HOST ? 4096 : size >= (8u << 20) ? (2u << 20) : 4096;
+        track(d, *va, (size + page - 1) & ~(page - 1), h, kind);
+    }
+    return p;
+}
+
+int nvrm_free(struct nvrm_dev *d, nvrm_u64 va)
+{
+    int i = find_alloc(va);
+    struct { u64 base; u32 rmStatus; } f;
+    NVOS00 o;
+    if (i < 0 || allocs[i].va != va)
+        return fail("free of 0x%llx: not an allocation", va);
+    memset(&f, 0, sizeof f);
+    f.base = va;
+    ioctl(d->fd_uvm, 34 /* UVM_FREE */, &f);
+    if (allocs[i].kind != 3) {
+        memset(&o, 0, sizeof o);
+        o.hRoot = d->root;
+        o.hObjectParent = d->device;
+        o.hObjectOld = allocs[i].h;
+        nv_ioctl(d->fd_ctl, NV_ESC_RM_FREE, &o, sizeof o);
+        if (allocs[i].kind != NVRM_VRAM)
+            munmap((void *)(size_t)va, allocs[i].size);
+    }
+    allocs[i] = allocs[--nallocs];
+    return 0;
+}
+
+/* the caller's host memory [p, p + size) (page-aligned outward), for the GPU at the same address */
+int nvrm_host_register(struct nvrm_dev *d, void *p, size_t size)
+{
+    static u32 next_h = 0xce000000;
+    u64 a = (u64)(size_t)p & ~4095ull, e = ((u64)(size_t)p + size + 4095) & ~4095ull;
+    NVOS02_FD m;
+    memset(&m, 0, sizeof m);
+    m.p.hRoot = d->root;
+    m.p.hObjectParent = d->device;
+    m.p.hObjectNew = ++next_h;
+    m.p.hClass = NV01_MEMORY_SYSTEM_OS_DESCRIPTOR;
+    m.p.flags = (1u << 4) | (1u << 12) | (1u << 30);
+    m.p.pMemory = a;
+    m.p.limit = e - a - 1;
+    m.fd = -1;
+    if (nv_ioctl(d->fd_dev, NV_ESC_RM_ALLOC_MEMORY, &m, sizeof m) < 0 || m.p.status)
+        return fail("host register 0x%llx: status 0x%x errno %d", a, m.p.status, errno);
+    if (gpu_map(d, m.p.hObjectNew, e - a, a))
+        return -1;
+    track(d, a, e - a, m.p.hObjectNew, 3);
+    return 0;
+}
+
+int nvrm_host_unregister(struct nvrm_dev *d, void *p)
+{
+    int i = find_alloc((u64)(size_t)p);
+    NVOS00 o;
+    struct { u64 base; u32 rmStatus; } f;
+    if (i < 0 || allocs[i].kind != 3)
+        return fail("not registered");
+    memset(&f, 0, sizeof f);
+    f.base = allocs[i].va;
+    ioctl(d->fd_uvm, 34, &f);
+    memset(&o, 0, sizeof o);
+    o.hRoot = d->root;
+    o.hObjectParent = d->device;
+    o.hObjectOld = allocs[i].h;
+    nv_ioctl(d->fd_ctl, NV_ESC_RM_FREE, &o, sizeof o);
+    allocs[i] = allocs[--nallocs];
+    return 0;
 }
 
 /* ---- command buffers ---- */
@@ -476,8 +622,7 @@ static void kick(struct nvrm_dev *d, struct chan *c)
     if (!len)
         return;
     if (c->put >= GPFIFO_ENTRIES - 2) /* (the ring is full: wait for the GPU to be done with the oldest entry) */
-        while (*c->sem < c->entval[(c->put - (GPFIFO_ENTRIES - 2)) % GPFIFO_ENTRIES])
-            ;
+        wait_sem(d, c->sem, c->entval[(c->put - (GPFIFO_ENTRIES - 2)) % GPFIFO_ENTRIES], 600000);
     c->entval[c->put % GPFIFO_ENTRIES] = c->value + (c->relpos != c->pbpos);
     c->ring[c->put % GPFIFO_ENTRIES] = va | (len << 42) | (1ull << 41);
     c->put++;
@@ -498,8 +643,7 @@ static void pb_room(struct nvrm_dev *d, struct chan *c, u32 n)
     c->value++;
     sem_release(c, c->semva, c->value); /* (fits: the limit keeps slack) */
     kick(d, c);
-    while (*c->sem < c->value)
-        ;
+    wait_sem(d, c->sem, c->value, 600000);
     c->pbpos = c->pbstart = 0;
 }
 
@@ -559,10 +703,96 @@ static int query_gr(struct nvrm_dev *d)
     d->tpc_per_gpc = info[2].data;
     d->sm_per_tpc = info[3].data;
     d->warps_per_sm = info[4].data;
+    {
+        struct { u32 map[2 * 240]; u32 n, pad; u32 rflags, rpad; u64 route; } sm;
+        memset(&sm, 0, sizeof sm);
+        if (!rm_control(d, d->subdevice, 0x2080120f /* GR_GET_SM_TO_GPC_TPC_MAPPINGS */, &sm, sizeof sm))
+            d->sms = sm.n;
+    }
+    {
+        struct { u32 n; u32 l[2 * 128]; } fb;
+        memset(&fb, 0, sizeof fb);
+        fb.n = 2;
+        fb.l[0] = 0xb;  /* BUS_WIDTH */
+        fb.l[2] = 0x1b; /* L2CACHE_SIZE */
+        if (!rm_control(d, d->subdevice, 0x20801303 /* FB_GET_INFO_V2 */, &fb, sizeof fb))
+            d->buswidth = fb.l[1], d->l2 = fb.l[3];
+    }
+    {
+        struct { u32 flags; char name[64]; } nm;
+        memset(&nm, 0, sizeof nm);
+        if (!rm_control(d, d->subdevice, 0x20800110 /* GPU_GET_NAME_STRING, ASCII */, &nm, sizeof nm))
+            memcpy(d->name, nm.name, 63);
+    }
     return 0;
 }
 
+int nvrm_mem_info(struct nvrm_dev *d, nvrm_u64 *total, nvrm_u64 *free_)
+{
+    struct { u32 n; u32 l[2 * 128]; } fb;
+    memset(&fb, 0, sizeof fb);
+    fb.n = 2;
+    fb.l[0] = 0x8;  /* TOTAL_RAM_SIZE (KiB) */
+    fb.l[2] = 0x16; /* HEAP_FREE (KiB) */
+    if (rm_control(d, d->subdevice, 0x20801303, &fb, sizeof fb))
+        return -1;
+    *total = (u64)fb.l[1] << 10;
+    *free_ = (u64)fb.l[3] << 10;
+    return 0;
+}
+
+int nvrm_props(struct nvrm_dev *d, int *sms, int *bus, int *devno, int *domain, int *buswidth, int *l2)
+{
+    *sms = (int)d->sms, *bus = (int)d->pci_bus, *devno = (int)d->pci_slot, *domain = (int)d->pci_domain;
+    *buswidth = (int)d->buswidth, *l2 = (int)d->l2;
+    return 0;
+}
+
+void nvrm_uuid(struct nvrm_dev *d, unsigned char uuid[16]) { memcpy(uuid, &d->uuid, 16); }
+const char *nvrm_name(struct nvrm_dev *d) { return d->name; }
+
 const char *nvrm_desc(struct nvrm_dev *d) { return d->desc; }
+
+int nvrm_count(void)
+{
+    static nv_card_info cards[64];
+    char node[32];
+    int fd = open("/dev/nvidiactl", O_RDWR | O_CLOEXEC), i, n = 0;
+    if (fd < 0)
+        return 0;
+    memset(cards, 0, sizeof cards);
+    if (nv_ioctl(fd, NV_ESC_CARD_INFO, cards, sizeof cards) < 0)
+        n = 0;
+    else
+        for (i = 0; i < 64; i++) {
+            snprintf(node, sizeof node, "/dev/nvidia%u", cards[i].minor_number);
+            n += cards[i].valid && access(node, R_OK | W_OK) == 0;
+        }
+    close(fd);
+    return n;
+}
+
+void nvrm_cc(struct nvrm_dev *d, int *major, int *minor)
+{
+    /* by the compute class: Ampere C6C0 8.0 (C7C0 8.6), Ada C9C0 8.9, Hopper CBC0 9.0, GB10x CDC0 10.0, GB20x CEC0 12.0 */
+    switch (d->compute_class) {
+    case 0xc6c0: *major = 8, *minor = 0; break;
+    case 0xc7c0: *major = 8, *minor = 6; break;
+    case 0xc9c0: *major = 8, *minor = 9; break;
+    case 0xcbc0: *major = 9, *minor = 0; break;
+    case 0xcdc0: *major = 10, *minor = 0; break;
+    default: *major = 12, *minor = 0; break;
+    }
+}
+
+int nvrm_mapped(struct nvrm_dev *d, nvrm_u64 p, nvrm_u64 n)
+{
+    int i;
+    for (i = nallocs - 1; i >= 0; i--)
+        if (allocs[i].d == d && p >= allocs[i].va && p + n <= allocs[i].va + allocs[i].size)
+            return 1;
+    return 0;
+}
 
 int nvrm_open(int ordinal, struct nvrm_dev **out, char *why)
 {
@@ -574,8 +804,6 @@ int nvrm_open(int ordinal, struct nvrm_dev **out, char *why)
     *out = 0;
     if (!d)
         return fail("out of memory");
-    d->lo_next = 0x1000000000ull;
-    d->hi_next = 0x10000000000ull;
     if ((d->fd_ctl = open("/dev/nvidiactl", O_RDWR | O_CLOEXEC)) < 0)
         return fail("/dev/nvidiactl: %s", strerror(errno));
     if ((d->fd_uvm = open("/dev/nvidia-uvm", O_RDWR | O_CLOEXEC)) < 0 || (d->fd_uvm2 = open("/dev/nvidia-uvm", O_RDWR | O_CLOEXEC)) < 0)
@@ -616,6 +844,7 @@ int nvrm_open(int ordinal, struct nvrm_dev **out, char *why)
     if (idx < 0)
         return fail("no GPU %d (%d of them)", ordinal, n);
     d->minor = cards[idx].minor_number;
+    d->pci_domain = cards[idx].pci.domain, d->pci_bus = cards[idx].pci.bus, d->pci_slot = cards[idx].pci.slot;
     if ((d->fd_dev = gpu_fd(d)) < 0)
         return -1;
     {
@@ -724,9 +953,10 @@ int nvrm_open(int ordinal, struct nvrm_dev **out, char *why)
             return -1;
         if (!(hnote = alloc_obj(d, 1u << 20, 1, 4096, 0)))
             return -1;
-        noteva = va_take(d, 1u << 20, 4096, 0);
+        noteva = va_take(d, 1u << 20, 4096, 1);
         if (gpu_map(d, hnote, 1u << 20, noteva))
             return -1;
+        d->note = cpu_map(d, hnote, 1u << 20, noteva, 0, 1); /* (none: faults are not seen, a wait times out) */
         if (chan_new(d, &d->cc, hfifo, fifova, fifocpu, 0, hnote, d->compute_class) ||
             chan_new(d, &d->dc, hfifo, fifova, fifocpu, 0x10000, hnote, d->dma_class))
             return -1;
@@ -738,6 +968,7 @@ int nvrm_open(int ordinal, struct nvrm_dev **out, char *why)
     /* local memory (the stack): 0x400 bytes a thread for every warp the GPU holds */
     {
         u64 slm = 0x400;
+        d->lmem_slm = slm;
         d->lmem_per_tpc = ((slm * 32 + 0x1ff) & ~0x1ffull) * d->warps_per_sm * d->sm_per_tpc;
         d->lmem_per_tpc = (d->lmem_per_tpc + 0x7fff) & ~0x7fffull;
         d->lmem_size = d->lmem_per_tpc * d->tpc_per_gpc * d->gpcs;
@@ -766,6 +997,8 @@ int nvrm_open(int ordinal, struct nvrm_dev **out, char *why)
         pb_put(c, (u32)(d->lmem_per_tpc >> 32));
         pb_put(c, (u32)d->lmem_per_tpc);
         pb_put(c, 0xff);
+        mth(c, SUBC_COMPUTE, 0x1528 /* SET_SHADER_EXCEPTIONS */, 1);
+        pb_put(c, getenv("NVRM_EXC") ? (u32)atoi(getenv("NVRM_EXC")) : 1); /* (a trap or a fault stops the channel) */
         c->value++;
         sem_release(c, c->semva, c->value);
         kick(d, c);
@@ -796,101 +1029,175 @@ void nvrm_close(struct nvrm_dev *d)
 }
 
 /* ---- kernels ---- */
-struct nvrm_kernel *nvrm_load(struct nvrm_dev *d, const void *img, size_t len, const char *name, char *why)
+/* A module: the cubin's allocated sections (code, constant banks, global variables: .nv.global is NOBITS and gets zeroed
+   space) laid out in one VRAM image, each 128-aligned, its relocations applied. */
+struct nvrm_module *nvrm_module_load(struct nvrm_dev *d, const void *img, size_t len, char *why)
 {
-    struct cubin c;
-    struct nvrm_kernel *k = calloc(1, sizeof *k);
-    char err[256], nm[300];
-    int i, j, text = -1, symtab = -1, nsym;
-    u64 *secoff, size = 0;
-    struct cu_sym *syms = 0;
-    int kidx = -1;
+    struct nvrm_module *m = calloc(1, sizeof *m);
+    char err[256];
+    int i, symtab = -1;
+    u64 size = 0;
     why_buf = why;
-    if (cubin_read(img, len, &c, err))
-        return fail("cubin: %s", err), (struct nvrm_kernel *)0;
-    secoff = calloc(c.nsec, sizeof *secoff);
-    /* the image: the allocated sections with bytes, each 128-aligned */
-    for (i = 0; i < c.nsec; i++) {
-        struct cu_sec *s = &c.sec[i];
-        secoff[i] = ~0ull;
-        if (s->type == CU_SHT_SYMTAB)
+    if (!m)
+        return fail("out of memory"), (struct nvrm_module *)0;
+    m->d = d;
+    if (cubin_read(img, len, &m->c, err))
+        return fail("cubin: %s", err), free(m), (struct nvrm_module *)0;
+    m->secoff = calloc(m->c.nsec, sizeof *m->secoff);
+    for (i = 0; i < m->c.nsec; i++) {
+        struct cu_sec *sc = &m->c.sec[i];
+        u64 al = sc->align > 128 ? sc->align : 128;
+        m->secoff[i] = ~0ull;
+        if (sc->type == CU_SHT_SYMTAB)
             symtab = i;
-        if (!(s->flags & CU_SHF_ALLOC) || s->type == CU_SHT_NOBITS || !s->size)
+        if (!(sc->flags & CU_SHF_ALLOC) || !sc->size)
             continue;
-        size = (size + 127) & ~127ull;
-        secoff[i] = size;
-        size += s->size;
+        if (sc->type == CU_SHT_NOBITS && (!sc->name || strncmp(sc->name, ".nv.global", 10)))
+            continue; /* (shared memory: no place in the image) */
+        size = (size + al - 1) & ~(al - 1);
+        m->secoff[i] = size;
+        size += sc->size;
     }
     size = ((size + 4095) & ~4095ull) + 4096; /* (prefetch past the end must not fault) */
-    snprintf(nm, sizeof nm, ".text.%s", name);
-    text = cubin_find(&c, nm);
-    if (text < 0)
-        return fail("no %s in the cubin", nm), (struct nvrm_kernel *)0;
-    if (!(k->image = nvrm_alloc(d, size, NVRM_VRAM_MAPPED, &k->image_va)))
+    if (!(m->cpu = nvrm_alloc(d, size, NVRM_VRAM_MAPPED, &m->va)))
         return 0;
-    for (i = 0; i < c.nsec; i++)
-        if (secoff[i] != ~0ull)
-            memcpy(k->image + secoff[i], c.sec[i].data, c.sec[i].size);
-    k->prog_off = secoff[text];
-    k->prog_size = c.sec[text].size;
-    k->regs = (c.sec[text].info >> 24) & 0xff; /* sh_info's top byte: the register count */
-    k->barriers = (c.sec[text].flags >> 20) & 0x1f;
+    m->size = size;
+    {
+        /* (built in CPU memory and copied: the mapping is write-combined) */
+        u8 *b = calloc(1, size);
+        for (i = 0; i < m->c.nsec; i++)
+            if (m->secoff[i] != ~0ull && m->c.sec[i].type != CU_SHT_NOBITS)
+                memcpy(b + m->secoff[i], m->c.sec[i].data, m->c.sec[i].size);
+        if (symtab >= 0) {
+            m->syms = calloc(65536, sizeof *m->syms);
+            m->nsym = cubin_syms(&m->c, symtab, m->syms, 65536);
+            m->k = calloc(m->nsym ? m->nsym : 1, sizeof *m->k);
+            for (i = 0; i < m->c.nsec; i++) {
+                static struct cu_rela r[65536];
+                int nr, t;
+                struct cu_sec *sc = &m->c.sec[i];
+                if ((sc->type != CU_SHT_RELA && sc->type != CU_SHT_REL) || m->secoff[sc->info] == ~0ull)
+                    continue;
+                nr = cubin_relas(sc, r, 65536);
+                for (t = 0; t < nr; t++) {
+                    const struct cu_sym *y = &m->syms[r[t].sym];
+                    u64 a = y->value + r[t].addend, v;
+                    u8 *at = b + m->secoff[sc->info] + r[t].off;
+                    if (y->shndx && y->shndx < m->c.nsec && m->secoff[y->shndx] != ~0ull)
+                        a += m->va + m->secoff[y->shndx];
+                    if (r[t].type == 2) /* R_CUDA_64 */
+                        memcpy(at, &a, 8);
+                    else if (r[t].type == 1) { /* R_CUDA_32 */
+                        u32 w = (u32)a;
+                        memcpy(at, &w, 4);
+                    } else if (r[t].type == 0x38 || r[t].type == 0x39) { /* the low / high word of an absolute address */
+                        v = r[t].type == 0x38 ? (u32)a : (u32)(a >> 32);
+                        memcpy(at + 4, &v, 4);
+                    } else {
+                        free(b);
+                        return fail("relocation type 0x%x not done", r[t].type), (struct nvrm_module *)0;
+                    }
+                }
+            }
+        }
+        memcpy(m->cpu, b, size);
+        for (i = 0; i < m->c.nsec; i++) /* (relocated: bank 0's bytes are copied into each launch's from here) */
+            if (m->secoff[i] != ~0ull && m->c.sec[i].data)
+                memcpy(m->c.sec[i].data, b + m->secoff[i], m->c.sec[i].size);
+        free(b);
+    }
+    return m;
+}
+
+static int sym_of(const struct nvrm_module *m, const char *name)
+{
+    int j;
+    for (j = 0; j < m->nsym; j++)
+        if (m->syms[j].name && !strcmp(m->syms[j].name, name))
+            return j;
+    return -1;
+}
+
+int nvrm_module_global(struct nvrm_module *m, const char *name, nvrm_u64 *va, nvrm_u64 *size)
+{
+    int j = sym_of(m, name);
+    const struct cu_sym *y;
+    if (j < 0)
+        return -1;
+    y = &m->syms[j];
+    if (!y->shndx || y->shndx >= m->c.nsec || m->secoff[y->shndx] == ~0ull)
+        return -1;
+    *va = m->va + m->secoff[y->shndx] + y->value;
+    *size = y->size;
+    return 0;
+}
+
+/* the parameters' places from EIATTR_KPARAM_INFO: ordinal, offset (16 bits each), size in bits 18.. of the third word */
+static void kparams(struct nvrm_kernel *k, const struct cu_attr *a)
+{
+    u32 w1, w2;
+    unsigned ord, off, sz;
+    if (a->val < 12)
+        return;
+    memcpy(&w1, a->payload + 4, 4);
+    memcpy(&w2, a->payload + 8, 4);
+    ord = w1 & 0xffff, off = w1 >> 16, sz = w2 >> 18;
+    if (ord >= NVRM_MAXPARAMS)
+        return;
+    k->info.poff[ord] = off;
+    k->info.psz[ord] = sz;
+    if (ord + 1 > (unsigned)k->info.nparams)
+        k->info.nparams = (int)ord + 1;
+    if (off + sz > k->info.psize)
+        k->info.psize = off + sz;
+}
+
+struct nvrm_kernel *nvrm_module_kernel(struct nvrm_module *m, const char *name, char *why)
+{
+    struct nvrm_kernel *k;
+    char nm[300];
+    int i, text, kidx = sym_of(m, name);
+    why_buf = why;
+    if (kidx >= 0 && m->k[kidx])
+        return m->k[kidx];
+    snprintf(nm, sizeof nm, ".text.%s", name);
+    text = cubin_find(&m->c, nm);
+    if (text < 0 || kidx < 0)
+        return fail("no kernel %s in the module", name), (struct nvrm_kernel *)0;
+    k = calloc(1, sizeof *k);
+    k->image_va = m->va;
+    k->image = m->cpu;
+    k->prog_off = m->secoff[text];
+    k->prog_size = m->c.sec[text].size;
+    k->regs = (m->c.sec[text].info >> 24) & 0xff; /* sh_info's top byte: the register count */
+    k->barriers = (m->c.sec[text].flags >> 20) & 0x1f;
     k->shmem = 0x400;
     k->slm = 0;
     k->cb0size = 0x380;
-    if (symtab >= 0) {
-        syms = calloc(4096, sizeof *syms);
-        nsym = cubin_syms(&c, symtab, syms, 4096);
-        for (j = 0; j < nsym; j++)
-            if (syms[j].name && !strcmp(syms[j].name, name))
-                kidx = j;
-        /* relocations into the image: the absolute addresses of symbols */
-        for (i = 0; i < c.nsec; i++) {
-            struct cu_rela r[256];
-            int nr, t;
-            u8 *at;
-            if ((c.sec[i].type != CU_SHT_RELA && c.sec[i].type != CU_SHT_REL) || secoff[c.sec[i].info] == ~0ull)
-                continue;
-            nr = cubin_relas(&c.sec[i], r, 256);
-            for (t = 0; t < nr; t++) {
-                u64 a = syms[r[t].sym].value + r[t].addend, v;
-                if (syms[r[t].sym].shndx && secoff[syms[r[t].sym].shndx] != ~0ull)
-                    a += k->image_va + secoff[syms[r[t].sym].shndx];
-                at = k->image + secoff[c.sec[i].info] + r[t].off;
-                if (r[t].type == 2)
-                    memcpy(at, &a, 8);
-                else if (r[t].type == 0x38 || r[t].type == 0x39) {
-                    v = r[t].type == 0x38 ? (u32)a : (u32)(a >> 32);
-                    memcpy(at + 4, &v, 4);
-                } else
-                    return fail("relocation type 0x%x not done", r[t].type), (struct nvrm_kernel *)0;
-            }
-        }
-    }
-    for (i = 0; i < c.nsec; i++) {
-        struct cu_sec *s = &c.sec[i];
-        const char *sn = s->name ? s->name : "";
-        if (!strncmp(sn, ".nv.shared.", 11) && !strcmp(sn + 11, name))
-            k->shmem = (0x400 + s->size + 127) & ~127u;
-        else if (!strncmp(sn, ".nv.constant", 12)) {
+    for (i = 0; i < m->c.nsec; i++) {
+        struct cu_sec *sc = &m->c.sec[i];
+        const char *sn = sc->name ? sc->name : "";
+        if (!strncmp(sn, ".nv.shared.", 11) && !strcmp(sn + 11, name)) {
+            k->info.static_shared = (u32)sc->size;
+            k->shmem = (0x400 + sc->size + 127) & ~127u;
+        } else if (!strncmp(sn, ".nv.constant", 12)) {
             char *e;
             int idx = (int)strtol(sn + 12, &e, 10);
-            if (*e != '.' || strcmp(e + 1, name))
-                if (*e) /* (.nv.constantN without a kernel: the module's own bank) */
-                    continue;
-            if (idx == 0) {
-                k->cb0size = s->size > k->cb0size ? (u32)s->size : k->cb0size;
-                if (s->data)
-                    memcpy(k->cb0init, s->data, s->size < 0x380 ? s->size : 0x380);
-            } else if (k->ncb < 8 && secoff[i] != ~0ull) {
+            if (*e == '.' && strcmp(e + 1, name))
+                continue; /* (another kernel's bank) */
+            if (idx == 0 && *e == '.') {
+                k->cb0size = sc->size > k->cb0size ? (u32)sc->size : k->cb0size;
+                if (sc->data)
+                    memcpy(k->cb0init, sc->data, sc->size < sizeof k->cb0init ? sc->size : sizeof k->cb0init);
+            } else if (idx && k->ncb < 8 && m->secoff[i] != ~0ull) {
                 k->cb[k->ncb].idx = idx;
-                k->cb[k->ncb].off = secoff[i];
-                k->cb[k->ncb].size = s->size;
+                k->cb[k->ncb].off = m->secoff[i];
+                k->cb[k->ncb].size = sc->size;
                 k->ncb++;
             }
         } else if (!strcmp(sn, ".nv.info") || (!strncmp(sn, ".nv.info.", 9) && !strcmp(sn + 9, name))) {
-            struct cu_attr a[512];
-            int na = cubin_attrs(s, a, 512), t;
+            static struct cu_attr a[4096];
+            int na = cubin_attrs(sc, a, 4096), t;
             for (t = 0; t < na; t++) {
                 u32 w0 = 0, w1 = 0;
                 if (a[t].fmt == 4 && a[t].val >= 8) {
@@ -899,21 +1206,70 @@ struct nvrm_kernel *nvrm_load(struct nvrm_dev *d, const void *img, size_t len, c
                 }
                 if (a[t].attr == 0x2f && (int)w0 == kidx)
                     k->regs = w1;
-                else if ((a[t].attr == 0x12 || a[t].attr == 0x11) && (int)w0 == kidx &&
-                         w1 > k->slm)
+                else if ((a[t].attr == 0x12 || a[t].attr == 0x11) && (int)w0 == kidx && w1 > k->slm)
                     k->slm = w1;
+                else if (a[t].attr == 0x17 && a[t].fmt == 4 && sn[8] == '.') /* EIATTR_KPARAM_INFO */
+                    kparams(k, &a[t]);
             }
         }
     }
     k->slm = (k->slm + 15) & ~15u;
-    if (k->slm > 0x400)
-        return fail("%s: %u bytes of stack a thread, the spike reserves 0x400", name, k->slm), (struct nvrm_kernel *)0;
+    /* (the stack starts 0x240 below the top of a thread's local memory: c[0x0][0x37c] = 0xfffdc0) */
+    if (k->slm + 0x240 > m->d->lmem_slm && lmem_grow(m->d, k->slm + 0x240))
+        return 0;
     if (!k->regs)
         k->regs = 32;
-    free(syms);
-    free(secoff);
-    cubin_free(&c);
+    k->regs = (k->regs + 7) & ~7u; /* (as libcuda's QMDs: in eights) */
+    k->info.regs = k->regs;
+    k->info.local = k->slm;
+    k->info.max_threads = 65536 / (k->regs * 32 > 256 ? ((k->regs * 32 + 255) & ~255u) : 256) / 4 * 4 * 32;
+    if (k->info.max_threads > 1024)
+        k->info.max_threads = 1024;
+    k->info.max_dynamic = 48 * 1024 - k->info.static_shared;
+    m->k[kidx] = k;
     return k;
+}
+
+const struct nvrm_kinfo *nvrm_kernel_info(struct nvrm_kernel *k) { return &k->info; }
+void nvrm_kernel_set_max_dynamic(struct nvrm_kernel *k, unsigned bytes) { k->info.max_dynamic = bytes; }
+
+/* more local memory: slm bytes a thread (rounded up to KiB), once all work so far is done */
+static int lmem_grow(struct nvrm_dev *d, u64 slm)
+{
+    struct nvrm_graph *g = nvrm_graph_pause(d);
+    struct chan *c = &d->cc;
+    u64 old = d->lmem_va, per, size, va = 0;
+    slm = (slm + 0x3ff) & ~0x3ffull;
+    per = ((slm * 32 + 0x1ff) & ~0x1ffull) * d->warps_per_sm * d->sm_per_tpc;
+    per = (per + 0x7fff) & ~0x7fffull;
+    size = per * d->tpc_per_gpc * d->gpcs;
+    nvrm_sync(d);
+    if (!nvrm_alloc(d, size, NVRM_VRAM, &va) && !va) {
+        if (g)
+            nvrm_graph_resume(d, g);
+        return -1;
+    }
+    nvrm_free(d, old);
+    d->lmem_va = va, d->lmem_per_tpc = per, d->lmem_size = size, d->lmem_slm = slm;
+    pb_room(d, c, 16);
+    mth(c, SUBC_COMPUTE, NVC6C0_SET_SHADER_LOCAL_MEMORY_A, 2);
+    pb_put(c, (u32)(va >> 32));
+    pb_put(c, (u32)va);
+    mth(c, SUBC_COMPUTE, NVC6C0_SET_SHADER_LOCAL_MEMORY_NON_THROTTLED_A, 3);
+    pb_put(c, (u32)(per >> 32));
+    pb_put(c, (u32)per);
+    pb_put(c, 0xff);
+    nvrm_submit(d);
+    if (g)
+        nvrm_graph_resume(d, g);
+    return 0;
+}
+
+/* (the spike's: a module of the cubin, and its kernel) */
+struct nvrm_kernel *nvrm_load(struct nvrm_dev *d, const void *img, size_t len, const char *name, char *why)
+{
+    struct nvrm_module *m = nvrm_module_load(d, img, len, why);
+    return m ? nvrm_module_kernel(m, name, why) : 0;
 }
 
 /* the QMD (V05_00): fields by bit range */
@@ -930,21 +1286,36 @@ static void qf(u8 *q, int hi, int lo, u64 v)
 int nvrm_launch(struct nvrm_dev *d, struct nvrm_kernel *k, const unsigned grid[3], const unsigned block[3],
                 const void *params, unsigned psize)
 {
+    return nvrm_launch_dyn(d, k, grid, block, 0, params, psize);
+}
+
+int nvrm_launch_dyn(struct nvrm_dev *d, struct nvrm_kernel *k, const unsigned grid[3], const unsigned block[3],
+                    unsigned dyn, const void *params, unsigned psize)
+{
+    u32 shmem = (k->shmem + dyn + 127) & ~127u;
     struct chan *c = &d->cc;
     u8 *q;
     u32 *cb;
     u64 qva, cbva, prog = k->image_va + k->prog_off, cbsize;
     unsigned smem_cfg;
     int i;
-    if (0x380 + psize > QMD_SLOT - 512)
-        return fail("parameters of %u bytes", psize);
+    if (0x380 + psize > QMD_SLOT - 512 || k->cb0size > QMD_SLOT - 512)
+        return fail("parameters of %u bytes (bank 0 of %u)", psize, k->cb0size);
     u8 *slot;
     struct chan *pc = c; /* where the commands go: the channel's buffer, or a graph's being captured */
     q = d->build;
     if (d->cap) {
         struct nvrm_graph *g = d->cap;
-        if (g->qpos + QMD_SLOT > g->qcap)
-            return fail("graph full: %d launches", g->n);
+        if (g->qpos + QMD_SLOT > g->qcap) {
+            u32 h;
+            if (g->nchunk == 4096 || !(g->qmd = nvrm_alloc(d, GRAPH_CHUNK, NVRM_VRAM_MAPPED, &g->qmdva)))
+                return fail("graph of %d launches: no more room", g->n);
+            g->chunk[g->nchunk++] = g->qmdva;
+            g->qpos = 0, g->qcap = GRAPH_CHUNK;
+            (void)h;
+        }
+        if (g->ch.pbpos + 64 > 65536 / 4)
+            return fail("graph of %d launches: its command buffer is full", g->n);
         slot = g->qmd + g->qpos;
         qva = g->qmdva + g->qpos;
         g->qpos += QMD_SLOT;
@@ -954,8 +1325,11 @@ int nvrm_launch(struct nvrm_dev *d, struct nvrm_kernel *k, const unsigned grid[3
         static unsigned stride;
         if (!stride)
             stride = getenv("NVRM_QSTRIDE") ? (unsigned)atoi(getenv("NVRM_QSTRIDE")) : QMD_SLOT;
-        if (d->qmdpos + 65536 > QMD_RING)
-            d->qmdpos = 0; /* (the spike: launches in flight stay under QMD_RING / QMD_SLOT) */
+        if (d->qmdpos + 65536 > QMD_RING) { /* (round the ring: all of it done first) */
+            nvrm_submit(d);
+            wait_sem(d, c->sem, c->value, 600000);
+            d->qmdpos = 0;
+        }
         slot = d->qmd + d->qmdpos;
         qva = d->qmdva + d->qmdpos;
         d->qmdpos += stride;
@@ -963,24 +1337,29 @@ int nvrm_launch(struct nvrm_dev *d, struct nvrm_kernel *k, const unsigned grid[3
     cb = (u32 *)(q + 512);
     cbva = qva + 512;
     memset(q, 0, 384);
-    memcpy(cb, k->cb0init, 0x380);
+    memcpy(cb, k->cb0init, k->cb0size > 0x380 && k->cb0size <= QMD_SLOT - 512 ? k->cb0size : 0x380);
     cb[188] = (u32)SHARED_WINDOW, cb[189] = (u32)(SHARED_WINDOW >> 32);
     cb[190] = (u32)LOCAL_WINDOW, cb[191] = (u32)(LOCAL_WINDOW >> 32);
     cb[0x360 / 4] = block[0], cb[0x364 / 4] = block[1], cb[0x368 / 4] = block[2];
     cb[0x370 / 4] = grid[0], cb[0x374 / 4] = grid[1], cb[0x378 / 4] = grid[2];
     cb[223] = 0xfffdc0;
+    for (i = 0; i < k->ncb; i++)
+        if (k->cb[i].idx == 3) { /* (the base of bank 3, the constants: cvta.const adds it) */
+            u64 a = k->image_va + k->cb[i].off;
+            cb[0x120 / 4] = (u32)a, cb[0x124 / 4] = (u32)(a >> 32);
+        }
     memcpy((u8 *)cb + 0x380, params, psize);
-    cbsize = (0x380 + psize + 255) & ~255u;
+    cbsize = (0x380 + psize + 15) & ~15u; /* (as libcuda: the bank as long as it is, in 16-byte units) */
     if (cbsize < k->cb0size)
-        cbsize = (k->cb0size + 255) & ~255u;
-    smem_cfg = (k->shmem <= 32768 ? 32 : k->shmem <= 65536 ? 64 : 100) * 1024 / 4096 + 1;
+        cbsize = (k->cb0size + 15) & ~15u;
+    smem_cfg = (shmem <= 32768 ? 32 : shmem <= 65536 ? 64 : 100) * 1024 / 4096 + 1;
     qf(q, 471, 468, 5);            /* QMD_MAJOR_VERSION */
     qf(q, 153, 151, 2);            /* QMD_TYPE GRID_CTA */
     qf(q, 149, 144, 0x3f);         /* QMD_GROUP_ID */
     qf(q, 1136, 1128, k->regs);    /* REGISTER_COUNT */
     qf(q, 1141, 1137, k->barriers ? k->barriers : 1); /* BARRIER_COUNT */
-    qf(q, 1162, 1152, k->shmem >> 7); /* SHARED_MEMORY_SIZE_SHIFTED7 */
-    qf(q, 1215, 1200, 0x400 >> 4); /* SHADER_LOCAL_MEMORY_HIGH_SIZE_SHIFTED4 (what lmem was sized for) */
+    qf(q, 1162, 1152, shmem >> 7); /* SHARED_MEMORY_SIZE_SHIFTED7 */
+    qf(q, 1215, 1200, d->lmem_slm >> 4); /* SHADER_LOCAL_MEMORY_HIGH_SIZE_SHIFTED4 (what lmem is sized for) */
     {
         static int inv = -1, mb = -1;
         if (inv < 0)
@@ -1043,6 +1422,7 @@ int nvrm_launch(struct nvrm_dev *d, struct nvrm_kernel *k, const unsigned grid[3
         qf(q, 1394 + j * 64, 1376 + j * 64, a >> 38);
         qf(q, 1407 + j * 64, 1395 + j * 64, (k->cb[i].size + 15) >> 4);
         qf(q, 1856 + j * 4, 1856 + j * 4, 1);
+        qf(q, 1859 + j * 4, 1859 + j * 4, 1); /* INVALIDATE (__constant__ data written between launches) */
     }
     if (getenv("NVRM_QF")) { /* (experiments: NVRM_QF=hi:lo:value,... set QMD fields last) */
         const char *e = getenv("NVRM_QF");
@@ -1090,12 +1470,16 @@ int nvrm_launch(struct nvrm_dev *d, struct nvrm_kernel *k, const unsigned grid[3
     memcpy(slot, q, 512 + cbsize);
     memcpy(d->prev_shadow, q, 384);
     d->prev_qmd = slot;
+    /* eager (mcuda): submitted now when the GPU has nothing else to do, else with those that come while it works */
+    if (!d->cap && d->eager && (++d->pending >= 64 || *c->sem >= c->value))
+        nvrm_submit(d);
     return 0;
 }
 
 nvrm_u64 nvrm_submit(struct nvrm_dev *d)
 {
     struct chan *c = &d->cc;
+    d->pending = 0;
     pb_room(d, c, 16);
     c->value++;
     sem_release(c, c->semva, c->value);
@@ -1109,15 +1493,12 @@ nvrm_u64 nvrm_submit(struct nvrm_dev *d)
 struct nvrm_graph *nvrm_graph_begin(struct nvrm_dev *d, int max_launches)
 {
     struct nvrm_graph *g = calloc(1, sizeof *g);
-    u32 h;
     if (!g)
         return 0;
     if (d->prev_qmd) /* (what was launched before goes first, on its own) */
         nvrm_submit(d);
-    g->qcap = (u32)max_launches * QMD_SLOT;
-    if (!(g->qmd = alloc_h(d, g->qcap, NVRM_VRAM_MAPPED, &g->qmdva, &h, 2u << 23)))
-        return free(g), (struct nvrm_graph *)0;
-    if (!(g->ch.pb = alloc_h(d, 65536, NVRM_HOST, &g->ch.pbva, &h, 0)))
+    (void)max_launches;
+    if (!(g->ch.pb = nvrm_alloc(d, 65536, NVRM_HOST, &g->ch.pbva)))
         return free(g), (struct nvrm_graph *)0;
     d->cap = g;
     return g;
@@ -1141,14 +1522,12 @@ nvrm_u64 nvrm_graph_launch(struct nvrm_dev *d, struct nvrm_graph *g)
         nvrm_submit(d);
     if (c->pbpos != c->pbstart)
         kick(d, c);
-    while (*c->sem < g->last) /* (its commands are about to change: the last replay must have been read) */
-        ;
+    wait_sem(d, c->sem, g->last, 600000); /* (its commands are about to change: the last replay must have been read) */
     c->value++;
     g->ch.pb[g->vpos] = (u32)c->value;
     g->ch.pb[g->vpos + 1] = (u32)(c->value >> 32);
     if (c->put >= GPFIFO_ENTRIES - 2)
-        while (*c->sem < c->entval[(c->put - (GPFIFO_ENTRIES - 2)) % GPFIFO_ENTRIES])
-            ;
+        wait_sem(d, c->sem, c->entval[(c->put - (GPFIFO_ENTRIES - 2)) % GPFIFO_ENTRIES], 600000);
     c->entval[c->put % GPFIFO_ENTRIES] = c->value;
     c->ring[c->put % GPFIFO_ENTRIES] = g->ch.pbva | ((u64)g->ch.pbpos << 42) | (1ull << 41);
     c->put++;
@@ -1160,13 +1539,107 @@ nvrm_u64 nvrm_graph_launch(struct nvrm_dev *d, struct nvrm_graph *g)
     return c->value;
 }
 
-static int wait_sem(volatile u64 *s, u64 v, unsigned ms)
+void nvrm_graph_free(struct nvrm_dev *d, struct nvrm_graph *g)
+{
+    int i;
+    if (d->cap == g)
+        d->cap = 0;
+    if (g->last)
+        wait_sem(d, d->cc.sem, g->last, 600000);
+    for (i = 0; i < g->nchunk; i++)
+        nvrm_free(d, g->chunk[i]);
+    if (g->ch.pb)
+        nvrm_free(d, g->ch.pbva);
+    free(g);
+}
+
+void nvrm_set_eager(struct nvrm_dev *d, int on) { d->eager = on; }
+
+int nvrm_busy(struct nvrm_dev *d)
+{
+    if (!d->cap && (d->prev_qmd || d->cc.pbpos != d->cc.pbstart))
+        nvrm_submit(d);
+    return *d->cc.sem < d->cc.value;
+}
+
+nvrm_u64 nvrm_record(struct nvrm_dev *d, nvrm_u64 tsva)
+{
+    struct chan *c = d->cap ? &d->cap->ch : &d->cc;
+    if (!d->cap)
+        pb_room(d, c, 32);
+    if (tsva) { /* (the payload and the time it is written: 16 bytes) */
+        mth(c, 0, NVC56F_SEM_ADDR_LO, 5);
+        pb_put(c, (u32)tsva);
+        pb_put(c, (u32)(tsva >> 32));
+        pb_put(c, 1);
+        pb_put(c, 0);
+        pb_put(c, 1 | (1u << 20) | (1u << 24) | (1u << 25) /* RELEASE_TIMESTAMP */);
+    }
+    if (d->cap) {
+        d->prev_qmd = 0; /* (what comes after waits for what came before: a launch of its own, not a dependent QMD) */
+        return 0;
+    }
+    return nvrm_submit(d);
+}
+
+struct nvrm_graph *nvrm_graph_pause(struct nvrm_dev *d)
+{
+    struct nvrm_graph *g = d->cap;
+    if (!g)
+        return 0;
+    g->sprev = d->prev_qmd;
+    memcpy(g->sshadow, d->prev_shadow, 384);
+    d->prev_qmd = 0;
+    d->cap = 0;
+    return g;
+}
+
+void nvrm_graph_resume(struct nvrm_dev *d, struct nvrm_graph *g)
+{
+    if (d->prev_qmd)
+        nvrm_submit(d);
+    d->prev_qmd = g->sprev;
+    memcpy(d->prev_shadow, g->sshadow, 384);
+    d->cap = g;
+}
+
+int nvrm_sync(struct nvrm_dev *d)
+{
+    struct nvrm_graph *g = nvrm_graph_pause(d);
+    int r = 0;
+    if (d->prev_qmd || d->cc.pbpos != d->cc.pbstart)
+        nvrm_submit(d);
+    if (wait_sem(d, d->cc.sem, d->cc.value, 600000))
+        r = d->fault ? -1 : fail("compute channel: not done in 10 minutes (%llu of %llu)", *d->cc.sem, d->cc.value);
+    else if (wait_sem(d, d->dc.sem, d->dc.value, 600000))
+        r = d->fault ? -1 : fail("copy channel: not done");
+    if (g)
+        nvrm_graph_resume(d, g);
+    return r;
+}
+
+/* the channels' error notifier: what RM writes when one of them faults (NvNotification: time, info32, info16, status) */
+static int faulted(struct nvrm_dev *d)
+{
+    volatile u32 *n = d->note;
+    if (!n || !(n[2] | n[3]))
+        return 0;
+    if (!d->fault)
+        d->fault = 1, fail("the GPU stopped the channel: error 0x%x (info16 0x%x, status 0x%x)", n[2], n[3] & 0xffff, n[3] >> 16);
+    return 1;
+}
+
+int nvrm_fault(struct nvrm_dev *d) { return faulted(d); }
+
+static int wait_sem(struct nvrm_dev *d, volatile u64 *s, u64 v, unsigned ms)
 {
     struct timespec t0, t;
     unsigned spins = 0;
     clock_gettime(CLOCK_MONOTONIC, &t0);
     while (*s < v) {
         if (++spins % 4096 == 0) {
+            if (faulted(d))
+                return -1;
             clock_gettime(CLOCK_MONOTONIC, &t);
             if ((t.tv_sec - t0.tv_sec) * 1000 + (t.tv_nsec - t0.tv_nsec) / 1000000 > ms)
                 return -1;
@@ -1175,9 +1648,9 @@ static int wait_sem(volatile u64 *s, u64 v, unsigned ms)
     return 0;
 }
 
-int nvrm_wait(struct nvrm_dev *d, nvrm_u64 v, unsigned ms) { return wait_sem(d->cc.sem, v, ms); }
+int nvrm_wait(struct nvrm_dev *d, nvrm_u64 v, unsigned ms) { return wait_sem(d, d->cc.sem, v, ms); }
 nvrm_u64 nvrm_done(struct nvrm_dev *d) { return *d->cc.sem; }
-int nvrm_copy_wait(struct nvrm_dev *d, nvrm_u64 v, unsigned ms) { return wait_sem(d->dc.sem, v, ms); }
+int nvrm_copy_wait(struct nvrm_dev *d, nvrm_u64 v, unsigned ms) { return wait_sem(d, d->dc.sem, v, ms); }
 
 nvrm_u64 nvrm_copy(struct nvrm_dev *d, nvrm_u64 dst, nvrm_u64 src, nvrm_u64 n)
 {

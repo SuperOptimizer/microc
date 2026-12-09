@@ -15,6 +15,18 @@ typedef unsigned long long nvrm_u64;
 
 struct nvrm_dev;
 struct nvrm_kernel;
+struct nvrm_module;
+
+#define NVRM_MAXPARAMS 256
+#define NVRM_STACK 0x400 /* bytes of stack a thread can have (local memory is sized for it) */
+
+/* what a kernel of a module is */
+struct nvrm_kinfo {
+    int nparams;
+    unsigned psize;                     /* bytes of parameters */
+    unsigned short poff[NVRM_MAXPARAMS], psz[NVRM_MAXPARAMS]; /* each one's offset and size */
+    unsigned regs, local, static_shared, max_threads, max_dynamic;
+};
 
 /* memory kinds */
 enum {
@@ -23,6 +35,7 @@ enum {
     NVRM_HOST = 2         /* system memory (pinned) the device reads and writes; cached on the CPU */
 };
 
+/* memory kinds: also 3 for host memory registered (nvrm_range) */
 /* The device of ordinal i (0 when it opens, -1 with why, 256 bytes). */
 int nvrm_open(int i, struct nvrm_dev **d, char *why);
 void nvrm_close(struct nvrm_dev *d);
@@ -33,13 +46,39 @@ const char *nvrm_desc(struct nvrm_dev *d);
    *va 0 when it fails. */
 void *nvrm_alloc(struct nvrm_dev *d, size_t size, int kind, nvrm_u64 *va);
 
-/* A kernel of a cubin (sm_120: our own SASS or ptxas's), loaded into device memory. 0 when it fails (why). */
+int nvrm_free(struct nvrm_dev *d, nvrm_u64 va);
+/* the caller's host memory, for the GPU at the same address (page-aligned outward) */
+int nvrm_host_register(struct nvrm_dev *d, void *p, size_t size);
+int nvrm_host_unregister(struct nvrm_dev *d, void *p);
+/* the allocation that holds address p: 0, or -1 */
+int nvrm_range(nvrm_u64 p, nvrm_u64 *base, nvrm_u64 *size, int *kind, struct nvrm_dev **d);
+/* device memory: total and free bytes */
+int nvrm_mem_info(struct nvrm_dev *d, nvrm_u64 *total, nvrm_u64 *free_);
+/* SMs, PCI bus / device / domain, memory bus width, L2 bytes */
+int nvrm_props(struct nvrm_dev *d, int *sms, int *bus, int *devno, int *domain, int *buswidth, int *l2);
+void nvrm_uuid(struct nvrm_dev *d, unsigned char uuid[16]);
+const char *nvrm_name(struct nvrm_dev *d);
+int nvrm_count(void); /* the GPUs this process can open */
+void nvrm_cc(struct nvrm_dev *d, int *major, int *minor);
+/* 1: [p, p + n) is in one allocation that the GPU of d sees */
+int nvrm_mapped(struct nvrm_dev *d, nvrm_u64 p, nvrm_u64 n);
+
+/* A module: a cubin (sm_120: our own SASS or ptxas's) loaded into device memory. 0 when it fails (why). */
+struct nvrm_module *nvrm_module_load(struct nvrm_dev *d, const void *cubin, size_t len, char *why);
+struct nvrm_kernel *nvrm_module_kernel(struct nvrm_module *m, const char *name, char *why);
+int nvrm_module_global(struct nvrm_module *m, const char *name, nvrm_u64 *va, nvrm_u64 *size);
+const struct nvrm_kinfo *nvrm_kernel_info(struct nvrm_kernel *k);
+void nvrm_kernel_set_max_dynamic(struct nvrm_kernel *k, unsigned bytes);
+/* (a module of one cubin and its kernel `name`) */
 struct nvrm_kernel *nvrm_load(struct nvrm_dev *d, const void *cubin, size_t len, const char *name, char *why);
 
 /* Puts a launch into the command buffer being built (nothing goes to the GPU until nvrm_submit): grid and block
    in three dimensions, the parameters' bytes as the kernel takes them (laid out as in .param space). */
 int nvrm_launch(struct nvrm_dev *d, struct nvrm_kernel *k, const unsigned grid[3], const unsigned block[3],
                 const void *params, unsigned psize);
+/* the same with dynamic shared memory */
+int nvrm_launch_dyn(struct nvrm_dev *d, struct nvrm_kernel *k, const unsigned grid[3], const unsigned block[3],
+                    unsigned dyn_shared, const void *params, unsigned psize);
 /* Sends what was put since the last submit as one GPFIFO entry, a semaphore release after it; returns the value the
    semaphore will hold once it is done (> 0). */
 nvrm_u64 nvrm_submit(struct nvrm_dev *d);
@@ -54,9 +93,27 @@ struct nvrm_graph;
 struct nvrm_graph *nvrm_graph_begin(struct nvrm_dev *d, int max_launches);
 int nvrm_graph_end(struct nvrm_dev *d, struct nvrm_graph *g);
 nvrm_u64 nvrm_graph_launch(struct nvrm_dev *d, struct nvrm_graph *g);
+void nvrm_graph_free(struct nvrm_dev *d, struct nvrm_graph *g);
+/* work that is not the capture's, while one goes on: pause (the graph, or 0 if none), the work, resume */
+struct nvrm_graph *nvrm_graph_pause(struct nvrm_dev *d);
+void nvrm_graph_resume(struct nvrm_dev *d, struct nvrm_graph *g);
 
-/* copy engine: n bytes from src to dst (device addresses), on the copy channel; returns its semaphore value */
+/* copy engine: n bytes from src to dst (device addresses), on the copy channel; returns its semaphore value.
+   Not ordered with the launches (mcuda copies with kernels of its own, on the compute channel). */
 nvrm_u64 nvrm_copy(struct nvrm_dev *d, nvrm_u64 dst, nvrm_u64 src, nvrm_u64 n);
 int nvrm_copy_wait(struct nvrm_dev *d, nvrm_u64 v, unsigned timeout_ms);
+
+/* Eager submission (mcuda): a launch is submitted at once when the GPU is idle, else with the next ones (at most 64) */
+void nvrm_set_eager(struct nvrm_dev *d, int on);
+/* 1 while work submitted is not done (what was launched and not yet submitted is submitted) */
+int nvrm_busy(struct nvrm_dev *d);
+/* 1 when the GPU has stopped the channels (a fault: illegal address, trap...); the error in why */
+int nvrm_fault(struct nvrm_dev *d);
+/* What was launched so far, submitted: the compute semaphore value that says it is done (nvrm_done). tsva: a 16-byte
+   place in GPU-visible memory where the GPU writes 1 and its time in ns as it gets there, or 0. While a graph is
+   captured: the timestamp is a part of it, 0 returned. */
+nvrm_u64 nvrm_record(struct nvrm_dev *d, nvrm_u64 tsva);
+/* all the work so far, done */
+int nvrm_sync(struct nvrm_dev *d);
 
 #endif

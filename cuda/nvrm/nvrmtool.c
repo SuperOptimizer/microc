@@ -55,6 +55,14 @@ static int open_dev(int gpu, struct nvrm_dev **d)
         return -1;
     }
     printf("nvrm_open                 %9.3f ms  %s\n", (now() - t0) * 1e3, nvrm_desc(*d));
+    {
+        int sms, bus, dv, dom, bw, l2;
+        nvrm_u64 tot = 0, fr = 0;
+        nvrm_props(*d, &sms, &bus, &dv, &dom, &bw, &l2);
+        nvrm_mem_info(*d, &tot, &fr);
+        printf("  %s: %d SMs, PCI %04x:%02x:%02x, %d-bit memory, L2 %d KiB, %llu of %llu MiB free\n", nvrm_name(*d), sms, dom, bus,
+               dv, bw, l2 >> 10, fr >> 20, tot >> 20);
+    }
     return 0;
 }
 

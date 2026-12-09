@@ -18,7 +18,8 @@
 
 __device__ static unsigned sm_addr(const void *p) { return (unsigned)__cvta_generic_to_shared(p); }
 
-__global__ void k_tmap(const CUtensorMap *tm, const CUtensorMap *ts, unsigned char *out, int c0, int c1, int c2, int bytes, int late)
+__global__ void k_tmap(const CUtensorMap *tm, const CUtensorMap *ts, unsigned char *out, int c0, int c1, int c2, int bytes, int late,
+                       int s0, int s1, int s2)
 {
     extern __shared__ __align__(1024) unsigned char sm[];
     __shared__ __align__(8) unsigned long long bar;
@@ -45,7 +46,7 @@ __global__ void k_tmap(const CUtensorMap *tm, const CUtensorMap *ts, unsigned ch
     if (threadIdx.x == 0) {
         asm volatile("fence.proxy.async.shared::cta;");
         asm volatile("cp.async.bulk.tensor.3d.global.shared::cta.tile.bulk_group [%0, {%1, %2, %3}], [%4];"
-                     ::"l"(ts), "r"(c0), "r"(c1), "r"(c2), "r"(s) : "memory");
+                     ::"l"(ts), "r"(s0), "r"(s1), "r"(s2), "r"(s) : "memory");
         asm volatile("cp.async.bulk.commit_group;");
         asm volatile("cp.async.bulk.wait_group 0;");
     }
@@ -88,7 +89,7 @@ int main(void)
     uint16_t *dg, *ds;
     unsigned char *dout, got[8192], want[8192], *dbi, *dbo;
     CUtensorMap *dtm;
-    int bad = 0, sw, late, i, j, k, t;
+    int bad = 0, sw, late, i, j, k, t, st[3];
     static const int cs[][3] = {{0, 0, 0}, {24, -1, 2}, {-8, 5, -1}};
     if (cudaGetDriverEntryPointByVersion("cuTensorMapEncodeTiled", (void **)&enc, 12000, cudaEnableDefault, &qr) || !enc) {
         printf("no cuTensorMapEncodeTiled\n");
@@ -120,7 +121,13 @@ int main(void)
                 cudaMemcpy(dtm, m, sizeof m, cudaMemcpyHostToDevice);
                 cudaMemset(ds, 0, sizeof host);
                 cudaMemset(dout, 0xee, 8192);
-                k_tmap<<<1, 64, 8192>>>(dtm, dtm + 1, dout, cs[t][0], cs[t][1], cs[t][2], (int)bytes, late);
+                /* the store's box: its corner at or above 0, its innermost coordinate a multiple of 16 bytes (past the tensor's
+                   end is fine) - a store at a coordinate below 0, or at an innermost one not 16-byte aligned, faults on the
+                   B300 ("an illegal instruction", nvcc's code as well as ours) */
+                st[0] = cs[t][0] < 0 ? 0 : cs[t][0] & ~7;
+                st[1] = cs[t][1] < 0 ? 0 : cs[t][1];
+                st[2] = cs[t][2] < 0 ? 0 : cs[t][2];
+                k_tmap<<<1, 64, 8192>>>(dtm, dtm + 1, dout, cs[t][0], cs[t][1], cs[t][2], (int)bytes, late, st[0], st[1], st[2]);
                 if (cudaDeviceSynchronize()) {
                     printf("launch: %s\n", cudaGetErrorString(cudaGetLastError()));
                     return 1;
@@ -132,13 +139,14 @@ int main(void)
                     for (j = 0; j < BOX1; j++)
                         for (i = 0; i < (int)box0; i++) {
                             int x = cs[t][0] + i, y = cs[t][1] + j, z = cs[t][2] + k, in = x >= 0 && x < D0 && y >= 0 && y < D1 && z >= 0 && z < D2;
+                            int sx = st[0] + i, sy = st[1] + j, sz = st[2] + k, sin = sx < D0 && sy < D1 && sz < D2;
                             unsigned a = ((k * BOX1 + j) * box0 + i) * 2;
                             uint16_t v = in ? host[(z * D1 + y) * P0 + x] : 0;
                             if (sw)
                                 a ^= (a >> 7 & ((16u << sw) / 16 - 1)) << 4;
                             memcpy(want + a, &v, 2);
-                            if (in)
-                                want_back[(z * D1 + y) * P0 + x] = v;
+                            if (sin)
+                                want_back[(sz * D1 + sy) * P0 + sx] = v;
                         }
                 if (memcmp(got, want, bytes)) {
                     for (i = 0; i < (int)bytes && got[i] == want[i]; i++)
@@ -150,7 +158,7 @@ int main(void)
                 if (memcmp(back, want_back, sizeof back)) {
                     for (i = 0; back[i] == want_back[i]; i++)
                         ;
-                    printf("store: swizzle %d box at (%d,%d,%d): element %d is %04x, not %04x\n", sw, cs[t][0], cs[t][1], cs[t][2], i,
+                    printf("store: swizzle %d box at (%d,%d,%d): element %d is %04x, not %04x\n", sw, st[0], st[1], st[2], i,
                            back[i], want_back[i]);
                     bad++;
                 }

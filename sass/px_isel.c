@@ -3867,6 +3867,49 @@ static void sel(struct is *s, const struct px_stmt *st)
                 fail(s, "a block-scaled matrix product with a thread selector: not selected yet", st);
                 return;
             }
+            if (SASS_SM10X && !strncmp(mm[k].fmt, "QMMA.16832.F32.", 15)) {
+                /* sm_100 / sm_103 have no fp8 mma.sync: as ptxas, each fp8 pair to f16 (F2FP.F16.Ex.UNPACK_B, exact)
+                   and two HMMA.16816.F32, k 0..15 then 16..31. a's register j holds k 4t..4t+3 of its row: its
+                   lower half (4t, 4t+1) is HMMA's k 2t, its upper half (4t+2, 4t+3) HMMA's 2t+8, b's likewise -
+                   the same order of k for both, so the sums are the same products */
+                static const char *const in4[] = {"^0", "@0x", "@0y", "@0z"};
+                const struct px_opnd *av = arg(s, st, 1), *bv = arg(s, st, 2);
+                const char *ta = mm[k].fmt + 15, *tb = mm[k].fmt + 20;
+                struct val ah[2], bh[2], d1;
+                int h, q;
+                char f[80];
+                if (!av || av->kind != PX_O_VEC || av->n != 4 || !bv || bv->kind != PX_O_VEC || bv->n != 2) {
+                    fail(s, "an fp8 matrix product whose operands are not vectors of registers", st);
+                    return;
+                }
+                for (j = 1; j <= 4; j++)
+                    if (av[j].kind != PX_O_REG || av[j].reg2 >= 0 || av[j].neg || (j <= 2 && (bv[j].kind != PX_O_REG || bv[j].reg2 >= 0 || bv[j].neg))) {
+                        fail(s, "an fp8 matrix product whose operands are not vectors of registers", st);
+                        return;
+                    }
+                c = gather(s, st, 3, 4);
+                if (c.kind == 3)
+                    return;
+                for (h = 0; h < 2; h++) {
+                    ah[h] = R(newv(s, PX_R_B128));
+                    bh[h] = R(newv(s, PX_R_B64));
+                    for (q = 0; q < 4; q++) {
+                        /* member q: a[2h + (q & 1)], its upper half for q >= 2 */
+                        sprintf(f, "F2FP.F16.%.4s.UNPACK_B %s, $1%s", ta, in4[q], q >= 2 ? ".H1" : "");
+                        E(s, f, 2, ah[h], R(s->rb + av[1 + 2 * h + (q & 1)].reg));
+                    }
+                    for (q = 0; q < 2; q++) {
+                        sprintf(f, "F2FP.F16.%.4s.UNPACK_B %s, $1%s", tb, q ? "@0h" : "^0", q ? ".H1" : "");
+                        E(s, f, 2, bh[h], R(s->rb + bv[1 + h].reg));
+                    }
+                }
+                d1 = R(newv(s, PX_R_B128));
+                E(s, "HMMA.16816.F32 @0, $1, $2, $3", 4, d1, ah[0], bh[0], c);
+                d = R(newv(s, PX_R_B128));
+                E(s, "HMMA.16816.F32 @0, $1, $2, $3", 4, d, ah[1], bh[1], d1);
+                scatter(s, st, 0, d);
+                return;
+            }
             a = gather(s, st, 1, mm[k].na);
             b = gather(s, st, 2, mm[k].nb);
             c = gather(s, st, 3, mm[k].nd);

@@ -52,6 +52,12 @@ if [ -x "$P" ]; then
     $CC $CU --cuda-arch=1030a -DKIND=4 -c tests/tc5/tma.cu -o $T/tma.o --ptx-out=$T/tma.ptx > $T/tma.log 2>&1 &&
         "$P" -arch=sm_103a $T/tma.ptx -o $T/tma.cubin >> $T/tma.log 2>&1 && ok || bad "tma.cu: $(tail -2 $T/tma.log)"
 fi
+# the fp8 mma.sync (no such instruction on sm_10x: f16 and HMMA there)
+if $CC $CU --cuda-arch=1030a -c tests/tc5/q8.cu -o $T/q8.o > $T/q8.log 2>&1 &&
+   $CC -static -o $T/q8 $T/q8.o -L$L -lcudart -lstdc++ -lpthread -lm >> $T/q8.log 2>&1; then
+    MCUDA_BACKEND=${BACKEND:-cpu} timeout ${SECS:-600} $T/q8 > $T/q8.out 2>&1
+    grep -q '^ok' $T/q8.out && ok || bad "q8: $(head -3 $T/q8.out)"
+else bad "q8 build: $(tail -2 $T/q8.log)"; fi
 # the arch check: tcgen05 is sm_100a..sm_11x's, the block-scaled mma.sync sm_120a's
 $CC $CU --cuda-arch=1200a -c tests/tc5/tc5.cu -o $T/x.o > $T/x.log 2>&1 && bad "sm_120a took tcgen05" ||
     { grep -q "needs sm_100a" $T/x.log && ok || bad "sm_120a: $(tail -1 $T/x.log)"; }

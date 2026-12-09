@@ -18,9 +18,11 @@ rm -rf $H && mkdir -p $H/cpu $H/gpu
 # the GPU's run time; its device library is PTX, made by programs of this machine (mklib.sh)
 sh cuda/hw/mklib.sh "$MCC" $D $H/lib.c
 hw=
+# (the own-SASS cache's key: a checksum of the assembler's sources, cuda/hw/sass.c)
+STAMP=$(cat sass/*.c sass/*.h sass/*.def cuda/hw/*.c cuda/hw/*.h | cksum | cut -d' ' -f1)
 for f in cuda/hw/*.c $H/lib.c; do
     o=$H/$(basename ${f%.*}).o
-    $CC -DMCUDA_LT_OWN -Icuda -Icuda/include -Icuda/hw -c $f -o $o
+    $CC -DMCUDA_LT_OWN -DMCUDA_SASS_STAMP=$STAMP -Icuda -Icuda/include -Icuda/hw -c $f -o $o
     hw="$hw $o"
 done
 # cublasLt's kernel: a unit of device code like a program's, without fused multiply-add (it rounds as the CPU's does)

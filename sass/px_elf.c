@@ -133,7 +133,7 @@ struct kern {
     int text, info, c0, shared; /* sections */
     int stext, sfn, sc0;        /* symbols */
     int ncall;                  /* calls of a function that is the driver's (vprintf) */
-    long psize, shsize;
+    long psize, shsize, shal;
 };
 
 /* a function that is the driver's: its address stands in bank 4 behind those of the global variables */
@@ -303,7 +303,7 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
         for (i = 0; i < mod[t]->nfn; i++)
             if (mod[t]->fn[i].defined && mod[t]->fn[i].entry) {
                 const struct px_func *f = &mod[t]->fn[i];
-                long po = 0, so = 0;
+                long po = 0, so = 0, xal = 1;
                 int anysh = 0;
                 k[nk].m = mod[t];
                 k[nk].f = f;
@@ -326,15 +326,26 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
                 for (j = 0; j < k[nk].code.n; j++)
                     k[nk].ncall += raw_is(&k[nk].code.in[j], 0x343);
                 nx += k[nk].ncall;
-                /* (the shared variables of the module, as px_isel places them; ones sized at launch add nothing) */
+                /* (the shared variables of the module, as px_isel places them; ones sized at launch add nothing, but they
+                   begin at a multiple of their alignment after the others (px_isel's shared_off), and the size given
+                   here must reach that, as ptxas's does: the driver puts the launch's bytes after it) */
+                k[nk].shal = 16;
                 for (j = 0; j < mod[t]->nvar; j++) {
                     const struct px_var *v = &mod[t]->var[j];
                     long sz = type_size(v->type) * (v->count ? (long)v->count : 1), al = v->align ? (long)v->align : type_size(v->type);
                     anysh = 1;
-                    if (strstr(v->space, ".extern"))
+                    if (!strstr(v->space, ".shared"))
                         continue;
+                    if (al > k[nk].shal)
+                        k[nk].shal = al;
+                    if (strstr(v->space, ".extern")) {
+                        if (al > xal)
+                            xal = al;
+                        continue;
+                    }
                     so = (so + al - 1) / al * al + sz;
                 }
+                so = (so + xal - 1) / xal * xal;
                 /* (with the 0x400 bytes below them that are the system's) */
                 k[nk].shsize = anysh ? (sm8x ? 0 : 0x400) + so : 0;
                 if (log)
@@ -367,7 +378,7 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
     if (szi)
         gi = new_sec(&e, "", ".nv.global.init", 1, 3, 8);
     for (i = 0; i < nk; i++)
-        k[i].shared = k[i].shsize ? new_sec(&e, ".nv.shared.", k[i].f->name, 8, 0x43, 16) : 0;
+        k[i].shared = k[i].shsize ? new_sec(&e, ".nv.shared.", k[i].f->name, 8, 0x43, (u64)k[i].shal) : 0;
     resv = sm8x ? 0 : new_sec(&e, "", ".nv.shared.reserved.0", 8, 3, 1);
     if (szb) {
         gb = new_sec(&e, "", ".nv.global", 8, 3, 8);

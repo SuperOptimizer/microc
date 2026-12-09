@@ -19,6 +19,7 @@
 #include "px_asm.h"
 #include "px_cc.h"
 #include "px_elf.h"
+#include "px_super.h"
 
 static char *slurp(const char *path, size_t *n)
 {
@@ -331,11 +332,12 @@ struct skern {
 static struct skern *sk;
 static int nsk;
 
-static int sass_code(const struct px_func *f, struct px_code *out, const char **err)
+static int sass_code(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err)
 {
     static char eb[400];
     struct skern *k = 0;
     int i, j, n = 0, *labpos;
+    (void)m;
     for (i = 0; i < nsk; i++)
         if (!strcmp(sk[i].name, f->name))
             k = &sk[i];
@@ -496,6 +498,15 @@ static int sass_main(char **argv)
     return 0;
 }
 
+static int dry_timer(void *ctx, const unsigned char *img, size_t len, double *us)
+{
+    static unsigned long x = 12345;
+    (void)ctx, (void)img, (void)len;
+    x = x * 6364136223846793005ul + 1442695040888963407ul;
+    *us = 1e-3 * (1.0 + (double)(x >> 40) / (double)(1ul << 24));
+    return 0;
+}
+
 static int isel_main(int argc, char **argv)
 {
     int a, i, j, quiet = getenv("PX_QUIET") != 0, sv = !strcmp(argv[1], "missing");
@@ -619,6 +630,56 @@ int main(int argc, char **argv)
             return 2;
         }
         printf("%d kernels\n", r);
+        return 0;
+    }
+    if (argc >= 4 && !strcmp(argv[1], "superdry")) {
+        /* pxtool superdry KERNEL FILE.ptx...: the whole search with a timer that runs nothing (every candidate is
+           made: a test of the search's own code) */
+        const char *tx[64];
+        size_t n;
+        char why[256];
+        int nt = 0, r;
+        struct px_super_opt so;
+        struct px_super_res res;
+        for (a = 3; a < argc && nt < 64; a++)
+            if (!(tx[nt++] = slurp(argv[a], &n))) {
+                fprintf(stderr, "pxtool: cannot read %s\n", argv[a]);
+                return 2;
+            }
+        read_libs();
+        memset(&so, 0, sizeof so);
+        so.secs = 1, so.chains = 2, so.knobs = 1, so.ctl = 1, so.seed = 1, so.verbose = 1;
+        why[0] = 0;
+        r = px_super(tx, nt, argv[2], &so, dry_timer, 0, &res, why);
+        printf("px_super: %d (%s), %d tried, best %s\n", r, why, res.tried, res.label);
+        return r != 0;
+    }
+    if (argc >= 6 && !strcmp(argv[1], "super")) {
+        /* pxtool super OUT.cubin KERNEL SECS FILE.ptx...: the superoptimiser's static part (px_super.c): KERNEL's code
+           reordered by annealing for SECS against the cost model, into a cubin */
+        const char *tx[64];
+        size_t on, n;
+        unsigned char *o;
+        char why[256];
+        FILE *fo;
+        double b, af;
+        int nt = 0;
+        for (a = 5; a < argc && nt < 64; a++)
+            if (!(tx[nt++] = slurp(argv[a], &n))) {
+                fprintf(stderr, "pxtool: cannot read %s\n", argv[a]);
+                return 2;
+            }
+        read_libs();
+        why[0] = 0;
+        if (px_super_static(tx, nt, argv[3], atof(argv[4]), 1, &b, &af, &o, &on, why) < 0) {
+            fprintf(stderr, "pxtool: %s\n", why);
+            return 1;
+        }
+        if (!(fo = fopen(argv[2], "wb")) || fwrite(o, 1, on, fo) != on || fclose(fo)) {
+            fprintf(stderr, "pxtool: cannot write %s\n", argv[2]);
+            return 2;
+        }
+        printf("cost %.0f -> %.0f\n", b, af);
         return 0;
     }
     if (argc == 4 && !strcmp(argv[1], "sass"))

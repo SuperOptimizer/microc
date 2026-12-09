@@ -216,7 +216,8 @@ static const struct px_func *xfind(const char *name, const struct px_module **m)
     return 0;
 }
 
-int (*px_cubin_code)(const struct px_func *f, struct px_code *out, const char **err);
+int (*px_cubin_code)(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err);
+void (*px_cubin_post)(const struct px_func *f, struct px_code *c);
 int px_cubin_nosched;
 
 int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *olen, FILE *log, char *why)
@@ -303,7 +304,7 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
                 int anysh = 0;
                 k[nk].m = mod[t];
                 k[nk].f = f;
-                if (!(px_cubin_code ? px_cubin_code(f, &k[nk].code, &err) : px_compile(mod[t], f, &k[nk].code, &err))) {
+                if (!(px_cubin_code ? px_cubin_code(mod[t], f, &k[nk].code, &err) : px_compile(mod[t], f, &k[nk].code, &err))) {
                     /* (PX_ELF_PARTIAL, for tests: the file without the kernels that are not compiled yet) */
                     if (getenv("PX_ELF_PARTIAL")) {
                         if (log)
@@ -542,6 +543,8 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
                     xi->raw_hi &= ~((((u64)1 << 20) - 1) << 41);
                     xi->raw_hi |= (u64)(raw_is(xi, 0x343) ? 0x1fff5 : 0x7e7) << 41;
                 }
+            if (px_cubin_post)
+                px_cubin_post(f, &k[i].code);
         }
         for (j = 0; j < k[i].code.n; j++) {
             sass_u64 lo, hi;

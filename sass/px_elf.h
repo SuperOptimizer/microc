@@ -15,7 +15,9 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
 /* Not 0: the code of each kernel comes from here and not from px_compile - instructions written by hand or by a
    generator, under a kernel head parsed from PTX (pxtool sass). px_cubin_nosched: the instructions keep the stall
    counts and barriers they have. */
-extern int (*px_cubin_code)(const struct px_func *f, struct px_code *out, const char **err);
+extern int (*px_cubin_code)(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err);
+/* Not 0: called with each kernel's code once the scheduler has set its control bits (px_super.c's edits of them). */
+extern void (*px_cubin_post)(const struct px_func *f, struct px_code *c);
 extern int px_cubin_nosched;
 
 #endif

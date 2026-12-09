@@ -6,6 +6,32 @@
 #define PX_GETENV_ITSELF
 #include "px.h"
 
+/* Switches set for one compile by the superoptimiser (px_super.c), ahead of the environment: it tries the same
+   kernel under several, under the run time's compile lock. val 0: unset whatever the environment says. */
+#define PX_NOVR 32
+static const char *ovr_name[PX_NOVR], *ovr_val[PX_NOVR];
+static int novr;
+int px_env_gen;
+
+void px_env_set(const char *name, const char *val)
+{
+    int i;
+    px_env_gen++;
+    for (i = 0; i < novr; i++)
+        if (!strcmp(ovr_name[i], name)) {
+            ovr_val[i] = val;
+            return;
+        }
+    if (novr < PX_NOVR)
+        ovr_name[novr] = name, ovr_val[novr++] = val;
+}
+
+void px_env_clear(void)
+{
+    px_env_gen++;
+    novr = 0;
+}
+
 const char *px_getenv(const char *name)
 {
     static struct {
@@ -13,6 +39,9 @@ const char *px_getenv(const char *name)
     } t[1024];
     unsigned long h = ((unsigned long)name >> 3) * 2654435761ul >> 7 & 1023;
     int n;
+    for (n = 0; n < novr; n++)
+        if (!strcmp(ovr_name[n], name))
+            return ovr_val[n];
     for (n = 0; n < 1024 && t[h].name; n++, h = (h + 1) & 1023)
         if (t[h].name == name)
             return t[h].val;

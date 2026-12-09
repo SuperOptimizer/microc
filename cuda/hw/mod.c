@@ -72,6 +72,9 @@ typedef struct Kern {
     int np, nw, dims; /* and whether its text reads the block's (1) and the grid's (2) sizes */
     int nocap;        /* its text sets its registers itself (.maxnreg, setmaxnreg): no cap is tried on it */
     int hasmin;       /* its text asks for so many blocks a processor (.minnctapersm), which caps its registers too */
+    int sx;           /* MCUDA_SASS=auto / super (sxrun.h): 1 to be searched at its first launch, 2 decided, 3 being searched */
+    char **sxt, *sxk, *sxp; /* (its texts, its name, the file of the choice) */
+    int sxn;
 } Kern;
 
 typedef struct {
@@ -1715,9 +1718,9 @@ static int job_own(const Job *J)
     if (env < 0) {
         const char *e = getenv("MCUDA_SASS");
         env = !e ? 2 : !strcmp(e, "own") ? 1 : 0;
-        if (e && strcmp(e, "own") && strcmp(e, "driver")) {
+        if (e && strcmp(e, "own") && strcmp(e, "driver") && strcmp(e, "auto") && strcmp(e, "super")) {
             /* (not "taken as driver": who asks for our code and misspells it would time the other compiler's) */
-            fprintf(stderr, "mcuda: fatal: MCUDA_SASS=%s: it is own or driver\n", e);
+            fprintf(stderr, "mcuda: fatal: MCUDA_SASS=%s: it is own, driver, auto or super\n", e);
             fflush(stderr);
             exit(1);
         }
@@ -2634,6 +2637,10 @@ static void load_fatal(const char *kname, int r)
 
 /* (sk: the texts made over with these values, of kernel gen, and cap registers at most; drop: the lock is let go
    while the driver compiles and loads, for the thread that makes copies behind the program) */
+static double now(void);
+#include "../../sass/sass.h"
+#include "sxrun.h"
+
 static void kload_x(Kern *K, int mod, int item, const SpecKey *sk, const Kern *gen, int cap, int drop)
 {
     Job J;
@@ -2800,6 +2807,11 @@ static void kload_x(Kern *K, int mod, int item, const SpecKey *sk, const Kern *g
         K->module = 0;
         K->f = 0;
     }
+    if (!r && sx_mode() && !sk && !J.nkg && !J.nkc)
+        sx_prepare(K, &J);
+    else if (!r && sx_mode() && getenv("MCUDA_SUPER_LOG") && atoi(getenv("MCUDA_SUPER_LOG")) > 2)
+        fprintf(stderr, "mcuda: super: %s: not searched (%s%s%s%s)\n", J.kname, sk ? "a copy " : "", whole ? "whole " : "", J.nkg ? "globals " : "",
+                J.nkc ? "constants" : "");
     job_free(&J);
     K->err = r;
     if (built && !sk)
@@ -3790,12 +3802,23 @@ int __mcuda_launch(struct __mcuda_module *m, const char *kernel, const unsigned 
     unsigned *maxdyn = 0;
     CUhandle fh = 0;
     SpecVar *timed = 0;
-    int r = hw_enter();
+    Kern *sxk = 0;
+    int r = hw_enter(), sxl = 0;
     if (!r && (!m || !kernel))
         r = 1;
     if (!r) {
         hw_lock();
         f = fn_get(m, kernel, &r);
+        if (f && f->K && f->K->sx == 1 && grid && block) {
+            sxk = f->K;
+            sxk->sx = 3;
+        }
+        if (f && f->K && f->K->sx == 2 && f->f != f->K->f && f->K->f) { /* (the search's choice) */
+            int v = 0;
+            f->f = f->K->f;
+            hw.FuncGetAttribute(&v, 8, f->f);
+            f->maxdyn = (unsigned)v;
+        }
         if (f && f->fmask && grid && block)
             mcuda_facts_hold(kernel, f->fmask, f->fact, grid, block, shared_bytes);
         if (f && f->K && spec_after() && f->K->nw + f->K->dims)
@@ -3823,7 +3846,23 @@ int __mcuda_launch(struct __mcuda_module *m, const char *kernel, const unsigned 
         }
         hw_unlock();
     }
-    if (!r && (profiling() || timed)) {
+    if (!r && sxk) {
+        r = sx_search(sxk, grid, block, (unsigned)shared_bytes, (CUhandle)stream, args, &sxl);
+        if (r && !sxl)
+            r = 0; /* (nothing run: the launch goes as without) */
+        if (sxk->sx == 3)
+            sxk->sx = 1; /* (not now: in a graph's capture) */
+        hw_lock();
+        if (sxk->sx == 2 && f->K == sxk && sxk->f && f->f != sxk->f) {
+            int v = 0;
+            f->f = sxk->f;
+            hw.FuncGetAttribute(&v, 8, f->f);
+            f->maxdyn = (unsigned)v;
+        }
+        hw_unlock();
+    }
+    if (!r && sxl) {
+    } else if (!r && (profiling() || timed)) {
         static int registered;
         double t0;
         int rep, reps = profiling() > 1 && !timed ? profiling() : 1; /* (MCUDA_PROFILE=n: each launch n times, the least kept) */

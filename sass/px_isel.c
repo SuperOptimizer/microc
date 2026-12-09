@@ -330,6 +330,56 @@ static int isimm(struct is *s, const struct px_stmt *st, int k)
     return o && (o->kind == PX_O_IMM || o->kind == PX_O_FIMM);
 }
 
+/* Whether register reg of f is written once, and by a mov of all ones: the mask of a collective that mcc writes as
+   "mov.b32 %r, -1" before it (PX_NOONESMASK: not looked for) */
+static int reg_allones(const struct px_func *f, int reg)
+{
+    static const struct px_func *cf;
+    static const struct px_stmt *cst;
+    static unsigned char *ones;
+    static int cn;
+    int i;
+    if (getenv("PX_NOONESMASK") || reg < 0 || reg >= f->nreg)
+        return 0;
+    if (cf != f || cst != f->st || cn != f->nreg) {
+        int *nd;
+        free(ones);
+        cf = f, cst = f->st, cn = f->nreg;
+        ones = (unsigned char *)calloc((size_t)f->nreg + 1, 1);
+        nd = (int *)calloc((size_t)f->nreg + 1, sizeof *nd);
+        for (i = 0; i < f->nst; i++) {
+            const struct px_stmt *st = &f->st[i];
+            int j;
+            if (st->kind != PX_S_INSN || st->nop < 1)
+                continue;
+            if (strncmp(st->name, "st", 2) && strncmp(st->name, "br", 2) && strncmp(st->name, "bar", 3) && strncmp(st->name, "red", 3) &&
+                strncmp(st->name, "cp.", 3) && strncmp(st->name, "prefetch", 8) && strncmp(st->name, "ret", 3) && strncmp(st->name, "trap", 4)) {
+                const struct px_opnd *q = &f->op[st->op0];
+                if (q->kind == PX_O_REG && q->reg >= 0 && q->reg < f->nreg) {
+                    nd[q->reg]++;
+                    if (!st->guard && st->nop == 2 && !strncmp(st->name, "mov.", 4) && f->op[st->op0 + 1].kind == PX_O_IMM &&
+                        (f->op[st->op0 + 1].v & 0xfffffffful) == 0xfffffffful)
+                        ones[q->reg] = 1;
+                }
+                /* (any other operand that is written: vectors, pairs) */
+                for (j = st->op0; j < st->op0 + st->nop; j++)
+                    if (f->op[j].kind == PX_O_REG && f->op[j].reg2 >= 0 && f->op[j].reg2 < f->nreg)
+                        nd[f->op[j].reg2] += 2;
+                    else if ((f->op[j].kind == PX_O_VEC || f->op[j].kind == PX_O_LIST) && j == st->op0) {
+                        int k;
+                        for (k = 1; k <= f->op[j].n && j + k < st->op0 + st->nop; k++)
+                            if (f->op[j + k].kind == PX_O_REG && f->op[j + k].reg >= 0 && f->op[j + k].reg < f->nreg)
+                                nd[f->op[j + k].reg] += 2;
+                    }
+            }
+        }
+        for (i = 0; i < f->nreg; i++)
+            ones[i] = ones[i] && nd[i] == 1;
+        free(nd);
+    }
+    return ones[reg];
+}
+
 /* ---- the statements ---- */
 
 /* the opcode's words: "add.ftz.f32" -> w[0] = "add", w[1] = "ftz", w[2] = "f32" */
@@ -2953,8 +3003,9 @@ static void sel(struct is *s, const struct px_stmt *st)
         struct px_minsn *mi;
         /* (a shuffle or a reduction whose mask is written as the whole warp stands bare, as ptxas -O3 has
            it; PX_COLLWRAP: wrapped like the others) */
-        int bare = (!strcmp(op, "shfl") || !strcmp(op, "redux")) && na == nm + 1 && isimm(s, st, nm) &&
-                   (V(s, st, nm).imm & 0xfffffffful) == 0xfffffffful &&
+        int bare = (!strcmp(op, "shfl") || !strcmp(op, "redux")) && na == nm + 1 &&
+                   ((isimm(s, st, nm) && (V(s, st, nm).imm & 0xfffffffful) == 0xfffffffful) ||
+                    (arg(s, st, nm) && arg(s, st, nm)->kind == PX_O_REG && reg_allones(s->f, arg(s, st, nm)->reg))) &&
                    !getenv("PX_COLLWRAP");
         if (st->guard || na != nm + 1) {
             fail(s, "a collective under a guard, or of a form not selected yet", st);
@@ -5627,8 +5678,9 @@ struct ls_e {
 
 static int ls_lat(const struct px_minsn *mi, int msp, int w, int kd)
 {
-    static int latg = -1, lats = -1;
-    if (latg < 0) {
+    static int latg = -1, lats = -1, gen = -1;
+    if (latg < 0 || gen != px_env_gen) {
+        gen = px_env_gen;
         latg = getenv("PX_LS_LATG") ? atoi(getenv("PX_LS_LATG")) : 400;
         lats = getenv("PX_LS_LATS") ? atoi(getenv("PX_LS_LATS")) : 30;
     }

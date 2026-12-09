@@ -1711,6 +1711,30 @@ typedef struct {
    read its line: src/ptx.c) */
 void __mcuda_sass_own(void) {}
 
+/* A kernel MCUDA_SASS=own leaves to the driver's compiler: said on stderr, and a line "kernel sm_XY reason" appended to
+   MCUDA_SASS_FALLBACKS when set (every process of a program: each line written whole), so the gaps can be counted. */
+static void sass_fallback(const char *kname, const char *why)
+{
+    const char *f = getenv("MCUDA_SASS_FALLBACKS");
+    int major = 0, minor = 0;
+    hw.DeviceGetAttribute(&major, 75, hw_dev);
+    hw.DeviceGetAttribute(&minor, 76, hw_dev);
+    fprintf(stderr, "mcuda: own SASS fallback: %s (sm_%d%d): %s: the driver's compiler instead\n", kname, major, minor, why);
+    fflush(stderr);
+    if (f && *f) {
+        char line[1024];
+        int n = snprintf(line, sizeof line - 1, "%.400s sm_%d%d %.500s\n", kname, major, minor, why);
+        int fd = open(f, O_WRONLY | O_CREAT | O_APPEND, 0644);
+        if (fd >= 0) {
+            if (n > (int)sizeof line - 1)
+                n = (int)sizeof line - 1;
+            if (write(fd, line, (size_t)n) < 0) {
+            }
+            close(fd);
+        }
+    }
+}
+
 static int job_own(const Job *J)
 {
     static int env = -1;
@@ -1728,8 +1752,12 @@ static int job_own(const Job *J)
     {
         /* (our code is sm_120's only: another GPU's kernels go to the driver's compiler) */
         int major = 0;
-        if (hw.DeviceGetAttribute(&major, 75 /* COMPUTE_CAPABILITY_MAJOR */, hw_dev) || major != 12)
+        if (hw.DeviceGetAttribute(&major, 75 /* COMPUTE_CAPABILITY_MAJOR */, hw_dev) || major != 12) {
+            static int said;
+            if (env == 1 && !said++) /* (asked for: once a process, the whole GPU is the gap) */
+                sass_fallback("*", "no own SASS assembler for this GPU");
             return 0;
+        }
     }
     if (env != 2)
         return env;
@@ -2056,7 +2084,7 @@ static int job_compile(Job *J, CUhandle *link, void **cubin, size_t *size)
         /* A kernel our code refuses: the driver's compiler makes it (kept in the cache under our key all the same: we
            refuse the same text again). MCUDA_SASS_STRICT=1: stop instead, the instruction named. */
         {
-            static int strict = -1, said;
+            static int strict = -1;
             if (strict < 0)
                 strict = getenv("MCUDA_SASS_STRICT") && atoi(getenv("MCUDA_SASS_STRICT"));
             if (strict) {
@@ -2064,8 +2092,7 @@ static int job_compile(Job *J, CUhandle *link, void **cubin, size_t *size)
                 fflush(stderr);
                 exit(1);
             }
-            if (getenv("MCUDA_VERBOSE") || said++ < 3)
-                fprintf(stderr, "mcuda: %s: no code of our own for it (%s): the driver's compiler's instead\n", J->kname, why);
+            sass_fallback(J->kname, why);
         }
     }
     jit_enter();

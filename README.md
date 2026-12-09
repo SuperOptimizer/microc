@@ -718,7 +718,7 @@ compiled by mcc to PTX), keeps the compiled result in `~/.cache/mcudahw` (`MCUDA
 any program run with `MCUDA_SASS=own`) gets its kernels' code from our own assembler instead, `sass/` built
 into the run time, and the driver only loads and launches it (`docs/sass-sm120.md` section 4e; x86-64 Linux,
 sm_120; a kernel our assembler refuses is given to the driver's compiler instead, and said so, unless
-`MCUDA_SASS_STRICT=1`, which stops there). `MCUDA_VERBOSE=1` reports what is compiled and
+`MCUDA_SASS_STRICT=1`, which stops there; each logged to stderr and appended to `MCUDA_SASS_FALLBACKS` when set). `MCUDA_VERBOSE=1` reports what is compiled and
 every error, with `MCUDA_TRACE=1` every launch. The driver is a shared library of the GNU C library, so
 programs for it are built in the compiler's glibc mode on x86-64 (below). What a GPU insists on and a CPU
 does not, and the code generator therefore observes:

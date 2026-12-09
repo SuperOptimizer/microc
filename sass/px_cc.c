@@ -68,6 +68,14 @@ int px_fast(void)
     return v;
 }
 
+static int px_fasttight(void)
+{
+    static int v = -1;
+    if (v < 0)
+        v = getenv("PX_FASTTIGHT") ? atoi(getenv("PX_FASTTIGHT")) : 1500;
+    return v;
+}
+
 static int px_compile1(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err)
 {
     struct px_code c3;
@@ -284,7 +292,10 @@ static int px_compile1b(const struct px_module *m, const struct px_func *f, stru
        frame: the kron kernel, 56 such, is a fifth slower with a fourth block on the multiprocessor (940 ms
        for 792, the same code with 66 registers stated and with 58). PX_NOTIGHT: the first count; not after
        PX_MAXREG or PX_REGLIM; PX_TIGHTLOG. */
-    if (!getenv("PX_NOTIGHT") && !getenv("PX_MAXREG") && !getenv("PX_REGLIM") && !px_fast()) {
+    /* (PX_FAST - nwc's every compile - left a small kernel with the registers of its first try: papyrus' mx4 store, 343
+       instructions, 80 registers for 64 so, ptxas 40. A kernel of at most PX_FASTTIGHT instructions (1500) is held to
+       fewer as without it; the tries of a kernel that size cost milliseconds) */
+    if (!getenv("PX_NOTIGHT") && !getenv("PX_MAXREG") && !getenv("PX_REGLIM") && (!px_fast() || o->ni <= px_fasttight())) {
         int f1 = 0, l1 = 0, lim, n1 = o->ni, own = 0;
         for (j = 0; j < o->ni; j++) {
             f1 += !strncmp(o->i[j].text, "LDL", 3) || !strncmp(o->i[j].text, "STL", 3);
@@ -355,7 +366,7 @@ static int px_compile1b(const struct px_module *m, const struct px_func *f, stru
        up fwd 8%); one that declares it all, only while the blocks' memory fits 101376 bytes. And no further than 768 threads at once (PX_TIGHTTHR): 1024, four blocks of 256, are no faster than three
        (the forward kernel 8.3 ms with 64 stated; the kron kernel a fifth slower). PX_NOTIGHTB; not after
        PX_NOTIGHT, PX_MAXREG or PX_REGLIM, nor a kernel of more than PX_TIGHTMAX instructions. */
-    while (!px_fast() && !getenv("PX_NOTIGHT") && !getenv("PX_NOTIGHTB") && !getenv("PX_MAXREG") && !getenv("PX_REGLIM") && f->maxntid[0] &&
+    while ((!px_fast() || o->ni <= px_fasttight()) && !getenv("PX_NOTIGHT") && !getenv("PX_NOTIGHTB") && !getenv("PX_MAXREG") && !getenv("PX_REGLIM") && f->maxntid[0] &&
            o->ni <= (getenv("PX_TIGHTMAX") ? atoi(getenv("PX_TIGHTMAX")) : 20000)) {
         long thr = 1, w, b, lim, smem = 0;
         int n1 = o->ni, l1 = 0, tr, l2 = 0, smext = 0, slack;

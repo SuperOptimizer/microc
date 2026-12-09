@@ -2751,6 +2751,7 @@ static void sel(struct is *s, const struct px_stmt *st)
             /* (two floats to a pair of bf16, the first one in the upper half, as ptxas writes it) */
             {"cvt.rn.bf16x2.f32", "F2FP.BF16.F32.PACK_AB @0, $1, $2", PX_R_B32},
             {"cvt.rn.satfinite.e4m3x2.f32", "F2FP.SATFINITE.E4M3.F32.PACK_AB_MERGE_C @0, $1, $2, RZ", PX_R_B32},
+            {"cvt.rn.satfinite.e5m2x2.f32", "F2FP.SATFINITE.E5M2.F32.PACK_AB_MERGE_C @0, $1, $2, RZ", PX_R_B32},
             /* (a .b8 register is a machine register whose lowest byte counts) */
             {"cvt.rn.satfinite.e2m1x2.f32", "F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C @0, $1, $2, RZ", PX_R_B32},
             {"cvt.rn.f16x2.e2m1x2", "F2FP.F16.E2M1.UNPACK_B @0, $1", PX_R_B32},
@@ -3573,6 +3574,55 @@ static void sel(struct is *s, const struct px_stmt *st)
         E(s, "@!UPT UIADD3 URZ, UPT, UPT, URZ, URZ, URZ", 0);
         scatter(s, st, 0, d);
         return;
+    }
+    /* the sparse products without scales: d, a, b, c, the metadata (one register), its selector (a constant, the
+       two bits at 48). ptxas writes HMMA.SP / QMMA.SP with the metadata in the operand at 40. */
+    if (!strcmp(op, "mma") && has(&o, "sp::ordered_metadata") && na == 6 && !st->guard && isimm(s, st, 5) &&
+        V(s, st, 5).imm < 4) {
+        static const struct {
+            const char *ptx, *mn;
+            int nd, na, nb;
+        } sm[] = {
+            {"mma.sp::ordered_metadata.sync.aligned.m16n8k32.row.col.f32.bf16.bf16.f32", "HMMA.SP.16832.F32.BF16", 4, 4, 4},
+            {"mma.sp::ordered_metadata.sync.aligned.m16n8k32.row.col.f32.f16.f16.f32", "HMMA.SP.16832.F32", 4, 4, 4},
+            {"mma.sp::ordered_metadata.sync.aligned.m16n8k32.row.col.f16.f16.f16.f16", "HMMA.SP.16832.F16", 2, 4, 4},
+            {"mma.sp::ordered_metadata.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32", "HMMA.SP.16816.F32.BF16", 4, 2, 2},
+            {"mma.sp::ordered_metadata.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32", "HMMA.SP.16816.F32", 4, 2, 2},
+            {"mma.sp::ordered_metadata.sync.aligned.m16n8k16.row.col.f16.f16.f16.f16", "HMMA.SP.16816.F16", 2, 2, 2},
+            {"mma.sp::ordered_metadata.sync.aligned.m16n8k16.row.col.f32.tf32.tf32.f32", "HMMA.SP.16816.F32.TF32", 4, 4, 4},
+            {"mma.sp::ordered_metadata.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32", "HMMA.SP.1688.F32.TF32", 4, 2, 2},
+            {"mma.sp::ordered_metadata.sync.aligned.m16n8k64.row.col.kind::f8f6f4.f32.e4m3.e4m3.f32", "QMMA.SP.16864.F32.E4M3.E4M3", 4, 4, 4},
+            {"mma.sp::ordered_metadata.sync.aligned.m16n8k64.row.col.kind::f8f6f4.f32.e4m3.e5m2.f32", "QMMA.SP.16864.F32.E4M3.E5M2", 4, 4, 4},
+            {"mma.sp::ordered_metadata.sync.aligned.m16n8k64.row.col.kind::f8f6f4.f32.e5m2.e4m3.f32", "QMMA.SP.16864.F32.E5M2.E4M3", 4, 4, 4},
+            {"mma.sp::ordered_metadata.sync.aligned.m16n8k64.row.col.kind::f8f6f4.f32.e5m2.e5m2.f32", "QMMA.SP.16864.F32.E5M2.E5M2", 4, 4, 4},
+            {0, 0, 0, 0, 0}};
+        int k;
+        for (k = 0; sm[k].ptx && strcmp(sm[k].ptx, st->name); k++)
+            ;
+        if (sm[k].ptx) {
+            const struct px_opnd *dv = arg(s, st, 0);
+            struct val a, b, c, d;
+            int j;
+            if (!dv || dv->kind != PX_O_VEC || dv->n != sm[k].nd) {
+                fail(s, "a matrix product whose result is not a vector of the length expected", st);
+                return;
+            }
+            for (j = 1; j <= dv->n; j++)
+                if (dv[j].kind != PX_O_REG) {
+                    fail(s, "a matrix product whose result is not in registers", st);
+                    return;
+                }
+            a = gather(s, st, 1, sm[k].na);
+            b = gather(s, st, 2, sm[k].nb);
+            c = gather(s, st, 3, sm[k].nd);
+            if (a.kind == 3 || b.kind == 3 || c.kind == 3)
+                return;
+            d = R(newv(s, sm[k].nd == 4 ? PX_R_B128 : PX_R_B64));
+            sprintf(fmt, "%s @0, $1, $2, $3, $4, 0x%lx", sm[k].mn, (unsigned long)V(s, st, 5).imm);
+            E(s, fmt, 5, d, a, b, c, VR(s, st, 4, PX_R_B32));
+            scatter(s, st, 0, d);
+            return;
+        }
     }
     if (!strcmp(st->name, "trap") && na == 0) {
         E(s, "BPT.TRAP 0x1", 0);

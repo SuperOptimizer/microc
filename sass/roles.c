@@ -198,6 +198,9 @@ void sass_roles(const struct sass_insn *in, struct sass_ru *o)
             bw = 2;
             ow = 1;
         }
+        /* (the sparse products without scales: the metadata at 40 is one register) */
+        if (!strncmp(mn, "HMMA.SP.", 8) || !strncmp(mn, "QMMA.SP.", 8))
+            ow = 1;
         maydef = 1;
     } else if (base_is(mn, "CS2R")) {
         dw = 2; /* 64 bits unless .32 */

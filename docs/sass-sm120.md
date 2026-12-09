@@ -21,7 +21,7 @@ scheduling fields are understood, and section 4 keeps the two apart.
 |---|---|
 | `cubin.h`, `cubin.c` | ELF64 cubin reader, layout engine, writer; symbol, rela and `.nv.info` record access |
 | `sass.h`, `sass.c` | table-driven decode, encode, print of one 128-bit instruction |
-| `sm120.def` | the instruction classes, as data (348 classes) |
+| `sm120.def` | the instruction classes, as data (349 classes) |
 | `sasstab.c` | C tables generated from `sm120.def` by `gen/mktab.py` |
 | `sm120.hints` | the hand-written input of the class deriver (value-dependent aliases) |
 | `eiattr.h` | `.nv.info` attribute codes seen, with nvdisasm's names |
@@ -848,6 +848,17 @@ count, 2 in every kernel seen), 0x39 (records of 16 bytes for the
 `SYNCS` instructions, the code offset first), and, from a 16-bit
 compare-and-swap, 0x2e (pairs of a code offset - the load and the
 `ATOMG.CAS` that stand for it - and a register).
+
+The sparse products without scales (`mma.sp::ordered_metadata` of
+bf16 / f16 / tf32, which ptxas writes as `HMMA.SP`, opcode 0x23c with
+bit 73 set) had no class. `HMMA_23c_1` was derived by `gen/draft.py`
+(opcode 0x23c alone) on a probe cubin with every shape and type of them
+and the dense forms, and put in by hand beside the derived classes: the
+metadata register at bit 40, its selector two bits at 48, the shape
+`.1688` / `.16816` / `.16832` in bits 75 and 78, F32 at 76, BF16 / TF32
+at 82. 349 classes; 0 opaque, 0 re-encode and 0 text differences on the
+probe. The non-scaled e4m3 / e5m2 ones (`QMMA.SP.16864`) were in the
+tables already (`QMMA_27a_100`).
 
 **What this is and is not.** It passes everything here. It rests on the
 table being fine enough (three rounds of making the key finer were

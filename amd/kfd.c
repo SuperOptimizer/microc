@@ -22,7 +22,6 @@ struct kfd_create_queue {
     u32 ctx_save_restore_size, ctl_stack_size, sdma_engine_id, metadata_ring_size;
 };
 struct kfd_destroy_queue { u32 queue_id, pad; };
-struct kfd_update_queue { u64 ring_base_address; u32 queue_id, ring_size, queue_percentage, queue_priority; };
 struct kfd_apertures { u64 lds_base, lds_limit, scratch_base, scratch_limit, gpuvm_base, gpuvm_limit; u32 gpu_id, pad; };
 struct kfd_apertures_new { u64 ptr; u32 n, pad; };
 struct kfd_acquire_vm { u32 drm_fd, gpu_id; };
@@ -30,8 +29,6 @@ struct kfd_alloc { u64 va_addr, size, handle, mmap_offset; u32 gpu_id, flags; };
 struct kfd_free { u64 handle; };
 struct kfd_map { u64 handle, devices; u32 n_devices, n_success; };
 struct kfd_runtime_enable { u64 r_debug; u32 mode_mask, capabilities_mask; };
-struct kfd_create_event { u64 event_page_offset; u32 trigger, type, auto_reset, node_id, event_id, slot; };
-struct kfd_scratch_va { u64 va; u32 gpu_id, pad; };
 struct kfd_memory_policy { u64 alt_base, alt_size; u32 gpu_id, default_policy, alt_policy, misc; };
 
 #define KIOC(dir, nr, sz) (((unsigned long)(dir) << 30) | ((unsigned long)(sz) << 16) | ('K' << 8) | (nr))
@@ -40,7 +37,6 @@ struct kfd_memory_policy { u64 alt_base, alt_size; u32 gpu_id, default_policy, a
 #define IOC_GET_VERSION KIOC(KR, 0x01, sizeof(struct kfd_version))
 #define IOC_CREATE_QUEUE KIOC(KR | KW, 0x02, sizeof(struct kfd_create_queue))
 #define IOC_DESTROY_QUEUE KIOC(KR | KW, 0x03, sizeof(struct kfd_destroy_queue))
-#define IOC_UPDATE_QUEUE KIOC(KW, 0x07, sizeof(struct kfd_update_queue))
 #define IOC_APERTURES_NEW KIOC(KR | KW, 0x14, sizeof(struct kfd_apertures_new))
 #define IOC_ACQUIRE_VM KIOC(KW, 0x15, sizeof(struct kfd_acquire_vm))
 #define IOC_ALLOC KIOC(KR | KW, 0x16, sizeof(struct kfd_alloc))
@@ -48,9 +44,6 @@ struct kfd_memory_policy { u64 alt_base, alt_size; u32 gpu_id, default_policy, a
 #define IOC_MAP KIOC(KR | KW, 0x18, sizeof(struct kfd_map))
 #define IOC_UNMAP KIOC(KR | KW, 0x19, sizeof(struct kfd_map))
 #define IOC_SET_MEMORY_POLICY KIOC(KW, 0x04, sizeof(struct kfd_memory_policy))
-#define IOC_CREATE_EVENT KIOC(KR | KW, 0x08, sizeof(struct kfd_create_event))
-#define IOC_SCRATCH_VA KIOC(KR | KW, 0x11, sizeof(struct kfd_scratch_va))
-#define IOC_XNACK KIOC(KR | KW, 0x21, 4)
 #define IOC_RUNTIME_ENABLE KIOC(KR | KW, 0x25, sizeof(struct kfd_runtime_enable))
 
 #define MEM_VRAM (1u << 0)
@@ -258,6 +251,11 @@ static int open_all(void)
             snprintf(why_buf, sizeof why_buf, "%s: %s", path, strerror(errno));
             continue;
         }
+        /* Opening the render node makes a VM whose page directory an SDMA job clears, later: on a GPU that has
+           been idle it landed after the first mappings and undid them (the command processor then faulted on
+           the queue's pointers, gfx1036, kernel 7.0). Closing a duplicate runs the driver's flush, which waits
+           for the VM to be idle. */
+        close(dup(d.drm));
         {
             struct kfd_acquire_vm a;
             a.drm_fd = (u32)d.drm;
@@ -267,6 +265,7 @@ static int open_all(void)
                 close(d.drm);
                 continue;
             }
+            close(dup(d.drm));
         }
         d.index = ndev;
         devs = (struct amd_dev *)realloc(devs, (size_t)(ndev + 1) * sizeof *devs);
@@ -305,45 +304,8 @@ static int open_all(void)
             /* (the debugger's handshake; queues work without it on older kernels, so its failure is not fatal) */
             struct kfd_runtime_enable re;
             memset(&re, 0, sizeof re);
-            static char rdebug[64];
-            re.r_debug = (u64)(size_t)rdebug;
             re.mode_mask = 1; /* KFD_RUNTIME_ENABLE_MODE_ENABLE_MASK */
-            if (!getenv("AMD_NORT"))
-                xioctl(kfd, IOC_RUNTIME_ENABLE, &re);
-        }
-        if (getenv("AMD_ROCRLIKE")) {
-            int x = -1;
-            r = xioctl(kfd, IOC_XNACK, &x);
-            if (getenv("AMD_DEBUG"))
-                fprintf(stderr, "amd: xnack %d -> %d\n", r, x);
-            for (j = 0; j < ndev; j++) {
-                void *ev = amd_alloc(&devs[j], 0x8000, AMD_MEM_CODE | AMD_MEM_UNCACHED);
-                void *scr = amd_alloc(&devs[j], 2u << 20, AMD_MEM_DEVICE | AMD_MEM_VRAM);
-                struct kfd_create_event ce;
-                struct kfd_scratch_va sv;
-                int k;
-                memset(&ce, 0, sizeof ce);
-                for (k = 0; k < nalloc; k++)
-                    if (allocs[k].va == (u64)(size_t)ev)
-                        ce.event_page_offset = allocs[k].handle;
-                ce.type = 8;
-                ce.node_id = devs[j].node;
-                r = xioctl(kfd, IOC_CREATE_EVENT, &ce);
-                if (getenv("AMD_DEBUG"))
-                    fprintf(stderr, "amd: event %d\n", r);
-                memset(&ce, 0, sizeof ce);
-                ce.type = 0;
-                ce.auto_reset = 1;
-                r = xioctl(kfd, IOC_CREATE_EVENT, &ce);
-                if (getenv("AMD_DEBUG"))
-                    fprintf(stderr, "amd: event %d\n", r);
-                sv.va = (u64)(size_t)scr;
-                sv.gpu_id = devs[j].gpu_id;
-                sv.pad = 0;
-                r = xioctl(kfd, IOC_SCRATCH_VA, &sv);
-                if (getenv("AMD_DEBUG"))
-                    fprintf(stderr, "amd: scratch va %d\n", r);
-            }
+            xioctl(kfd, IOC_RUNTIME_ENABLE, &re);
         }
     } else if (!why_buf[0])
         snprintf(why_buf, sizeof why_buf, "no GPU in the KFD topology");
@@ -419,24 +381,11 @@ void *amd_alloc(struct amd_dev *d, size_t size, int kind)
         align = size;
     char *res, *p;
     u32 flags;
-    int userptr;
     if (!size)
         size = 1;
     len = (size + 4095) & ~4095ull;
-    if (getenv("AMD_PAD")) {
-        static int padded;
-        if (!padded++)
-            mmap(0, (size_t)atoi(getenv("AMD_PAD")) * 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    }
     /* an address for both: reserved in the CPU's space, aligned */
-    {
-        static char *hint;
-        if (!hint)
-            hint = getenv("AMD_HINT") ? (char *)(size_t)strtoull(getenv("AMD_HINT"), 0, 0) : (char *)0;
-        res = (char *)mmap(hint, len + align, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-        if (hint && res != MAP_FAILED)
-            hint = res + len + align + 65536;
-    }
+    res = (char *)mmap(0, len + align, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (res == MAP_FAILED)
         return 0;
     va = ((u64)(size_t)res + align - 1) & ~(align - 1);
@@ -454,34 +403,22 @@ void *amd_alloc(struct amd_dev *d, size_t size, int kind)
         flags |= MEM_VRAM | (kind & AMD_MEM_VRAM ? 0 : MEM_PUBLIC);
     else
         flags |= MEM_GTT;
-    if ((kind & 3) == AMD_MEM_CODE)
+    if ((kind & 3) == AMD_MEM_CODE || kind & AMD_MEM_EXEC)
         flags |= MEM_EXECUTABLE;
     if ((kind & 3) == AMD_MEM_HOST)
         flags |= MEM_COHERENT;
     if (kind & AMD_MEM_UNCACHED)
         flags |= MEM_UNCACHED | MEM_COHERENT;
-    if (getenv("AMD_FLAGS_OR"))
-        flags |= (u32)strtoul(getenv("AMD_FLAGS_OR"), 0, 0);
-    if (getenv("AMD_FLAGS_AND"))
-        flags &= (u32)strtoul(getenv("AMD_FLAGS_AND"), 0, 0);
     memset(&a, 0, sizeof a);
     a.va_addr = va;
     a.size = len;
     a.gpu_id = d->gpu_id;
-    userptr = (kind & 3) != AMD_MEM_DEVICE && getenv("AMD_USERPTR") && atoi(getenv("AMD_USERPTR"));
-    if (userptr) {
-        /* system memory of the process's own, the GPU's view of it registered */
-        if (mmap(p, (size_t)len, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED)
-            return 0;
-        flags = (flags & ~MEM_GTT) | MEM_USERPTR;
-        a.mmap_offset = va;
-    }
     a.flags = flags;
     if (xioctl(kfd, IOC_ALLOC, &a)) {
         munmap(p, (size_t)len);
         return 0;
     }
-    if (!userptr && mmap(p, (size_t)len, (flags & MEM_VRAM) && !(flags & MEM_PUBLIC) ? PROT_NONE : PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, d->drm, (off_t)a.mmap_offset) == MAP_FAILED) {
+    if (mmap(p, (size_t)len, (flags & MEM_VRAM) && !(flags & MEM_PUBLIC) ? PROT_NONE : PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, d->drm, (off_t)a.mmap_offset) == MAP_FAILED) {
         struct kfd_free f;
         f.handle = a.handle;
         xioctl(kfd, IOC_FREE, &f);
@@ -534,22 +471,22 @@ void amd_free(struct amd_dev *d, void *p)
     xioctl(kfd, IOC_FREE, &f);
 }
 
-static struct amd_queue *queue_new(struct amd_dev *d)
+static struct amd_queue *queue_try(struct amd_dev *d)
 {
     struct amd_queue *q = (struct amd_queue *)calloc(1, sizeof *q);
     struct kfd_create_queue c;
     size_t ringbytes;
-    int twostep;
     u64 dbo;
     char *db;
     u32 *hdr;
     q->d = d;
     q->nslot = 1024;
     ringbytes = q->nslot * sizeof(struct aql_dispatch);
-    q->aq = (struct amd_queue_t *)amd_alloc(d, 4096, AMD_MEM_CODE); /* (the command processor wants its queue executable) */
+    q->aq = (struct amd_queue_t *)amd_alloc(d, 4096, AMD_MEM_HOST | AMD_MEM_UNCACHED);
     q->ring = (struct aql_dispatch *)amd_alloc(d, ringbytes, AMD_MEM_CODE);
     q->sig = (struct amd_signal_t *)amd_alloc(d, 4096, AMD_MEM_HOST | AMD_MEM_UNCACHED);
-    q->eop = amd_alloc(d, d->eop_size, AMD_MEM_DEVICE | AMD_MEM_VRAM);
+    /* (the command processor faults on an end-of-pipe buffer it may not execute from) */
+    q->eop = amd_alloc(d, d->eop_size, AMD_MEM_DEVICE | AMD_MEM_VRAM | AMD_MEM_EXEC);
     q->cwsr = amd_alloc(d, ((size_t)(d->cwsr_size + d->debug_memory_size) * d->num_xcc + 4095) & ~(size_t)4095, AMD_MEM_HOST);
     if (getenv("AMD_DEBUG"))
         fprintf(stderr, "amd: queue buffers %p %p %p %p %p\n", (void *)q->aq, (void *)q->ring, (void *)q->sig, q->eop, q->cwsr);
@@ -575,16 +512,14 @@ static struct amd_queue *queue_new(struct amd_dev *d)
     memset(q->sig, 0, 4096);
     q->sig->kind = 1;
     q->sig->value = SIG0;
-    /* the context save area's header, as the HSA runtime writes it (HsaUserContextSaveAreaHeader) */
+    /* the save area's header (libhsakmt's HsaUserContextSaveAreaHeader): u32 ControlStackOffset,
+       ControlStackSize, WaveStateOffset, WaveStateSize, DebugOffset, DebugSize; u64 ErrorReason (address);
+       u32 ErrorEventId, reserved. The KFD fills in the control stack and wave state parts when it saves;
+       the runtime gives only where the debugger's area is. */
     hdr = (u32 *)q->cwsr;
-    hdr[0] = 0;                       /* ErrorEventId? (reserved) */
-    hdr[1] = 40;                      /* ControlStackOffset */
-    hdr[2] = d->ctl_stack_size - 40;  /* ControlStackSize (what follows the header) */
-    hdr[3] = d->ctl_stack_size;       /* WaveStateOffset */
-    hdr[4] = d->cwsr_size - d->ctl_stack_size; /* WaveStateSize */
-    hdr[5] = 0;
-    hdr[6] = d->cwsr_size;            /* DebugOffset */
-    hdr[7] = d->debug_memory_size;    /* DebugSize */
+    memset(hdr, 0, 40);
+    hdr[4] = d->cwsr_size;            /* DebugOffset (one XCC) */
+    hdr[5] = d->debug_memory_size;    /* DebugSize */
     memset(&c, 0, sizeof c);
     c.ring_base_address = (u64)(size_t)q->ring;
     c.ring_size = (u32)ringbytes;
@@ -592,44 +527,18 @@ static struct amd_queue *queue_new(struct amd_dev *d)
     c.read_pointer_address = (u64)(size_t)&q->aq->read_dispatch_id;
     c.gpu_id = d->gpu_id;
     c.queue_type = 2; /* compute AQL */
-    twostep = !getenv("AMD_ONESTEP");
-    c.queue_percentage = twostep ? 0 : 100;
+    c.queue_percentage = 100;
     c.queue_priority = 7;
     c.eop_buffer_address = (u64)(size_t)q->eop;
     c.eop_buffer_size = d->eop_size;
     c.ctx_save_restore_address = (u64)(size_t)q->cwsr;
     c.ctx_save_restore_size = d->cwsr_size;
     c.ctl_stack_size = d->ctl_stack_size;
-    if (getenv("AMD_PREQ"))
-        usleep((unsigned)atoi(getenv("AMD_PREQ")) * 1000);
     if (xioctl(kfd, IOC_CREATE_QUEUE, &c)) {
         snprintf(why_buf, sizeof why_buf, "%s: the KFD makes no queue: %s", d->name, strerror(errno));
         return 0;
     }
     q->queue_id = c.queue_id;
-    if (twostep) {
-        /* The queue made inactive first: the process gets its VMID, then a mapping's TLB flush (which goes by the
-           process's PASID, and does nothing before it has a VMID) clears what the VMID's last owner left cached;
-           only then is the queue made active. Made active at once, the command processor's first read of the
-           queue's pointers faulted in every second process (gfx1036, kernel 7.0). */
-        struct kfd_map m;
-        struct kfd_update_queue u;
-        memset(&m, 0, sizeof m);
-        m.handle = allocs[find((u64)(size_t)q->aq)].handle;
-        m.devices = (u64)(size_t)&d->gpu_id;
-        m.n_devices = 1;
-        xioctl(kfd, IOC_MAP, &m);
-        memset(&u, 0, sizeof u);
-        u.ring_base_address = c.ring_base_address;
-        u.queue_id = c.queue_id;
-        u.ring_size = c.ring_size;
-        u.queue_percentage = 100;
-        u.queue_priority = 7;
-        if (xioctl(kfd, IOC_UPDATE_QUEUE, &u)) {
-            snprintf(why_buf, sizeof why_buf, "%s: the queue does not start: %s", d->name, strerror(errno));
-            return 0;
-        }
-    }
     if (getenv("AMD_DEBUG"))
         fprintf(stderr, "amd: %s: queue %u, doorbell offset %#llx, ring %p\n", d->name, c.queue_id, c.doorbell_offset, (void *)q->ring);
     dbo = c.doorbell_offset;
@@ -645,8 +554,53 @@ static struct amd_queue *queue_new(struct amd_dev *d)
     return q;
 }
 
-/* Destroys the queues and frees all memory: a process that just exits leaves the GPU's VMID with translations
-   the next process trips over (gfx1036, kernel 7.0: every second run faulted on its queue's first page). */
+static void queue_drop(struct amd_queue *q)
+{
+    struct kfd_destroy_queue dq;
+    dq.queue_id = q->queue_id;
+    dq.pad = 0;
+    xioctl(kfd, IOC_DESTROY_QUEUE, &dq);
+    amd_free(q->d, q->aq);
+    amd_free(q->d, q->ring);
+    amd_free(q->d, q->sig);
+    amd_free(q->d, q->eop);
+    amd_free(q->d, q->cwsr);
+    free(q);
+}
+
+/* Whether the queue runs: a barrier packet through it, done within 200 ms. */
+static int queue_runs(struct amd_queue *q)
+{
+    struct aql_barrier { unsigned short header, reserved0; u32 reserved1; u64 dep[5], reserved2, completion_signal; } *b;
+    int i;
+    b = (struct aql_barrier *)&q->ring[0];
+    memset((char *)b + 4, 0, sizeof *b - 4);
+    b->completion_signal = (u64)(size_t)q->sig;
+    __atomic_store_n(&b->header, (unsigned short)(3 | 1 << 8 | 2 << 9 | 2 << 11), __ATOMIC_RELEASE);
+    q->submitted = 1;
+    __atomic_store_n(&q->aq->write_dispatch_id, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(q->doorbell, 0, __ATOMIC_RELEASE);
+    for (i = 0; i < 2000; i++) {
+        if (SIG0 - __atomic_load_n(&q->sig->value, __ATOMIC_ACQUIRE) >= 1)
+            return 1;
+        usleep(100);
+    }
+    return 0;
+}
+
+/* A new queue, and a barrier packet through it to see that it runs. */
+static struct amd_queue *queue_new(struct amd_dev *d)
+{
+    struct amd_queue *q = queue_try(d);
+    if (q && !queue_runs(q)) {
+        queue_drop(q);
+        snprintf(why_buf, sizeof why_buf, "%s: the queue does not run", d->name);
+        return 0;
+    }
+    return q;
+}
+
+/* destroys the queues and frees all memory */
 static int sdma_qid = -1;
 void amd_close(void)
 {
@@ -758,11 +712,6 @@ long long amd_submit(struct amd_dev *d, const struct amd_dispatch *k)
     __atomic_store_n(&p->header, (unsigned short)(2 | 1 << 8 | 2 << 9 | 2 << 11), __ATOMIC_RELEASE);
     q->submitted = id + 1;
     __atomic_store_n(&q->aq->write_dispatch_id, id + 1, __ATOMIC_RELEASE);
-    if (getenv("AMD_DBDELAY")) {
-        fprintf(stderr, "amd: before the doorbell\n");
-        sleep(2);
-        fprintf(stderr, "amd: the doorbell\n");
-    }
     __atomic_store_n(q->doorbell, id, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&q->lock);
     return (long long)id;

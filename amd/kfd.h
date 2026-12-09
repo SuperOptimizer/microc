@@ -37,7 +37,8 @@ enum {
     AMD_MEM_HOST = 1,   /* system memory the device reads and writes (pinned, coherent) */
     AMD_MEM_CODE = 2,   /* executable */
     AMD_MEM_UNCACHED = 4, /* (or'ed) signals the CPU polls */
-    AMD_MEM_VRAM = 8      /* (or'ed with DEVICE) the device's own memory even on an APU (its carve-out), the CPU does not see it */
+    AMD_MEM_VRAM = 8,     /* (or'ed with DEVICE) the device's own memory even on an APU (its carve-out), the CPU does not see it */
+    AMD_MEM_EXEC = 16     /* (or'ed) the device may execute from it */
 };
 
 /* The devices: 0 and *why when there are none or the KFD is not usable. */

@@ -1,0 +1,257 @@
+From 38c128531d8f43e5e417233854a0e7fd9661c285 Mon Sep 17 00:00:00 2001
+From: SuperOptimizer <156155735+SuperOptimizer@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 09:13:30 -0600
+Subject: [PATCH 2/3] wip gpucc: cl_order (block placement, no new backward
+ branches in cl_layout), BSYNC open by default (SASS_SCHED_BSYNCCLOSE)
+
+---
+ sass/px_isel.c | 189 ++++++++++++++++++++++++++++++++++++++++++++++++-
+ sass/sched.c   |   4 +-
+ 2 files changed, 190 insertions(+), 3 deletions(-)
+
+diff --git a/sass/px_isel.c b/sass/px_isel.c
+index 2098006..791734c 100644
+--- a/sass/px_isel.c
++++ b/sass/px_isel.c
+@@ -5662,6 +5662,190 @@ static int cl_uncond(const struct px_minsn *mi)
+     return mi->guard < 0 && !mi->fall && ((mi->target >= 0 && !strcmp(mi->text, "BRA")) || !strcmp(mi->text, "EXIT"));
+ }
+ 
++/* The blocks in an order where every edge but a loop's way back goes forwards (PX_NOORDER: as they came; PX_ORDERLOG).
++   The front end writes the body of "if (c) continue; ..." after the place it continues at, so its way back to the
++   join is a branch backwards: the scheduler makes such a branch wait for everything on its way (a load of the
++   staging loop of ultra's conv kernel waited 500 cycles at each), and if-conversion does not see a diamond whose
++   arm stands elsewhere. Back edges are those of a depth-first walk from the entry (to a block on the walk's
++   stack); the others make a graph without cycles, whose blocks are placed in an order of it: after a block, the
++   one it falls into when all that comes into it is placed, else what its branch goes to, else of the blocks
++   whose predecessors are placed the first in the old order. A block that fell into one placed elsewhere gets a
++   branch; a branch on a condition to the block placed next is turned round. Blocks no walk reaches keep their
++   order at the end. */
++static void cl_order(struct px_mfunc *o)
++{
++    int ni = o->ni, nb = 0, i, b, k, n2 = 0, nmoved = 0, ninv = 0, nadd = 0, sp, cur;
++    int *blk, *first, *last, *lab2blk, *s0, *s1, *npred, *ord, *state, *stk, *it, *pos;
++    unsigned char *back0, *back1, *placed;
++    struct px_minsn *nw;
++    if (getenv("PX_NOORDER") || ni < 3)
++        return;
++    /* (only plain branches and EXIT end blocks here: anything else with a target - calls, indirect branches -
++       and the order stays; WARPSYNC.COLLECTIVE's target is the place right after its ENDCOLLECTIVE, which the
++       block falls into: it ends no block) */
++    for (i = 0; i < ni; i++) {
++        const struct px_minsn *mi = &o->i[i];
++        if ((mi->target >= 0 && ((strcmp(mi->text, "BRA") && !mi->fall) || mi->target >= o->nlab)) || strstr(mi->text, "CALL") || !strncmp(mi->text, "RET", 3) ||
++            !strncmp(mi->text, "BRX", 3) || !strncmp(mi->text, "JMX", 3)) {
++            if (getenv("PX_ORDERLOG"))
++                fprintf(stderr, "order: kept for %s (target %d of %d, fall %d)\n", mi->text, mi->target, o->nlab, mi->fall);
++            return;
++        }
++    }
++    blk = (int *)malloc((size_t)(ni + 1) * sizeof(int));
++    for (i = 0; i < ni; i++) {
++        if (i && (o->i[i].label >= 0 || (o->i[i - 1].target >= 0 && !o->i[i - 1].fall) || !strcmp(o->i[i - 1].text, "EXIT")))
++            nb++;
++        blk[i] = nb;
++    }
++    nb++;
++    first = (int *)malloc((size_t)(10 * nb + 10) * sizeof(int));
++    last = first + nb + 1, s0 = last + nb + 1, s1 = s0 + nb + 1, npred = s1 + nb + 1, ord = npred + nb + 1, state = ord + nb + 1, stk = state + nb + 1,
++    it = stk + nb + 1, pos = it + nb + 1;
++    back0 = (unsigned char *)calloc((size_t)3 * nb + 3, 1);
++    back1 = back0 + nb + 1, placed = back1 + nb + 1;
++    lab2blk = (int *)malloc((size_t)(o->nlab + 1) * sizeof(int));
++    for (i = 0; i < o->nlab; i++)
++        lab2blk[i] = -1;
++    for (i = 0; i < ni; i++) {
++        if (!i || blk[i] != blk[i - 1])
++            first[blk[i]] = i;
++        last[blk[i]] = i;
++        if (o->i[i].label >= 0 && o->i[i].label < o->nlab)
++            lab2blk[o->i[i].label] = blk[i];
++    }
++    for (b = 0; b < nb; b++) {
++        const struct px_minsn *m = &o->i[last[b]];
++        int u = (m->target >= 0 || !strcmp(m->text, "EXIT")) && m->guard < 0;
++        s0[b] = !u && b + 1 < nb ? b + 1 : -1;
++        s1[b] = m->target >= 0 ? lab2blk[m->target] : -1;
++        if (m->target >= 0 && s1[b] < 0) {
++            if (getenv("PX_ORDERLOG"))
++                fprintf(stderr, "order: kept, a branch to label %d, not placed\n", m->target);
++            goto out; /* (a branch to a label not placed) */
++        }
++        if (s1[b] == s0[b])
++            s1[b] = -1;
++    }
++    /* the walk: state 1 on the stack, 2 done; an edge to a block on the stack is a back edge */
++    sp = 0;
++    stk[sp] = 0, it[sp++] = 0, state[0] = 1;
++    for (b = 1; b < nb; b++)
++        state[b] = 0;
++    while (sp) {
++        int x = stk[sp - 1], y = -1, which = it[sp - 1]++;
++        if (which == 0)
++            y = s0[x];
++        else if (which == 1)
++            y = s1[x];
++        else {
++            state[x] = 2, sp--;
++            continue;
++        }
++        if (y < 0)
++            continue;
++        if (state[y] == 1)
++            (which == 0 ? back0 : back1)[x] = 1;
++        else if (!state[y])
++            state[y] = 1, stk[sp] = y, it[sp++] = 0;
++    }
++    for (b = 0; b < nb; b++)
++        npred[b] = 0;
++    for (b = 0; b < nb; b++)
++        if (state[b]) {
++            if (s0[b] >= 0 && !back0[b])
++                npred[s0[b]]++;
++            if (s1[b] >= 0 && !back1[b])
++                npred[s1[b]]++;
++        }
++    /* the order */
++    cur = 0;
++    for (k = 0; k < nb; k++) {
++        int x = -1;
++        if (k) {
++            if (s0[cur] >= 0 && !back0[cur] && !placed[s0[cur]] && !npred[s0[cur]])
++                x = s0[cur];
++            else if (s1[cur] >= 0 && !back1[cur] && !placed[s1[cur]] && !npred[s1[cur]])
++                x = s1[cur];
++            else
++                for (b = 0; b < nb && x < 0; b++)
++                    if (state[b] && !placed[b] && !npred[b])
++                        x = b;
++            if (x < 0)
++                break; /* (what remains is not reached) */
++        } else
++            x = 0;
++        placed[x] = 1;
++        ord[k] = x;
++        if (s0[x] >= 0 && !back0[x])
++            npred[s0[x]]--;
++        if (s1[x] >= 0 && !back1[x])
++            npred[s1[x]]--;
++        cur = x;
++    }
++    for (b = 0; b < nb; b++)
++        if (!placed[b])
++            ord[k++] = b;
++    for (k = 0; k < nb; k++) {
++        pos[ord[k]] = k;
++        if (ord[k] != k)
++            nmoved++;
++    }
++    if (!nmoved)
++        goto out;
++    /* labels for the blocks a branch must now name */
++    for (b = 0; b < nb; b++) {
++        int need = (s0[b] >= 0 && pos[s0[b]] != pos[b] + 1) || (s1[b] >= 0 && s0[b] >= 0 && pos[s1[b]] == pos[b] + 1);
++        if (need && o->i[first[s0[b]]].label < 0) {
++            o->i[first[s0[b]]].label = o->nlab;
++            lab2blk = (int *)realloc(lab2blk, (size_t)(o->nlab + 2) * sizeof(int));
++            lab2blk[o->nlab++] = s0[b];
++        }
++    }
++    nw = (struct px_minsn *)malloc((size_t)(ni + nb + 1) * sizeof *nw);
++    for (k = 0; k < nb; k++) {
++        int x = ord[k], nx = k + 1 < nb ? ord[k + 1] : -1;
++        struct px_minsn *m;
++        for (i = first[x]; i <= last[x]; i++)
++            nw[n2++] = o->i[i];
++        m = &nw[n2 - 1];
++        if (s0[x] < 0 || s0[x] == nx)
++            continue;
++        if (s1[x] >= 0 && s1[x] == nx && m->guard >= 0 && m->target >= 0) {
++            /* "@c BRA T" falling into F, with T placed next: "@!c BRA F" */
++            m->gneg = (unsigned char)!m->gneg;
++            m->target = o->i[first[s0[x]]].label;
++            ninv++;
++            continue;
++        }
++        memset(&nw[n2], 0, sizeof nw[n2]);
++        strcpy(nw[n2].text, "BRA");
++        nw[n2].guard = -1, nw[n2].label = -1, nw[n2].target = o->i[first[s0[x]]].label, nw[n2].stmt = m->stmt;
++        n2++;
++        nadd++;
++    }
++    if (getenv("PX_ORDERLOG"))
++        fprintf(stderr, "order: %d blocks, %d in another place, %d branches turned round, %d added\n", nb, nmoved, ninv, nadd);
++    free(o->i);
++    o->i = nw;
++    o->ni = n2;
++out:
++    free(blk), free(first), free(back0), free(lab2blk);
++}
++
++/* (moving the instructions p .. e to where the layout stands now would turn a branch forwards into one backwards: one
++   not placed yet, before p in the old order, that goes into them. PX_LAYBACK: move them all the same) */
++static int lay_back(const struct px_mfunc *o, const unsigned char *placed, const int *labpos, int p, int e)
++{
++    int x, q;
++    if (getenv("PX_LAYBACK") || getenv("PX_NOORDER"))
++        return 0;
++    for (x = 0; x < p; x++)
++        if (!placed[x] && o->i[x].target >= 0 && o->i[x].target < o->nlab && (q = labpos[o->i[x].target]) >= p && q <= e)
++            return 1;
++    return 0;
++}
++
+ static void cl_layout(struct px_mfunc *o)
+ {
+     int ni = o->ni, i, k, n2 = 0, nmov = 0, nthr = 0, ninv = 0, noinv = getenv("PX_NOLAYINV") != 0;
+@@ -5717,6 +5901,8 @@ static void cl_layout(struct px_mfunc *o)
+                     for (x = pa; x <= e && okc; x++)
+                         if (placed[x])
+                             okc = 0;
++                    if (okc && lay_back(o, placed, labpos, pa, e))
++                        okc = 0;
+                     if (okc) {
+                         nw[n2 - 2].target = mi->target;
+                         nw[n2 - 2].gneg = (unsigned char)!nw[n2 - 2].gneg;
+@@ -5742,7 +5928,7 @@ static void cl_layout(struct px_mfunc *o)
+             for (x = p; x <= e && okc; x++)
+                 if (placed[x])
+                     okc = 0;
+-            if (!okc)
++            if (!okc || lay_back(o, placed, labpos, p, e))
+                 break;
+             /* (the branch is none; a label on it stays) */
+             nw[n2 - 1].text[0] = 0;
+@@ -7463,6 +7649,7 @@ static void cleanup(struct px_mfunc *o)
+     cl_web(o);
+     cl_cimm(o);
+     cl_licm(o);
++    cl_order(o);
+     cl_layout(o);
+     cl_pweb(o);
+     cl_gvn(o);
+diff --git a/sass/sched.c b/sass/sched.c
+index 5f12433..cbea228 100644
+--- a/sass/sched.c
++++ b/sass/sched.c
+@@ -946,7 +946,7 @@ static int late_writer_res(const struct sp_func *f, int j, const struct sass_ru
+                 st[ns][0] = t, st[ns++][1] = rem - 1;
+                 continue;
+             }
+-            if (!strncmp(nm, "BSYNC", 5) && !getenv("SASS_SCHED_BSYNCOPEN")) break;
++            if (!strncmp(nm, "BSYNC", 5) && getenv("SASS_SCHED_BSYNCCLOSE")) break;
+             if (!strncmp(nm, "BSSY", 4) || !strncmp(nm, "NOP", 3)) continue;
+             if (ctls[i]) return 1;
+         }
+@@ -1450,7 +1450,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
+             /* (BSYNC waits for none of them, with SASS_SCHED_BSYNCOPEN: what a load before it brings is waited
+                for by who reads it, as behind a forward branch's target - ptxas has a barrier held across 115
+                of the 223 BSYNC of ufsm's forward kernel and two of them wait for one) */
+-            if (!(isp || isb) && !carry && !(getenv("SASS_SCHED_BSYNCOPEN") && !strncmp(sass_classes[in->cls].name, "BSYNC", 5))) w |= pending;
++            if (!(isp || isb) && !carry && !(!getenv("SASS_SCHED_BSYNCCLOSE") && !strncmp(sass_classes[in->cls].name, "BSYNC", 5))) w |= pending;
+             if (!nobar && !isp && !isb && !nop && !keep[j] && ru.nu && j >= rlo && j < rhi &&
+                 (!ctl || !strncmp(sass_classes[in->cls].name, "BAR", 3)) && late_writer(f, j, rus, ctls))
+                 need[nneed++] = 1; /* (what drains reads late too: a barrier named by a register, a sum of doubles) */
+-- 
+2.53.0
+

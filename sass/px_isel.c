@@ -3402,12 +3402,27 @@ static void sel(struct is *s, const struct px_stmt *st)
                 fail(s, "a shuffle of a kind not selected yet", st);
                 return;
             }
-            if (d->reg2 >= 0) {
-                sprintf(fmt, "SHFL.%s @0, @1, $2, $3, $4", mn);
-                E(s, fmt, 5, R(s->rb + d->reg2), R(s->rb + d->reg), VR(s, st, 1, PX_R_B32), VC(s, st, 2), VC(s, st, 3));
-            } else {
-                sprintf(fmt, "SHFL.%s PT, @0, $1, $2, $3", mn);
-                E(s, fmt, 4, R(s->rb + d->reg), VR(s, st, 1, PX_R_B32), VC(s, st, 2), VC(s, st, 3));
+            {
+                struct val lb = VC(s, st, 2), cl = VC(s, st, 3);
+                /* (the instruction holds a lane of 5 bits and a clamp of 13: a larger constant in a register, as ptxas -
+                   shfl.sync.bfly with b = -1 is a lane past the warp's, not 31) */
+                if (lb.kind == 1 && (lb.imm & 0xffffffffUL) > 0x1f) {
+                    struct val r = R(newv(s, PX_R_B32));
+                    E(s, "MOV @0, $1", 2, r, lb);
+                    lb = r;
+                }
+                if (cl.kind == 1 && (cl.imm & 0xffffffffUL) > 0x1fff) {
+                    struct val r = R(newv(s, PX_R_B32));
+                    E(s, "MOV @0, $1", 2, r, cl);
+                    cl = r;
+                }
+                if (d->reg2 >= 0) {
+                    sprintf(fmt, "SHFL.%s @0, @1, $2, $3, $4", mn);
+                    E(s, fmt, 5, R(s->rb + d->reg2), R(s->rb + d->reg), VR(s, st, 1, PX_R_B32), lb, cl);
+                } else {
+                    sprintf(fmt, "SHFL.%s PT, @0, $1, $2, $3", mn);
+                    E(s, fmt, 4, R(s->rb + d->reg), VR(s, st, 1, PX_R_B32), lb, cl);
+                }
             }
         } else if (!strcmp(op, "redux")) {
             const char *ro = o.n > 2 ? o.w[2] : "", *form = 0;

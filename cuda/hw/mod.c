@@ -3254,14 +3254,14 @@ static int pre_spawn(int n, double t0)
    program with a large module at run time (a JIT's) starts itself again `parts` times, each child calling this with its
    part, and launches after they finish. Returns the kernels of its part (those found in a cache too); -1 without a device. */
 static int mod_of(struct __mcuda_module *m);
-/* MCUDA_SASS=own on a GPU our code is for: precompiling needs no context */
+/* MCUDA_SASS=own on a GPU our code is for (sm_12x, sm_10x): precompiling needs no context */
 static int pre_own(void)
 {
     const char *e = getenv("MCUDA_SASS");
     int major = 0;
     if (!e || strcmp(e, "own") || hw_open())
         return 0;
-    return !hw.DeviceGetAttribute(&major, 75, hw_dev) && major == 12;
+    return !hw.DeviceGetAttribute(&major, 75, hw_dev) && (major == 12 || major == 10);
 }
 int __mcuda_precompile(struct __mcuda_module *m, int part, int parts)
 {

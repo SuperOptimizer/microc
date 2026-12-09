@@ -7,8 +7,16 @@
 #include <stddef.h>
 #include <stdio.h>
 
-/* what a cubin in the cache was made by: one build of this library */
+/* what a cubin in the cache was made by: the sources of our assembler (MCUDA_SASS_STAMP, a checksum of sass/ and
+   cuda/hw/ that mkcuda.sh / mkmux.sh pass), else the build's time - which mcc fixes at Jan 1 1970: a cache would then
+   hand back cubins of an older assembler */
+#define SX_STR2(x) #x
+#define SX_STR(x) SX_STR2(x)
+#ifdef MCUDA_SASS_STAMP
+const char hw_sass_stamp[] = "src " SX_STR(MCUDA_SASS_STAMP);
+#else
 const char hw_sass_stamp[] = __DATE__ " " __TIME__;
+#endif
 
 /* The cubin (malloc) of the kernels in the texts, or -1 with why (256 bytes): something in them is not done yet. */
 int hw_sass_cubin(const char *const *text, int ntext, unsigned char **out, size_t *olen, char *why)

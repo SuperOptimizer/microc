@@ -24,9 +24,10 @@ if [ "$3" = hw ]; then
     cp -R $D/cudahw/include $T/inc/cuda/include
     HOSTED="${HWHOSTED-}" sh cuda/hw/mklib.sh "$CC" $T/inc $T/lib.c
     objs=
+    STAMP=$(cat sass/*.c sass/*.h sass/*.def cuda/hw/*.c cuda/hw/*.h | cksum | cut -d' ' -f1) # (the own-SASS cache's key: sass.c)
     for f in cuda/hw/*.c $T/lib.c libc/src/f16.c; do
         o=$T/$(basename ${f%.*}).o
-        $CC ${FPFLAGS--ffast-math} -Icuda -Icuda/include -Icuda/hw -c $f -o $o   # (FPFLAGS: see mklxlibc.sh)
+        $CC ${FPFLAGS--ffast-math} -DMCUDA_SASS_STAMP=$STAMP -Icuda -Icuda/include -Icuda/hw -c $f -o $o   # (FPFLAGS: see mklxlibc.sh)
         objs="$objs $o"
     done
     ar rcs $D/cudahw/lib64/libcudart.a $objs

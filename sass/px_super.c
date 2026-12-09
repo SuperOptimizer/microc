@@ -701,7 +701,51 @@ int px_super(const char *const *text, int ntext, const char *kname, const struct
     }
     res->base_us = tbase;
     cur = base;
-    /* 1. px's switches */
+    /* 1. px's switches. PX_SUPER_KNOBS="A=1 B=2;C=3": these settings instead, each the switches before a ';' together
+       (for measuring a change of px's on the kernel's own inputs: MCUDA_SUPER_LOG=2 prints each one's time) */
+    if (o->knobs && getenv("PX_SUPER_KNOBS") && r != 2) {
+        const char *q = getenv("PX_SUPER_KNOBS");
+        while (*q && r != 2) {
+            char one[300], *w;
+            size_t n = strcspn(q, ";");
+            if (n >= sizeof one)
+                n = sizeof one - 1;
+            memcpy(one, q, n);
+            one[n] = 0;
+            q += strcspn(q, ";");
+            if (*q)
+                q++;
+            px_env_clear();
+            for (w = one; *w;) {
+                char nm[100], *eq;
+                size_t m = strcspn(w, " ");
+                if (m > 0 && m < sizeof nm) {
+                    memcpy(nm, w, m);
+                    nm[m] = 0;
+                    if ((eq = strchr(nm, '=')) != 0) {
+                        *eq = 0;
+                        px_env_set(nm, eq + 1);
+                    }
+                }
+                w += m;
+                while (*w == ' ')
+                    w++;
+            }
+            if (sx_cubin(text, ntext, 0, 0, &img, &len, why) < 0 || !sx_capd)
+                continue;
+            snprintf(lab, sizeof lab, "[%.250s]", one);
+            r = sx_try(timer, ctx, img, len, lab, &best, res, &us, o->verbose);
+        }
+        /* (only measured: our code stays as it is) */
+        px_env_clear();
+        res->best_us = tbase;
+        strcpy(res->label, "own");
+        px_code_free(&base);
+        free(bimg);
+        free(best.img);
+        sx_reset();
+        return r == 2 ? 2 : 0;
+    }
     for (k = 0; o->knobs && sx_knobs[k][0] && r != 2; k++) {
         unsigned long h;
         int j;

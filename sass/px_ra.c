@@ -61,30 +61,50 @@ static int cmp_sg(const void *x, const void *y)
     return p->v != q->v ? (p->v < q->v ? -1 : 1) : (p->s < q->s ? -1 : p->s > q->s);
 }
 
+/* (whole words at a time: the bits s..e of m, s <= e, both >= 0) */
 static int bm_any(const unsigned long *m, int s, int e)
 {
-    for (; s <= e; s++) {
-        if (!(s & 63) && s + 63 <= e) {
-            if (m[s >> 6])
-                return 1;
-            s += 63;
-        } else if (m[s >> 6] >> (s & 63) & 1)
+    int ws = s >> 6, we = e >> 6;
+    unsigned long lo, hi;
+    if (s > e)
+        return 0;
+    lo = ~0ul << (s & 63);
+    hi = ~0ul >> (63 - (e & 63));
+    if (ws == we)
+        return (m[ws] & lo & hi) != 0;
+    if (m[ws] & lo)
+        return 1;
+    for (ws++; ws < we; ws++)
+        if (m[ws])
             return 1;
-    }
-    return 0;
+    return (m[we] & hi) != 0;
 }
 
 static void bm_put(unsigned long *m, int s, int e, int on)
 {
-    for (; s <= e; s++) {
-        if (!(s & 63) && s + 63 <= e) {
-            m[s >> 6] = on ? ~0ul : 0ul;
-            s += 63;
-        } else if (on)
-            m[s >> 6] |= 1ul << (s & 63);
+    int ws = s >> 6, we = e >> 6;
+    unsigned long lo, hi;
+    if (s > e)
+        return;
+    lo = ~0ul << (s & 63);
+    hi = ~0ul >> (63 - (e & 63));
+    if (ws == we) {
+        if (on)
+            m[ws] |= lo & hi;
         else
-            m[s >> 6] &= ~(1ul << (s & 63));
+            m[ws] &= ~(lo & hi);
+        return;
     }
+    if (on)
+        m[ws] |= lo;
+    else
+        m[ws] &= ~lo;
+    for (ws++; ws < we; ws++)
+        m[ws] = on ? ~0ul : 0ul;
+    if (on)
+        m[we] |= hi;
+    else
+        m[we] &= ~hi;
 }
 
 static int sg_any(const unsigned long *m, const struct sg *g, int n)
@@ -94,6 +114,58 @@ static int sg_any(const unsigned long *m, const struct sg *g, int n)
         if (bm_any(m, g[j].s, g[j].e))
             return 1;
     return 0;
+}
+
+/* The same for many machine registers against one register's stretches: those stretches as one mask (vm) over the
+   words w0 .. w0 + nw - 1 they span (vm_make), and a register's bits against it (vm_any). */
+static int vm_make(unsigned long *vm, const struct sg *g, int n, int *w0)
+{
+    int j, lo = g[0].s >> 6, hi = 0;
+    for (j = 0; j < n; j++)
+        if (g[j].e >> 6 > hi)
+            hi = g[j].e >> 6;
+    memset(vm, 0, (size_t)(hi - lo + 1) * sizeof *vm);
+    for (j = 0; j < n; j++)
+        bm_put(vm, g[j].s - 64 * lo, g[j].e - 64 * lo, 1);
+    *w0 = lo;
+    return hi - lo + 1;
+}
+
+static int vm_any(const unsigned long *m, const unsigned long *vm, int w0, int nw)
+{
+    int k;
+    m += w0;
+    for (k = 0; k < nw; k++)
+        if (m[k] & vm[k])
+            return 1;
+    return 0;
+}
+
+/* segments sorted by register, then start: a counting sort by start, then a stable one by register (what
+   qsort with cmp_sg makes; of segments with the same register and start, the order may differ, and nothing
+   after depends on it: they are merged into one) */
+static void sg_sort(struct sg *sg, int n, int nv, int npl)
+{
+    struct sg *t = (struct sg *)malloc(((size_t)n + 1) * sizeof *t);
+    int *cnt = (int *)malloc(((size_t)(nv > npl ? nv : npl) + 2) * sizeof(int)), i, k;
+    for (k = 0; k <= npl; k++)
+        cnt[k] = 0;
+    for (i = 0; i < n; i++)
+        cnt[sg[i].s + 1]++;
+    for (k = 0; k < npl; k++)
+        cnt[k + 1] += cnt[k];
+    for (i = 0; i < n; i++)
+        t[cnt[sg[i].s]++] = sg[i];
+    for (k = 0; k <= nv; k++)
+        cnt[k] = 0;
+    for (i = 0; i < n; i++)
+        cnt[t[i].v + 1]++;
+    for (k = 0; k < nv; k++)
+        cnt[k + 1] += cnt[k];
+    for (i = 0; i < n; i++)
+        sg[cnt[t[i].v]++] = t[i];
+    free(t);
+    free(cnt);
 }
 
 static int sg_meet(const struct sg *a, int na, const struct sg *b, int nb)
@@ -920,6 +992,7 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
         int *map = (int *)malloc((size_t)(nv + 1) * sizeof(int)), nord = 0, x, y, fail = 0;
         size_t W = ((size_t)npl + 63) / 64;
         unsigned long *occ = (unsigned long *)calloc((size_t)(nreg + NPRED + 1) * W, sizeof(unsigned long));
+        unsigned long *vm = (unsigned long *)malloc((W + 1) * sizeof(unsigned long));
         int **own = (int **)calloc((size_t)nreg + 1, sizeof(int *)), *nown = (int *)calloc((size_t)(2 * nreg + 2), sizeof(int)), *cown = nown + nreg + 1;
         struct ord *ord = (struct ord *)malloc((size_t)(nv + 1) * sizeof *ord);
         double *len = (double *)calloc((size_t)nv + 1, sizeof(double));
@@ -986,7 +1059,16 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
 #undef PARTIAL
         for (i = 0; i < nsg; i++)
             sg[i].v = map[sg[i].v];
-        qsort(sg, (size_t)nsg, sizeof *sg, cmp_sg);
+        {
+            /* (qsort with cmp_sg where a value is out of the counting sort's ranges: none is) */
+            int okr = 1;
+            for (i = 0; i < nsg && okr; i++)
+                okr = sg[i].v >= 0 && sg[i].v < nv && sg[i].s >= 0 && sg[i].s < npl;
+            if (okr)
+                sg_sort(sg, nsg, nv, npl);
+            else
+                qsort(sg, (size_t)nsg, sizeof *sg, cmp_sg);
+        }
         for (i = 0; i < nv; i++)
             six[i] = sct[i] = 0;
         for (i = 0, k = 0; i < nsg; i++) {
@@ -1142,8 +1224,12 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
             rlast[i] = -(1 << 20);
         rhi = 0;
         for (i = 0; i < nord && !fail; i++) {
-            int v = ord[i].v, kind = o->vkind[v], wd = width(kind), r = -1, j, q;
+            int v = ord[i].v, kind = o->vkind[v], wd = width(kind), r = -1, j, q, vw0 = 0, vnw = 0;
             g2 = sg + six[v];
+            /* (the mask where the stretches are many for the words they span; else the stretches one by one) */
+            if (kind != PX_R_PRED && sct[v] > 1 && ((g2[sct[v] - 1].e >> 6) - (g2[0].s >> 6)) < 4 * sct[v])
+                vnw = vm_make(vm, g2, sct[v], &vw0);
+#define VBUSY(r_) (vnw ? vm_any(OCC(r_), vm, vw0, vnw) : sg_any(OCC(r_), g2, sct[v]))
             if (kind == PX_R_PRED) {
                 for (j = 0; j < NPRED_USE && r < 0; j++)
                     if (!sg_any(OCC(nreg + j), g2, sct[v]))
@@ -1162,7 +1248,7 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
             {
                 int src = map[v] == v && ord[i].s / 2 < ni ? copy_of(&o->i[ord[i].s / 2], v) : -1, step = wd == 1 ? 1 : wd, from = wd == 4 ? 4 : wd == 2 ? 2 : 0;
                 if (src >= 0 && o->phys[src] >= 0 && width(o->vkind[src]) == wd && o->phys[src] + wd <= nreg) {
-                    for (q = 0; q < wd && !sg_any(OCC(o->phys[src] + q), g2, sct[v]); q++)
+                    for (q = 0; q < wd && !VBUSY(o->phys[src] + q); q++)
                         ;
                     if (q == wd)
                         r = o->phys[src];
@@ -1175,7 +1261,7 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
                     int bj = -1, bg = -1;
                     for (j = from; j + wd <= rhi && j + wd <= nreg; j += step) {
                         int gp = 1 << 30;
-                        for (q = 0; q < wd && !sg_any(OCC(j + q), g2, sct[v]); q++)
+                        for (q = 0; q < wd && !VBUSY(j + q); q++)
                             if (g2[0].s - rlast[j + q] < gp)
                                 gp = g2[0].s - rlast[j + q];
                         if (q < wd)
@@ -1190,7 +1276,7 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
                     r = bj;
                 }
                 for (j = from; j + wd <= nreg && r < 0; j += step) {
-                    for (q = 0; q < wd && !sg_any(OCC(j + q), g2, sct[v]); q++)
+                    for (q = 0; q < wd && !VBUSY(j + q); q++)
                         ;
                     if (q == wd)
                         r = j;
@@ -1278,6 +1364,7 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
             }
         }
 #undef OCC
+#undef VBUSY
 #undef DN
 #undef CANT
 #undef PUSH
@@ -1290,6 +1377,7 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
         free(ord);
         free(len);
         free(occ);
+        free(vm);
         free(map);
         free(end);
         free(sg);

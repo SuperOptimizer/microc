@@ -98,7 +98,7 @@ static int size_tok(const char *mn)
     return 1;
 }
 
-void sass_roles(const struct sass_insn *in, struct sass_ru *o)
+static void roles_of(const struct sass_insn *in, struct sass_ru *o)
 {
     const struct sass_class *c;
     char text[256], mn[96];
@@ -279,4 +279,41 @@ void sass_roles(const struct sass_insn *in, struct sass_ru *o)
             break;
         }
     }
+}
+
+/* The roles of the instructions seen lately, by what they are (sass_insn_key): the scheduler and the cleanup of
+   px_isel ask for those of the same instructions again and again, and each is a sass_print and some parsing. A
+   slot holds the last instruction hashed to it. */
+#ifndef RC_N
+#define RC_N 16384
+#endif
+static struct rc {
+    sass_u64 k[SASS_KEYW];
+    int nk;
+    struct sass_ru ru;
+} *rc;
+
+void sass_roles(const struct sass_insn *in, struct sass_ru *o)
+{
+    sass_u64 k[SASS_KEYW];
+    int nk;
+    struct rc *e;
+    if (in->cls < 0) {
+        roles_of(in, o);
+        return;
+    }
+    if (!rc && !(rc = (struct rc *)calloc(RC_N, sizeof *rc))) {
+        roles_of(in, o);
+        return;
+    }
+    nk = sass_insn_key(in, k);
+    e = &rc[sass_key_hash(k, nk) & (RC_N - 1)];
+    if (e->nk == nk && !memcmp(e->k, k, (size_t)nk * sizeof *k)) {
+        *o = e->ru;
+        return;
+    }
+    roles_of(in, o);
+    memcpy(e->k, k, (size_t)nk * sizeof *k);
+    e->nk = nk;
+    e->ru = *o;
 }

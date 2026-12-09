@@ -117,6 +117,11 @@ int sass_decode(sass_u64 lo, sass_u64 hi, struct sass_insn *in);
 void sass_encode(const struct sass_insn *in, sass_u64 *lo, sass_u64 *hi);
 /* Assembler text in nvdisasm's style (raw mode: branch targets as absolute
  * addresses computed from pc).  buf must hold 256 bytes. */
+/* An instruction as a key: what sass_print reads of it, in at most SASS_KEYW words (the number returned), and their
+   hash. Equal keys: the same text (and roles, scheduler's key) under the same tables. */
+#define SASS_KEYW (SASS_MAXF + 6)
+int sass_insn_key(const struct sass_insn *in, sass_u64 *k);
+sass_u64 sass_key_hash(const sass_u64 *k, int n);
 void sass_print(const struct sass_insn *in, sass_u64 pc, char *buf);
 /* "[B------:R-:W-:Y:S01]"-style rendering of the scheduling fields. */
 void sass_print_ctl(const struct sass_insn *in, char *buf);

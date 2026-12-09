@@ -114,6 +114,36 @@ int sass_decode(sass_u64 lo, sass_u64 hi, struct sass_insn *in)
     return SASS_OK;
 }
 
+/* What an instruction is, as the words of a key (SASS_KEYW at most): the tables in use, the class, the guard, pm and
+   the reuse bits, and the class's fields - all that sass_print reads, not the stall counts and barriers. The number
+   of words. For the caches of what is worked out from the text of an instruction (roles.c, sched.c). */
+int sass_insn_key(const struct sass_insn *in, sass_u64 *k)
+{
+    int j, n = 0, nf = in->cls >= 0 ? sass_classes[in->cls].nf : 0;
+    k[n++] = (sass_u64)(size_t)sass_classes;
+    k[n++] = (sass_u64)(unsigned)in->cls | (sass_u64)in->pg << 32;
+    k[n++] = (sass_u64)in->pg_not | (sass_u64)in->pm << 32;
+    k[n++] = (sass_u64)in->noyield | (sass_u64)in->ex << 32;
+    if (in->cls < 0) {
+        k[n++] = in->raw_lo;
+        k[n++] = in->raw_hi;
+    }
+    for (j = 0; j < nf; j++) k[n++] = in->f[j];
+    return n;
+}
+
+sass_u64 sass_key_hash(const sass_u64 *k, int n)
+{
+    sass_u64 h = 0x9e3779b97f4a7c15UL;
+    int i;
+    for (i = 0; i < n; i++) {
+        h ^= k[i];
+        h *= 0xff51afd7ed558ccdUL;
+        h ^= h >> 32;
+    }
+    return h;
+}
+
 void sass_encode(const struct sass_insn *in, sass_u64 *lo, sass_u64 *hi)
 {
     const struct sass_class *c;

@@ -2,6 +2,7 @@
 #ifndef SASS_SCHED_H
 #define SASS_SCHED_H
 #include "pass.h"
+#include "roles.h"
 #include <stdio.h>
 
 /* how the second instruction of a pair meets a register of the first (the low bits of a pair's type; the
@@ -94,6 +95,14 @@ int ss_schedule(struct sp_func *f, long *nstalled);
 #define SS_K_BARRIER 1
 #define SS_K_DRAIN 2
 int ss_gap_insn(const struct sass_insn *p, const struct sass_insn *r, int *kind);
+/* The same in two steps, for a caller that asks about many pairs of the same instructions: what ss_gap_insn
+   works out of each one (ss_gap_prep, once an instruction), and the pair's gap from that. */
+struct ss_gi {
+    struct sass_ru ru;
+    int ok, key, what, ctl, grp, mma, how;
+};
+void ss_gap_prep(const struct sass_insn *in, struct ss_gi *g);
+int ss_gap_pair(const struct ss_gi *p, const struct ss_gi *r, int *kind);
 
 /* The scoreboard: -1 (as set here) it is used unless SASS_SCHED_NOBAR is in the environment,
    0 never, 1 always.  For a caller that wants its choice not to depend on the environment. */

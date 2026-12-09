@@ -515,9 +515,10 @@ static void ix_build(void)
     free(cnt);
 }
 
-int px_asm(const char *line, sass_u64 pc, struct sass_insn *out, const char **err)
+static char errbuf[300];
+
+static int px_asm0(const char *line, sass_u64 pc, struct sass_insn *out, const char **err)
 {
-    static char errbuf[300];
     char text[320];
     const char *t = line, *body;
     size_t n;
@@ -703,4 +704,64 @@ int px_asm(const char *line, sass_u64 pc, struct sass_insn *out, const char **er
     sprintf(errbuf, "px_asm: no instruction is written so: %.240s", text);
     *err = errbuf;
     return 0;
+}
+
+/* The instructions assembled lately, by their text, address and tables: px_isel's cleanup and the register
+   allocator assemble the same lines again and again (to know an instruction's roles, whether a narrower form
+   exists). A slot holds the last line hashed to it, what came of it and the error, if any. */
+#define AC_N 8192
+#define AC_LINE 120
+static struct ac {
+    const struct sass_class *tab;
+    sass_u64 pc;
+    char line[AC_LINE];
+    int ok;            /* 0 empty, 1 assembled, 2 refused */
+    const char *err;   /* refused: the error (errbuf: msg) */
+    char *msg;
+    struct sass_insn in;
+} *ac;
+
+int px_asm(const char *line, sass_u64 pc, struct sass_insn *out, const char **err)
+{
+    size_t n = strlen(line);
+    unsigned long h = 1469598103u;
+    const unsigned char *p;
+    struct ac *e;
+    int r;
+    if (n >= AC_LINE || (!ac && !(ac = (struct ac *)calloc(AC_N, sizeof *ac))))
+        return px_asm0(line, pc, out, err);
+    for (p = (const unsigned char *)line; *p; p++)
+        h = (h ^ *p) * 1099511628211u;
+    h ^= (unsigned long)pc * 0x9e3779b97f4a7c15UL;
+    h ^= h >> 29;
+    e = &ac[h & (AC_N - 1)];
+    if (e->ok && e->tab == sass_classes && e->pc == pc && !strcmp(e->line, line)) {
+        if (e->ok == 1) {
+            *out = e->in;
+            return 1;
+        }
+        if (e->err == errbuf)
+            strcpy(errbuf, e->msg);
+        *err = e->err;
+        return 0;
+    }
+    r = px_asm0(line, pc, out, err);
+    free(e->msg);
+    e->msg = 0;
+    e->ok = 0;
+    if (!r && *err == errbuf && !(e->msg = (char *)malloc(strlen(errbuf) + 1)))
+        return r;
+    e->tab = sass_classes;
+    e->pc = pc;
+    memcpy(e->line, line, n + 1);
+    if (r) {
+        e->ok = 1;
+        e->in = *out;
+    } else {
+        e->ok = 2;
+        e->err = *err;
+        if (e->msg)
+            strcpy(e->msg, errbuf);
+    }
+    return r;
 }

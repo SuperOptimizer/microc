@@ -573,7 +573,7 @@ static void tab_init(void)
     fb_init();
 }
 
-static int tab_key(const struct sass_insn *in, int *what)
+static int tab_key0(const struct sass_insn *in, int *what)
 {
     char kb[400];
     unsigned long h;
@@ -762,7 +762,7 @@ static int gap_fb(int p, int pg, int c, int rg, int type)
     return -1;
 }
 
-static int groups_of(const struct sass_insn *in)
+static int groups_of0(const struct sass_insn *in)
 {
     char kb[400];
     int a, b;
@@ -771,6 +771,171 @@ static int groups_of(const struct sass_insn *in)
     a = grp_find(kb);
     b = mnem_find(kb);
     return (int)((unsigned)(a < 0 ? 0xffff : a) | (unsigned)(b < 0 ? 0xffff : b) << 16);
+}
+
+/* tab_key and groups_of of the instructions seen lately, by what they are (sass_insn_key) under the tables in use:
+   both start from sass_print's text, and the scheduler and px_isel's cleanup (ss_gap_insn) ask for those of the same
+   instructions again and again. A slot holds the last instruction hashed to it. */
+#ifndef KC_N
+#define KC_N 16384
+#endif
+static struct kc {
+    sass_u64 k[SASS_KEYW + 1];
+    int nk, have; /* have: 1 key and what, 2 groups */
+    int key, what, grp;
+} *kc;
+
+/* Which fields of a class the key text (key_text) does not tell apart: a register, predicate or B register other than
+   RZ / URZ / PT / UPT, a hexadecimal or decimal constant - printed only plainly ("{n}", in no condition), after the
+   mnemonic, with a character before and after it that key_text takes as the end of a name or number. Their values
+   go into the cache's key as one (0), so that the instructions of one shape share a slot whatever their registers.
+   Bit 31: worked out. */
+static struct {
+    const struct sass_class *tab;
+    unsigned *mask;
+    int n;
+} sk[4]; /* (one for each table: px selects in sm_120's and turns that into the target's) */
+
+static int sk_before(int c) { return c == ' ' || c == ',' || c == '[' || c == '(' || c == '|' || c == '-' || c == '+' || c == '!' || c == '~'; }
+
+static unsigned sk_class(int cls)
+{
+    const struct sass_class *c = &sass_classes[cls];
+    const char *f = c->fmt, *s;
+    unsigned ok = 0, bad = 0;
+    int depth = 0, space = 0;
+    if (c->flags & SASS_CF_OWNGUARD) return 1u << 31;
+    for (s = f; *s;) {
+        int idx = -1, kind;
+        const char *b = s, *e;
+        if (*s == '}') {
+            depth--;
+            s++;
+            continue;
+        }
+        if (*s != '{') {
+            if (*s == ' ' && !depth) space = 1;
+            s++;
+            continue;
+        }
+        s++;
+        if (*s == 'r') {
+            s += 2;
+        } else {
+            idx = 0;
+            while (*s >= '0' && *s <= '9') idx = idx * 10 + (*s++ - '0');
+        }
+        if (*s != '}') {
+            /* (a condition or another way of printing: the field's value counts) */
+            if (idx >= 0 && idx < 31) bad |= 1u << idx;
+            while (*s && *s != '?' && *s != '}') s++;
+            if (*s == '?') {
+                depth++;
+                s++;
+            } else if (*s == '}')
+                s++;
+            continue;
+        }
+        s++;
+        if (idx < 0 || idx >= 31 || idx >= c->nf) continue;
+        kind = c->f[idx].kind;
+        if (kind != SASS_K_REG && kind != SASS_K_UREG && kind != SASS_K_PRED && kind != SASS_K_UPRED && kind != SASS_K_BREG && kind != SASS_K_HEX &&
+            kind != SASS_K_SCALED && kind != SASS_K_DEC) {
+            bad |= 1u << idx;
+            continue;
+        }
+        /* (after the mnemonic; the characters around it its own, not another field's or a condition's) */
+        e = s;
+        while (!strncmp(e, "{r", 2) && e[2] >= '0' && e[2] <= '9' && !strncmp(e + 3, "?.reuse}", 8)) e += 11;
+        if (!space || b == f || !sk_before((unsigned char)b[-1]) ||
+            !(*e == 0 || *e == ',' || *e == ']' || *e == ' ' || *e == ')' || *e == '|' || *e == ';' || *e == '+' || (*e == '.' && kind != SASS_K_DEC)) ||
+            (*e == 0 && depth))
+            bad |= 1u << idx;
+        else
+            ok |= 1u << idx;
+    }
+    return (ok & ~bad) | 1u << 31;
+}
+
+static int shape_key(const struct sass_insn *in, sass_u64 *k)
+{
+    const struct sass_class *c = &sass_classes[in->cls];
+    unsigned m, *mk;
+    int j, t, n = 0;
+    for (t = 0; t < 4 && sk[t].tab && (sk[t].tab != sass_classes || sk[t].n != sass_nclasses); t++)
+        ;
+    if (t == 4) {
+        free(sk[3].mask);
+        memset(&sk[3], 0, sizeof sk[3]);
+        t = 3;
+    }
+    if (!sk[t].tab) {
+        if (!(sk[t].mask = (unsigned *)calloc((size_t)sass_nclasses + 1, sizeof *sk[t].mask))) return sass_insn_key(in, k);
+        sk[t].tab = sass_classes;
+        sk[t].n = sass_nclasses;
+    }
+    mk = sk[t].mask;
+    if (in->cls >= sk[t].n) return sass_insn_key(in, k);
+    if (!mk[in->cls]) mk[in->cls] = sk_class(in->cls);
+    m = mk[in->cls];
+    k[n++] = (sass_u64)(size_t)sass_classes;
+    k[n++] = (sass_u64)(unsigned)in->cls | (sass_u64)1 << 40;
+    k[n++] = (sass_u64)in->noyield | (sass_u64)in->ex << 32;
+    for (j = 0; j < c->nf; j++) {
+        sass_u64 v = in->f[j];
+        if (m >> j & 1) {
+            unsigned w = c->f[j].width;
+            switch (c->f[j].kind) {
+            case SASS_K_REG: v = v == 255 ? 255 : 0; break;
+            case SASS_K_UREG: v = v == ((sass_u64)1 << w) - 1 ? v : 0; break;
+            case SASS_K_PRED:
+            case SASS_K_UPRED: v = v == 7 ? 7 : 0; break;
+            default: v = 0;
+            }
+        }
+        k[n++] = v;
+    }
+    return n;
+}
+
+static struct kc *kc_of(const struct sass_insn *in)
+{
+    sass_u64 k[SASS_KEYW + 1];
+    int nk;
+    struct kc *e;
+    if (!kc && !(kc = (struct kc *)calloc(KC_N, sizeof *kc))) return 0;
+    nk = shape_key(in, k);
+    k[nk++] = (sass_u64)(size_t)ss_tab_keys;
+    e = &kc[sass_key_hash(k, nk) & (KC_N - 1)];
+    if (e->nk != nk || memcmp(e->k, k, (size_t)nk * sizeof *k)) {
+        memcpy(e->k, k, (size_t)nk * sizeof *k);
+        e->nk = nk;
+        e->have = 0;
+    }
+    return e;
+}
+
+static int tab_key(const struct sass_insn *in, int *what)
+{
+    struct kc *e = in->cls >= 0 ? kc_of(in) : 0;
+    if (!e) return tab_key0(in, what);
+    if (!(e->have & 1)) {
+        e->key = tab_key0(in, &e->what);
+        e->have |= 1;
+    }
+    *what = e->what;
+    return e->key;
+}
+
+static int groups_of(const struct sass_insn *in)
+{
+    struct kc *e = in->cls >= 0 ? kc_of(in) : 0;
+    if (!e) return groups_of0(in);
+    if (!(e->have & 2)) {
+        e->grp = groups_of0(in);
+        e->have |= 2;
+    }
+    return e->grp;
 }
 
 /* ---- the scheduler ---- */
@@ -1087,38 +1252,43 @@ static int mma_dep(int pk, int rk, int pos)
 
 int ss_sched_bar = -1;
 
-int ss_gap_insn(const struct sass_insn *p, const struct sass_insn *r, int *kind)
+void ss_gap_prep(const struct sass_insn *in, struct ss_gi *g)
 {
-    struct sass_ru pu, ru;
-    int pk, rk, pw, rw, pc, rc, u, k, d, m, g, best = 0, seen = 0, mma, how, rpure;
+    memset(g, 0, sizeof *g);
     tab_init();
-    if (kind) *kind = SS_K_DRAIN;
-    if (p->cls < 0 || r->cls < 0) return 0;
-    sass_roles(p, &pu);
-    sass_roles(r, &ru);
-    pk = tab_key(p, &pw);
-    rk = tab_key(r, &rw);
-    pc = is_control(p, &pu);
-    rc = is_control(r, &ru);
-    mma = strstr(sass_classes[p->cls].name, "MMA") != 0;
-    rpure = rk >= 0 && ss_tab_keys[rk].pure && !rc;
+    if (in->cls < 0) return;
+    g->ok = 1;
+    sass_roles(in, &g->ru);
+    g->key = tab_key(in, &g->what);
+    g->ctl = is_control(in, &g->ru);
+    g->grp = groups_of(in);
+    g->mma = strstr(sass_classes[in->cls].name, "MMA") != 0;
     /* (as ss_schedule takes them) */
-    if (pc || is_double(p) || hidden_reg(p)) how = SS_K_DRAIN;
-    else if (mma) how = pk >= 0 && kmax[pk] ? SS_K_COUNTED : SS_K_DRAIN;
-    else if (pk >= 0 && ss_tab_keys[pk].pure) how = SS_K_COUNTED;
-    else if ((pw & 15) == 2 || ((pw & 15) == 1 && (pw & 32))) how = SS_K_BARRIER;
-    else if ((pw & 15) == 1) how = SS_K_COUNTED;
-    else how = SS_K_DRAIN;
+    if (g->ctl || is_double(in) || hidden_reg(in)) g->how = SS_K_DRAIN;
+    else if (g->mma) g->how = g->key >= 0 && kmax[g->key] ? SS_K_COUNTED : SS_K_DRAIN;
+    else if (g->key >= 0 && ss_tab_keys[g->key].pure) g->how = SS_K_COUNTED;
+    else if ((g->what & 15) == 2 || ((g->what & 15) == 1 && (g->what & 32))) g->how = SS_K_BARRIER;
+    else if ((g->what & 15) == 1) g->how = SS_K_COUNTED;
+    else g->how = SS_K_DRAIN;
+}
+
+int ss_gap_pair(const struct ss_gi *p, const struct ss_gi *r, int *kind)
+{
+    const struct sass_ru *pu = &p->ru, *ru = &r->ru;
+    int pk = p->key, rk = r->key, u, k, d, m, g, best = 0, seen = 0, mma = p->mma, how = p->how, rpure;
+    if (kind) *kind = SS_K_DRAIN;
+    if (!p->ok || !r->ok) return 0;
+    rpure = rk >= 0 && ss_tab_keys[rk].pure && !r->ctl;
     if (kind) *kind = how;
-    for (d = 0; d < pu.nd; d++)
-        for (m = 0; m < pu.def[d].w; m++)
-            for (u = 0; u < ru.nu; u++)
-                for (k = 0; k < ru.use[u].w; k++) {
-                    if (slot_of(&pu.def[d], m) != slot_of(&ru.use[u], k)) continue;
+    for (d = 0; d < pu->nd; d++)
+        for (m = 0; m < pu->def[d].w; m++)
+            for (u = 0; u < ru->nu; u++)
+                for (k = 0; k < ru->use[u].w; k++) {
+                    if (slot_of(&pu->def[d], m) != slot_of(&ru->use[u], k)) continue;
                     seen = 1;
-                    g = gap_of(pk, rk, pair_type(SS_T_R, &ru.use[u], k, m));
-                    if (mma_dep(pk, rk, (int)ru.use[u].pos) >= 0 && (g < 0 || g > mma_dep(pk, rk, (int)ru.use[u].pos))) g = mma_dep(pk, rk, (int)ru.use[u].pos);
-                    if (g < 0) g = gap_fb(pk, groups_of(p), rk, groups_of(r), pair_type(SS_T_R, &ru.use[u], k, m));
+                    g = gap_of(pk, rk, pair_type(SS_T_R, &ru->use[u], k, m));
+                    if (mma_dep(pk, rk, (int)ru->use[u].pos) >= 0 && (g < 0 || g > mma_dep(pk, rk, (int)ru->use[u].pos))) g = mma_dep(pk, rk, (int)ru->use[u].pos);
+                    if (g < 0) g = gap_fb(pk, p->grp, rk, r->grp, pair_type(SS_T_R, &ru->use[u], k, m));
                     if (how == SS_K_COUNTED) {
                         if (g < 0) g = rpure || mma ? any_gap(pk) : GAP_ANY;
                         else if (!mma) g = cap(g);
@@ -1130,6 +1300,14 @@ int ss_gap_insn(const struct sass_insn *p, const struct sass_insn *r, int *kind)
                     if (g > best) best = g;
                 }
     return seen ? best : 0;
+}
+
+int ss_gap_insn(const struct sass_insn *p, const struct sass_insn *r, int *kind)
+{
+    struct ss_gi gp, gr;
+    ss_gap_prep(p, &gp);
+    ss_gap_prep(r, &gr);
+    return ss_gap_pair(&gp, &gr, kind);
 }
 
 /* What a forward branch owes the code at its target, start: every result on its way must be there when an

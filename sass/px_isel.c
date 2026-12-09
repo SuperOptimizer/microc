@@ -6388,7 +6388,7 @@ static int ls_alive(const int *acc, const int *acs, const int *aen, const int *u
 }
 
 static void cl_lsched(struct px_mfunc *o, const struct cl *c, int a, int b, const unsigned char *kind, const unsigned char *msp,
-                      const struct cl_ru *ru, const struct sass_insn *si, const unsigned char *sok, const unsigned char *liveo,
+                      const struct cl_ru *ru, const struct ss_gi *gi, const unsigned char *sok, const unsigned char *liveo,
                       const unsigned char *pre, int rlim, struct px_minsn *out)
 {
     int n = b - a, i, j, k, x, ne = 0, cape = 4 * n + 64, nu = c->nu, t, clk = 0, pr = 0, pp = 0, plimp = getenv("PX_LS_PLIM") ? atoi(getenv("PX_LS_PLIM")) : 6, mxr = 0, mxp = 0, ncr = 0, ncp = 0;
@@ -6432,7 +6432,7 @@ static void cl_lsched(struct px_mfunc *o, const struct cl *c, int a, int b, cons
             if ((d & 1) && lastw[u] >= 0 && lastw[u] != j) {
                 int p = lastw[u], w = 5, kd = 0;
                 if ((sok[a + p] & 1) && (sok[a + j] & 1))
-                    w = ss_gap_insn(&si[a + p], &si[a + j], &kd);
+                    w = ss_gap_pair(&gi[a + p], &gi[a + j], &kd);
                 else if (kind[a + p] == 2)
                     kd = SS_K_BARRIER;
                 LS_EDGE(p, j, ls_lat(&o->i[a + p], msp[a + p], w, kd));
@@ -6689,6 +6689,7 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
     int mode = px_isel_schedv(o->f) == 4 && px_isel_nols ? 3 : px_isel_schedv(o->f);
     int nwin[41];
     struct sass_insn *si = 0;
+    struct ss_gi *gi = 0; /* (what ss_gap_pair wants of each instruction of si) */
     unsigned char *sok = 0;
     int *hgt = 0, *eto = 0, *ew = 0, *e0 = 0, ne = 0, cape = 0;
     /* (a load from global memory, and what makes its address, may be placed from further ahead - PX_LDHOISTW, 64 -
@@ -6765,6 +6766,10 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                 px_mprint_phys(o, &o->i[i], line);
                 sok[i] = (unsigned char)(px_asm(line, 0, &si[i], &er) != 0);
             }
+        gi = (struct ss_gi *)calloc((size_t)ni + 1, sizeof *gi);
+        for (i = 0; i < ni; i++)
+            if (sok[i] & 1)
+                ss_gap_prep(&si[i], &gi[i]);
         for (i = 0; i < ni; i++) {
             int q_;
             for (q_ = 0; q_ < o->i[i].nop; q_++)
@@ -6932,7 +6937,7 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                 rlim -= rlim / 4;
             for (k = 0; k < c->nu; k++)
                 liveo[c->nu + 1 + k] = (unsigned char)(fdef[k] < a);
-            cl_lsched(o, c, a, b, kind, msp, ru, si, sok, liveo, liveo + c->nu + 1, rlim, out);
+            cl_lsched(o, c, a, b, kind, msp, ru, gi, sok, liveo, liveo + c->nu + 1, rlim, out);
             px_isel_lsused = 1;
             continue;
         }
@@ -6961,7 +6966,7 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                     if (!hit)
                         continue;
                     if ((sok[i] & 1) && (sok[j] & 1)) {
-                        w = ss_gap_insn(&si[i], &si[j], &kd);
+                        w = ss_gap_pair(&gi[i], &gi[j], &kd);
                         if (w < 1)
                             w = 1;
                         if (getenv("PX_GAPLOG") && j - i <= 3)
@@ -7246,6 +7251,7 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
     free(liveo);
     free(fdef);
     free(si);
+    free(gi);
     free(sok);
     free(hgt);
     free(eto);
@@ -10509,6 +10515,7 @@ static void cleanup(struct px_mfunc *o)
     /* copies and repeats, block by block */
     {
         int av[CL_NAV], nav = 0; /* (the instructions of the block that may be repeated, the latest ones) */
+        unsigned long am[CL_NAV]; /* (of each: a bit for each unit it names, the unit's number modulo 64) */
         for (i = 0; i < ni; i++) {
             struct px_minsn *mi = &o->i[i];
             int pl = plain(mi);
@@ -10545,11 +10552,12 @@ static void cleanup(struct px_mfunc *o)
                         ok = 0;
                 for (j = nav; ok && j-- > 0 && hit < 0;) {
                     const struct px_minsn *a = &o->i[av[j]];
-                    if (a->nop == mi->nop && !strcmp(a->text, mi->text)) {
-                        hit = av[j];
-                        for (k = 1; k < mi->nop; k++)
-                            if (a->op[k].v != mi->op[k].v || a->op[k].half != mi->op[k].half)
-                                hit = -1;
+                    if (a->nop == mi->nop) {
+                        /* (the operands first: they differ far more often than the texts) */
+                        for (k = 1; k < mi->nop && a->op[k].v == mi->op[k].v && a->op[k].half == mi->op[k].half; k++)
+                            ;
+                        if (k == mi->nop && !strcmp(a->text, mi->text))
+                            hit = av[j];
                     }
                 }
                 /* (a condition: only into the same predicate again, and then it goes) */
@@ -10585,11 +10593,13 @@ static void cleanup(struct px_mfunc *o)
                         for (j = 0; j < nav;) {
                             const struct px_minsn *a = &o->i[av[j]];
                             int gone = 0;
-                            for (x = 0; x < a->nop; x++)
-                                if (cl_unit(&c, &a->op[x]) == u)
-                                    gone = 1;
+                            if (am[j] >> (u & 63) & 1)
+                                for (x = 0; x < a->nop; x++)
+                                    if (cl_unit(&c, &a->op[x]) == u)
+                                        gone = 1;
                             if (gone) {
                                 memmove(av + j, av + j + 1, (size_t)(nav - j - 1) * sizeof(int));
+                                memmove(am + j, am + j + 1, (size_t)(nav - j - 1) * sizeof *am);
                                 nav--;
                             } else
                                 j++;
@@ -10612,8 +10622,12 @@ static void cleanup(struct px_mfunc *o)
                 if (ok) {
                     if (nav == navmax) {
                         memmove(av, av + 1, (size_t)(navmax - 1) * sizeof(int));
+                        memmove(am, am + 1, (size_t)(navmax - 1) * sizeof *am);
                         nav--;
                     }
+                    am[nav] = 0;
+                    for (k = 0; k < mi->nop; k++)
+                        am[nav] |= 1ul << (cl_unit(&c, &mi->op[k]) & 63);
                     av[nav++] = i;
                 }
             }

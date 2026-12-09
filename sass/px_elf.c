@@ -538,9 +538,15 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
             for (j = 0; j < k[i].code.n; j++)
                 own |= k[i].code.in[j].wbar != 7 || k[i].code.in[j].rbar != 7 || k[i].code.in[j].wait;
             /* (a barrier named by a register - BAR.SYNC / BAR.ARV with our own marks - is the scheduler's to
-               do: it drains there and makes the next writer of the register wait. Only the mbarrier
-               instructions keep the kernel as it is. PX_NOSCHEDBAR: the barriers by register too) */
-            if (own && !getenv("PX_NOSCHEDBAR")) {
+               do: it drains there and makes the next writer of the register wait. The mbarrier instructions
+               (SYNCS, FENCE) too: the scheduler gives every barrier out again and the TRYWAIT loops, the
+               arrivals and the fences meet their readers as any other variable-latency result; kept as they
+               came (every instruction draining) only with PX_NOSCHEDSYNCS - nwc's tcgen05 conv on the B300,
+               64 channels at 64^3: 34.2 ms that way, 7.0 scheduled, ptxas 5.6. PX_NOSCHEDBAR: the barriers by
+               register kept too) */
+            if (own && !getenv("PX_NOSCHEDBAR") && !getenv("PX_NOSCHEDSYNCS"))
+                own = 0;
+            else if (own && !getenv("PX_NOSCHEDBAR")) {
                 own = 0;
                 for (j = 0; j < k[i].code.n && !own; j++) {
                     sass_print(&k[i].code.in[j], (sass_u64)j * 16, line);

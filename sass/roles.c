@@ -202,6 +202,14 @@ static void roles_of(const struct sass_insn *in, struct sass_ru *o)
         if (!strncmp(mn, "HMMA.SP.", 8) || !strncmp(mn, "QMMA.SP.", 8))
             ow = 1;
         maydef = 1;
+    } else if (base_is(mn, "LDTM")) {
+        /* tcgen05.ld: .xN of the shape's registers each (32x32b, 16x64b, 16x32bx2 one, 16x128b two, 16x256b
+           four); .PACK16BIT taken as unpacked (a register too many is only a dependence too many) */
+        const char *x = strstr(mn, ".x");
+        dw = x ? atoi(x + 2) : 1;
+        if (has(mn, "16dp128bit")) dw *= 2;
+        if (has(mn, "16dp256bit")) dw *= 4;
+        if (dw < 1) dw = 1;
     } else if (base_is(mn, "CS2R")) {
         dw = 2; /* 64 bits unless .32 */
         maydef = 1;
@@ -264,6 +272,13 @@ static void roles_of(const struct sass_insn *in, struct sass_ru *o)
             const struct sass_enum *e = &sass_enums[f->arg];
             const char *s = v < (unsigned)e->n ? e->val[v] : 0, *p;
             if (!s) break;
+            if (s[0] == 'R' && s[1] >= '0' && s[1] <= '9' && pos != 16) {
+                /* an enumeration that spells a register: the address of SYNCS (mbarrier) as "R19+" in
+                   "[R19+URZ]" - without it TRYWAIT read its address 1 cycle after the LEA that made it (nwc's
+                   e4m3 tcgen05 conv on the B300: a misaligned address) */
+                add(o->use, &o->nu, SASS_MAXUSE, SASS_RK_R, (unsigned)atoi(s + 1), 1);
+                break;
+            }
             for (p = s; *p; p++) {
                 if (p[0] == 'P' && p[1] >= '0' && p[1] <= '6' && (p == s || p[-1] != 'S') &&
                     !(p[2] >= '0' && p[2] <= '9') && !(p[2] >= 'A' && p[2] <= 'Z')) {

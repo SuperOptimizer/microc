@@ -585,6 +585,10 @@ static int tab_key0(const struct sass_insn *in, int *what)
         g = base_find(kb);
         if (g >= 0 && tb[g].what == 1) *what |= 1;
     }
+    /* tcgen05.ld (LDTM): its registers come late, whatever shape - ptxas's corpus has only the .x32 one, and
+       the shapes it lacks fell to its group, which ptxas's few LDTMs left without a barrier: nwc's e4m3
+       tcgen05 conv read its .x4 results before they came (a misaligned address on the B300) */
+    if (strstr(kb, " LDTM")) *what = (*what & ~15) | 2;
     h = hash_str(kb) & (unsigned long)(thcap - 1);
     while (th[h] >= 0) {
         if (!strcmp(ss_tab_keys[th[h]].name, kb)) break;
@@ -1774,6 +1778,15 @@ int ss_schedule(struct sp_func *f, long *nstalled)
                 else if (ru.nd) need[nneed++] = 0;                                /* its result */
                 else if (kb & 1) need[nneed++] = 2;                               /* a write barrier for no register */
                 if (rres != 2 && late_writer(f, j, rus, ctls)) need[nneed++] = 1;
+            }
+            if (!strncmp(sass_classes[in->cls].name, "LDTM", 4)) {
+                /* (LDTM reads its address, a uniform register, at issue: ptxas never gives it a read barrier,
+                   and the B300 takes one for an illegal instruction - nvdisasm: "unrecognized operation for
+                   functional unit uC") */
+                int o = 0;
+                for (i = 0; i < nneed; i++)
+                    if ((need[i] & 15) != 1) need[o++] = need[i];
+                nneed = o;
             }
             for (i = 0; i < nneed; i++) {
                 int b = 0;

@@ -4,6 +4,7 @@
    prints cuInit, context, cuModuleLoadData, then per launch: the host cost of cuLaunchKernel (N empty launches
    queued back to back), a launch + cuStreamSynchronize round trip, a sync on an idle stream, the same N launches
    as one CUDA graph (instantiate cost, and cuGraphLaunch + sync), and vadd's result. */
+#define _GNU_SOURCE
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -45,6 +46,14 @@ F(cuEventCreate, (H *, unsigned))
 F(cuEventRecord, (H, H))
 F(cuEventSynchronize, (H))
 F(cuEventElapsedTime, (float *, H, H))
+
+/* under ioctlspy.so: its dump of the QMDs and pushbuffer words libcuda wrote (else nothing) */
+static void spy_dump(const char *tag, unsigned bx, unsigned gx)
+{
+    void (*f)(const char *, unsigned, unsigned, int) = (void (*)(const char *, unsigned, unsigned, int))dlsym(RTLD_DEFAULT, "ioctlspy_dump_qmds");
+    if (f)
+        f(tag, bx, gx, getenv("SPY_MAX") ? atoi(getenv("SPY_MAX")) : 3);
+}
 
 static void ck(CUresult r, const char *what)
 {
@@ -151,6 +160,7 @@ int main(int argc, char **argv)
         cuStreamSynchronize(st);
     t1 = now();
     printf("sync, idle stream         %9.3f us\n", (t1 - t0) * 1e6 / 10000);
+    spy_dump("stream", 32, 1);
     t0 = now();
     ck(cuStreamBeginCapture_v2(st, 2 /* relaxed */), "capture");
     for (i = 0; i < N; i++)
@@ -169,6 +179,27 @@ int main(int argc, char **argv)
     ck(cuStreamSynchronize(st), "sync");
     t1 = now();
     printf("  ..graph run (GPU)       %9.3f us per graph, %.3f us per kernel\n", (t1 - t0) * 1e6 / 20, (t1 - t0) * 1e6 / 20 / N);
+    spy_dump("graph", 32, 1);
+    {
+        /* follow the chain of the graph's QMDs in device memory (where the CPU cannot see them) */
+        unsigned long long (*fd)(void) = (unsigned long long (*)(void))dlsym(RTLD_DEFAULT, "ioctlspy_first_dep");
+        unsigned char q[384];
+        unsigned long long a = fd ? fd() : 0;
+        int k, j;
+        for (k = 0; a && k < 4; k++) {
+            unsigned dp;
+            if (cuMemcpyDtoH_v2(q, a, 384)) {
+                printf("QMD graphdev: cannot read 0x%llx\n", a);
+                break;
+            }
+            printf("QMD graphdev at 0x%llx: ", a);
+            for (j = 0; j < 384; j++)
+                printf("%02x", q[j]);
+            printf("\n");
+            memcpy(&dp, q + 48, 4);
+            a = (unsigned long long)dp << 8;
+        }
+    }
     /* device-to-device bandwidth (the memory clock question: P0 vs P2) */
     if (!cuMemAlloc_v2(&big0, 1u << 30) && !cuMemAlloc_v2(&big1, 1u << 30)) {
         float ms;

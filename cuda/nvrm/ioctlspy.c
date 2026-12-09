@@ -38,6 +38,127 @@ static void hexdump(const unsigned char *p, unsigned n)
         fprintf(out, "%02x", p[i]);
 }
 
+/* ---- the memory the CPU sees of the GPU's: mappings of /dev/nvidia* fds and host memory handed to the RM (OS
+   descriptors), so that ioctlspy_dump_qmds can look for the QMDs and pushbuffers libcuda writes there ---- */
+#include <sys/mman.h>
+static struct { unsigned char *p; size_t n; int kind; } reg[4096];
+static int nreg;
+static void reg_add(void *p, size_t n, int kind)
+{
+    if (nreg < 4096)
+        reg[nreg].p = p, reg[nreg].n = n, reg[nreg].kind = kind, nreg++;
+}
+static void reg_del(void *p)
+{
+    int i;
+    for (i = 0; i < nreg; i++)
+        if (reg[i].p == p)
+            reg[i] = reg[--nreg];
+}
+static void *(*real_mmap)(void *, size_t, int, int, int, off_t);
+static int (*real_munmap)(void *, size_t);
+void *mmap(void *a, size_t n, int prot, int flags, int fd, off_t off)
+{
+    void *p;
+    char path[256];
+    if (!real_mmap)
+        real_mmap = (void *(*)(void *, size_t, int, int, int, off_t))dlsym(RTLD_NEXT, "mmap");
+    p = real_mmap(a, n, prot, flags, fd, off);
+    if (p != MAP_FAILED && fd >= 0 && (prot & PROT_READ) && !strncmp(fdpath(fd, path, sizeof path), "/dev/nvidia", 11) &&
+        !strstr(path, "uvm"))
+        reg_add(p, n, 0);
+    return p;
+}
+void *mmap64(void *a, size_t n, int prot, int flags, int fd, off_t off) { return mmap(a, n, prot, flags, fd, off); }
+int munmap(void *p, size_t n)
+{
+    if (!real_munmap)
+        real_munmap = (int (*)(void *, size_t))dlsym(RTLD_NEXT, "munmap");
+    reg_del(p);
+    return real_munmap(p, n);
+}
+
+/* QMD V05 (Blackwell) candidates: 256-aligned, major version 5, block dim x == bx, grid width == gx; each printed
+   once with its address (and n counted), then the pushbuffer words around the first SEND_PCAS_A methods */
+#include <setjmp.h>
+#include <signal.h>
+static sigjmp_buf jb;
+static void on_segv(int s)
+{
+    (void)s;
+    siglongjmp(jb, 1);
+}
+static unsigned long long first_dep;
+/* the DEPENDENT_QMD0_POINTER (<< 8) of the first candidate the last dump found: a device address */
+unsigned long long ioctlspy_first_dep(void) { return first_dep; }
+void ioctlspy_dump_qmds(const char *tag, unsigned bx, unsigned gx, int max)
+{
+    int i, shown = 0, pcas = 0;
+    long n = 0;
+    volatile size_t o;
+    struct sigaction sa, old1, old2;
+    if (!out)
+        out = stderr;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_segv;
+    sigaction(SIGSEGV, &sa, &old1);
+    sigaction(SIGBUS, &sa, &old2);
+    for (i = 0; i < nreg; i++) {
+        const unsigned char *b = reg[i].p;
+        o = 0;
+        if (sigsetjmp(jb, 1)) { /* (a page that cannot be read: skip to the next page) */
+            o = (o + 4096) & ~(size_t)4095;
+            if (o >= reg[i].n)
+                continue;
+        }
+        for (; o + 384 <= reg[i].n; o += 256) {
+            const unsigned char *q = b + o;
+            unsigned w, g;
+            if ((q[58] >> 4) != 5)
+                continue;
+            w = q[136] | q[137] << 8;
+            memcpy(&g, q + 156, 4);
+            if (w != bx || g != gx)
+                continue;
+            n++;
+            if (!first_dep) {
+                unsigned dp;
+                memcpy(&dp, q + 48, 4);
+                first_dep = (unsigned long long)dp << 8;
+            }
+            if (shown < max) {
+                fprintf(out, "QMD %s region %d kind %d +0x%zx at %p: ", tag, i, reg[i].kind, o, (void *)q);
+                hexdump(q, 384);
+                fputc('\n', out);
+                shown++;
+            }
+        }
+    }
+    fprintf(out, "QMD %s: %ld candidates (bx %u gx %u) in %d regions\n", tag, n, bx, gx, nreg);
+    for (i = 0; i < nreg && pcas < max; i++) {
+        const unsigned *b = (const unsigned *)reg[i].p;
+        size_t nw = reg[i].n / 4;
+        static volatile size_t k;
+        k = 4;
+        if (sigsetjmp(jb, 1)) {
+            k = ((k * 4 + 4096) & ~(size_t)4095) / 4 + 4;
+            if (k + 12 >= nw)
+                continue;
+        }
+        for (; k + 12 < nw && pcas < max; k++)
+            if ((b[k] & 0x1fff) == (0x2b4 >> 2) && ((b[k] >> 16) & 0x1fff) >= 1) {
+                size_t j;
+                fprintf(out, "PB %s region %d +0x%zx:", tag, i, k * 4);
+                for (j = k - 4; j < k + 12; j++)
+                    fprintf(out, " %08x", b[j]);
+                fputc('\n', out);
+                pcas++;
+            }
+    }
+    sigaction(SIGSEGV, &old1, 0);
+    sigaction(SIGBUS, &old2, 0);
+}
+
 int ioctl(int fd, unsigned long req, ...)
 {
     va_list ap;
@@ -98,7 +219,15 @@ int ioctl(int fd, unsigned long req, ...)
     } else if (nr == 0x29) {
         u32 *f = arg;
         fprintf(out, " FREE parent=0x%x obj=0x%x status=0x%x", f[1], f[2], f[3]);
-    } else if (nr == 0x4e || nr == 0x57 || nr == 0x27 || nr == 0xc8 || nr == 0xc9 || nr == 0xd2 || nr == 0xca) {
+    } else if (nr == 0x27 && size >= 48) { /* NVOS02 (+fd): an OS descriptor gives the RM host memory at pMemory */
+        u32 *w = arg;
+        u64 pm, lim;
+        memcpy(&pm, w + 6, 8);
+        memcpy(&lim, w + 8, 8);
+        if (w[3] == 0x71 && !w[10] && pm)
+            reg_add((void *)(size_t)pm, (size_t)lim + 1, 1);
+        fprintf(out, " ALLOC_MEMORY class=0x%x new=0x%x p=0x%llx size=0x%llx status=0x%x", w[3], w[2], pm, lim + 1, w[10]);
+    } else if (nr == 0x4e || nr == 0x57 || nr == 0xc8 || nr == 0xc9 || nr == 0xd2 || nr == 0xca) {
         fprintf(out, " raw=");
         hexdump(arg, size);
     }

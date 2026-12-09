@@ -2471,6 +2471,8 @@ static int is_term(const char *op)
     return !strncmp(op, "bra", 3) || !strcmp(op, "ret") || !strcmp(op, "exit") || !strcmp(op, "trap");
 }
 
+#include "pg_mma.c"
+
 static void lower_stmt1(struct pg_ctx *c, struct qst *s);
 
 /* A result that is also an operand (add %r1, %r1, %r2) is written to a temporary and copied at the end: the
@@ -2641,6 +2643,12 @@ static void lower_stmt1(struct pg_ctx *c, struct qst *s)
         ;
     else if (!strcmp(b, "vprintf"))
         lower_printf(c);
+    else if (!strcmp(b, "mma"))
+        lower_mma(c, &o);
+    else if (!strcmp(b, "ldmatrix"))
+        lower_ldmatrix(c, &o);
+    else if (!strcmp(b, "movmatrix"))
+        lower_movmatrix(c, &o);
     else
         unsupported(c, o.buf);
 }

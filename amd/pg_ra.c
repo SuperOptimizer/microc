@@ -488,6 +488,7 @@ int pg_compile(const struct gcn_target *t, const char *const *texts, int ntext, 
     struct px_module **mods = (struct px_module **)calloc((size_t)ntext + 1, sizeof *mods);
     int i, j, ok = 1;
     memset(out, 0, sizeof *out);
+    out->gfxv = t->gfxv;
     why[0] = 0;
     for (i = 0; i < ntext; i++) {
         const char *err = 0;
@@ -614,7 +615,8 @@ static void wstr(struct wb *w, const char *s)
     wput(w, s, n);
 }
 
-int pg_save(const struct pg_program *p, unsigned char **out, size_t *size)
+/* the blob: everything (code), or everything but the code (an HSA code object's MCUDA note: pg_elf.c) */
+int pg_save_blob(const struct pg_program *p, unsigned char **out, size_t *size, int code)
 {
     struct wb w = {0, 0, 0};
     int i, j;
@@ -628,8 +630,9 @@ int pg_save(const struct pg_program *p, unsigned char **out, size_t *size)
         w32(&w, (unsigned)k->nvgpr), w32(&w, (unsigned)k->nsgpr), w32(&w, k->maxntid);
         for (j = 0; j < k->nparam; j++)
             w32(&w, k->poff[j]), w32(&w, k->psize[j]);
-        w32(&w, (unsigned)k->size);
-        wput(&w, k->code, (size_t)k->size);
+        w32(&w, code ? (unsigned)k->size : 0);
+        if (code)
+            wput(&w, k->code, (size_t)k->size);
     }
     for (i = 0; i < p->ng; i++) {
         const struct pg_global *g = &p->g[i];
@@ -640,6 +643,7 @@ int pg_save(const struct pg_program *p, unsigned char **out, size_t *size)
         if (g->init)
             wput(&w, g->init, g->size);
     }
+    w32(&w, p->gfxv);
     *out = w.b;
     *size = w.n;
     return 1;
@@ -669,7 +673,7 @@ static char *rstr(struct rb *r)
     return s;
 }
 
-int pg_load(const unsigned char *b, size_t size, struct pg_program *p)
+int pg_load_blob(const unsigned char *b, size_t size, struct pg_program *p)
 {
     struct rb r = {b, size, 8, 0};
     int i, j;
@@ -720,6 +724,8 @@ int pg_load(const unsigned char *b, size_t size, struct pg_program *p)
             rget(&r, g->init, (size_t)sz);
         }
     }
+    if (!r.bad && r.at + 4 <= r.n)
+        p->gfxv = r32(&r);
     if (r.bad) {
         pg_free(p);
         return 0;

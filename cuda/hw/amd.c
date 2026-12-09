@@ -2,7 +2,7 @@
    KFD (amd/kfd.c), the kernels' PTX compiled by amd/pg_*.c. drv.c takes these instead of NVIDIA's driver with
    MCUDA_BACKEND=amd, or when there is no NVIDIA driver and the KFD has a GPU.
 
-   What the driver API calls a cubin is here pg's blob (pg_save): cuLinkComplete makes it of the PTX texts,
+   What the driver API calls a cubin is here an HSA code object (pg_save): cuLinkComplete makes it of the PTX texts,
    cuModuleLoadData loads it (or PTX text, compiled first). Every allocation is one the CPU sees too (an APU's memory,
    coherent; a dGPU's when its BAR shows it), so copies and memsets are the CPU's, after the work before them is done:
    streams are one queue, run in order (each dispatch waits for the one before). */
@@ -626,9 +626,17 @@ static CUresult modload(CUhandle *mod, const void *image, char *log, size_t logl
     struct module *m = (struct module *)calloc(1, sizeof *m);
     CUresult r;
     m->dev = cur();
-    if (!memcmp(image, PG_MAGIC, 8)) {
-        /* (a blob: its size is in what it holds; it was made by this library) */
+    if (!memcmp(image, PG_MAGIC, 8) || !memcmp(image, "\x7f" "ELF", 4)) {
+        /* (a code object of pg_save's: its section headers last, so it ends with them; or a blob, whose size is in
+           what it holds) */
         size_t size = 1ull << 40;
+        if (((const unsigned char *)image)[0] == 0x7f) {
+            unsigned long long shoff;
+            unsigned short shnum;
+            memcpy(&shoff, (const char *)image + 40, 8);
+            memcpy(&shnum, (const char *)image + 60, 2);
+            size = (size_t)(shoff + 64ull * shnum);
+        }
         if (!pg_load((const unsigned char *)image, size, &m->p)) {
             free(m);
             return 200; /* CUDA_ERROR_INVALID_IMAGE */

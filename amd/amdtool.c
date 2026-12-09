@@ -295,6 +295,23 @@ static int cmd_ptx(unsigned gfxv, char **files, int n)
     }
     for (i = 0; i < p.nk; i++)
         printf("%s: %d bytes, %d VGPRs, lds %u, frame %u, kernarg %u+%u\n", p.k[i].name, p.k[i].size - 256, p.k[i].nvgpr, p.k[i].lds, p.k[i].frame, p.k[i].hidden, 56);
+    if (getenv("PG_OUT")) { /* the HSA code object, read back to see that it is the same */
+        unsigned char *b;
+        size_t sz;
+        struct pg_program q;
+        FILE *f = fopen(getenv("PG_OUT"), "wb");
+        pg_save(&p, &b, &sz);
+        if (!f || fwrite(b, 1, sz, f) != sz)
+            return fprintf(stderr, "amdtool: cannot write %s\n", getenv("PG_OUT")), 1;
+        fclose(f);
+        if (!pg_load(b, sz, &q) || q.nk != p.nk)
+            return fprintf(stderr, "amdtool: the code object does not load\n"), 1;
+        for (i = 0; i < p.nk; i++)
+            if (q.k[i].size != p.k[i].size || memcmp(q.k[i].code, p.k[i].code, (size_t)p.k[i].size) || strcmp(q.k[i].name, p.k[i].name))
+                return fprintf(stderr, "amdtool: %s differs when loaded\n", p.k[i].name), 1;
+        pg_free(&q);
+        free(b);
+    }
     pg_free(&p);
     return 0;
 }

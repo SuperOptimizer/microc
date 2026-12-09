@@ -5,7 +5,7 @@
    How a CUDA kernel runs on an AMD GPU here: a warp is a wave of 32 lanes (RDNA's wave32). Every value of PTX is in
    vector registers, a lane's own; control flow is by the lanes' mask (EXEC): each block of the PTX function has a mask of
    the lanes waiting to run it, kept in the lanes of a reserved vector register (one bit per lane, a block per lane of
-   it), and the wave always runs the first block in program order that has lanes waiting. A block runs with those lanes,
+   it), and the wave always runs the first block that has lanes waiting in reverse postorder. A block runs with those lanes,
    then adds them to its successors' masks; so lanes that went apart meet again at the first block they have in common,
    loops included. Registers are given by liveness over the PTX function's own control flow: a lane's value is written
    only while the lane runs (the mask), so two values that are never live at once in one thread may share a register.
@@ -60,6 +60,7 @@ struct pg_program {
     int nk;
     struct pg_global *g;
     int ng;
+    unsigned gfxv;       /* the target (gcn_target) */
 };
 
 /* Compiles every kernel (.entry) of the texts (PTX modules that call each other's functions by name) for t.
@@ -67,7 +68,7 @@ struct pg_program {
 int pg_compile(const struct gcn_target *t, const char *const *texts, int ntext, struct pg_program *out, char *why);
 void pg_free(struct pg_program *p);
 
-/* the program as one blob (the loader's format: pg_save / pg_load), and back */
+/* the program as an HSA code object (pg_elf.c), and back (that, or pg_save_blob's PG_MAGIC blob) */
 int pg_save(const struct pg_program *p, unsigned char **out, size_t *size);
 int pg_load(const unsigned char *b, size_t size, struct pg_program *p);
 #define PG_MAGIC "AMDPG001"

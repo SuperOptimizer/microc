@@ -235,6 +235,8 @@ static int asmrt_main(void)
             sass_print(&got, pc, back);
             if (!strcmp(back, t)) {
                 hidden++;
+                if (getenv("PX_ASMRT_V"))
+                    fprintf(stderr, "other fields (%s read as %s): %s\n", sass_classes[in.cls].name, sass_classes[got.cls].name, t);
                 continue;
             }
             if (bad++ < 12)

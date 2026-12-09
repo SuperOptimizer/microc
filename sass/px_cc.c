@@ -478,15 +478,23 @@ static int px_compile1b(const struct px_module *m, const struct px_func *f, stru
     out->frame = o->frame;
     sass_tab(sass_sm);
     ss_tab(sass_sm);
-    if (sm8x) {
-        /* the target's instructions for each: nx[j] of them, from xl[PX_XMAX * j] */
+    if (sm8x || SASS_SM10X) {
+        /* the target's instructions for each: nx[j] of them, from xl[PX_XMAX * j]; sm_10x: only for what its
+           table does not take as it is (a branch, which names a label yet, is taken as it is) */
         char why[160];
+        struct sass_insn tr;
+        const char *terr;
         nx = (int *)calloc((size_t)o->ni + 1, sizeof *nx);
         xl = (char (*)[PX_XLINE])malloc(((size_t)o->ni + 1) * PX_XMAX * sizeof *xl);
         for (j = 0; j < o->ni; j++) {
             if (!o->i[j].text[0])
                 continue;
             px_mprint_phys(o, &o->i[j], line);
+            if (!sm8x && (o->i[j].target >= 0 || px_asm(line, 0, &tr, &terr))) {
+                strcpy(xl[(size_t)PX_XMAX * j], line);
+                nx[j] = 1;
+                continue;
+            }
             if ((nx[j] = px_sm8x(line, xl + (size_t)PX_XMAX * j, why)) < 0) {
                 sprintf(errbuf, "%.100s: %.250s", f->name, why);
                 *err = errbuf;
@@ -505,7 +513,7 @@ static int px_compile1b(const struct px_module *m, const struct px_func *f, stru
         pos[j] = pre + n;
         if (o->i[j].label >= 0)
             labpos[o->i[j].label] = pre + n;
-        n += sm8x ? nx[j] : o->i[j].text[0] != 0;
+        n += nx ? nx[j] : o->i[j].text[0] != 0;
     }
     out->n = pre + n;
     out->nregs = o->nregs < 2 ? 2 : o->nregs;
@@ -521,7 +529,7 @@ static int px_compile1b(const struct px_module *m, const struct px_func *f, stru
     if (!px_asm(sm8x ? "MOV R1, c[0x0][0x28]" : "LDC R1, c[0x0][0x37c]", 0, &out->in[0], err))
         goto done;
     if (o->frame) {
-        sprintf(line, sm8x ? "IADD3 R1, R1, -0x%lx, RZ" : "IADD R1, R1, -0x%lx", o->frame);
+        sprintf(line, sm8x ? "IADD3 R1, R1, -0x%lx, RZ" : SASS_SM10X ? "IADD3 R1, PT, PT, R1, -0x%lx, RZ" : "IADD R1, R1, -0x%lx", o->frame);
         if (!px_asm(line, 16, &out->in[1], err))
             goto done;
     }
@@ -538,7 +546,7 @@ static int px_compile1b(const struct px_module *m, const struct px_func *f, stru
         if (!mi->text[0])
             continue;
         k = px_mprint_phys(o, mi, line);
-        if (sm8x)
+        if (nx)
             strcpy(line, xl[(size_t)PX_XMAX * j]);
         /* (sm_8x: WARPSYNC.COLLECTIVE's became a WARPSYNC, which names no place) */
         if (mi->target >= 0 && !(sm8x && !strstr(line, ".L"))) {
@@ -557,7 +565,7 @@ static int px_compile1b(const struct px_module *m, const struct px_func *f, stru
             if (!getenv("PX_ASMALL_TMP")) goto done;
             fprintf(stderr, "ASMFAIL %s\n", line);
         }
-        for (q = 1; sm8x && q < nx[j]; q++)
+        for (q = 1; nx && q < nx[j]; q++)
             if (!px_asm(xl[(size_t)PX_XMAX * j + q], (sass_u64)(pos[j] + q) * 16, &out->in[pos[j] + q], err)) {
                 if (!getenv("PX_ASMALL_TMP")) goto done;
                 fprintf(stderr, "ASMFAIL %s\n", xl[(size_t)PX_XMAX * j + q]);

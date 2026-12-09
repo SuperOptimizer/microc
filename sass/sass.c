@@ -17,13 +17,16 @@ int sass_tab(int sm)
     } else if (sm == 80 || sm == 86 || sm == 87 || sm == 89) {
         sass_classes = sass89_classes, sass_nclasses = sass89_nclasses, sass_enums = sass89_enums;
         tab_sm = 89;
+    } else if (sm >= 100 && sm < 110) {
+        sass_classes = sass103_classes, sass_nclasses = sass103_nclasses, sass_enums = sass103_enums;
+        tab_sm = 103;
     }
     return was;
 }
 
 int sass_set_sm(int sm)
 {
-    if (!(sm >= 120 && sm < 130) && sm != 80 && sm != 86 && sm != 87 && sm != 89)
+    if (!(sm >= 120 && sm < 130) && !(sm >= 100 && sm < 110) && sm != 80 && sm != 86 && sm != 87 && sm != 89)
         return 0;
     sass_sm = sm;
     sass_tab(sm);

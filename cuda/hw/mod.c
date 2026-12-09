@@ -1808,9 +1808,9 @@ static int job_own(const Job *J)
         }
     }
     {
-        /* (our code is sm_120's only: another GPU's kernels go to the driver's compiler) */
+        /* (our code is sm_120's and sm_100 / sm_103's: another GPU's kernels go to the driver's compiler) */
         int major = 0;
-        if (hw.DeviceGetAttribute(&major, 75 /* COMPUTE_CAPABILITY_MAJOR */, hw_dev) || major != 12) {
+        if (hw.DeviceGetAttribute(&major, 75 /* COMPUTE_CAPABILITY_MAJOR */, hw_dev) || (major != 12 && major != 10)) {
             static int said;
             if (env == 1 && !said++) /* (asked for: once a process, the whole GPU is the gap) */
                 sass_fallback("*", "no own SASS assembler for this GPU");

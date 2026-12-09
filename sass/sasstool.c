@@ -761,6 +761,7 @@ int main(int argc, char **argv)
     }
     ss_tab(sm);
     if (SASS_SM8X) ss_stat_pre = "ss89";
+    if (sm >= 100 && sm < 110) ss_stat_pre = "ss103";
     if (argc >= 5 && strcmp(argv[1], "px") == 0) return do_px(argc - 2, argv + 2);
     if (argc >= 3 && strcmp(argv[1], "lat") == 0) return do_lat(argc - 2, argv + 2);
     if (argc >= 4 && strcmp(argv[1], "pass") == 0) return do_pass(argc - 2, argv + 2);

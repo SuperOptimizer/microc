@@ -1893,7 +1893,7 @@ int ss_schedule_insns(struct sass_insn *in, const int *tgt, int n, long *nstalle
     return r;
 }
 
-/* what tab_init worked out from each table, kept while the other one is used */
+/* what tab_init worked out from each table, kept while another one is used: 0 sm_120's, 1 sm_8x's, 2 sm_10x's */
 static struct tabst {
     const struct ss_tkey *keys;
     int *th, thcap, ntg, ntb, ntm, *kg1, *kg2;
@@ -1901,22 +1901,30 @@ static struct tabst {
     unsigned char *kmax, *kamax, *kmma;
     struct fbe *fbt;
     unsigned long fbcap;
-} tabst[2];
+} tabst[3];
+
+static const int tab_sms[3] = {120, 89, 103};
 
 int ss_tab(int sm)
 {
-    int t89 = sm == 80 || sm == 86 || sm == 87 || sm == 89, was = ss_tab_keys == ss89_tab_keys ? 89 : 120;
-    struct tabst *o = &tabst[was == 89], *n = &tabst[t89];
-    if (!t89 && (sm < 120 || sm >= 130)) return was;
-    if (ss_tab_nkeys >= 0 && ss_tab_keys == (t89 ? ss89_tab_keys : ss120_tab_keys)) return was;
+    int ti = sm == 80 || sm == 86 || sm == 87 || sm == 89 ? 1 : sm >= 100 && sm < 110 ? 2 : 0;
+    int wi = ss_tab_keys == ss89_tab_keys ? 1 : ss_tab_keys == ss103_tab_keys ? 2 : 0, was = tab_sms[wi];
+    struct tabst *o = &tabst[wi], *n = &tabst[ti];
+    static const struct ss_tkey *const keys[3] = {ss120_tab_keys, ss89_tab_keys, ss103_tab_keys};
+    static const int *const nkeys[3] = {&ss120_tab_nkeys, &ss89_tab_nkeys, &ss103_tab_nkeys};
+    static const struct ss_pair *const pairs[3] = {ss120_tab_pairs, ss89_tab_pairs, ss103_tab_pairs};
+    static const long *const npairs[3] = {&ss120_tab_npairs, &ss89_tab_npairs, &ss103_tab_npairs};
+    static const int *const anti[3] = {&ss120_tab_anti, &ss89_tab_anti, &ss103_tab_anti};
+    if (ti == 0 && (sm < 120 || sm >= 130)) return was;
+    if (ss_tab_nkeys >= 0 && ss_tab_keys == keys[ti]) return was;
     o->th = th, o->thcap = thcap, o->tg = tg, o->ntg = ntg, o->tb = tb, o->ntb = ntb, o->kmax = kmax, o->kamax = kamax;
     o->kmma = kmma, o->tm = tm, o->ntm = ntm, o->kg1 = kg1, o->kg2 = kg2, o->fbt = fbt, o->fbcap = fbcap;
     th = n->th, thcap = n->thcap, tg = n->tg, ntg = n->ntg, tb = n->tb, ntb = n->ntb, kmax = n->kmax, kamax = n->kamax;
     kmma = n->kmma, tm = n->tm, ntm = n->ntm, kg1 = n->kg1, kg2 = n->kg2, fbt = n->fbt, fbcap = n->fbcap;
-    ss_tab_keys = t89 ? ss89_tab_keys : ss120_tab_keys;
-    ss_tab_nkeys = t89 ? ss89_tab_nkeys : ss120_tab_nkeys;
-    ss_tab_pairs = t89 ? ss89_tab_pairs : ss120_tab_pairs;
-    ss_tab_npairs = t89 ? ss89_tab_npairs : ss120_tab_npairs;
-    ss_tab_anti = t89 ? ss89_tab_anti : ss120_tab_anti;
+    ss_tab_keys = keys[ti];
+    ss_tab_nkeys = *nkeys[ti];
+    ss_tab_pairs = pairs[ti];
+    ss_tab_npairs = *npairs[ti];
+    ss_tab_anti = *anti[ti];
     return was;
 }

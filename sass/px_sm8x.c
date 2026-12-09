@@ -23,10 +23,14 @@
  *   UR79 (warp reductions' scratch)               UR10 (sm_8x has UR0..UR62)
  *   ATOMS.CAST.SPIN P, [a], c, n                  ATOMS.CAST.SPIN n, [a], c, n + ISETP.EQ.U32 P, n, 1
  *
- * Immediates of the 64-bit forms are 32 bits, sign-extended (as sm_120 reads them). */
+ * Immediates of the 64-bit forms are 32 bits, sign-extended (as sm_120 reads them).
+ *
+ * sm_100 / sm_103 (SASS_SM10X) have sm_120's text but not its 64-bit integer ALU: px_cc asks here only for
+ * what sm_103's table does not take, and the IADD3 written for it states both carry-outs (PT, as ptxas). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "sass.h"
 #include "px_sm8x.h"
 
 #define MAXO 12
@@ -180,7 +184,7 @@ int px_sm8x(const char *line, char (*out)[PX_XLINE], char *why)
         /* IADD d, [P,] a, b    IADD.X d, [P,] a, b, Pc */
         int co = mn[4] == '.' ? n == 5 : n == 4, k = 1 + co;
         char cop[24];
-        sprintf(cop, "%s%s", co ? o[1] : "", co ? ", " : "");
+        sprintf(cop, "%s%s", co ? o[1] : SASS_SM10X ? "PT" : "", co || SASS_SM10X ? (SASS_SM10X ? ", PT, " : ", ") : "");
         if (mn[4] == '.')
             sprintf(out[0], "%sIADD3.X %s, %s%s, %s, RZ, %s, !PT", g, o[0], cop, o[k], o[k + 1], o[k + 2]);
         else
@@ -201,8 +205,8 @@ int px_sm8x(const char *line, char (*out)[PX_XLINE], char *why)
             !half(b, 0, b->neg == '-' && b->kind != 'I', bl) || !half(b, 1, b->neg == '-' && b->kind != 'I', bh))
             goto no;
         sprintf(dh, "R%ld", x[0].reg + 1);
-        sprintf(out[0], "%sIADD3 %s, P%d, %s, %s, RZ", g, o[0], PX_SM8X_PRED, al, bl);
-        sprintf(out[1], "%sIADD3.X %s, %s, %s, RZ, P%d, !PT", g, dh, ah, bh, PX_SM8X_PRED);
+        sprintf(out[0], "%sIADD3 %s, P%d, %s%s, %s, RZ", g, o[0], PX_SM8X_PRED, SASS_SM10X ? "PT, " : "", al, bl);
+        sprintf(out[1], "%sIADD3.X %s, %s%s, %s, RZ, P%d, !PT", g, dh, SASS_SM10X ? "PT, PT, " : "", ah, bh, PX_SM8X_PRED);
         return 2;
     }
     if (!strcmp(mn, "IADD3") || !strcmp(mn, "IADD3.X") || !strcmp(mn, "UIADD3") || !strcmp(mn, "UIADD3.X")) {
@@ -263,7 +267,11 @@ int px_sm8x(const char *line, char (*out)[PX_XLINE], char *why)
         return 2;
     }
     if (!strncmp(mn, "VIMNMX", 6)) {
-        sprintf(out[0], "%sIMNMX%s %s", g, !strncmp(mn + 6, ".U32", 4) ? ".U32" : "", o[0]);
+        /* (sm_10x: VIMNMX d, PT, PT, a, b, p, as ptxas writes it there) */
+        if (SASS_SM10X && mn[6] != '3')
+            sprintf(out[0], "%sVIMNMX%s %s, PT, PT", g, !strncmp(mn + 6, ".U32", 4) ? ".U32" : "", o[0]);
+        else
+            sprintf(out[0], "%sIMNMX%s %s", g, !strncmp(mn + 6, ".U32", 4) ? ".U32" : "", o[0]);
         for (i = 1; i < n; i++)
             sprintf(out[0] + strlen(out[0]), ", %s", o[i]);
         return 1;

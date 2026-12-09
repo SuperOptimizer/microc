@@ -739,7 +739,8 @@ static void ld_st(struct pg_ctx *c, const struct opn *o, int load)
 /* q = n / d, r = n % d, unsigned 32-bit (either may be -1: not wanted) */
 static void udiv32(struct pg_ctx *c, const char *n, const char *d, int q, int r)
 {
-    int t = T(c, 1), z = T(c, 1), qq = q >= 0 ? q : T(c, 1), rr = r >= 0 ? r : T(c, 1);
+    /* the quotient and remainder in temporaries: q or r may be the register of n or d */
+    int t = T(c, 1), z = T(c, 1), qq = T(c, 1), rr = T(c, 1);
     E(c, "v_cvt_f32_u32 %s, %s", R1(t), d);
     E(c, "v_rcp_iflag_f32 %s, %s", R1(t), R1(t));
     E(c, "v_mul_f32 %s, 0x4f7ffffe, %s", R1(t), R1(t));
@@ -762,6 +763,10 @@ static void udiv32(struct pg_ctx *c, const char *n, const char *d, int q, int r)
             E(c, "v_cndmask_b32 %s, %s, %s, vcc_lo", R1(rr), R1(rr), R1(t));
         }
     }
+    if (q >= 0)
+        E(c, "v_mov_b32 %s, %s", R1(q), R1(qq));
+    if (r >= 0)
+        E(c, "v_mov_b32 %s, %s", R1(r), R1(rr));
 }
 
 static void div32(struct pg_ctx *c, const struct opn *o, int rem)
@@ -1477,11 +1482,29 @@ static void lower_arith(struct pg_ctx *c, const struct opn *o)
         int mx = base[1] == 'a';
         d = dst(c, A(c, 0));
         if (fl) {
-            if (bits == 64)
-                E(c, "%s %s, %s, %s", mx ? "v_max_f64" : "v_min_f64", R2(d), src64(c, A(c, 1)), src64(c, A(c, 2)));
-            else if (bits == 32)
-                bin(c, mx ? "v_max_f32" : "v_min_f32", 0);
-            else if (!strcmp(t, "f16x2"))
+            if (bits == 64 || bits == 32) {
+                /* As PTX has it: one NaN operand, the other (the device's max of a signaling NaN is a NaN); two
+                   (or .NaN and one), the canonical NaN */
+                int w = bits / 32, a = opv(c, A(c, 1), w), b = opv(c, A(c, 2), w), k;
+                const char *ft = bits == 64 ? "f64" : "f32";
+                E(c, "v_%s_%s %s, %s, %s", mx ? "max" : "min", ft, R(d, 0, w), R(a, 0, w), R(b, 0, w));
+                if (has(o, "NaN")) {
+                    E(c, "v_cmp_u_%s vcc_lo, %s, %s", ft, R(a, 0, w), R(b, 0, w));
+                } else {
+                    E(c, "v_cmp_u_%s vcc_lo, %s, %s", ft, R(a, 0, w), R(a, 0, w));
+                    for (k = 0; k < w; k++)
+                        E(c, "v_cndmask_b32 %s, %s, %s, vcc_lo", R(d, k, 1), R(d, k, 1), R(b, k, 1));
+                    E(c, "v_cmp_u_%s vcc_lo, %s, %s", ft, R(b, 0, w), R(b, 0, w));
+                    for (k = 0; k < w; k++)
+                        E(c, "v_cndmask_b32 %s, %s, %s, vcc_lo", R(d, k, 1), R(d, k, 1), R(a, k, 1));
+                    E(c, "v_cmp_u_%s vcc_lo, %s, %s", ft, R(d, 0, w), R(d, 0, w));
+                }
+                if (w == 2) {
+                    E(c, "v_cndmask_b32 %s, %s, 0, vcc_lo", R(d, 0, 1), R(d, 0, 1));
+                    E(c, "v_cndmask_b32 %s, %s, 0x7ff80000, vcc_lo", R(d, 1, 1), R(d, 1, 1));
+                } else
+                    E(c, "v_cndmask_b32 %s, %s, 0x7fffffff, vcc_lo", R1(d), R1(d));
+            } else if (!strcmp(t, "f16x2"))
                 bin(c, mx ? "v_pk_max_f16" : "v_pk_min_f16", 0);
             else if (!strcmp(t, "f16"))
                 bin(c, mx ? "v_max_f16" : "v_min_f16", 0);
@@ -1507,6 +1530,13 @@ static void lower_arith(struct pg_ctx *c, const struct opn *o)
         return;
     }
     unsupported(c, o->buf);
+}
+
+/* d (a float of type ft) a NaN: then the bits v, the one NaN the NVIDIA devices give */
+static void nanfix(struct pg_ctx *c, int d, const char *ft, unsigned v)
+{
+    E(c, "v_cmp_u_%s vcc_lo, %s, %s", ft, R1(d), R1(d));
+    E(c, "v_cndmask_b32 %s, %s, 0x%x, vcc_lo", R1(d), R1(d), v);
 }
 
 static void lower_cvt(struct pg_ctx *c, const struct opn *o)
@@ -1554,15 +1584,17 @@ static void lower_cvt(struct pg_ctx *c, const struct opn *o)
                     E(c, "v_mov_b32 %s, %s", R(d, 1, 1), R(a, 1, 1));
                 }
             } else if (db == 32) {
-                if (ins)
+                if (ins) {
                     E(c, "v_%s_f32 %s, %s%s", ins, R1(d), src(c, qs, 0), sat ? " clamp" : "");
-                else
+                    nanfix(c, d, "f32", 0x7fffffff);
+                } else
                     E(c, "v_mul_f32 %s, 1.0, %s%s", R1(d), src(c, qs, 0), sat ? " clamp" : "");
             } else if (!strcmp(dt, "f16")) {
                 if (ins)
                     E(c, "v_%s_f16 %s, %s%s", ins, R1(d), src(c, qs, 0), sat ? " clamp" : "");
                 else
                     E(c, "v_mul_f16 %s, 1.0, %s%s", R1(d), src(c, qs, 0), sat ? " clamp" : "");
+                nanfix(c, d, "f16", 0x7fff);
             } else
                 unsupported(c, o->buf);
             return;
@@ -1589,23 +1621,24 @@ static void lower_cvt(struct pg_ctx *c, const struct opn *o)
             if (strcmp(rnd, "rn"))
                 unsupported(c, o->buf);
             E(c, "v_cvt_f16_f32 %s, %s%s", R1(d), src(c, qs, 0), sat ? " clamp" : "");
+            nanfix(c, d, "f16", 0x7fff);
             return;
         }
         if (!strcmp(dt, "f16") && sb == 64) { /* (through f32: rounded twice) */
             int t = T(c, 1);
             E(c, "v_cvt_f32_f64 %s, %s", R1(t), src64(c, qs));
             E(c, "v_cvt_f16_f32 %s, %s", R1(d), R1(t));
+            nanfix(c, d, "f16", 0x7fff);
             return;
         }
         if (!strcmp(dt, "bf16") && sb == 32) {
-            /* round to nearest even; a NaN stays one */
+            /* round to nearest even; a NaN is 0x7fff */
             int a = opv(c, qs, 1), t = T(c, 1), r = T(c, 1);
             E(c, "v_bfe_u32 %s, %s, 16, 1", R1(t), R1(a));
             E(c, "v_add3_u32 %s, %s, %s, 0x7fff", R1(r), R1(a), R1(t));
-            E(c, "v_or_b32 %s, 0x400000, %s", R1(t), R1(a));
+            E(c, "v_lshrrev_b32 %s, 16, %s", R1(r), R1(r));
             E(c, "v_cmp_u_f32 vcc_lo, %s, %s", R1(a), R1(a));
-            E(c, "v_cndmask_b32 %s, %s, %s, vcc_lo", R1(r), R1(r), R1(t));
-            E(c, "v_lshrrev_b32 %s, 16, %s", R1(d), R1(r));
+            E(c, "v_cndmask_b32 %s, %s, 0x7fff, vcc_lo", R1(d), R1(r));
             return;
         }
         unsupported(c, o->buf);
@@ -1673,6 +1706,12 @@ static void lower_cvt(struct pg_ctx *c, const struct opn *o)
                 else
                     E(c, "v_min_u32 %s, %s, %d", R1(d), R1(d), db == 16 ? 65535 : 255);
             }
+            if (sb == 64) { /* a NaN double: the top bit of the type (as sm_120 has it), not 0 */
+                unsigned top = TSIGNED(dt) ? (unsigned)(-(1LL << (db - 1))) : 1u << (db - 1);
+                int a = opv(c, qs, 2);
+                E(c, "v_cmp_u_f64 vcc_lo, %s, %s", R2(a), R2(a));
+                E(c, "v_cndmask_b32 %s, %s, 0x%x, vcc_lo", R1(d), R1(d), top);
+            }
             return;
         }
         /* to 64 bits: through f64 (t = trunc(x); hi = floor(t / 2^32); lo = t - hi * 2^32) */
@@ -1684,17 +1723,20 @@ static void lower_cvt(struct pg_ctx *c, const struct opn *o)
                 E(c, "v_cvt_f64_f32 %s, %s", R2(x), R1(t));
             } else
                 E(c, "v_%s_f64 %s, %s", ins, R2(x), src64(c, qs));
+            int ax = x;
             if (TSIGNED(dt)) { /* |x|, and negated at the end */
+                ax = T(c, 2);
                 E(c, "v_cmp_gt_f64 vcc_lo, 0, %s", R2(x));
                 E(c, "v_cndmask_b32 %s, 0, 1, vcc_lo", R1(neg));
-                E(c, "v_and_b32 %s, 0x7fffffff, %s", R(x, 1, 1), R(x, 1, 1));
+                E(c, "v_mov_b32 %s, %s", R(ax, 0, 1), R(x, 0, 1));
+                E(c, "v_and_b32 %s, 0x7fffffff, %s", R(ax, 1, 1), R(x, 1, 1));
             }
             E(c, "v_mov_b32 %s, 0", R(k, 0, 1));
             E(c, "v_mov_b32 %s, 0x3df00000", R(k, 1, 1)); /* 2^-32 */
-            E(c, "v_mul_f64 %s, %s, %s", R2(hi), R2(x), R2(k));
+            E(c, "v_mul_f64 %s, %s, %s", R2(hi), R2(ax), R2(k));
             E(c, "v_floor_f64 %s, %s", R2(hi), R2(hi));
             E(c, "v_mov_b32 %s, 0xc1f00000", R(k, 1, 1)); /* -2^32 */
-            E(c, "v_fma_f64 %s, %s, %s, %s", R2(lo), R2(hi), R2(k), R2(x));
+            E(c, "v_fma_f64 %s, %s, %s, %s", R2(lo), R2(hi), R2(k), R2(ax));
             E(c, "v_cvt_u32_f64 %s, %s", R(d, 0, 1), R2(lo));
             E(c, "v_cvt_u32_f64 %s, %s", R(d, 1, 1), R2(hi));
             if (TSIGNED(dt)) {
@@ -1703,6 +1745,27 @@ static void lower_cvt(struct pg_ctx *c, const struct opn *o)
                 E(c, "v_cmp_ne_u32 vcc_lo, 0, %s", R1(neg));
                 E(c, "v_cndmask_b32 %s, %s, %s, vcc_lo", R(d, 0, 1), R(d, 0, 1), R(n, 0, 1));
                 E(c, "v_cndmask_b32 %s, %s, %s, vcc_lo", R(d, 1, 1), R(d, 1, 1), R(n, 1, 1));
+                /* saturated: x >= 2^63 the largest, x < -2^63 or a NaN the smallest */
+                E(c, "v_mov_b32 %s, 0x43e00000", R(k, 1, 1));
+                E(c, "v_cmp_le_f64 vcc_lo, %s, %s", R2(k), R2(x));
+                E(c, "v_cndmask_b32 %s, %s, -1, vcc_lo", R(d, 0, 1), R(d, 0, 1));
+                E(c, "v_cndmask_b32 %s, %s, 0x7fffffff, vcc_lo", R(d, 1, 1), R(d, 1, 1));
+                E(c, "v_mov_b32 %s, 0xc3e00000", R(k, 1, 1));
+                E(c, "v_cmp_nge_f64 vcc_lo, %s, %s", R2(x), R2(k));
+                E(c, "v_cndmask_b32 %s, %s, 0, vcc_lo", R(d, 0, 1), R(d, 0, 1));
+                E(c, "v_cndmask_b32 %s, %s, 0x80000000, vcc_lo", R(d, 1, 1), R(d, 1, 1));
+            } else {
+                /* x >= 2^64 all ones, x < 0 zero, a NaN 2^63 */
+                E(c, "v_mov_b32 %s, 0x43f00000", R(k, 1, 1));
+                E(c, "v_cmp_le_f64 vcc_lo, %s, %s", R2(k), R2(x));
+                E(c, "v_cndmask_b32 %s, %s, -1, vcc_lo", R(d, 0, 1), R(d, 0, 1));
+                E(c, "v_cndmask_b32 %s, %s, -1, vcc_lo", R(d, 1, 1), R(d, 1, 1));
+                E(c, "v_cmp_gt_f64 vcc_lo, 0, %s", R2(x));
+                E(c, "v_cndmask_b32 %s, %s, 0, vcc_lo", R(d, 0, 1), R(d, 0, 1));
+                E(c, "v_cndmask_b32 %s, %s, 0, vcc_lo", R(d, 1, 1), R(d, 1, 1));
+                E(c, "v_cmp_u_f64 vcc_lo, %s, %s", R2(x), R2(x));
+                E(c, "v_cndmask_b32 %s, %s, 0, vcc_lo", R(d, 0, 1), R(d, 0, 1));
+                E(c, "v_cndmask_b32 %s, %s, 0x80000000, vcc_lo", R(d, 1, 1), R(d, 1, 1));
             }
         }
     }
@@ -2318,8 +2381,16 @@ static void lower_printf(struct pg_ctx *c)
     E(c, "v_add_co_u32 %s, vcc_lo, %s, %s", R(ad, 0, 1), R(b, 0, 1), R1(o));
     E(c, "v_add_co_ci_u32 %s, vcc_lo, 0, %s, vcc_lo", R(ad, 1, 1), R(b, 1, 1));
     KILL(c, h);
-    E(c, "v_mov_b32 %s, %d", R(h, 0, 1), 16 + PG_PRINTF_ARGS);
-    E(c, "v_mov_b32 %s, 1", R(h, 1, 1));
+    /* the head: the size (and the block's x, for the host's order), 1 | the thread (x y z, ten bits each) << 1,
+       the format */
+    E(c, "s_lshl_b32 s39, s%d, 16", PG_SWGID);
+    E(c, "s_or_b32 s39, s39, %d", 16 + PG_PRINTF_ARGS);
+    E(c, "v_mov_b32 %s, s39", R(h, 0, 1));
+    E(c, "v_lshlrev_b32 %s, 10, v%d", R(h, 1, 1), PG_VTID + 2);
+    E(c, "v_or_b32 %s, %s, v%d", R(h, 1, 1), R(h, 1, 1), PG_VTID + 1);
+    E(c, "v_lshlrev_b32 %s, 10, %s", R(h, 1, 1), R(h, 1, 1));
+    E(c, "v_or_b32 %s, %s, v%d", R(h, 1, 1), R(h, 1, 1), PG_VTID);
+    E(c, "v_lshl_or_b32 %s, %s, 1, 1", R(h, 1, 1), R(h, 1, 1));
     E(c, "v_mov_b32 %s, %s", R(h, 2, 1), R(fv, 0, 1));
     E(c, "v_mov_b32 %s, %s", R(h, 3, 1), R(fv, 1, 1));
     E(c, "global_store_dwordx4 %s, %s, off offset:16", R2(ad), R(h, 0, 4));
@@ -2400,7 +2471,40 @@ static int is_term(const char *op)
     return !strncmp(op, "bra", 3) || !strcmp(op, "ret") || !strcmp(op, "exit") || !strcmp(op, "trap");
 }
 
+static void lower_stmt1(struct pg_ctx *c, struct qst *s);
+
+/* A result that is also an operand (add %r1, %r1, %r2) is written to a temporary and copied at the end: the
+   sequences are free to write their result before they are done with their operands. */
 static void lower_stmt(struct pg_ctx *c, struct qst *s)
+{
+    struct qop *d0 = s->nop > 1 ? &c->q[s->op0] : 0;
+    const char *op = s->op;
+    int j, end, k, r, nd, tmp, alias = 0;
+    if (!d0 || d0->kind != Q_REG || !strncmp(op, "mov", 3) || !strncmp(op, "ld.", 3) || !strncmp(op, "ldu.", 4) || !strncmp(op, "cvta", 4)) {
+        lower_stmt1(c, s);
+        return;
+    }
+    r = d0->reg;
+    end = s->op0 + 1;
+    for (k = 1; k < s->nop; k++)
+        end += c->q[end].kind == Q_VEC ? 1 + c->q[end].n : 1;
+    for (j = s->op0 + 1; j < end; j++)
+        if ((c->q[j].kind == Q_REG || c->q[j].kind == Q_MEM) && (c->q[j].reg == r || c->q[j].reg2 == r))
+            alias = 1;
+    if (!alias) {
+        lower_stmt1(c, s);
+        return;
+    }
+    nd = c->vr[r].nd;
+    tmp = pg_newvreg(c, c->vr[r].kind);
+    c->q[s->op0].reg = tmp;
+    lower_stmt1(c, s);
+    c->q[s->op0].reg = r;
+    for (k = 0; k < nd; k++)
+        E(c, "v_mov_b32 %s, %s", R(r, k, 1), R(tmp, k, 1));
+}
+
+static void lower_stmt1(struct pg_ctx *c, struct qst *s)
 {
     struct opn o;
     const char *b;
@@ -2541,6 +2645,75 @@ static void lower_stmt(struct pg_ctx *c, struct qst *s)
         unsupported(c, o.buf);
 }
 
+/* The order the dispatcher runs waiting blocks in: reverse postorder, so that every block runs after the blocks
+   that lead to it (but by a loop's way back). The lanes that went different ways meet again before a block runs:
+   a bar.sync after an if is reached by all of them at once, not once per way. */
+static void rank_blocks(struct pg_ctx *c, const int *sblk)
+{
+    int n = c->nblk, i, b, top = 0, next;
+    int *succ = (int *)malloc((size_t)n * 2 * sizeof(int)), *last = (int *)malloc((size_t)n * sizeof(int));
+    int *stk = (int *)malloc((size_t)n * sizeof(int)), *it = (int *)calloc((size_t)n, sizeof(int)), *seen = (int *)calloc((size_t)n, sizeof(int));
+    for (b = 0; b < n; b++)
+        last[b] = -1, succ[2 * b] = succ[2 * b + 1] = -1;
+    for (i = 0; i < c->nst; i++)
+        if (c->st[i].kind == 1)
+            last[sblk[i]] = i;
+    succ[0] = 1 < n ? 1 : -1;
+    for (b = 1; b < n; b++) {
+        struct qst *s = last[b] >= 0 ? &c->st[last[b]] : 0;
+        int nx = b + 1 < n ? b + 1 : -1;
+        if (s && is_term(s->op)) {
+            if (!strncmp(s->op, "bra", 3) && c->q[s->op0].kind == Q_LAB)
+                succ[2 * b] = c->labblk[c->q[s->op0].si];
+            if (s->guard >= 0)
+                succ[2 * b + 1] = nx;
+        } else
+            succ[2 * b] = nx;
+    }
+    c->rank = (int *)malloc((size_t)n * sizeof(int));
+    next = n;
+    /* postorder, numbered from the end */
+    stk[top++] = 0;
+    seen[0] = 1;
+    while (top > 0) {
+        b = stk[top - 1];
+        if (it[b] < 2) {
+            int s = succ[2 * b + it[b]++];
+            if (s >= 0 && !seen[s]) {
+                seen[s] = 1;
+                stk[top++] = s;
+            }
+            continue;
+        }
+        c->rank[b] = --next;
+        top--;
+    }
+    /* (blocks nothing leads to: after the rest) */
+    {
+        int r = 0;
+        for (b = 0; b < n; b++)
+            if (seen[b])
+                c->rank[b] -= next;
+        r = n - next;
+        for (b = 0; b < n; b++)
+            if (!seen[b])
+                c->rank[b] = r++;
+    }
+    free(succ), free(last), free(stk), free(it), free(seen);
+}
+
+/* the dispatcher to go to after block b, whose lanes went to s1 and s2 (-1 none): the first of them or the
+   block after b (in the dispatcher's order) */
+static int after(struct pg_ctx *c, int b, int s1, int s2)
+{
+    int j = c->rank[b] + 1;
+    if (s1 >= 0 && c->rank[s1] < j)
+        j = c->rank[s1];
+    if (s2 >= 0 && c->rank[s2] < j)
+        j = c->rank[s2];
+    return j;
+}
+
 void pg_lower(struct pg_ctx *c)
 {
     int i, nb = 1, k;
@@ -2565,9 +2738,11 @@ void pg_lower(struct pg_ctx *c)
     c->bsucc = (int *)malloc((size_t)c->nblk * 2 * sizeof(int));
     for (i = 0; i < 2 * c->nblk; i++)
         c->bsucc[i] = -1;
+    rank_blocks(c, sblk);
     c->nmaskv = (c->nblk + c->t->wave - 1) / c->t->wave;
     c->nmlab = c->nlab + 2 * c->nblk + 2;
     c->lbase = -1;
+    c->sbase = -1;
     c->nptxv = c->nvr;
     c->sround = PG_ST;
     /* the prologue */
@@ -2583,7 +2758,7 @@ void pg_lower(struct pg_ctx *c)
         E(c, "v_writelane_b32 %s, s%d, %d", mv, PG_SMASK, l);
     }
     E(c, "s_mov_b64 s[%d:%d], src_shared_base", PG_SAPER, PG_SAPER + 1);
-    if (c->uses_local) {
+    if (c->uses_local || c->spill) {
         /* the thread's local memory: base + (its index in the grid) * frame */
         int s = ST(c, 8), s2 = ST(c, 2), t = T(c, 1);
         unsigned h = (unsigned)hid(c);
@@ -2605,8 +2780,14 @@ void pg_lower(struct pg_ctx *c)
         E(c, "v_add_nc_u32 %s, %s, v%d", R1(t), R1(t), PG_VTID);
         E(c, "v_add_nc_u32 %s, s36, %s", R1(t), R1(t));
         E(c, "v_mad_u64_u32 %s, null, %s, %s, %s", R2(c->lbase), R1(t), SR(s + 6, 1), SR(s2, 2));
+        if (c->spill) { /* the registers' memory: after the frame's variables (pg_finish makes the frame larger) */
+            c->sfirst = (c->frame + 15) & ~15u;
+            c->sbase = T(c, 2);
+            E(c, "v_add_co_u32 %s, vcc_lo, 0x%x, %s", R(c->sbase, 0, 1), c->sfirst + 2048, R(c->lbase, 0, 1));
+            E(c, "v_add_co_ci_u32 %s, vcc_lo, 0, %s, vcc_lo", R(c->sbase, 1, 1), R(c->lbase, 1, 1));
+        }
     }
-    E(c, "s_branch L%d", dlab(c, 1));
+    E(c, "s_branch L%d", dlab(c, after(c, 0, 1, -1)));
     c->bsucc[0] = 1;
     /* the blocks */
     {
@@ -2623,7 +2804,7 @@ void pg_lower(struct pg_ctx *c)
                         c->bsucc[2 * b] = nx;
                     }
                     waitall(c);
-                    E(c, "s_branch L%d", dlab(c, nx >= 0 ? nx : c->nblk));
+                    E(c, "s_branch L%d", dlab(c, after(c, b, nx, -1)));
                 }
                 if (!s)
                     break;
@@ -2688,11 +2869,7 @@ void pg_lower(struct pg_ctx *c)
                 waitall(c);
                 /* the first block with lanes: one of the successors, or one after this (every block with lanes
                    waiting comes after the one that runs: it is always the first) */
-                j = b + 1 < c->nblk ? b + 1 : c->nblk;
-                if (tg >= 0 && tg < j)
-                    j = tg;
-                if (nx >= 0 && nx < j)
-                    j = nx;
+                j = after(c, b, tg, nx);
                 E(c, "s_branch L%d", dlab(c, j));
                 open = 0; /* (the next statement begins a block) */
                 continue;
@@ -2725,10 +2902,13 @@ void pg_lower(struct pg_ctx *c)
     }
     /* the dispatcher: D_b runs the first block from b with lanes */
     c->curblk = -1;
-    for (k = 1; k < c->nblk; k++) {
+    for (i = 1; i < c->nblk; i++) {
         char mv[8];
-        int l = masklane(c, k, mv);
-        LAB(c, dlab(c, k));
+        int l;
+        for (k = 1; k < c->nblk && c->rank[k] != i; k++)
+            ;
+        l = masklane(c, k, mv);
+        LAB(c, dlab(c, i));
         E(c, "v_readlane_b32 s%d, %s, %d", PG_SMASK, mv, l);
         E(c, "s_cmp_lg_u32 s%d, 0", PG_SMASK);
         E(c, "s_cbranch_scc1 L%d", blab(c, k));

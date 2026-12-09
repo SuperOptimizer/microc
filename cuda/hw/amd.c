@@ -142,17 +142,37 @@ static void pf_flush(int d)
     if (used > pfbuf[d][1])
         used = pfbuf[d][1];
     b = (unsigned char *)pfbuf[d] + 16;
-    while (at + 16 <= used) {
-        unsigned size, ok;
-        unsigned long long fmt;
-        memcpy(&size, b + at, 4);
-        memcpy(&ok, b + at + 4, 4);
-        memcpy(&fmt, b + at + 8, 8);
-        if (size < 16 || size > 65536)
-            break;
-        if (ok == 1)
-            pf_one((const char *)(size_t)fmt, b + at + 16);
-        at += size;
+    {
+        /* the records in the order of the threads (by block x, then thread z y x; each thread's in the order it
+           wrote them), as the CPU run time has them: the lanes of a wave write theirs together */
+        unsigned n = 0, i, j;
+        unsigned long long *key = (unsigned long long *)malloc((used / 16 + 1) * sizeof *key);
+        unsigned *pos = (unsigned *)malloc((used / 16 + 1) * sizeof *pos);
+        while (key && pos && at + 16 <= used) {
+            unsigned size, ok;
+            memcpy(&size, b + at, 4);
+            memcpy(&ok, b + at + 4, 4);
+            if ((size & 0xffff) < 16)
+                break;
+            if (ok & 1) {
+                key[n] = (unsigned long long)(size >> 16) << 32 | ok >> 1;
+                pos[n++] = at;
+            }
+            at += size & 0xffff;
+        }
+        for (i = 1; i < n; i++) { /* (stable) */
+            unsigned long long k = key[i];
+            unsigned p = pos[i];
+            for (j = i; j > 0 && key[j - 1] > k; j--)
+                key[j] = key[j - 1], pos[j] = pos[j - 1];
+            key[j] = k, pos[j] = p;
+        }
+        for (i = 0; i < n; i++) {
+            unsigned long long fmt;
+            memcpy(&fmt, b + pos[i] + 8, 8);
+            pf_one((const char *)(size_t)fmt, b + pos[i] + 16);
+        }
+        free(key), free(pos);
     }
     fflush(stdout);
     memset(b, 0, used);
@@ -254,7 +274,7 @@ static CUresult a_DeviceGetAttribute(int *v, int a, CUdevice d)
     switch (a) {
     case 1: *v = 1024; break;
     case 2: case 3: *v = 1024; break;
-    case 4: *v = 1024; break;
+    case 4: *v = 64; /* (the hardware has 1024; CUDA programs know 64) */ break;
     case 5: *v = 2147483647; break;
     case 6: case 7: *v = 65535; break;
     case 8: *v = 65536; break;

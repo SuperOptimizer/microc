@@ -72,6 +72,7 @@ struct pg_ctx {
     int nblk;
     int *bstart;                  /* the first statement of each block */
     int *bsucc;                   /* two successors per block (-1 none) */
+    int *rank;                    /* the order the dispatcher looks at the blocks in (reverse postorder): rank[b] */
     int *labblk;                  /* the block of each label */
     int nmlab;                    /* machine labels */
     int nmaskv;                   /* the mask registers: v[PG_VMASK ...] */
@@ -79,6 +80,9 @@ struct pg_ctx {
     int special[16];              /* virtual registers holding tid.xyz, ctaid.xyz ... (-1: not yet) */
     int nptxv;                    /* vregs below this are PTX's (and .param variables'); the rest the lowering's temporaries */
     int lbase;                    /* the vreg of the thread's local memory (-1 none) */
+    int spill;                    /* registers may go to memory (a second try, when they did not fit) */
+    int sbase;                    /* then: the vreg of their memory, 2048 bytes past its start (-1 none) */
+    unsigned sfirst;              /* and its start in the frame */
     int nlit;                     /* literals in the instruction being written */
     int eflag;                    /* MF_* of what is emitted now */
     int sround;                   /* the next scalar temporary */
@@ -94,6 +98,7 @@ struct pg_ctx {
 #define MF_GUARD 16 /* under a guard: a PTX register it writes keeps its other lanes' values (a use too) */
 
 /* physical registers the lowering reserves */
+#define PG_RELOAD 24 /* the vector registers that registers kept in memory are loaded into (pg_ra.c) */
 #define PG_VTID 0   /* v0 v1 v2: the work-item ids, as the hardware puts them */
 #define PG_VWIDE 3  /* v3 ... v6: temporaries of sequences that run with all lanes (MF_WIDE) */
 #define PG_VMASK 7  /* the masks of the blocks, 32 per register */

@@ -4,7 +4,12 @@
    Liveness is over the PTX function's own blocks (a thread's view: pg.h), per virtual register, by dataflow. A
    register's interval is from the first to the last place it is live, in the code's order; two registers whose
    intervals do not overlap may share machine registers (linear scan). What a loop of the lowering's own (MF_LOOP0 to
-   MF_LOOP1) touches is live through all of it. */
+   MF_LOOP1) touches is live through all of it.
+
+   When they do not fit, the kernel is lowered again with c->spill (the thread's local memory addressed from the
+   start, sbase) and the scan sends to memory, each time it runs out, the live register whose interval ends last;
+   such a register is loaded into a reload register (the top PG_RELOAD) before each instruction that reads it and
+   stored after each that writes it. */
 #include "pgi.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,6 +38,35 @@ typedef unsigned long long bw;
 #define BW 64
 
 int pg_hidden_of(unsigned kargs);
+
+/* a load (ld) or store of nd dwords at reg from slot (a dword's index) of the registers' memory, whose address is in
+   the pair at sb (2048 bytes past its start) */
+static int spill_op(struct pg_ctx *c, struct gmi *m, int ld, int reg, int nd, int sb, int slot)
+{
+    char buf[128], rg[24];
+    const char *err = 0;
+    static const char *const sz[] = {"", "dword", "dwordx2", "dwordx3", "dwordx4"};
+    if (nd == 1)
+        snprintf(rg, sizeof rg, "v%d", reg);
+    else
+        snprintf(rg, sizeof rg, "v[%d:%d]", reg, reg + nd - 1);
+    if (ld)
+        snprintf(buf, sizeof buf, "global_load_%s %s, v[%d:%d], off offset:%d", sz[nd], rg, sb, sb + 1, 4 * slot - 2048);
+    else
+        snprintf(buf, sizeof buf, "global_store_%s v[%d:%d], %s, off offset:%d", sz[nd], sb, sb + 1, rg, 4 * slot - 2048);
+    if (gcn_parse(c->t, buf, m, 0, 0, &err))
+        pg_fail(c, "internal: \"%s\": %s", buf, err ? err : "?");
+    return 1;
+}
+/* the loads done (ld), or the stores */
+static int spill_wait(struct pg_ctx *c, struct gmi *m, int ld)
+{
+    const char *err = 0;
+    if (gcn_parse(c->t, ld == 2 ? "s_waitcnt vmcnt(0) lgkmcnt(0)" : ld ? "s_waitcnt vmcnt(0)" : "s_waitcnt_vscnt null, 0", m, 0, 0, &err))
+        pg_fail(c, "internal: s_waitcnt: %s", err ? err : "?");
+    return 1;
+}
+
 int pg_finish(struct pg_ctx *c, struct pg_kernel *k)
 {
     int nv = c->nvr, nb = c->nblk, i, j, b, w = (nv + BW - 1) / BW, changed;
@@ -41,7 +75,8 @@ int pg_finish(struct pg_ctx *c, struct pg_kernel *k)
     int *first = (int *)malloc((size_t)(nb + 1) * sizeof(int)), *last = (int *)malloc((size_t)(nb + 1) * sizeof(int));
     int *lo = (int *)malloc((size_t)(nv + 1) * sizeof(int)), *hi = (int *)malloc((size_t)(nv + 1) * sizeof(int));
     int *phys = (int *)malloc((size_t)(nv + 1) * sizeof(int)), *order = (int *)malloc((size_t)(nv + 1) * sizeof(int));
-    int maxv = 0, nord = 0, base;
+    int *slot = (int *)malloc((size_t)(nv + 1) * sizeof(int)), nslot = 0;
+    int maxv = 0, nord = 0, base, top = c->spill ? c->t->maxvgpr - PG_RELOAD : c->t->maxvgpr;
     for (b = 0; b < nb; b++)
         first[b] = -1, last[b] = -1;
     for (i = 0; i < c->nmi; i++) {
@@ -140,6 +175,8 @@ int pg_finish(struct pg_ctx *c, struct pg_kernel *k)
                     if (e > hi[x]) hi[x] = e;
                 }
         }
+    if (c->sbase >= 0) /* (the spill code comes later: everywhere) */
+        lo[c->sbase] = lo[c->sbase] < 1 << 30 ? lo[c->sbase] : 0, hi[c->sbase] = c->nmi;
     /* linear scan */
     for (i = 0; i < nv; i++)
         if (hi[i] >= 0)
@@ -176,7 +213,9 @@ int pg_finish(struct pg_ctx *c, struct pg_kernel *k)
                 } else
                     j++;
             }
-            for (r = base; r + nd <= c->t->maxvgpr; r++) {
+            slot[v] = -1;
+        again:
+            for (r = base; r + nd <= top; r++) {
                 int q, ok = 1;
                 if (align2 && nd > 1 && (r & 1))
                     continue;
@@ -185,7 +224,27 @@ int pg_finish(struct pg_ctx *c, struct pg_kernel *k)
                 if (ok)
                     break;
             }
-            if (r + nd > c->t->maxvgpr) {
+            if (r + nd > top && c->spill) {
+                /* to memory: of v and the live ones, the one whose interval ends last */
+                int best = v, bj = -1, q;
+                for (j = 0; j < na; j++)
+                    if (act[j] != c->sbase && act[j] != c->lbase && hi[act[j]] > hi[best])
+                        best = act[j], bj = j;
+                if (best == v && (v == c->sbase || v == c->lbase)) {
+                    snprintf(c->why, 256, "%s: internal: the registers' memory has no register", c->kf->name);
+                    free(act);
+                    goto fail;
+                }
+                slot[best] = nslot;
+                nslot += c->vr[best].nd;
+                if (best == v)
+                    continue;
+                for (q = 0; q < c->vr[best].nd; q++)
+                    busy[phys[best] + q] = 0;
+                act[bj] = act[--na];
+                goto again;
+            }
+            if (r + nd > top) {
                 if (getenv("PG_RADEBUG")) {
                     int q;
                     fprintf(stderr, "at %d (%d instructions, %d PTX vregs):", lo[v], c->nmi, c->nptxv);
@@ -194,8 +253,8 @@ int pg_finish(struct pg_ctx *c, struct pg_kernel *k)
                     fprintf(stderr, "\n");
                 }
                 free(act);
-                snprintf(c->why, 256, "%s: more than %d vector registers are live (spilling is not done yet)", c->kf->name, c->t->maxvgpr);
-                goto fail;
+                free(use), free(def), free(in), free(out), free(first), free(last), free(lo), free(hi), free(phys), free(order), free(slot);
+                return 2; /* (again, with spilling) */
             }
             phys[v] = r;
             for (j = 0; j < nd; j++)
@@ -208,22 +267,91 @@ int pg_finish(struct pg_ctx *c, struct pg_kernel *k)
     }
     if (maxv < base)
         maxv = base;
-    /* rewrite, and away with the pseudo instructions */
+    if (nslot > 1024 || c->sfirst + 4u * (unsigned)nslot > 65536) {
+        snprintf(c->why, 256, "%s: %d registers' worth do not fit in 256 vector registers and 4 KB of memory", c->kf->name, nslot);
+        goto fail;
+    }
+    if (nslot) {
+        if (top > maxv)
+            maxv = top;
+        if (top + PG_RELOAD > maxv)
+            maxv = top + PG_RELOAD;
+        c->frame = c->sfirst + 4u * (unsigned)nslot;
+    }
+    /* rewrite, and away with the pseudo instructions; a register in memory is loaded into one of the reload
+       registers (from top) before an instruction that reads it (or writes only part of it) and stored after one that
+       writes it */
     {
-        int n = 0;
+        int n = 0, cap = c->nmi + 16;
+        struct gmi *nm = (struct gmi *)malloc((size_t)cap * sizeof *nm);
         for (i = 0; i < c->nmi; i++) {
-            struct gmi *m = &c->mi[i];
-            if (m->op == G_LABEL && m->imm < 0)
+            struct gmi m = c->mi[i];
+            int sv[8], sr[8], ns = 0, used[8], defd[8], rr = top, x;
+            if (m.op == G_LABEL && m.imm < 0)
                 continue;
-            for (j = 0; j < m->nd; j++)
-                if (GR_ISVV(m->d[j]))
-                    m->d[j] = GR_V(phys[VID(m->d[j])] + VPART(m->d[j]));
+            /* the registers in memory it names */
+            for (j = 0; j < m.nd + 4; j++) {
+                int r = j < m.nd ? m.d[j] : m.s[j - m.nd], v;
+                if (!GR_ISVV(r) || slot[VID(r)] < 0)
+                    continue;
+                v = VID(r);
+                for (x = 0; x < ns && sv[x] != v; x++)
+                    ;
+                if (x == ns) {
+                    sv[ns] = v, sr[ns] = rr, used[ns] = 0, defd[ns] = 0;
+                    rr += c->vr[v].nd;
+                    ns++;
+                }
+                if (j < m.nd) {
+                    defd[x] = 1;
+                    if (!fulldef(c, i, j))
+                        used[x] = 1;
+                } else
+                    used[x] = 1;
+            }
+            if (rr > top + PG_RELOAD) {
+                snprintf(c->why, 256, "%s: internal: an instruction with too many registers in memory", c->kf->name);
+                free(nm);
+                goto fail;
+            }
+            if (n + 2 * ns + 5 > cap) {
+                cap = cap * 2 + 2 * ns + 4;
+                nm = (struct gmi *)realloc(nm, (size_t)cap * sizeof *nm);
+            }
+            for (x = 0; x < ns; x++)
+                if (used[x])
+                    n += spill_op(c, &nm[n], 1, sr[x], c->vr[sv[x]].nd, phys[c->sbase], slot[sv[x]]);
+            if (ns)
+                n += spill_wait(c, &nm[n], 1);
+            for (j = 0; j < m.nd; j++)
+                if (GR_ISVV(m.d[j])) {
+                    int v = VID(m.d[j]);
+                    for (x = 0; x < ns && sv[x] != v; x++)
+                        ;
+                    m.d[j] = GR_V((x < ns ? sr[x] : phys[v]) + VPART(m.d[j]));
+                }
             for (j = 0; j < 4; j++)
-                if (GR_ISVV(m->s[j]))
-                    m->s[j] = GR_V(phys[VID(m->s[j])] + VPART(m->s[j]));
-            c->mi[n++] = *m;
+                if (GR_ISVV(m.s[j])) {
+                    int v = VID(m.s[j]);
+                    for (x = 0; x < ns && sv[x] != v; x++)
+                        ;
+                    m.s[j] = GR_V((x < ns ? sr[x] : phys[v]) + VPART(m.s[j]));
+                }
+            nm[n++] = m;
+            for (x = 0; x < ns && !defd[x]; x++)
+                ;
+            if (x < ns) /* (the instruction may be a load: its result there first) */
+                n += spill_wait(c, &nm[n], 2);
+            for (x = 0; x < ns; x++)
+                if (defd[x])
+                    n += spill_op(c, &nm[n], 0, sr[x], c->vr[sv[x]].nd, phys[c->sbase], slot[sv[x]]);
+            if (ns)
+                n += spill_wait(c, &nm[n], 0);
         }
+        free(c->mi);
+        c->mi = nm;
         c->nmi = n;
+        c->cmi = cap;
     }
     if (getenv("PG_LIST")) {
         char buf[256];
@@ -262,10 +390,10 @@ int pg_finish(struct pg_ctx *c, struct pg_kernel *k)
         k->nvgpr = maxv;
         k->nsgpr = PG_SNUM;
     }
-    free(use), free(def), free(in), free(out), free(first), free(last), free(lo), free(hi), free(phys), free(order);
+    free(use), free(def), free(in), free(out), free(first), free(last), free(lo), free(hi), free(phys), free(order), free(slot);
     return 1;
 fail:
-    free(use), free(def), free(in), free(out), free(first), free(last), free(lo), free(hi), free(phys), free(order);
+    free(use), free(def), free(in), free(out), free(first), free(last), free(lo), free(hi), free(phys), free(order), free(slot);
     return 0;
 }
 
@@ -387,10 +515,12 @@ int pg_compile(const struct gcn_target *t, const char *const *texts, int ntext, 
             const struct px_func *f = &mods[i]->fn[j];
             struct pg_ctx *c;
             struct pg_kernel *k;
-            int pi;
+            int pi, spill = 0, r;
             if (!f->entry || !f->defined)
                 continue;
+        retry:
             c = (struct pg_ctx *)calloc(1, sizeof *c);
+            c->spill = spill;
             c->t = t;
             c->why = why;
             c->mod = mods;
@@ -406,7 +536,15 @@ int pg_compile(const struct gcn_target *t, const char *const *texts, int ntext, 
             } else {
                 pg_flatten(c);
                 pg_lower(c);
-                if (!pg_finish(c, k))
+                r = pg_finish(c, k);
+                if (r == 2 && !spill) { /* the registers do not fit: again, with some of them in memory */
+                    free(c->st), free(c->q), free(c->vr), free(c->pv), free(c->shoff), free(c->koff), free(c->ksize);
+                    free(c->mi), free(c->mblk), free(c->mflag), free(c->bsucc), free(c->rank), free(c->labblk), free(c->bstart);
+                    free(c);
+                    spill = 1;
+                    goto retry;
+                }
+                if (r != 1)
                     ok = 0;
             }
             if (ok) {
@@ -431,7 +569,7 @@ int pg_compile(const struct gcn_target *t, const char *const *texts, int ntext, 
                     snprintf(why, 256, "%s: %s", f->name, b);
             }
             free(c->st), free(c->q), free(c->vr), free(c->pv), free(c->shoff), free(c->koff), free(c->ksize);
-            free(c->mi), free(c->mblk), free(c->mflag), free(c->bsucc), free(c->labblk), free(c->bstart);
+            free(c->mi), free(c->mblk), free(c->mflag), free(c->bsucc), free(c->rank), free(c->labblk), free(c->bstart);
             free(c);
         }
 done:

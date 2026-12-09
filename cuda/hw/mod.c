@@ -1759,6 +1759,24 @@ static int job_own(const Job *J)
             return 0;
         }
     }
+    if (env == 1 && getenv("MCUDA_SASS_BISECT")) {
+        /* MCUDA_SASS_BISECT=MASK:VALUE (hexadecimal): our code only for the kernels whose texts' hash has VALUE in the
+           bits of MASK, the driver's for the others - halving the set until one kernel is left finds the one our code
+           makes wrong; MCUDA_VERBOSE names who is made how */
+        unsigned long long mask = 0, val = 0, h = 1469598103934665603ULL;
+        const char *b = getenv("MCUDA_SASS_BISECT");
+        mask = strtoull(b, 0, 16);
+        if (strchr(b, ':'))
+            val = strtoull(strchr(b, ':') + 1, 0, 16);
+        for (i = 0; i < J->ntext; i++)
+            if (J->texts[i].p)
+                h = fnv(h, J->texts[i].p, J->texts[i].len);
+        h = fnv(h, J->kname, strlen(J->kname));
+        if ((h & mask) != val)
+            return 0;
+        if (getenv("MCUDA_VERBOSE"))
+            fprintf(stderr, "mcuda: bisect: %s (hash %016llx) ours\n", J->kname, h);
+    }
     if (env != 2)
         return env;
     for (i = 0; i < J->ntext; i++)

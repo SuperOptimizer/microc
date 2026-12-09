@@ -5825,31 +5825,6 @@ static int cl_pinc(const struct cl_ru *r, const unsigned char *live, const unsig
     return d;
 }
 
-/* liveness of units backwards over instructions e - 1 down to s: lv, a bit per unit, is what is alive after e
-   and becomes what is alive before s */
-static void cl_lvback(const struct px_mfunc *o, const struct cl *c, int s, int e, unsigned *lv)
-{
-    int i, k, u;
-    for (i = e - 1; i >= s; i--) {
-        const struct px_minsn *mi = &o->i[i];
-        int pl = cl_rokind(mi) == 1, u0, nn, use, def;
-        for (k = 0; k < mi->nop; k++) {
-            cl_op(c, mi, pl, k, &u0, &nn, &use, &def);
-            if (def)
-                for (u = u0; u < u0 + nn; u++)
-                    lv[u >> 5] &= ~(1u << (u & 31));
-        }
-        if (mi->guard >= 0)
-            lv[c->ub[mi->guard] >> 5] |= 1u << (c->ub[mi->guard] & 31);
-        for (k = 0; k < mi->nop; k++) {
-            cl_op(c, mi, pl, k, &u0, &nn, &use, &def);
-            if (use)
-                for (u = u0; u < u0 + nn; u++)
-                    lv[u >> 5] |= 1u << (u & 31);
-        }
-    }
-}
-
 /* The memory a load or store of cl_reorder's names: 1 a load from shared memory (LDS, LDSM), 2 a store to it, 3 a
    load from global memory, 4 a store to it, 5 a load of a constant, 6 anything else (LD, ST: any space). */
 static int cl_mspace(const char *t)
@@ -6382,10 +6357,12 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
     int *prem = 0;
     unsigned char *plive = 0, *pout = 0, *pisreg = 0, *phu = 0;
     unsigned *plv = 0;
+    unsigned char *pli = 0;
+    int *pcnt = 0;
     if (getenv("PX_NOSCHEDV") || mode <= 0 || ni < 3)
         return;
     memset(nwin, 0, sizeof nwin);
-    if (mode == 3 && ldregs > 0 && !getenv("PX_NOLDHOIST") && !px_isel_noldhoist) {
+    if (mode == 3 && ldregs > 0 && farw > 64 && !getenv("PX_NOLDHOIST") && !px_isel_noldhoist) {
         int v, x;
         lin = cl_ulive(o, c, &lblk, &lnb);
         prem = (int *)calloc((size_t)c->nu + 1, sizeof(int));
@@ -6480,6 +6457,60 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                 ru[i].d[ru[i].n++] = 1;
             }
         }
+    }
+    if (prem) {
+        /* (what is alive at the ends of each stretch, for the units it names: in one pass backwards) */
+        int uw = (c->nu + 31) / 32 + 1, cnt = 0, *sa = (int *)malloc(((size_t)ni + 1) * 2 * sizeof(int)), *sb = sa + ni + 1, u, x;
+        for (a = 0; a < ni; a = b) {
+            if (!kind[a])
+                b = a + 1;
+            else
+                for (b = a; b < ni && kind[b] && b - a < smax; b++)
+                    ;
+            for (i = a; i < b; i++)
+                sa[i] = a, sb[i] = b;
+        }
+        pli = (unsigned char *)calloc((size_t)ni * 80 + 1, 1);
+        pcnt = (int *)calloc((size_t)ni + 1, sizeof(int));
+        for (i = ni - 1; i >= 0; i--) {
+            const struct px_minsn *mi = &o->i[i];
+            int pl = cl_rokind(mi) == 1, u0, nn, use, def, j;
+            if (i == ni - 1 || lblk[i] != lblk[i + 1]) {
+                memcpy(plv, lin + ((size_t)lnb + (size_t)lblk[i]) * (size_t)uw, (size_t)uw * sizeof(unsigned));
+                cnt = 0;
+                for (u = 0; u < c->nu; u++)
+                    if (pisreg[u] && (plv[u >> 5] >> (u & 31) & 1))
+                        cnt++;
+            }
+            if (kind[i] && i == sb[i] - 1)
+                for (j = sa[i]; j <= i; j++)
+                    for (x = 0; x < ru[j].n; x++)
+                        u = ru[j].u[x], pli[(size_t)j * 80 + 40 + x] = (unsigned char)(plv[u >> 5] >> (u & 31) & 1);
+#define PL_SET(u_, on_) do { unsigned m_ = 1u << ((u_) & 31), o_ = plv[(u_) >> 5] & m_; if ((on_) && !o_) plv[(u_) >> 5] |= m_, cnt += pisreg[u_]; \
+        else if (!(on_) && o_) plv[(u_) >> 5] &= ~m_, cnt -= pisreg[u_]; } while (0)
+            for (k = 0; k < mi->nop; k++) {
+                cl_op(c, mi, pl, k, &u0, &nn, &use, &def);
+                if (def)
+                    for (u = u0; u < u0 + nn; u++)
+                        PL_SET(u, 0);
+            }
+            if (mi->guard >= 0)
+                PL_SET(c->ub[mi->guard], 1);
+            for (k = 0; k < mi->nop; k++) {
+                cl_op(c, mi, pl, k, &u0, &nn, &use, &def);
+                if (use)
+                    for (u = u0; u < u0 + nn; u++)
+                        PL_SET(u, 1);
+            }
+#undef PL_SET
+            if (kind[i] && i == sa[i]) {
+                for (j = i; j < sb[i]; j++)
+                    for (x = 0; x < ru[j].n; x++)
+                        u = ru[j].u[x], pli[(size_t)j * 80 + x] = (unsigned char)(plv[u >> 5] >> (u & 31) & 1);
+                pcnt[i] = cnt;
+            }
+        }
+        free(sa);
     }
     for (a = 0; a < ni; a = b) {
         int n, t, lo;
@@ -6641,54 +6672,35 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                 cl_clashdag(ru, a, b, &cdnp, &cdsh, &cdsl);
             if (prem) {
                 /* (what is alive before the stretch and after it; the most alive in the order as it came) */
-                int uw = (c->nu + 31) / 32 + 1, e2 = b, u, x, pk;
-                while (e2 < ni && lblk[e2] == lblk[a])
-                    e2++;
-                memcpy(plv, lin + ((size_t)lnb + (size_t)lblk[a]) * (size_t)uw, (size_t)uw * sizeof(unsigned));
-                cl_lvback(o, c, b, e2, plv);
-                for (i = a; i < b; i++)
-                    for (x = 0; x < ru[i].n; x++)
-                        u = ru[i].u[x], pout[u] = (unsigned char)(plv[u >> 5] >> (u & 31) & 1), prem[u] = 0;
-                cl_lvback(o, c, a, b, plv);
-                pcur = 0;
-                for (u = 0; u < c->nu; u++)
-                    if (pisreg[u] && (plv[u >> 5] >> (u & 31) & 1))
-                        pcur++;
-                for (i = a; i < b; i++)
-                    for (x = 0; x < ru[i].n; x++) {
-                        u = ru[i].u[x];
-                        plive[u] = (unsigned char)(plv[u >> 5] >> (u & 31) & 1);
-                        if (ru[i].d[x] & 1)
-                            prem[u]++;
+                int u, x, pk, rep;
+                for (rep = 0; rep < 2; rep++) {
+                    pcur = pcnt[a];
+                    for (i = a; i < b; i++)
+                        for (x = 0; x < ru[i].n; x++) {
+                            u = ru[i].u[x];
+                            plive[u] = pli[(size_t)i * 80 + x];
+                            pout[u] = pli[(size_t)i * 80 + 40 + x];
+                            prem[u] = 0;
+                            phu[u] = 0;
+                        }
+                    for (i = a; i < b; i++)
+                        for (x = 0; x < ru[i].n; x++)
+                            if (ru[i].d[x] & 1)
+                                prem[ru[i].u[x]]++;
+                    if (rep)
+                        break;
+                    pk = pcur;
+                    for (i = a; i < b; i++) {
+                        cl_pstep(&ru[i], prem, plive, pout, pisreg, &pcur, 0, 0, 0);
+                        if (pcur > pk)
+                            pk = pcur;
                     }
-                pk = pcur;
-                for (i = a; i < b; i++) {
-                    cl_pstep(&ru[i], prem, plive, pout, pisreg, &pcur, 0, 0, 0);
-                    if (pcur > pk)
-                        pk = pcur;
+                    pcap = px_ra_limit(o->f) - 16 < ldregs ? px_ra_limit(o->f) - 16 : ldregs;
+                    ppk = pk;
+                    phc = 0;
                 }
-                pcap = px_ra_limit(o->f) - 16 < ldregs ? px_ra_limit(o->f) - 16 : ldregs;
-                ppk = pk;
-                phc = 0;
-
-                /* (again, for the placing) */
-                pcur = 0;
-                for (u = 0; u < c->nu; u++)
-                    if (pisreg[u] && (plv[u >> 5] >> (u & 31) & 1))
-                        pcur++;
-                for (i = a; i < b; i++)
-                    for (x = 0; x < ru[i].n; x++) {
-                        u = ru[i].u[x];
-                        plive[u] = (unsigned char)(plv[u >> 5] >> (u & 31) & 1);
-                        prem[u] = 0;
-                        phu[u] = 0;
-                    }
-                for (i = a; i < b; i++)
-                    for (x = 0; x < ru[i].n; x++)
-                        if (ru[i].d[x] & 1)
-                            prem[ru[i].u[x]]++;
                 if (getenv("PX_LDREGLOG") && n > 30)
-                    fprintf(stderr, "ldregs: stretch %d (%d): alive before %d, most %d, cap %d\n", a, n, pcur, pk, pcap);
+                    fprintf(stderr, "ldregs: stretch %d (%d): alive before %d, most %d, cap %d\n", a, n, pcur, ppk, pcap);
             }
             for (t = 0; t < n; t++) {
                 int best = -1, mem1 = -1, e1;
@@ -6871,7 +6883,7 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
         fprintf(stderr, "reorder: stretches left as selected %d, with reach 3: %d, 8: %d, 20: %d, 40: %d\n", nwin[0], nwin[3], nwin[8], nwin[20], nwin[40]);
     free(lin);
     free(cdnp), free(cdsh), free(cdsl);
-    free(prem), free(plive), free(plv);
+    free(prem), free(plive), free(plv), free(pli), free(pcnt);
     free(lblk);
     free(liveo);
     free(fdef);

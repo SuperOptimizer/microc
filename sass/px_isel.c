@@ -9790,6 +9790,7 @@ static void cl_fabs(struct px_mfunc *o)
 }
 
 static void cl_rzprop(struct px_mfunc *o);
+static void cl_widen(struct px_mfunc *o);
 static void cleanup(struct px_mfunc *o)
 {
     int navmax = getenv("PX_CSEWIN") ? atoi(getenv("PX_CSEWIN")) : 200;
@@ -10435,6 +10436,7 @@ static void cleanup(struct px_mfunc *o)
     cl_lop3(o); /* (after cl_fold: an OR of a shifted value is LEA there, one instruction too) */
     cl_fabs(o);
     cl_rzprop(o);
+    cl_widen(o);
     cl_deadlab(o);
     cl_reorder(o, &c);
     free(gone);
@@ -10455,6 +10457,101 @@ static void cleanup(struct px_mfunc *o)
    (PX_NORZ; PX_RZLOG). mcc writes "mov.f32 %f, 0f00000000" for the empty half of an fp4 pair, and
    "F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C R, Rz, x, RZ" then waited on that copy, 64 of them in nwc's mxf4
    forward conv, where ptxas names RZ. */
+/* A 64-bit value whose lower half is a copy of a 32-bit register made in the same block before it - "MOV V, S;
+   SHF.R.S32.HI V.h, RZ, 0x1f, S", PTX's cvt.s64.s32 - has S itself as its lower half: what wrote S writes V's
+   lower half, what read S reads it there, and the copy goes (PX_NOWIDEN; PX_WIDENLOG). S is written once, V by
+   the copy and once more, by a write of its upper half; nothing reads V before the copy. ptxas makes the pair
+   so; nwc's quantising kernels have 50 to 270 such widenings each, and each was a MOV. */
+static void cl_widen(struct px_mfunc *o)
+{
+    int ni = o->ni, nv = o->nv, i, k, n = 0;
+    int *ndef, *defat, *firstrd;
+    unsigned char *pk, *bad;
+    if (getenv("PX_NOWIDEN") || px_isel_safe || ni < 3)
+        return;
+    ndef = (int *)calloc((size_t)(nv + 1) * 3, sizeof(int));
+    defat = ndef + nv + 1, firstrd = defat + nv + 1;
+    pk = (unsigned char *)calloc((size_t)(nv + 1) * 2, 1);
+    bad = pk + nv + 1;
+    for (i = 0; i < nv; i++)
+        defat[i] = -1, firstrd[i] = -1;
+    for (i = 0; i < o->npack; i++) {
+        pk[o->pack[i].g] = 1;
+        for (k = 0; k < o->pack[i].n; k++)
+            pk[o->pack[i].v[k]] = 1;
+    }
+    for (i = 0; i < ni; i++) {
+        const struct px_minsn *mi = &o->i[i];
+        if (mi->guard >= 0 && firstrd[mi->guard] < 0)
+            firstrd[mi->guard] = i;
+        for (k = 0; k < mi->nop; k++) {
+            int v = mi->op[k].v;
+            if (mi->op[k].def) {
+                ndef[v]++;
+                if (defat[v] < 0)
+                    defat[v] = i;
+                if (mi->guard >= 0 || (mi->op[k].def != 1 && mi->op[k].def != 2 && !(mi->op[k].def == 3 && mi->op[k].half == 1)) || mi->target >= 0)
+                    bad[v] = 1;
+            }
+            if ((!mi->op[k].def || mi->op[k].def == 3) && firstrd[v] < 0)
+                firstrd[v] = i;
+        }
+    }
+    for (i = 1; i < ni; i++) {
+        struct px_minsn *mi = &o->i[i];
+        int V, S, d, j, hi = -1, ok = 1;
+        if (mi->nop != 2 || mi->guard >= 0 || strcmp(mi->text, "MOV \1" "0, \1" "1") || (mi->op[0].def != 1 && mi->op[0].def != 2) || mi->op[0].half || mi->op[1].def ||
+            mi->op[1].half)
+            continue;
+        V = mi->op[0].v, S = mi->op[1].v;
+        if (o->vkind[V] != PX_R_B64 || o->vkind[S] != PX_R_B32 || V == S || pk[V] || pk[S] || bad[V] || bad[S] || ndef[S] != 1 || ndef[V] != 2 ||
+            defat[V] != i || (firstrd[V] >= 0 && firstrd[V] <= i) || (d = defat[S]) < 0 || d >= i)
+            continue;
+        /* (S written whole by d, which writes nothing else of V; d and the copy in one straight line) */
+        for (k = 0; k < o->i[d].nop; k++)
+            if (o->i[d].op[k].v == S && (!o->i[d].op[k].def || o->i[d].op[k].half))
+                ok = 0;
+            else if (o->i[d].op[k].v == V)
+                ok = 0;
+        for (j = d + 1; j <= i && ok; j++)
+            if (o->i[j].label >= 0 || o->i[j - 1].target >= 0 || !strcmp(o->i[j - 1].text, "EXIT"))
+                ok = 0;
+        /* (the other write of V: its upper half alone, after the copy) */
+        for (j = i + 1; j < ni && ok && hi < 0; j++)
+            for (k = 0; k < o->i[j].nop; k++)
+                if (o->i[j].op[k].v == V && o->i[j].op[k].def) {
+                    hi = j;
+                    if (o->i[j].op[k].half != 1)
+                        ok = 0;
+                }
+        if (!ok || hi < 0)
+            continue;
+        for (k = 0; k < o->i[d].nop; k++)
+            if (o->i[d].op[k].v == S)
+                o->i[d].op[k].v = V, o->i[d].op[k].half = 0;
+        for (j = d + 1; j < ni; j++) {
+            struct px_minsn *mj = &o->i[j];
+            for (k = 0; k < mj->nop; k++)
+                if (mj->op[k].v == S && !mj->op[k].def)
+                    mj->op[k].v = V, mj->op[k].half = 0;
+        }
+        mi->text[0] = 0;
+        mi->nop = 0;
+        ndef[S] = 0;
+        n++;
+    }
+    if (n) {
+        for (i = 0, k = 0; i < ni; i++)
+            if (o->i[i].text[0] || o->i[i].label >= 0 || o->i[i].target >= 0)
+                o->i[k++] = o->i[i];
+        o->ni = k;
+    }
+    if (getenv("PX_WIDENLOG"))
+        fprintf(stderr, "widen: %d 64-bit values have their 32-bit source as their lower half\n", n);
+    free(ndef);
+    free(pk);
+}
+
 static void cl_rzprop(struct px_mfunc *o)
 {
     int ni = o->ni, nv = o->nv, i, k, nrz = 0, ngone = 0;

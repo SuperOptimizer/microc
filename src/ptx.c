@@ -6028,13 +6028,19 @@ static u32 ld_tz(u32 v, int d)
     return 0;
 }
 
-/* the address of a load as a base value and a constant offset */
+/* the address of a load as a base value and a constant offset: sums of constants peeled to the innermost base, so that
+   [b + 272] and [(b + 272) + 4] are one base's places (ssl_heads' FMA GEMM: a float4 shared read at row kk > 0 was f32, f32,
+   v2 where it is one v4) */
 static u32 ld_split(u32 a, i64 *off)
 {
+    i64 o;
+    int d;
     a = RV(a);
     *off = 0;
-    if (addr_sum(a, off))
+    for (d = 0; d < 8 && addr_sum(a, &o) && *off + o >= -0x40000000 && *off + o <= 0x40000000; d++) {
+        *off += o;
         a = RV(PF->ins[a].a);
+    }
     return a;
 }
 

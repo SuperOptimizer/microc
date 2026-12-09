@@ -668,6 +668,10 @@ static int ra_ncheap;
 static double ra_cheapf = 1;
 #define RA_CHEAP(v_) ((v_) < ra_ncheap && ra_cheap[v_] ? ra_cheapf : 1.0)
 
+/* 1: the registers taken lowest first (no gap after a last reader, ra_try's ragap) - where the gap leaves registers
+   for memory that the lowest first does not (ra_run) */
+static int ra_gap0;
+
 /* one try; 0 with *nvict registers to put in memory (none: it cannot be helped) */
 /* What the uses of a register are divided by to say how well it can go to memory: its length (PX_RADN=1),
    the root of it (2), nothing (0). */
@@ -987,7 +991,7 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
            ends. In the order they begin; where none is free, the registers that are in the way at the place
            cheapest to clear go to memory, or this one if it is cheaper (uses for the length alive). */
         struct sg *sg = 0, *g2;
-        int rlast[260], rhi = 0, ragap = getenv("PX_RAGAP") ? atoi(getenv("PX_RAGAP")) : 24;
+        int rlast[260], rhi = 0, ragap = ra_gap0 ? 0 : getenv("PX_RAGAP") ? atoi(getenv("PX_RAGAP")) : 24;
         int nsg = 0, capsg = 0, *end = (int *)malloc((size_t)(3 * nv + 3) * sizeof(int)), *lst = 0, capl = 0, *six = end + nv + 1, *sct = six + nv + 1, nl, npl = 2 * ni + 2;
         int *map = (int *)malloc((size_t)(nv + 1) * sizeof(int)), nord = 0, x, y, fail = 0;
         size_t W = ((size_t)npl + 63) / 64;
@@ -3736,6 +3740,25 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
            registers they are in: read again from there (cv the value, ct its register; the oldest goes). */
         int cv[16], ct[16], nc = 0;
         free(vict);
+        if (round == 0)
+            ra_gap0 = 0;
+        if (round == 0 && !getenv("PX_RAGAP") && !getenv("PX_NOGAP0") && !ra_try(o, err, nospill, nns, &vict, &nvict) && nvict > 0) {
+            /* (a gap after each register's last reader spreads the registers out, and where they are short what
+               is wanted four in a row (a vector load's) finds no place: nwc's f32 weight gradient put 148 words
+               in the frame with it and 4 without, 1.3 times faster. The registers lowest first, where that puts
+               fewer in memory; PX_NOGAP0) */
+            int *v1 = vict, n1 = nvict;
+            vict = 0;
+            ra_gap0 = 1;
+            if (!ra_try(o, err, nospill, nns, &vict, &nvict) && nvict >= n1) {
+                ra_gap0 = 0;
+                free(vict);
+                vict = 0;
+            } else
+                free(v1), v1 = 0;
+            if (v1)
+                free(v1);
+        }
         if (ra_try(o, err, nospill, nns, &vict, &nvict)) {
             /* copies of a register to itself go */
             int j, n2 = 0;

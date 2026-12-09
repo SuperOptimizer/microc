@@ -259,7 +259,8 @@ static u32 id_complex, id_float16, id_bf16, id_real, id_imag, id_alignas, id_ali
 
 static const char *cur_fn_name = "";
 static void nlazy_reset(void);
-static u32 shared_seq;
+static u32 shared_seq, shared_gseq; /* a function's shared objects so far (shared_fn), the unit's outside functions */
+static const char *shared_fn = "";
 int opt_check_assume;      /* -fcheck-assume: every assumption is a test; a false one says where it stands and aborts */
 static int cur_fn_chk;     /* ... in the function being read ([[mcc::check_assume]] too) */
 static Buf *spell_rec;     /* next(): the tokens passed are spelled into this (an assumption's text, for its test) */
@@ -12377,8 +12378,15 @@ static int declaration(int file_scope)
         }
         if (opt_cuda && (at.flags & AT_SHARED) && storage != KW(KW_TYPEDEF) && ty->kind != TY_FUNC) {
             /* CUDA: one object for each block of threads, declared in the PTX module */
+            /* (named after its function and its place in it, not the unit's count: a kernel's PTX is then the same text
+               whatever else its module holds, and a JIT's cache of kernel texts finds it again) */
             char nm[300];
-            sprintf(nm, "%.200s__sh%u", intern_str(name), shared_seq++);
+            if (strcmp(shared_fn, cur_fn_name))
+                shared_fn = cur_fn_name, shared_seq = 0;
+            if (*cur_fn_name)
+                sprintf(nm, "%.120s__%.120s__sh%u", cur_fn_name, intern_str(name), shared_seq++);
+            else
+                sprintf(nm, "%.200s__sh%u", intern_str(name), shared_gseq++);
             s = new_sym(name, SK_VAR, ty);
             s->is_static = 1;
             s->defined = 1;
@@ -14375,7 +14383,7 @@ static void nlazy_reset(void)
 {
     if (nlazy)
         memset(lazy, 0, nlazy * sizeof(LazyFn));
-    shared_seq = 0;
+    shared_seq = shared_gseq = 0, shared_fn = "";
 }
 
 static LazyFn *lazy_fn(u32 sym)

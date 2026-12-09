@@ -5759,6 +5759,70 @@ static void cl_clashdag(const struct cl_ru *ru, int a, int b, int **np, int **sh
     free(lastw);
 }
 
+/* cl_reorder's count of the registers alive (units of registers that are not predicates) as a stretch is placed:
+   rem the reads of each unit not yet placed, live whether it holds a value, lout whether one is wanted after the
+   stretch. cl_pstep places i; cl_pinc says by how much placing it would raise the count. */
+static void cl_pstep(const struct cl_ru *r, int *rem, unsigned char *live, const unsigned char *lout,
+                     const unsigned char *isreg, int *cur, unsigned char *hu, int far, int *hc)
+{
+    int x, u;
+    for (x = 0; x < r->n; x++)
+        if (r->d[x] & 1)
+            rem[r->u[x]]--;
+    for (x = 0; x < r->n; x++) {
+        u = r->u[x];
+        if ((r->d[x] & 1) && rem[u] <= 0 && !lout[u] && live[u]) {
+            live[u] = 0;
+            *cur -= isreg[u];
+            if (hu && hu[u])
+                hu[u] = 0, *hc -= isreg[u];
+        }
+    }
+    for (x = 0; x < r->n; x++) {
+        u = r->u[x];
+        if ((r->d[x] & 2) && !live[u] && (rem[u] > 0 || lout[u])) {
+            live[u] = 1;
+            *cur += isreg[u];
+            if (hu && far && !hu[u])
+                hu[u] = 1, *hc += isreg[u];
+        }
+    }
+}
+
+static int cl_pinc(const struct cl_ru *r, const unsigned char *live, const unsigned char *isreg)
+{
+    int x, d = 0;
+    for (x = 0; x < r->n; x++)
+        if ((r->d[x] & 2) && !live[r->u[x]])
+            d += isreg[r->u[x]];
+    return d;
+}
+
+/* liveness of units backwards over instructions e - 1 down to s: lv, a bit per unit, is what is alive after e
+   and becomes what is alive before s */
+static void cl_lvback(const struct px_mfunc *o, const struct cl *c, int s, int e, unsigned *lv)
+{
+    int i, k, u;
+    for (i = e - 1; i >= s; i--) {
+        const struct px_minsn *mi = &o->i[i];
+        int pl = cl_rokind(mi) == 1, u0, nn, use, def;
+        for (k = 0; k < mi->nop; k++) {
+            cl_op(c, mi, pl, k, &u0, &nn, &use, &def);
+            if (def)
+                for (u = u0; u < u0 + nn; u++)
+                    lv[u >> 5] &= ~(1u << (u & 31));
+        }
+        if (mi->guard >= 0)
+            lv[c->ub[mi->guard] >> 5] |= 1u << (c->ub[mi->guard] & 31);
+        for (k = 0; k < mi->nop; k++) {
+            cl_op(c, mi, pl, k, &u0, &nn, &use, &def);
+            if (use)
+                for (u = u0; u < u0 + nn; u++)
+                    lv[u >> 5] |= 1u << (u & 31);
+        }
+    }
+}
+
 /* The memory a load or store of cl_reorder's names: 1 a load from shared memory (LDS, LDSM), 2 a store to it, 3 a
    load from global memory, 4 a store to it, 5 a load of a constant, 6 anything else (LD, ST: any space). */
 static int cl_mspace(const char *t)
@@ -6283,9 +6347,32 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
     int *fdef = 0;
     unsigned char *far_ = 0, *msp = 0;
     int *cdnp = 0, *cdsh = 0, *cdsl = 0;
+    /* (PX_LDREGS=n: a load from global memory, and what makes its address, goes ahead of its turn only while the
+       registers alive stay within n - or within the most the stretch needs in the order it came, if more. 128 by
+       default; 0: any number, as before. nwc's fp4 weight gradient kernels went from 72 to 110 registers and got
+       35% faster, the kernels that had 128 and more to 252 and spilled, twice as slow) */
+    int ldregs = getenv("PX_LDREGS") ? atoi(getenv("PX_LDREGS")) : 128, pcur = 0, pcap = 0, ppk = 0, phc = 0;
+    int *prem = 0;
+    unsigned char *plive = 0, *pout = 0, *pisreg = 0, *phu = 0;
+    unsigned *plv = 0;
     if (getenv("PX_NOSCHEDV") || mode <= 0 || ni < 3)
         return;
     memset(nwin, 0, sizeof nwin);
+    if (mode == 3 && ldregs > 0 && !getenv("PX_NOLDHOIST") && !px_isel_noldhoist) {
+        int v, x;
+        lin = cl_ulive(o, c, &lblk, &lnb);
+        prem = (int *)calloc((size_t)c->nu + 1, sizeof(int));
+        plive = (unsigned char *)calloc((size_t)4 * c->nu + 4, 1);
+        pout = plive + c->nu + 1;
+        pisreg = pout + c->nu + 1;
+        phu = pisreg + c->nu + 1;
+        plv = (unsigned *)malloc(((size_t)(c->nu + 31) / 32 + 1) * sizeof(unsigned));
+        for (v = 0; v < o->nv; v++)
+            if (o->vkind[v] != PX_R_PRED)
+                for (x = 0; x < cl_width(o->vkind[v]); x++)
+                    if (c->ub[v] + x < c->nu)
+                        pisreg[c->ub[v] + x] = 1;
+    }
     if (mode == 4) {
         lin = cl_ulive(o, c, &lblk, &lnb);
         liveo = (unsigned char *)malloc((size_t)2 * c->nu + 2);
@@ -6525,6 +6612,57 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                 free(cdnp), free(cdsh), free(cdsl), cdnp = 0;
             if (!getenv("PX_NOCLASHDAG"))
                 cl_clashdag(ru, a, b, &cdnp, &cdsh, &cdsl);
+            if (prem) {
+                /* (what is alive before the stretch and after it; the most alive in the order as it came) */
+                int uw = (c->nu + 31) / 32 + 1, e2 = b, u, x, pk;
+                while (e2 < ni && lblk[e2] == lblk[a])
+                    e2++;
+                memcpy(plv, lin + ((size_t)lnb + (size_t)lblk[a]) * (size_t)uw, (size_t)uw * sizeof(unsigned));
+                cl_lvback(o, c, b, e2, plv);
+                for (i = a; i < b; i++)
+                    for (x = 0; x < ru[i].n; x++)
+                        u = ru[i].u[x], pout[u] = (unsigned char)(plv[u >> 5] >> (u & 31) & 1), prem[u] = 0;
+                cl_lvback(o, c, a, b, plv);
+                pcur = 0;
+                for (u = 0; u < c->nu; u++)
+                    if (pisreg[u] && (plv[u >> 5] >> (u & 31) & 1))
+                        pcur++;
+                for (i = a; i < b; i++)
+                    for (x = 0; x < ru[i].n; x++) {
+                        u = ru[i].u[x];
+                        plive[u] = (unsigned char)(plv[u >> 5] >> (u & 31) & 1);
+                        if (ru[i].d[x] & 1)
+                            prem[u]++;
+                    }
+                pk = pcur;
+                for (i = a; i < b; i++) {
+                    cl_pstep(&ru[i], prem, plive, pout, pisreg, &pcur, 0, 0, 0);
+                    if (pcur > pk)
+                        pk = pcur;
+                }
+                pcap = px_ra_limit(o->f) - 16 < ldregs ? px_ra_limit(o->f) - 16 : ldregs;
+                ppk = pk;
+                phc = 0;
+
+                /* (again, for the placing) */
+                pcur = 0;
+                for (u = 0; u < c->nu; u++)
+                    if (pisreg[u] && (plv[u >> 5] >> (u & 31) & 1))
+                        pcur++;
+                for (i = a; i < b; i++)
+                    for (x = 0; x < ru[i].n; x++) {
+                        u = ru[i].u[x];
+                        plive[u] = (unsigned char)(plv[u >> 5] >> (u & 31) & 1);
+                        prem[u] = 0;
+                        phu[u] = 0;
+                    }
+                for (i = a; i < b; i++)
+                    for (x = 0; x < ru[i].n; x++)
+                        if (ru[i].d[x] & 1)
+                            prem[ru[i].u[x]]++;
+                if (getenv("PX_LDREGLOG") && n > 30)
+                    fprintf(stderr, "ldregs: stretch %d (%d): alive before %d, most %d, cap %d\n", a, n, pcur, pk, pcap);
+            }
             for (t = 0; t < n; t++) {
                 int best = -1, mem1 = -1, e1;
                 while (lo < b && done[lo])
@@ -6551,6 +6689,8 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                     if (done[i] || (i - lo > win && !far_[i]))
                         continue;
                     if (ldcap && i - lo > win && nldo >= ldcap)
+                        continue;
+                    if (prem && i - lo > 64 && i - lo > win && ppk + phc + cl_pinc(&ru[i], plive, pisreg) > pcap)
                         continue;
                     if (kind[i] == 2 && i != mem1) {
                         if (!ldhoist || !msp[i])
@@ -6592,6 +6732,8 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                 if (cdnp)
                     for (k = cdsh[best - a]; k < cdsh[best - a + 1]; k++)
                         cdnp[cdsl[k] - a]--;
+                if (prem)
+                    cl_pstep(&ru[best], prem, plive, pout, pisreg, &pcur, phu, best - lo > 64, &phc);
                 if (last)
                     out[a + t] = o->i[best];
                 if (est[best] > clk)
@@ -6702,6 +6844,7 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
         fprintf(stderr, "reorder: stretches left as selected %d, with reach 3: %d, 8: %d, 20: %d, 40: %d\n", nwin[0], nwin[3], nwin[8], nwin[20], nwin[40]);
     free(lin);
     free(cdnp), free(cdsh), free(cdsl);
+    free(prem), free(plive), free(plv);
     free(lblk);
     free(liveo);
     free(fdef);

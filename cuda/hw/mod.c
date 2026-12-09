@@ -1785,7 +1785,7 @@ static void job_path(Job *J)
     h1 = fnv(h1, dn, strlen(dn));
     h2 = fnv(h2, (const char *)&ver, sizeof ver);
     if (job_own(J)) { /* (our code, and of this build of it) */
-        h1 = fnv(h1, "sass own", 8);
+        h1 = fnv(h1, getenv("PX_FAST") && atoi(getenv("PX_FAST")) > 0 ? "sass own fast" : "sass own", getenv("PX_FAST") && atoi(getenv("PX_FAST")) > 0 ? 13 : 8);
         h2 = fnv(h2, hw_sass_stamp, strlen(hw_sass_stamp));
     }
     J->have_path = cache_path(J->path, sizeof J->path, h1, h2);

@@ -56,13 +56,25 @@ static int px_compile1c(const struct px_module *m, const struct px_func *f, stru
    stall sum is more than PX_LS_PICK percent (110) of the other's: nwc's bf16 weight gradient at C=64 was 10% slower
    with it, its stall sum 19% higher; where the sums are within some percent, the list order was the faster one in
    every kernel timed. Only where PX_SCHEDV is not set. */
+/* PX_FAST=1: each kernel made once - none of the tries below for a faster kernel (the other scheduler order, fewer
+   registers, the other look ahead, S2R kept, the frame's regions), each a whole selection and allocation again: nwc's
+   largest test modules 25 times faster to make (1.7 s for 44), about ptxas's time; the code is correct the same, only
+   maybe slower to run. For what is compiled often and run little (test suites). */
+int px_fast(void)
+{
+    static int v = -1;
+    if (v < 0)
+        v = getenv("PX_FAST") && atoi(getenv("PX_FAST")) > 0;
+    return v;
+}
+
 static int px_compile1(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err)
 {
     struct px_code c3;
     const char *err3 = 0;
     long s4, s3;
     int r, r3, pick = getenv("PX_LS_PICK") ? atoi(getenv("PX_LS_PICK")) : 110;
-    if (getenv("PX_SCHEDV") || px_isel_schedv(f) != 4 || pick <= 0)
+    if (getenv("PX_SCHEDV") || px_isel_schedv(f) != 4 || pick <= 0 || px_fast())
         return px_compile1c(m, f, out, err);
     r = px_compile1c(m, f, out, err);
     if (!r)
@@ -240,7 +252,7 @@ static int px_compile1b(const struct px_module *m, const struct px_func *f, stru
        loads and stores by it, a thirty-second at most - the stem wgrad kernel has the same either way and is
        3% faster (6.01 to 5.83 ms), the fp4 one has 219 for 148 and would be 6% slower. PX_NOWIDE: not tried;
        PX_SCHEDVW=n: that look ahead and no other. */
-    if (!px_isel_safe && !getenv("PX_NOWIDE") && !getenv("PX_SCHEDVW") && !getenv("PX_NOSCHEDV")) {
+    if (!px_isel_safe && !getenv("PX_NOWIDE") && !getenv("PX_SCHEDVW") && !getenv("PX_NOSCHEDV") && !px_fast()) {
         struct px_mfunc *o2;
         const char *e2 = 0;
         int f1 = 0, f2 = 0;
@@ -272,7 +284,7 @@ static int px_compile1b(const struct px_module *m, const struct px_func *f, stru
        frame: the kron kernel, 56 such, is a fifth slower with a fourth block on the multiprocessor (940 ms
        for 792, the same code with 66 registers stated and with 58). PX_NOTIGHT: the first count; not after
        PX_MAXREG or PX_REGLIM; PX_TIGHTLOG. */
-    if (!getenv("PX_NOTIGHT") && !getenv("PX_MAXREG") && !getenv("PX_REGLIM")) {
+    if (!getenv("PX_NOTIGHT") && !getenv("PX_MAXREG") && !getenv("PX_REGLIM") && !px_fast()) {
         int f1 = 0, l1 = 0, lim, n1 = o->ni, own = 0;
         for (j = 0; j < o->ni; j++) {
             f1 += !strncmp(o->i[j].text, "LDL", 3) || !strncmp(o->i[j].text, "STL", 3);
@@ -343,7 +355,7 @@ static int px_compile1b(const struct px_module *m, const struct px_func *f, stru
        up fwd 8%); one that declares it all, only while the blocks' memory fits 101376 bytes. And no further than 768 threads at once (PX_TIGHTTHR): 1024, four blocks of 256, are no faster than three
        (the forward kernel 8.3 ms with 64 stated; the kron kernel a fifth slower). PX_NOTIGHTB; not after
        PX_NOTIGHT, PX_MAXREG or PX_REGLIM, nor a kernel of more than PX_TIGHTMAX instructions. */
-    while (!getenv("PX_NOTIGHT") && !getenv("PX_NOTIGHTB") && !getenv("PX_MAXREG") && !getenv("PX_REGLIM") && f->maxntid[0] &&
+    while (!px_fast() && !getenv("PX_NOTIGHT") && !getenv("PX_NOTIGHTB") && !getenv("PX_MAXREG") && !getenv("PX_REGLIM") && f->maxntid[0] &&
            o->ni <= (getenv("PX_TIGHTMAX") ? atoi(getenv("PX_TIGHTMAX")) : 20000)) {
         long thr = 1, w, b, lim, smem = 0;
         int n1 = o->ni, l1 = 0, tr, l2 = 0, smext = 0, slack;
@@ -578,7 +590,7 @@ static int px_compile2(const struct px_module *m, const struct px_func *f, struc
     px_ra_s2r = 0;
     r = px_compile1(m, f, out, err);
     w1 = cc_wfr;
-    if (!r || !cc_ldl || !cc_s2r || getenv("PX_NOS2RTRY") || getenv("PX_REMATS2R") || getenv("PX_NOREMAT"))
+    if (!r || !cc_ldl || !cc_s2r || getenv("PX_NOS2RTRY") || getenv("PX_REMATS2R") || getenv("PX_NOREMAT") || px_fast())
         return r;
     l1 = cc_ldl, n1 = out->nregs;
     px_ra_s2r = 1;
@@ -611,7 +623,7 @@ static int px_compile0(const struct px_module *m, const struct px_func *f, struc
     double w1;
     px_ra_noregion = 0;
     r = px_compile2(m, f, out, err);
-    if (!r || !out->frame || getenv("PX_NOREGIONTRY") || getenv("PX_NOREGION"))
+    if (!r || !out->frame || getenv("PX_NOREGIONTRY") || getenv("PX_NOREGION") || px_fast())
         return r;
     w1 = cc_wfr, n1 = out->nregs;
     px_ra_noregion = 1;

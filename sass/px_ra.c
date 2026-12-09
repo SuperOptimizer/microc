@@ -1712,6 +1712,15 @@ static void sync_points(struct px_mfunc *o)
         for (i = 0; i < nb; i++)
             if (i != b && SBIT(pd + (size_t)b * w, i) && cnt[i] == cnt[b] - 1)
                 j = i;
+        if (j >= 0 && o->i[y.bs[j]].label < 0 && !getenv("PX_NOJOINLABEL")) {
+            /* (a join that nothing branches to - the way out of a loop that falls through - is given a label: its
+               threads met nowhere, and a shuffle after a loop the lanes leave at different counts read lanes still
+               in it - nwc's pooling gradient, a warp's sum after a strided loop. PX_NOJOINLABEL: as it was) */
+            int nl = o->nlab++;
+            o->i[y.bs[j]].label = nl;
+            y.lab2blk = (int *)realloc(y.lab2blk, ((size_t)o->nlab + 1) * sizeof(int));
+            y.lab2blk[nl] = j;
+        }
         if (j < 0 || o->i[y.bs[j]].label < 0) {
             if (two && getenv("PX_SYNCLOG"))
                 fprintf(stderr, "sync: block %d (statement %d, %s): %s\n", b, l->stmt, l->text, j < 0 ? "no block all its paths come to" : "its join has no label");

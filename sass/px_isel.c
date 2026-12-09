@@ -330,22 +330,25 @@ static int isimm(struct is *s, const struct px_stmt *st, int k)
     return o && (o->kind == PX_O_IMM || o->kind == PX_O_FIMM);
 }
 
-/* Whether register reg of f is written once, and by a mov of all ones: the mask of a collective that mcc writes as
-   "mov.b32 %r, -1" before it (PX_NOONESMASK: not looked for) */
-static int reg_allones(const struct px_func *f, int reg)
+/* Whether register reg of f is written once, and by a mov of a number (*val: that number, 32 bits): the mask of a
+   collective that mcc writes as "mov.b32 %r, -1" before it, a shuffle's lane and clamp ("mov.b32 %r, 8") */
+static int reg_const(const struct px_func *f, int reg, unsigned long *val)
 {
     static const struct px_func *cf;
     static const struct px_stmt *cst;
-    static unsigned char *ones;
+    static unsigned char *isc;
+    static unsigned long *cv;
     static int cn;
     int i;
-    if (getenv("PX_NOONESMASK") || reg < 0 || reg >= f->nreg)
+    if (reg < 0 || reg >= f->nreg)
         return 0;
     if (cf != f || cst != f->st || cn != f->nreg) {
         int *nd;
-        free(ones);
+        free(isc);
+        free(cv);
         cf = f, cst = f->st, cn = f->nreg;
-        ones = (unsigned char *)calloc((size_t)f->nreg + 1, 1);
+        isc = (unsigned char *)calloc((size_t)f->nreg + 1, 1);
+        cv = (unsigned long *)calloc((size_t)f->nreg + 1, sizeof *cv);
         nd = (int *)calloc((size_t)f->nreg + 1, sizeof *nd);
         for (i = 0; i < f->nst; i++) {
             const struct px_stmt *st = &f->st[i];
@@ -357,9 +360,9 @@ static int reg_allones(const struct px_func *f, int reg)
                 const struct px_opnd *q = &f->op[st->op0];
                 if (q->kind == PX_O_REG && q->reg >= 0 && q->reg < f->nreg) {
                     nd[q->reg]++;
-                    if (!st->guard && st->nop == 2 && !strncmp(st->name, "mov.", 4) && f->op[st->op0 + 1].kind == PX_O_IMM &&
-                        (f->op[st->op0 + 1].v & 0xfffffffful) == 0xfffffffful)
-                        ones[q->reg] = 1;
+                    if (!st->guard && st->nop == 2 && (!strcmp(st->name, "mov.b32") || !strcmp(st->name, "mov.u32") || !strcmp(st->name, "mov.s32")) &&
+                        f->op[st->op0 + 1].kind == PX_O_IMM && q->reg2 < 0)
+                        isc[q->reg] = 1, cv[q->reg] = (unsigned long)(f->op[st->op0 + 1].v & 0xfffffffful);
                 }
                 /* (any other operand that is written: vectors, pairs) */
                 for (j = st->op0; j < st->op0 + st->nop; j++)
@@ -374,10 +377,30 @@ static int reg_allones(const struct px_func *f, int reg)
             }
         }
         for (i = 0; i < f->nreg; i++)
-            ones[i] = ones[i] && nd[i] == 1;
+            isc[i] = isc[i] && nd[i] == 1;
         free(nd);
     }
-    return ones[reg];
+    if (isc[reg] && val)
+        *val = cv[reg];
+    return isc[reg];
+}
+
+/* (PX_NOONESMASK: not looked for) */
+static int reg_allones(const struct px_func *f, int reg)
+{
+    unsigned long v;
+    return !getenv("PX_NOONESMASK") && reg_const(f, reg, &v) && v == 0xfffffffful;
+}
+
+/* operand k of st as a number where it is a register written once by a mov of one (PX_NOSHFIMM: as it is) */
+static struct val V(struct is *s, const struct px_stmt *st, int k);
+static struct val VC(struct is *s, const struct px_stmt *st, int k)
+{
+    const struct px_opnd *q = arg(s, st, k);
+    unsigned long v;
+    if (q && q->kind == PX_O_REG && !getenv("PX_NOSHFIMM") && reg_const(s->f, q->reg, &v))
+        return I((px_u64)v);
+    return V(s, st, k);
 }
 
 /* ---- the statements ---- */
@@ -3038,10 +3061,10 @@ static void sel(struct is *s, const struct px_stmt *st)
             }
             if (d->reg2 >= 0) {
                 sprintf(fmt, "SHFL.%s @0, @1, $2, $3, $4", mn);
-                E(s, fmt, 5, R(s->rb + d->reg2), R(s->rb + d->reg), VR(s, st, 1, PX_R_B32), V(s, st, 2), V(s, st, 3));
+                E(s, fmt, 5, R(s->rb + d->reg2), R(s->rb + d->reg), VR(s, st, 1, PX_R_B32), VC(s, st, 2), VC(s, st, 3));
             } else {
                 sprintf(fmt, "SHFL.%s PT, @0, $1, $2, $3", mn);
-                E(s, fmt, 4, R(s->rb + d->reg), VR(s, st, 1, PX_R_B32), V(s, st, 2), V(s, st, 3));
+                E(s, fmt, 4, R(s->rb + d->reg), VR(s, st, 1, PX_R_B32), VC(s, st, 2), VC(s, st, 3));
             }
         } else if (!strcmp(op, "redux")) {
             const char *ro = o.n > 2 ? o.w[2] : "", *form = 0;
@@ -3714,6 +3737,36 @@ static void sel(struct is *s, const struct px_stmt *st)
             E(s, fmt, 2, VR(s, st, 1, PX_R_B32), R(s->rb + a->reg));
             return;
         }
+    }
+    if (na == 3 && (!strcmp(st->name, "atom.shared.add.u64") || !strcmp(st->name, "atom.shared.add.s64")) && !st->guard) {
+        /* (an add of 64 bits there that gives the old value: read, add, and write if nobody wrote in between - the old
+           value is what was read when the write was made. nwc's mxf4tp data gradient, under NWC_PROFILE) */
+        const struct px_opnd *a = arg(s, st, 1);
+        struct val old, nw, p, ad, x;
+        int again;
+        struct px_minsn *mi;
+        if (!a || a->kind != PX_O_MEM || a->reg < 0) {
+            fail(s, "a shared address that is not a register: not selected yet", st);
+            return;
+        }
+        old = R(newv(s, PX_R_B64)), nw = R(newv(s, PX_R_B64)), p = R(newv(s, PX_R_PRED)), ad = R(newv(s, PX_R_B32));
+        x = VR(s, st, 2, PX_R_B64);
+        again = s->o->nlab++;
+        if (a->off)
+            E(s, "IADD @0, $1, $2", 3, ad, R(s->rb + a->reg), I((px_u64)a->off & 0xffffffffUL));
+        else
+            E(s, "MOV @0, $1", 2, ad, R(s->rb + a->reg));
+        mi = newi(s);
+        mi->label = again;
+        E(s, "LDS.64 @0, [$1]", 2, old, ad);
+        E(s, "IADD.64 @0, $1, $2", 3, nw, old, x);
+        E(s, "ATOMS.CAST.SPIN.64 @0, [$1], $2, $3", 4, p, ad, old, nw);
+        mi = E(s, "BRA", 0);
+        mi->target = again;
+        mi->guard = p.v;
+        mi->gneg = 1;
+        E(s, "MOV.64 @0, $1", 2, V(s, st, 0), old);
+        return;
     }
     if (na == 3 && !strcmp(st->name, "atom.global.add.u64")) {
         const struct px_opnd *a = arg(s, st, 1);
@@ -5671,6 +5724,132 @@ static int cl_clash(const struct cl_ru *a, const struct cl_ru *b)
     return 0;
 }
 
+/* The register clashes of the stretch a .. b as a graph (what cl_clash says of every pair, by units): for each
+   instruction how many before it it clashes with directly - the last write of a unit it reads or writes, the reads
+   of a unit since its last write where it writes it - and the instructions after it that wait so for it. An
+   instruction none of whose predecessors is left may go: as cl_clash against every one before it not placed, in
+   time linear in the stretch. *np, *sh (n + 1 starts) and *sl are malloc'ed, indexed from a. */
+static void cl_clashdag(const struct cl_ru *ru, int a, int b, int **np, int **sh, int **sl)
+{
+    int n = b - a, i, x, mu = 0, ne = 0, cap = 4 * n + 16, *lastw, *rh, *pool, np2 = 0, pcap = 4 * n + 16, *ef, *et, *cnt;
+    for (i = a; i < b; i++)
+        for (x = 0; x < ru[i].n; x++)
+            if (ru[i].u[x] + 1 > mu)
+                mu = ru[i].u[x] + 1;
+    lastw = (int *)malloc(((size_t)mu + 1) * 2 * sizeof(int));
+    rh = lastw + mu + 1;
+    for (x = 0; x <= mu; x++)
+        lastw[x] = -1, rh[x] = -1;
+    pool = (int *)malloc((size_t)pcap * 2 * sizeof(int));
+    ef = (int *)malloc((size_t)cap * 2 * sizeof(int));
+    et = ef + cap;
+#define CD_EDGE(f_, t_) do { if (ne == cap) { int *n2_ = (int *)malloc((size_t)cap * 4 * sizeof(int)); memcpy(n2_, ef, (size_t)ne * sizeof(int)); \
+        memcpy(n2_ + 2 * cap, et, (size_t)ne * sizeof(int)); free(ef); ef = n2_; et = n2_ + 2 * cap; cap *= 2; } ef[ne] = (f_); et[ne++] = (t_); } while (0)
+    for (i = a; i < b; i++)
+        for (x = 0; x < ru[i].n; x++) {
+            int u = ru[i].u[x], d = ru[i].d[x], q;
+            if (u < 0)
+                continue;
+            if (lastw[u] >= 0 && lastw[u] != i)
+                CD_EDGE(lastw[u], i);
+            if (d & 2) {
+                for (q = rh[u]; q >= 0; q = pool[2 * q + 1])
+                    if (pool[2 * q] != i)
+                        CD_EDGE(pool[2 * q], i);
+                rh[u] = -1;
+                lastw[u] = i;
+            } else {
+                if (np2 == pcap) {
+                    int *p2 = (int *)malloc((size_t)pcap * 4 * sizeof(int));
+                    memcpy(p2, pool, (size_t)np2 * 2 * sizeof(int));
+                    free(pool);
+                    pool = p2;
+                    pcap *= 2;
+                }
+                pool[2 * np2] = i, pool[2 * np2 + 1] = rh[u], rh[u] = np2++;
+            }
+        }
+#undef CD_EDGE
+    *np = (int *)calloc((size_t)n + 1, sizeof(int));
+    *sh = (int *)calloc((size_t)n + 2, sizeof(int));
+    *sl = (int *)malloc(((size_t)ne + 1) * sizeof(int));
+    cnt = (int *)calloc((size_t)n + 1, sizeof(int));
+    for (x = 0; x < ne; x++)
+        (*np)[et[x] - a]++, (*sh)[ef[x] - a + 1]++;
+    for (i = 0; i < n; i++)
+        (*sh)[i + 1] += (*sh)[i];
+    for (x = 0; x < ne; x++)
+        (*sl)[(*sh)[ef[x] - a] + cnt[ef[x] - a]++] = et[x];
+    free(cnt);
+    free(ef);
+    free(pool);
+    free(lastw);
+}
+
+/* cl_reorder's count of the registers alive (units of registers that are not predicates) as a stretch is placed:
+   rem the reads of each unit not yet placed, live whether it holds a value, lout whether one is wanted after the
+   stretch. cl_pstep places i; cl_pinc says by how much placing it would raise the count. */
+static void cl_pstep(const struct cl_ru *r, int *rem, unsigned char *live, const unsigned char *lout,
+                     const unsigned char *isreg, int *cur, unsigned char *hu, int far, int *hc)
+{
+    int x, u;
+    for (x = 0; x < r->n; x++)
+        if (r->d[x] & 1)
+            rem[r->u[x]]--;
+    for (x = 0; x < r->n; x++) {
+        u = r->u[x];
+        if ((r->d[x] & 1) && rem[u] <= 0 && !lout[u] && live[u]) {
+            live[u] = 0;
+            *cur -= isreg[u];
+            if (hu && hu[u])
+                hu[u] = 0, *hc -= isreg[u];
+        }
+    }
+    for (x = 0; x < r->n; x++) {
+        u = r->u[x];
+        if ((r->d[x] & 2) && !live[u] && (rem[u] > 0 || lout[u])) {
+            live[u] = 1;
+            *cur += isreg[u];
+            if (hu && far && !hu[u])
+                hu[u] = 1, *hc += isreg[u];
+        }
+    }
+}
+
+static int cl_pinc(const struct cl_ru *r, const unsigned char *live, const unsigned char *isreg)
+{
+    int x, d = 0;
+    for (x = 0; x < r->n; x++)
+        if ((r->d[x] & 2) && !live[r->u[x]])
+            d += isreg[r->u[x]];
+    return d;
+}
+
+/* liveness of units backwards over instructions e - 1 down to s: lv, a bit per unit, is what is alive after e
+   and becomes what is alive before s */
+static void cl_lvback(const struct px_mfunc *o, const struct cl *c, int s, int e, unsigned *lv)
+{
+    int i, k, u;
+    for (i = e - 1; i >= s; i--) {
+        const struct px_minsn *mi = &o->i[i];
+        int pl = cl_rokind(mi) == 1, u0, nn, use, def;
+        for (k = 0; k < mi->nop; k++) {
+            cl_op(c, mi, pl, k, &u0, &nn, &use, &def);
+            if (def)
+                for (u = u0; u < u0 + nn; u++)
+                    lv[u >> 5] &= ~(1u << (u & 31));
+        }
+        if (mi->guard >= 0)
+            lv[c->ub[mi->guard] >> 5] |= 1u << (c->ub[mi->guard] & 31);
+        for (k = 0; k < mi->nop; k++) {
+            cl_op(c, mi, pl, k, &u0, &nn, &use, &def);
+            if (use)
+                for (u = u0; u < u0 + nn; u++)
+                    lv[u >> 5] |= 1u << (u & 31);
+        }
+    }
+}
+
 /* The memory a load or store of cl_reorder's names: 1 a load from shared memory (LDS, LDSM), 2 a store to it, 3 a
    load from global memory, 4 a store to it, 5 a load of a constant, 6 anything else (LD, ST: any space). */
 static int cl_mspace(const char *t)
@@ -6194,9 +6373,33 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
     unsigned char *liveo = 0;
     int *fdef = 0;
     unsigned char *far_ = 0, *msp = 0;
+    int *cdnp = 0, *cdsh = 0, *cdsl = 0;
+    /* (PX_LDREGS=n: a load from global memory, and what makes its address, goes ahead of its turn only while the
+       registers alive stay within n - or within the most the stretch needs in the order it came, if more. 128 by
+       default; 0: any number, as before. nwc's fp4 weight gradient kernels went from 72 to 110 registers and got
+       35% faster, the kernels that had 128 and more to 252 and spilled, twice as slow) */
+    int ldregs = getenv("PX_LDREGS") ? atoi(getenv("PX_LDREGS")) : 128, pcur = 0, pcap = 0, ppk = 0, phc = 0;
+    int *prem = 0;
+    unsigned char *plive = 0, *pout = 0, *pisreg = 0, *phu = 0;
+    unsigned *plv = 0;
     if (getenv("PX_NOSCHEDV") || mode <= 0 || ni < 3)
         return;
     memset(nwin, 0, sizeof nwin);
+    if (mode == 3 && ldregs > 0 && !getenv("PX_NOLDHOIST") && !px_isel_noldhoist) {
+        int v, x;
+        lin = cl_ulive(o, c, &lblk, &lnb);
+        prem = (int *)calloc((size_t)c->nu + 1, sizeof(int));
+        plive = (unsigned char *)calloc((size_t)4 * c->nu + 4, 1);
+        pout = plive + c->nu + 1;
+        pisreg = pout + c->nu + 1;
+        phu = pisreg + c->nu + 1;
+        plv = (unsigned *)malloc(((size_t)(c->nu + 31) / 32 + 1) * sizeof(unsigned));
+        for (v = 0; v < o->nv; v++)
+            if (o->vkind[v] != PX_R_PRED)
+                for (x = 0; x < cl_width(o->vkind[v]); x++)
+                    if (c->ub[v] + x < c->nu)
+                        pisreg[c->ub[v] + x] = 1;
+    }
     if (mode == 4) {
         lin = cl_ulive(o, c, &lblk, &lnb);
         liveo = (unsigned char *)malloc((size_t)2 * c->nu + 2);
@@ -6410,8 +6613,11 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
             static const int wl[5] = {0, 3, 8, 20, 40};
             int tr, bestc = -1, bestw = -1, ntr = getenv("PX_SCHEDVW") || !getenv("PX_SCHEDVTRY") ? 1 : px_isel_safe ? 2 : 5;
             for (tr = 0; tr <= ntr; tr++) {
-            int last = tr == ntr;
-            if (last) {
+            /* (one reach only: the order is made once, not once to weigh it and once more to keep it) */
+            int last = tr == ntr || ntr == 1;
+            if (ntr == 1)
+                bestw = win;
+            else if (last) {
                 if (bestw < 0)
                     break;
                 win = bestw;
@@ -6429,6 +6635,61 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
             nout = 0;
             npo = 0;
             nldo = 0;
+            if (cdnp)
+                free(cdnp), free(cdsh), free(cdsl), cdnp = 0;
+            if (!getenv("PX_NOCLASHDAG"))
+                cl_clashdag(ru, a, b, &cdnp, &cdsh, &cdsl);
+            if (prem) {
+                /* (what is alive before the stretch and after it; the most alive in the order as it came) */
+                int uw = (c->nu + 31) / 32 + 1, e2 = b, u, x, pk;
+                while (e2 < ni && lblk[e2] == lblk[a])
+                    e2++;
+                memcpy(plv, lin + ((size_t)lnb + (size_t)lblk[a]) * (size_t)uw, (size_t)uw * sizeof(unsigned));
+                cl_lvback(o, c, b, e2, plv);
+                for (i = a; i < b; i++)
+                    for (x = 0; x < ru[i].n; x++)
+                        u = ru[i].u[x], pout[u] = (unsigned char)(plv[u >> 5] >> (u & 31) & 1), prem[u] = 0;
+                cl_lvback(o, c, a, b, plv);
+                pcur = 0;
+                for (u = 0; u < c->nu; u++)
+                    if (pisreg[u] && (plv[u >> 5] >> (u & 31) & 1))
+                        pcur++;
+                for (i = a; i < b; i++)
+                    for (x = 0; x < ru[i].n; x++) {
+                        u = ru[i].u[x];
+                        plive[u] = (unsigned char)(plv[u >> 5] >> (u & 31) & 1);
+                        if (ru[i].d[x] & 1)
+                            prem[u]++;
+                    }
+                pk = pcur;
+                for (i = a; i < b; i++) {
+                    cl_pstep(&ru[i], prem, plive, pout, pisreg, &pcur, 0, 0, 0);
+                    if (pcur > pk)
+                        pk = pcur;
+                }
+                pcap = px_ra_limit(o->f) - 16 < ldregs ? px_ra_limit(o->f) - 16 : ldregs;
+                ppk = pk;
+                phc = 0;
+
+                /* (again, for the placing) */
+                pcur = 0;
+                for (u = 0; u < c->nu; u++)
+                    if (pisreg[u] && (plv[u >> 5] >> (u & 31) & 1))
+                        pcur++;
+                for (i = a; i < b; i++)
+                    for (x = 0; x < ru[i].n; x++) {
+                        u = ru[i].u[x];
+                        plive[u] = (unsigned char)(plv[u >> 5] >> (u & 31) & 1);
+                        prem[u] = 0;
+                        phu[u] = 0;
+                    }
+                for (i = a; i < b; i++)
+                    for (x = 0; x < ru[i].n; x++)
+                        if (ru[i].d[x] & 1)
+                            prem[ru[i].u[x]]++;
+                if (getenv("PX_LDREGLOG") && n > 30)
+                    fprintf(stderr, "ldregs: stretch %d (%d): alive before %d, most %d, cap %d\n", a, n, pcur, pk, pcap);
+            }
             for (t = 0; t < n; t++) {
                 int best = -1, mem1 = -1, e1;
                 while (lo < b && done[lo])
@@ -6456,6 +6717,8 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                         continue;
                     if (ldcap && i - lo > win && nldo >= ldcap)
                         continue;
+                    if (prem && i - lo > 64 && i - lo > win && ppk + phc + cl_pinc(&ru[i], plive, pisreg) > pcap)
+                        continue;
                     if (kind[i] == 2 && i != mem1) {
                         if (!ldhoist || !msp[i])
                             continue;
@@ -6467,9 +6730,12 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                     }
                     if (i != lo && npo >= plim && (sok[i] & 4))
                         continue;
-                    for (j = lo; j < i && ok; j++)
-                        if (!done[j] && cl_clash(&ru[j], &ru[i]))
-                            ok = 0;
+                    if (cdnp)
+                        ok = !cdnp[i - a];
+                    else
+                        for (j = lo; j < i && ok; j++)
+                            if (!done[j] && cl_clash(&ru[j], &ru[i]))
+                                ok = 0;
                     if (!ok)
                         continue;
                     if (best < 0) {
@@ -6490,6 +6756,11 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                 if (best < 0)
                     best = lo;
                 done[best] = 1;
+                if (cdnp)
+                    for (k = cdsh[best - a]; k < cdsh[best - a + 1]; k++)
+                        cdnp[cdsl[k] - a]--;
+                if (prem)
+                    cl_pstep(&ru[best], prem, plive, pout, pisreg, &pcur, phu, best - lo > 64, &phc);
                 if (last)
                     out[a + t] = o->i[best];
                 if (est[best] > clk)
@@ -6542,6 +6813,8 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
             }
             if (!last && getenv("PX_SCHEDVLOG") && n > 30)
                 fprintf(stderr, "reorder: stretch at %d of %d: reach %d: %d cycles\n", a, n, win, clk);
+            if (ntr == 1)
+                break;
             }
             if (bestw >= 0 && bestw < 41)
                 nwin[bestw]++;
@@ -6597,6 +6870,8 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
     if (mode >= 3 && getenv("PX_SCHEDVLOG"))
         fprintf(stderr, "reorder: stretches left as selected %d, with reach 3: %d, 8: %d, 20: %d, 40: %d\n", nwin[0], nwin[3], nwin[8], nwin[20], nwin[40]);
     free(lin);
+    free(cdnp), free(cdsh), free(cdsl);
+    free(prem), free(plive), free(plv);
     free(lblk);
     free(liveo);
     free(fdef);
@@ -6605,6 +6880,41 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
     free(hgt);
     free(eto);
     free(ew);
+}
+
+/* Whether px_asm takes mi as it stands, with made-up machine registers (a form a fold would make) */
+static int asm_ok(struct px_mfunc *o, const struct px_minsn *mi)
+{
+    static int *fake;
+    static int nfake;
+    int *keep = o->phys, x, np = 0, nr = 0, ok;
+    char line[PX_MTEXT + 80];
+    const char *er;
+    struct sass_insn si;
+    if (nfake < o->nv + 1) {
+        free(fake);
+        nfake = o->nv + 1;
+        fake = (int *)malloc((size_t)nfake * sizeof(int));
+        for (x = 0; x < nfake; x++)
+            fake[x] = -1;
+    }
+    for (x = 0; x < mi->nop; x++)
+        if (fake[mi->op[x].v] < 0)
+            fake[mi->op[x].v] = o->vkind[mi->op[x].v] == PX_R_PRED ? np++ : 8 + 8 * nr++;
+    if (mi->guard >= 0 && fake[mi->guard] < 0)
+        fake[mi->guard] = np++;
+    ok = np <= 6;
+    if (ok) {
+        o->phys = fake;
+        px_mprint_phys(o, mi, line);
+        o->phys = keep;
+        ok = px_asm(line, 0, &si, &er) != 0 && si.cls >= 0;
+    }
+    for (x = 0; x < mi->nop; x++)
+        fake[mi->op[x].v] = -1;
+    if (mi->guard >= 0)
+        fake[mi->guard] = -1;
+    return ok;
 }
 
 /* Two instructions as one, where the first's result is read by the second alone, in its block, with what the
@@ -6691,6 +7001,28 @@ static void cl_fold(struct px_mfunc *o)
                     nmu++;
                 }
                 break;
+            }
+        }
+        if (mi->guard < 0 && mi->nop == 2 && !strncmp(mi->text, "IADD \1" "0, \1" "1, 0x", 15) && mi->op[0].def == 1 && !mi->op[1].def &&
+            !mi->op[0].half && !mi->op[1].half && o->vkind[mi->op[0].v] == PX_R_B32 && !getenv("PX_NOLEAI")) {
+            /* a shifted value plus a number: "SHF.L.U32 a, x, k, RZ; IADD r, a, c" -> "LEA r, x, c, k", as ptxas has
+               the exponent of each fp4 value nwc's mxf4 epilogues decode (PX_NOLEAI) */
+            int a = mi->op[1].v, x;
+            long c = 0, sh = 0;
+            const struct px_minsn *d;
+            if (cl_imm(mi->text + 13, &c) && !mi->text[13 + cl_imm(mi->text + 13, &c)] && nuse[a] == 1 && ndef[a] == 1 && stamp[a] == blkid &&
+                o->vkind[a] == PX_R_B32 && (d = &o->i[defat[a]])->guard < 0 && d->nop == 2 && d->op[0].def == 1 && !d->op[1].def && !d->op[1].half &&
+                o->vkind[d->op[1].v] == PX_R_B32 && !strncmp(d->text, "SHF.L.U32 \1" "0, \1" "1, ", 18) && (k = cl_imm(d->text + 18, &sh)) != 0 &&
+                !strcmp(d->text + 18 + k, ", RZ") && sh >= 1 && sh <= 31 && (x = d->op[1].v) != a && !(stamp[x] == blkid && defat[x] > defat[a])) {
+                struct px_minsn t = *mi;
+                t.op[1] = d->op[1];
+                sprintf(t.text, "LEA \1" "0, \1" "1, 0x%lx, 0x%lx", (unsigned long)c & 0xfffffffful, (unsigned long)sh);
+                if (asm_ok(o, &t)) {
+                    *mi = t;
+                    nuse[a]--;
+                    nuse[x]++;
+                    nf++;
+                }
             }
         }
         if (mi->guard < 0 && mi->nop == 3 && !strcmp(mi->text, "IADD \1" "0, \1" "1, \1" "2") && mi->op[0].def == 1 && !mi->op[1].def && !mi->op[2].def &&
@@ -6973,11 +7305,11 @@ static void cl_fold(struct px_mfunc *o)
             }
         }
         /* the bits that may be set in what this instruction writes (before defat and stamp are its own) */
-        if (!nokb && mi->nop >= 1 && mi->op[0].def == 1 && !mi->op[0].half && o->vkind[mi->op[0].v] == PX_R_B32) {
+        if (!nokb && mi->nop >= 1 && mi->op[0].def == 1 && !mi->op[0].half && o->vkind[mi->op[0].v] <= PX_R_B32) {
             unsigned long m = 0xfffffffful;
             long c;
             int r = mi->op[0].v, known = 0;
-#define KB(q_) (mi->op[q_].half || o->vkind[mi->op[q_].v] != PX_R_B32 || stamp[mi->op[q_].v] != blkid || kbs[mi->op[q_].v] != blkid ? 0xfffffffful : kb[mi->op[q_].v])
+#define KB(q_) (mi->op[q_].half || o->vkind[mi->op[q_].v] > PX_R_B32 || stamp[mi->op[q_].v] != blkid || kbs[mi->op[q_].v] != blkid ? 0xfffffffful : kb[mi->op[q_].v])
             if (mi->guard >= 0)
                 ;
             else if (mi->nop == 2 && !mi->op[1].def && !strncmp(mi->text, "LOP3.LUT \1" "0, \1" "1, ", 17) && (k = cl_imm(mi->text + 17, &c)) != 0 &&
@@ -6989,10 +7321,16 @@ static void cl_fold(struct px_mfunc *o)
                     nf++;
                 }
             }
-            else if (mi->nop == 2 && !mi->op[1].def && !strcmp(mi->text, "PRMT \1" "0, \1" "1, 0x7710, RZ"))
-                m = KB(1) & 0xfffful, known = 1;
-            else if (mi->nop == 2 && !mi->op[1].def && !strcmp(mi->text, "PRMT \1" "0, \1" "1, 0x7770, RZ"))
-                m = KB(1) & 0xfful, known = 1;
+            else if (mi->nop == 2 && !mi->op[1].def && (!strcmp(mi->text, "PRMT \1" "0, \1" "1, 0x7710, RZ") || !strcmp(mi->text, "PRMT \1" "0, \1" "1, 0x7770, RZ"))) {
+                const unsigned long w = mi->text[strlen(mi->text) - 6] == '1' ? 0xfffful : 0xfful;
+                m = KB(1) & w, known = 1;
+                /* (the byte or half of a value with nothing above it is a copy: cvt.u32.u8 of an fp4 pair's F2FP) */
+                if (!(KB(1) & ~w & 0xfffffffful) && mi->op[0].v != mi->op[1].v && o->vkind[mi->op[1].v] <= PX_R_B32 && !mi->op[1].half &&
+                    o->vkind[mi->op[0].v] == PX_R_B32 && !getenv("PX_NOPRMTCP")) {
+                    strcpy(mi->text, "MOV \1" "0, \1" "1");
+                    nf++;
+                }
+            }
             else if (mi->nop == 2 && !mi->op[1].def && !strncmp(mi->text, "SHF.L.U32 \1" "0, \1" "1, ", 18) && (k = cl_imm(mi->text + 18, &c)) != 0 &&
                      !strcmp(mi->text + 18 + k, ", RZ") && c >= 0 && c <= 31)
                 m = (KB(1) << c) & 0xfffffffful, known = 1;
@@ -7623,6 +7961,11 @@ static int gvn_wide(const struct px_minsn *mi)
         return 0;
     if (!strncmp(mi->text, "IADD.64 \1" "0, ", 12) && !strchr(mi->text, '[') && !strstr(mi->text, "UR"))
         return 1;
+    /* (a comparison of 64-bit values into a predicate: nwc's quantising epilogues compare the same row index with
+       the tile's bound 32 times; PX_NOGVNCMP64) */
+    if (!strncmp(mi->text, "ISETP.", 6) && (strstr(mi->text, ".S64.") || strstr(mi->text, ".U64.")) && !strchr(mi->text, '[') &&
+        !strstr(mi->text, "UR") && !strstr(mi->text, ".EX") && !getenv("PX_NOGVNCMP64"))
+        return 2;
     return mi->nop == 1 && !strncmp(mi->text, "LDC.64 \1" "0, c[0x0][0x", 20);
 }
 
@@ -8802,7 +9145,7 @@ static void cl_web(struct px_mfunc *o)
     for (i = 0; i < nv; i++) {
         int kd = o->vkind[i];
         cidx[i] = -1;
-        if (!bad[i] && nd[i] >= 2 && (kd == PX_R_B32 || kd == PX_R_F32))
+        if (!bad[i] && nd[i] >= 2 && (kd <= PX_R_B32 || kd == PX_R_F32))
             cidx[i] = nc++;
     }
     if (!nc) {
@@ -9695,6 +10038,8 @@ static void cl_fabs(struct px_mfunc *o)
     free(ndef), free(dix), free(nuse), free(fake);
 }
 
+static void cl_rzprop(struct px_mfunc *o);
+static void cl_widen(struct px_mfunc *o);
 static void cleanup(struct px_mfunc *o)
 {
     int navmax = getenv("PX_CSEWIN") ? atoi(getenv("PX_CSEWIN")) : 200;
@@ -10334,9 +10679,13 @@ static void cleanup(struct px_mfunc *o)
         j++;
     }
     o->ni = ni = j;
+    if (!getenv("PX_NOGVN2"))
+        cl_gvn(o); /* (again: the arms if-conversion took in are one block with what was around them now) */
     cl_selfold(o);
     cl_lop3(o); /* (after cl_fold: an OR of a shifted value is LEA there, one instruction too) */
     cl_fabs(o);
+    cl_rzprop(o);
+    cl_widen(o);
     cl_deadlab(o);
     cl_reorder(o, &c);
     free(gone);
@@ -10350,6 +10699,223 @@ static void cleanup(struct px_mfunc *o)
     cl_layout(o); /* (again: for what the steps between have left) */
     cl_coalesce(o);
     cl_packcp(o); /* (again: the copies cl_gvn's work leaves are there now) */
+}
+
+/* A register that holds zero, written once by "MOV r, RZ" without a guard, is the zero register where a plain
+   instruction (plain()) reads it, the form asked of px_asm first; the MOV goes when nothing reads it any more
+   (PX_NORZ; PX_RZLOG). mcc writes "mov.f32 %f, 0f00000000" for the empty half of an fp4 pair, and
+   "F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C R, Rz, x, RZ" then waited on that copy, 64 of them in nwc's mxf4
+   forward conv, where ptxas names RZ. */
+/* A 64-bit value whose lower half is a copy of a 32-bit register made in the same block before it - "MOV V, S;
+   SHF.R.S32.HI V.h, RZ, 0x1f, S", PTX's cvt.s64.s32 - has S itself as its lower half: what wrote S writes V's
+   lower half, what read S reads it there, and the copy goes (PX_NOWIDEN; PX_WIDENLOG). S is written once, V by
+   the copy and once more, by a write of its upper half; nothing reads V before the copy. ptxas makes the pair
+   so; nwc's quantising kernels have 50 to 270 such widenings each, and each was a MOV. */
+static void cl_widen(struct px_mfunc *o)
+{
+    int ni = o->ni, nv = o->nv, i, k, n = 0;
+    int *ndef, *defat, *firstrd;
+    unsigned char *pk, *bad;
+    if (getenv("PX_NOWIDEN") || px_isel_safe || ni < 3)
+        return;
+    ndef = (int *)calloc((size_t)(nv + 1) * 3, sizeof(int));
+    defat = ndef + nv + 1, firstrd = defat + nv + 1;
+    pk = (unsigned char *)calloc((size_t)(nv + 1) * 2, 1);
+    bad = pk + nv + 1;
+    for (i = 0; i < nv; i++)
+        defat[i] = -1, firstrd[i] = -1;
+    for (i = 0; i < o->npack; i++) {
+        pk[o->pack[i].g] = 1;
+        for (k = 0; k < o->pack[i].n; k++)
+            pk[o->pack[i].v[k]] = 1;
+    }
+    for (i = 0; i < ni; i++) {
+        const struct px_minsn *mi = &o->i[i];
+        if (mi->guard >= 0 && firstrd[mi->guard] < 0)
+            firstrd[mi->guard] = i;
+        for (k = 0; k < mi->nop; k++) {
+            int v = mi->op[k].v;
+            if (mi->op[k].def) {
+                ndef[v]++;
+                if (defat[v] < 0)
+                    defat[v] = i;
+                if (mi->guard >= 0 || (mi->op[k].def != 1 && mi->op[k].def != 2 && !(mi->op[k].def == 3 && mi->op[k].half == 1)) || mi->target >= 0)
+                    bad[v] = 1;
+            }
+            if ((!mi->op[k].def || mi->op[k].def == 3) && firstrd[v] < 0)
+                firstrd[v] = i;
+        }
+    }
+    for (i = 1; i < ni; i++) {
+        struct px_minsn *mi = &o->i[i];
+        int V, S, d, j, hi = -1, ok = 1;
+        if (mi->nop != 2 || mi->guard >= 0 || strcmp(mi->text, "MOV \1" "0, \1" "1") || (mi->op[0].def != 1 && mi->op[0].def != 2) || mi->op[0].half || mi->op[1].def ||
+            mi->op[1].half)
+            continue;
+        V = mi->op[0].v, S = mi->op[1].v;
+        if (o->vkind[V] != PX_R_B64 || o->vkind[S] != PX_R_B32 || V == S || pk[V] || pk[S] || bad[V] || bad[S] || ndef[S] != 1 || ndef[V] != 2 ||
+            defat[V] != i || (firstrd[V] >= 0 && firstrd[V] <= i) || (d = defat[S]) < 0 || d >= i)
+            continue;
+        /* (S written whole by d, which writes nothing else of V; d and the copy in one straight line) */
+        for (k = 0; k < o->i[d].nop; k++)
+            if (o->i[d].op[k].v == S && (!o->i[d].op[k].def || o->i[d].op[k].half))
+                ok = 0;
+            else if (o->i[d].op[k].v == V)
+                ok = 0;
+        for (j = d + 1; j <= i && ok; j++)
+            if (o->i[j].label >= 0 || o->i[j - 1].target >= 0 || !strcmp(o->i[j - 1].text, "EXIT"))
+                ok = 0;
+        /* (the other write of V: its upper half alone, after the copy) */
+        for (j = i + 1; j < ni && ok && hi < 0; j++)
+            for (k = 0; k < o->i[j].nop; k++)
+                if (o->i[j].op[k].v == V && o->i[j].op[k].def) {
+                    hi = j;
+                    if (o->i[j].op[k].half != 1)
+                        ok = 0;
+                }
+        if (!ok || hi < 0)
+            continue;
+        for (k = 0; k < o->i[d].nop; k++)
+            if (o->i[d].op[k].v == S)
+                o->i[d].op[k].v = V, o->i[d].op[k].half = 0;
+        for (j = d + 1; j < ni; j++) {
+            struct px_minsn *mj = &o->i[j];
+            for (k = 0; k < mj->nop; k++)
+                if (mj->op[k].v == S && !mj->op[k].def)
+                    mj->op[k].v = V, mj->op[k].half = 0;
+        }
+        mi->text[0] = 0;
+        mi->nop = 0;
+        ndef[S] = 0;
+        n++;
+    }
+    if (n) {
+        for (i = 0, k = 0; i < ni; i++)
+            if (o->i[i].text[0] || o->i[i].label >= 0 || o->i[i].target >= 0)
+                o->i[k++] = o->i[i];
+        o->ni = k;
+    }
+    if (getenv("PX_WIDENLOG"))
+        fprintf(stderr, "widen: %d 64-bit values have their 32-bit source as their lower half\n", n);
+    free(ndef);
+    free(pk);
+}
+
+static void cl_rzprop(struct px_mfunc *o)
+{
+    int ni = o->ni, nv = o->nv, i, k, nrz = 0, ngone = 0;
+    int *ndef, *nuse, *fake, *keep = o->phys;
+    unsigned char *zero;
+    if (getenv("PX_NORZ") || ni < 2)
+        return;
+    ndef = (int *)calloc((size_t)nv + 1, sizeof(int));
+    nuse = (int *)calloc((size_t)nv + 1, sizeof(int));
+    fake = (int *)malloc(((size_t)nv + 1) * sizeof(int));
+    zero = (unsigned char *)calloc((size_t)nv + 1, 1);
+    for (i = 0; i < ni; i++) {
+        const struct px_minsn *mi = &o->i[i];
+        for (k = 0; k < mi->nop; k++)
+            if (mi->op[k].def)
+                ndef[mi->op[k].v] += mi->op[k].half || mi->op[k].def != 1 || mi->guard >= 0 ? 2 : 1;
+            else
+                nuse[mi->op[k].v]++;
+        if (mi->guard >= 0)
+            nuse[mi->guard]++;
+    }
+    for (i = 0; i < nv; i++)
+        fake[i] = -1;
+    for (i = 0; i < ni; i++) {
+        const struct px_minsn *mi = &o->i[i];
+        if (mi->guard < 0 && mi->nop == 1 && mi->op[0].def == 1 && !mi->op[0].half &&
+            (!strcmp(mi->text, "MOV \1" "0, RZ") || !strcmp(mi->text, "MOV \1" "0, 0x0")) &&
+            (o->vkind[mi->op[0].v] == PX_R_B32 || o->vkind[mi->op[0].v] == PX_R_F32))
+            zero[mi->op[0].v] = 1;
+    }
+    for (i = 0; i < nv; i++)
+        if (ndef[i] != 1)
+            zero[i] = 0;
+    for (i = 0; i < ni; i++) {
+        struct px_minsn *mi = &o->i[i], t;
+        int ntok = 0;
+        const char *q;
+        if (!mi->text[0] || !plain(mi) || !strncmp(mi->text, "MOV ", 4))
+            continue;
+        for (q = mi->text; *q; q++)
+            ntok += *q == 1;
+        if (ntok != mi->nop)
+            continue; /* (operands the text does not name: a pack's) */
+        for (k = 1; k < mi->nop; k++) {
+            char line[PX_MTEXT + 80], *w;
+            const char *er;
+            struct sass_insn si;
+            int x, np = 0, nr = 0, ok;
+            if (mi->op[k].def || mi->op[k].half || !zero[mi->op[k].v] || k > 9)
+                continue;
+            /* (the text with "RZ" for operand k, the later operands one down) */
+            t = *mi;
+            w = t.text;
+            for (q = mi->text; *q && (size_t)(w - t.text) < PX_MTEXT - 4; q++) {
+                if (q[0] == 1 && q[1] - '0' == k) {
+                    memcpy(w, "RZ", 2), w += 2, q++;
+                } else if (q[0] == 1 && q[1] - '0' > k) {
+                    *w++ = 1, *w++ = (char)(q[1] - 1), q++;
+                } else
+                    *w++ = *q;
+            }
+            *w = 0;
+            if (*q)
+                continue;
+            for (x = k; x + 1 < t.nop; x++)
+                t.op[x] = t.op[x + 1];
+            t.nop--;
+            for (x = 0; x < t.nop; x++)
+                fake[t.op[x].v] = -1;
+            if (t.guard >= 0)
+                fake[t.guard] = -1;
+            for (x = 0; x < t.nop; x++)
+                if (fake[t.op[x].v] < 0)
+                    fake[t.op[x].v] = o->vkind[t.op[x].v] == PX_R_PRED ? np++ : 8 + 8 * nr++;
+            if (t.guard >= 0 && fake[t.guard] < 0)
+                fake[t.guard] = np++;
+            ok = np <= 6;
+            if (ok) {
+                o->phys = fake;
+                px_mprint_phys(o, &t, line);
+                o->phys = keep;
+                ok = px_asm(line, 0, &si, &er) != 0 && si.cls >= 0;
+            }
+            for (x = 0; x < t.nop; x++)
+                fake[t.op[x].v] = -1;
+            if (t.guard >= 0)
+                fake[t.guard] = -1;
+            if (!ok)
+                continue;
+            nuse[mi->op[k].v]--;
+            *mi = t;
+            nrz++;
+            k--; /* (the operand that is k now) */
+        }
+    }
+    for (i = 0; i < ni; i++) {
+        struct px_minsn *mi = &o->i[i];
+        if (mi->guard < 0 && mi->nop == 1 && mi->label < 0 && zero[mi->op[0].v] && !nuse[mi->op[0].v] && mi->op[0].def) {
+            mi->text[0] = 0;
+            mi->nop = 0;
+            ngone++;
+        }
+    }
+    if (ngone) {
+        for (i = 0, k = 0; i < ni; i++)
+            if (o->i[i].text[0] || o->i[i].label >= 0 || o->i[i].target >= 0)
+                o->i[k++] = o->i[i];
+        o->ni = k;
+    }
+    if (getenv("PX_RZLOG"))
+        fprintf(stderr, "rz: %d operands are the zero register, %d copies of zero gone\n", nrz, ngone);
+    free(ndef);
+    free(nuse);
+    free(fake);
+    free(zero);
 }
 
 struct px_mfunc *px_isel(const struct px_module *m, const struct px_func *f, const char **err)

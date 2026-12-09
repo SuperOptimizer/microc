@@ -7,6 +7,7 @@
    Build (Linux, no NVIDIA headers or libraries):
      cc -O2 -o nvrmtool cuda/nvrm/nvrmtool.c cuda/nvrm/nvrm.c sass/{sass,sasstab,sasstab89,cubin,pass,roles,flow,sched,
         schedtab,schedtab89,pxpass,px_parse,px_isel,px_ra,px_asm,px_cc,px_elf,px_sm8x,px_super}.c */
+#define _GNU_SOURCE
 #include "nvrm.h"
 #include "../../sass/px_elf.h"
 #include "../../sass/sass.h"
@@ -14,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <dlfcn.h>
 
 static double now(void)
 {
@@ -156,6 +158,50 @@ static int run(const char *path, int N, int gpu)
     nvrm_wait(d, v, 10000);
     t1 = now();
     printf("  ..submit to all done    %9.3f us each (GPU time of the batch)\n", (t1 - t0) * 1e6 / N);
+    {
+        void (*f)(const char *, unsigned, unsigned, int) = (void (*)(const char *, unsigned, unsigned, int))dlsym(RTLD_DEFAULT, "ioctlspy_dump_qmds");
+        if (f)
+            f("nvrm", 32, 1, 3);
+    }
+    {
+        /* graphs: N empty launches captured, replayed 20 times back to back; then a vadd graph checked */
+        struct nvrm_graph *g = nvrm_graph_begin(d, N);
+        double tr;
+        if (!g)
+            return fprintf(stderr, "nvrmtool: graph: %s\n", why), 1;
+        t0 = now();
+        for (i = 0; i < N; i++)
+            nvrm_launch(d, ke, g1, b32, &zero, 8);
+        nvrm_graph_end(d, g);
+        t1 = now();
+        printf("graph of %d: capture      %9.3f ms\n", N, (t1 - t0) * 1e3);
+        nvrm_wait(d, nvrm_graph_launch(d, g), 10000);
+        t0 = now();
+        v = nvrm_graph_launch(d, g);
+        tr = now() - t0;
+        nvrm_wait(d, v, 10000);
+        t1 = now();
+        printf("graph replay (host)       %9.3f us per graph (one GPFIFO entry, one doorbell)\n", tr * 1e6);
+        printf("  ..one replay (GPU)      %9.3f us per graph, %.3f us per kernel\n", (t1 - t0) * 1e6, (t1 - t0) * 1e6 / N);
+        t0 = now();
+        for (i = 0; i < 20; i++)
+            v = nvrm_graph_launch(d, g);
+        nvrm_wait(d, v, 20000);
+        t1 = now();
+        printf("  ..20 replays (GPU)      %9.3f us per graph, %.3f us per kernel (each replay waits for the last: one command buffer)\n",
+               (t1 - t0) * 1e6 / 20, (t1 - t0) * 1e6 / 20 / N);
+        g = nvrm_graph_begin(d, 4);
+        prm.a = ha, prm.b = hb, prm.c = hc;
+        nvrm_launch(d, kv, grid, block, &prm, 28);
+        nvrm_graph_end(d, g);
+        for (i = 0; i < 3; i++) {
+            memset(z, 0xff, n * 4);
+            if (nvrm_wait(d, nvrm_graph_launch(d, g), 2000))
+                return fprintf(stderr, "nvrmtool: vadd graph timed out\n"), 1;
+            if (check(z, n, "graph replay"))
+                return 1;
+        }
+    }
     t0 = now();
     for (i = 0; i < 1000; i++) {
         nvrm_launch(d, ke, g1, b32, &zero, 8);

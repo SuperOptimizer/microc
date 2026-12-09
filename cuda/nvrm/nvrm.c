@@ -161,7 +161,7 @@ typedef struct {
 #define GPFIFO_ENTRIES 0x400
 #define PB_SIZE (4u << 20)   /* a channel's command buffer (ring of pushbuffer space) */
 #define QMD_SLOT 2048u       /* a launch's QMD (384 bytes, then constant bank 0 at +512) */
-#define QMD_RING (16u << 20) /* launches in flight: 8192 */
+#define QMD_RING (64u << 20) /* launches in flight: 32768 */
 
 struct chan {
     u32 h;           /* the channel */
@@ -194,8 +194,19 @@ struct nvrm_dev {
     u8 *prev_qmd;        /* the last launch of the submission being built: the next one chains to it */
     u8 prev_shadow[384], build[QMD_SLOT]; /* (QMDs are made in CPU memory and copied: the slots are write-combined VRAM,
                                              where a read costs a PCIe round trip) */
+    struct nvrm_graph *cap; /* being captured into, or 0 */
     char desc[256], drv[64];
     u64 lo_next, hi_next; /* address bump allocators: below 2^40 (the CPU maps it), above */
+};
+
+struct nvrm_graph {
+    u8 *qmd;           /* its QMDs and bank-0 blocks (VRAM, the CPU's write-combined mapping), kept for every replay */
+    u64 qmdva;
+    u32 qpos, qcap;
+    struct chan ch;    /* (only the command-buffer fields: its own commands, sent whole at each replay) */
+    u32 vpos;          /* the dword of the semaphore value in them */
+    u64 last;          /* the value its last replay releases */
+    int n;             /* launches */
 };
 
 struct nvrm_kernel {
@@ -334,7 +345,19 @@ static int gpu_map(struct nvrm_dev *d, u32 h, u64 size, u64 va)
     m.hDma = d->virtmem;
     m.hMemory = h;
     m.length = size;
-    m.flags = (1u << 8) /* PAGE_SIZE_4KB */ | (1u << 4) /* CACHE_SNOOP_ENABLE */ | (1u << 15) /* DMA_OFFSET_FIXED */;
+    {
+        /* GPU page size of the mapping: 4 KB (tinygrad) or, where the size and placement allow, 2 MB (fewer TLB misses
+           where the GPU walks a ring of QMDs); NVRM_GPUPAGE=n forces NVOS46_FLAGS_PAGE_SIZE n */
+        static int pg = -2;
+        u32 ps = 1; /* 4KB */
+        if (pg == -2)
+            pg = getenv("NVRM_GPUPAGE") ? atoi(getenv("NVRM_GPUPAGE")) : -1;
+        if (pg >= 0)
+            ps = (u32)pg;
+        else if (!(size & ((2u << 20) - 1)) && !(va & ((2u << 20) - 1)))
+            ps = 4; /* HUGE */
+        m.flags = (ps << 8) | (1u << 4) /* CACHE_SNOOP_ENABLE */ | (1u << 15) /* DMA_OFFSET_FIXED */;
+    }
     m.dmaOffset = va;
     if (nv_ioctl(d->fd_ctl, NV_ESC_RM_MAP_MEMORY_DMA, &m, sizeof m) < 0 || m.status || m.dmaOffset != va)
         return fail("map dma 0x%x at 0x%llx: status 0x%x got 0x%llx", h, va, m.status, m.dmaOffset);
@@ -915,12 +938,28 @@ int nvrm_launch(struct nvrm_dev *d, struct nvrm_kernel *k, const unsigned grid[3
     int i;
     if (0x380 + psize > QMD_SLOT - 512)
         return fail("parameters of %u bytes", psize);
-    if (d->qmdpos + QMD_SLOT > QMD_RING)
-        d->qmdpos = 0; /* (the spike: launches in flight stay under QMD_RING / QMD_SLOT) */
-    u8 *slot = d->qmd + d->qmdpos;
+    u8 *slot;
+    struct chan *pc = c; /* where the commands go: the channel's buffer, or a graph's being captured */
     q = d->build;
-    qva = d->qmdva + d->qmdpos;
-    d->qmdpos += QMD_SLOT;
+    if (d->cap) {
+        struct nvrm_graph *g = d->cap;
+        if (g->qpos + QMD_SLOT > g->qcap)
+            return fail("graph full: %d launches", g->n);
+        slot = g->qmd + g->qpos;
+        qva = g->qmdva + g->qpos;
+        g->qpos += QMD_SLOT;
+        g->n++;
+        pc = &g->ch;
+    } else {
+        static unsigned stride;
+        if (!stride)
+            stride = getenv("NVRM_QSTRIDE") ? (unsigned)atoi(getenv("NVRM_QSTRIDE")) : QMD_SLOT;
+        if (d->qmdpos + 65536 > QMD_RING)
+            d->qmdpos = 0; /* (the spike: launches in flight stay under QMD_RING / QMD_SLOT) */
+        slot = d->qmd + d->qmdpos;
+        qva = d->qmdva + d->qmdpos;
+        d->qmdpos += stride;
+    }
     cb = (u32 *)(q + 512);
     cbva = qva + 512;
     memset(q, 0, 384);
@@ -945,7 +984,7 @@ int nvrm_launch(struct nvrm_dev *d, struct nvrm_kernel *k, const unsigned grid[3
     {
         static int inv = -1, mb = -1;
         if (inv < 0)
-            inv = getenv("NVRM_INV") ? atoi(getenv("NVRM_INV")) : 1, mb = getenv("NVRM_MEMBAR") ? atoi(getenv("NVRM_MEMBAR")) : 1;
+            inv = getenv("NVRM_INV") ? atoi(getenv("NVRM_INV")) : 1, mb = getenv("NVRM_MEMBAR") ? atoi(getenv("NVRM_MEMBAR")) : 3;
         if (inv) {
             qf(q, 472, 472, 1);            /* INVALIDATE_TEXTURE_HEADER_CACHE */
             qf(q, 473, 473, 1);            /* .._SAMPLER_CACHE */
@@ -974,43 +1013,77 @@ int nvrm_launch(struct nvrm_dev *d, struct nvrm_kernel *k, const unsigned grid[3
     /* constant bank 0, and the module's banks */
     qf(q, 1375, 1344, (u32)(cbva >> 6));
     qf(q, 1394, 1376, cbva >> 38);
-    qf(q, 1407, 1395, cbsize);
+    qf(q, 1407, 1395, cbsize >> 4); /* CONSTANT_BUFFER_SIZE_SHIFTED4 (libcuda: 0x39 for 0x390 bytes) */
     qf(q, 1856, 1856, 1);          /* CONSTANT_BUFFER_VALID 0 */
-    qf(q, 1859, 1859, 1);          /* CONSTANT_BUFFER_INVALIDATE 0 */
+    {
+        static int cbinv = -1;
+        if (cbinv < 0)
+            cbinv = getenv("NVRM_CBINV") ? atoi(getenv("NVRM_CBINV")) : 1;
+        qf(q, 1859, 1859, cbinv);  /* CONSTANT_BUFFER_INVALIDATE 0 (the ring reuses bank-0 addresses) */
+    }
+    {
+        /* what libcuda 595's graph QMDs set besides (dumped by ioctlspy_dump_qmds): NVRM_LIKE=0 leaves them out */
+        static int like = -1;
+        if (like < 0)
+            like = getenv("NVRM_LIKE") ? atoi(getenv("NVRM_LIKE")) : 1;
+        if (like & 1) {
+            qf(q, 350, 350, 1);    /* CWD_MEMBAR_TASK_CHASING_ENABLE */
+            qf(q, 341, 341, 1);    /* SELF_COPY_ON_COMPLETION */
+            qf(q, 158, 158, 1);    /* REQUIRE_SCHEDULING_PCAS */
+        }
+        if (like & 2) {
+            qf(q, 635, 628, 0x18); /* FREE_CTA_SLOTS_EMPTY_SM */
+            qf(q, 1087, 1086, 1);  /* PROGRAM_PREFETCH_TYPE PREFTECH_POST */
+        }
+    }
     for (i = 0; i < k->ncb; i++) {
         int j = k->cb[i].idx;
         u64 a = k->image_va + k->cb[i].off;
         qf(q, 1375 + j * 64, 1344 + j * 64, (u32)(a >> 6));
         qf(q, 1394 + j * 64, 1376 + j * 64, a >> 38);
-        qf(q, 1407 + j * 64, 1395 + j * 64, k->cb[i].size);
+        qf(q, 1407 + j * 64, 1395 + j * 64, (k->cb[i].size + 15) >> 4);
         qf(q, 1856 + j * 4, 1856 + j * 4, 1);
+    }
+    if (getenv("NVRM_QF")) { /* (experiments: NVRM_QF=hi:lo:value,... set QMD fields last) */
+        const char *e = getenv("NVRM_QF");
+        unsigned hi, lo;
+        unsigned long long val;
+        int used;
+        while (sscanf(e, "%u:%u:%lli%n", &hi, &lo, &val, &used) == 3) {
+            qf(q, (int)hi, (int)lo, val);
+            e += used;
+            if (*e == ',')
+                e++;
+        }
     }
     static int chain = -1;
     if (chain < 0) /* NVRM_CHAIN (measuring): 1 dependent QMDs, 0 WAIT_FOR_IDLE between launches, 2 nothing (unordered) */
         chain = getenv("NVRM_CHAIN") ? atoi(getenv("NVRM_CHAIN")) : 1;
     if (d->prev_qmd && chain != 1) {
-        pb_room(d, c, 64);
+        if (pc == c)
+            pb_room(d, c, 64);
         if (chain == 0) {
-            mth(c, SUBC_COMPUTE, 0x110 /* WAIT_FOR_IDLE */, 1);
-            pb_put(c, 0);
+            mth(pc, SUBC_COMPUTE, 0x110 /* WAIT_FOR_IDLE */, 1);
+            pb_put(pc, 0);
         }
-        mth(c, SUBC_COMPUTE, NVC6C0_SEND_PCAS_A, 1);
-        pb_put(c, (u32)(qva >> 8));
-        mth(c, SUBC_COMPUTE, NVC6C0_SEND_SIGNALING_PCAS2_B, 1);
-        pb_put(c, 9);
+        mth(pc, SUBC_COMPUTE, NVC6C0_SEND_PCAS_A, 1);
+        pb_put(pc, (u32)(qva >> 8));
+        mth(pc, SUBC_COMPUTE, NVC6C0_SEND_SIGNALING_PCAS2_B, 1);
+        pb_put(pc, 9);
     } else if (d->prev_qmd) { /* after the previous launch of this submission: it schedules this one when done */
         qf(d->prev_shadow, 415, 384, qva >> 8); /* DEPENDENT_QMD0_POINTER */
         qf(d->prev_shadow, 339, 337, 1);        /* DEPENDENT_QMD0_ACTION QMD_SCHEDULE */
         qf(d->prev_shadow, 340, 340, 1);        /* DEPENDENT_QMD0_PREFETCH */
         qf(d->prev_shadow, 336, 336, 1);        /* DEPENDENT_QMD0_ENABLE */
     } else {
-        pb_room(d, c, 64);
-        mth(c, SUBC_COMPUTE, NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI, 1);
-        pb_put(c, 1 | (1u << 4) | (1u << 12));
-        mth(c, SUBC_COMPUTE, NVC6C0_SEND_PCAS_A, 1);
-        pb_put(c, (u32)(qva >> 8));
-        mth(c, SUBC_COMPUTE, NVC6C0_SEND_SIGNALING_PCAS2_B, 1);
-        pb_put(c, 9); /* PREFETCH_SCHEDULE */
+        if (pc == c)
+            pb_room(d, c, 64);
+        mth(pc, SUBC_COMPUTE, NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI, 1);
+        pb_put(pc, 1 | (1u << 4) | (1u << 12));
+        mth(pc, SUBC_COMPUTE, NVC6C0_SEND_PCAS_A, 1);
+        pb_put(pc, (u32)(qva >> 8));
+        mth(pc, SUBC_COMPUTE, NVC6C0_SEND_SIGNALING_PCAS2_B, 1);
+        pb_put(pc, 9); /* PREFETCH_SCHEDULE */
     }
     if (d->prev_qmd && chain == 1)
         memcpy(d->prev_qmd + 32, d->prev_shadow + 32, 32); /* (the dependent-QMD words: bits 256..511) */
@@ -1028,6 +1101,62 @@ nvrm_u64 nvrm_submit(struct nvrm_dev *d)
     sem_release(c, c->semva, c->value);
     kick(d, c);
     d->prev_qmd = 0;
+    return c->value;
+}
+
+/* ---- graphs: launches captured once into QMDs of their own (chained) and a command buffer of their own; a replay
+   patches the semaphore value and sends that buffer as one GPFIFO entry with one doorbell, nothing else ---- */
+struct nvrm_graph *nvrm_graph_begin(struct nvrm_dev *d, int max_launches)
+{
+    struct nvrm_graph *g = calloc(1, sizeof *g);
+    u32 h;
+    if (!g)
+        return 0;
+    if (d->prev_qmd) /* (what was launched before goes first, on its own) */
+        nvrm_submit(d);
+    g->qcap = (u32)max_launches * QMD_SLOT;
+    if (!(g->qmd = alloc_h(d, g->qcap, NVRM_VRAM_MAPPED, &g->qmdva, &h, 2u << 23)))
+        return free(g), (struct nvrm_graph *)0;
+    if (!(g->ch.pb = alloc_h(d, 65536, NVRM_HOST, &g->ch.pbva, &h, 0)))
+        return free(g), (struct nvrm_graph *)0;
+    d->cap = g;
+    return g;
+}
+
+int nvrm_graph_end(struct nvrm_dev *d, struct nvrm_graph *g)
+{
+    struct chan *c = &d->cc;
+    if (d->prev_qmd) /* (the last QMD's chain words: written when the next launch came, there is none) */
+        d->prev_qmd = 0;
+    g->vpos = g->ch.pbpos + 3;
+    sem_release(&g->ch, c->semva, 0);
+    d->cap = 0;
+    return 0;
+}
+
+nvrm_u64 nvrm_graph_launch(struct nvrm_dev *d, struct nvrm_graph *g)
+{
+    struct chan *c = &d->cc;
+    if (d->prev_qmd)
+        nvrm_submit(d);
+    if (c->pbpos != c->pbstart)
+        kick(d, c);
+    while (*c->sem < g->last) /* (its commands are about to change: the last replay must have been read) */
+        ;
+    c->value++;
+    g->ch.pb[g->vpos] = (u32)c->value;
+    g->ch.pb[g->vpos + 1] = (u32)(c->value >> 32);
+    if (c->put >= GPFIFO_ENTRIES - 2)
+        while (*c->sem < c->entval[(c->put - (GPFIFO_ENTRIES - 2)) % GPFIFO_ENTRIES])
+            ;
+    c->entval[c->put % GPFIFO_ENTRIES] = c->value;
+    c->ring[c->put % GPFIFO_ENTRIES] = g->ch.pbva | ((u64)g->ch.pbpos << 42) | (1ull << 41);
+    c->put++;
+    __sync_synchronize();
+    *c->gpput = c->put % GPFIFO_ENTRIES;
+    __sync_synchronize();
+    d->mmio[0x90 / 4] = c->token;
+    g->last = c->value;
     return c->value;
 }
 

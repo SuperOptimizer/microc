@@ -48,6 +48,13 @@ int nvrm_wait(struct nvrm_dev *d, nvrm_u64 v, unsigned timeout_ms);
 /* the semaphore's value now */
 nvrm_u64 nvrm_done(struct nvrm_dev *d);
 
+/* Graphs: the launches made between begin and end (at most max_launches) are kept, chained, with their own command
+   buffer; a replay is one GPFIFO entry and a doorbell. The replay's semaphore value is returned (nvrm_wait). */
+struct nvrm_graph;
+struct nvrm_graph *nvrm_graph_begin(struct nvrm_dev *d, int max_launches);
+int nvrm_graph_end(struct nvrm_dev *d, struct nvrm_graph *g);
+nvrm_u64 nvrm_graph_launch(struct nvrm_dev *d, struct nvrm_graph *g);
+
 /* copy engine: n bytes from src to dst (device addresses), on the copy channel; returns its semaphore value */
 nvrm_u64 nvrm_copy(struct nvrm_dev *d, nvrm_u64 dst, nvrm_u64 src, nvrm_u64 n);
 int nvrm_copy_wait(struct nvrm_dev *d, nvrm_u64 v, unsigned timeout_ms);

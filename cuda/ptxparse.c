@@ -118,15 +118,23 @@ static void tab_add(Tab *t, Sym *y)
 
 /* ---- the parser's state ---- */
 
+/* a { } block of a function's body: labels are its own, as ptxas has them (an asm statement's "{ L: .. bra L; }"
+   written twice defines L twice); 0 is the body */
+typedef struct Scp {
+    struct Scp *up;
+} Scp;
+
 typedef struct Label {
     struct Label *next;
     const char *name;
     u32 len;
     s32 at;
+    Scp *sc;
 } Label;
 
 typedef struct Patch {
     const char *name;
+    Scp *sc; /* the block of the reference */
     u32 len, ins, line;
     s32 xt; /* for brx.idx: the place in xtra that gets the target, else -1 */
 } Patch;
@@ -188,11 +196,12 @@ typedef struct P {
     Patch *patches;
     BTab *btabs;
     Label *lastlabel;
+    Scp *sc; /* the { } block being read (0: the body) */
     u32 npatch, cappatch;
     u32 nreg, mem;
     Sym *unwritten; /* the first register that is read but that no instruction writes */
     u32 nunwritten;
-    Opd vpool[64];
+    Opd vpool[256];
     int nvpool;
     McFunc **callees;
     u32 ncallee, capcallee;
@@ -1484,7 +1493,7 @@ static void operand(P *p, Opd *o)
         p->s++;
         if (peekc(p) != close)
             do {
-                if (p->nvpool >= 64)
+                if (p->nvpool >= 256)
                     perr(p, "too many operands", 0);
                 primary(p, &p->vpool[p->nvpool++]);
                 n++;
@@ -2572,6 +2581,164 @@ static void do_mma(P *p, Mn *m, Opd *o, int n)
     p->f->uses_sync = 1;
 }
 
+/* tcgen05 (sm_100a / sm_103a: tensor memory and its mma) and mbarrier, run at once by OP_TC5 (ptxops.c mc_tc5): the
+   asynchronous operations are done when they are issued, so a commit's mbarrier completes there. Forms: tcgen05.alloc /
+   dealloc / relinquish_alloc_permit (cta_group::1), ld / st .32x32b.xN, mma (cta_group::1, M 128, K-major operands
+   without swizzle or with the 128-byte one; kinds f16, tf32, f8f6f4, mxf8f6f4, mxf4, mxf4nvf4), cp .32x128b.warpx4 /
+   .128x128b, commit .mbarrier::arrive::one, fence / wait (nothing to do); mbarrier.init, arrive (expect_tx), expect_tx,
+   try_wait / test_wait (parity or state), inval. xtra: the sub-operation's slots (mc_tc5) */
+static s32 tc5_addr(P *p, Opd *o)
+{
+    s32 d, b = A(p, o, &d);
+    xadd(p, b);
+    return xadd(p, d);
+}
+static void do_tc5(P *p, Mn *m, Opd *o, int n, const char *b)
+{
+    int i, sub = -1;
+    s32 x = xadd(p, NOSLOT), dst = 0;
+    if (streq(b, "mbarrier")) {
+        int par = mod(m, "parity");
+        if (mod(m, "init"))
+            sub = MB_INIT;
+        else if (mod(m, "try_wait") || mod(m, "test_wait"))
+            sub = MB_WAIT;
+        else if (mod(m, "expect_tx") && !mod(m, "arrive"))
+            sub = MB_EXPECT;
+        else if (mod(m, "arrive") || mod(m, "arrive_drop"))
+            sub = MB_ARRIVE;
+        else if (mod(m, "inval"))
+            sub = MB_INVAL;
+        for (i = 1; i < m->n; i++)
+            m->used[i] = 1;
+        if (sub == MB_INIT) {
+            nops(p, n, 2);
+            tc5_addr(p, &o[0]);
+            xadd(p, S(p, &o[1], T_B32));
+        } else if (sub == MB_WAIT) {
+            if (n != 3 && n != 4)
+                nops(p, n, 3);
+            dst = D(p, &o[0]);
+            tc5_addr(p, &o[1]);
+            xadd(p, S(p, &o[2], par ? T_B32 : T_B64));
+            xadd(p, par);
+            p->f->uses_sync = 1; /* (it waits for other threads) */
+        } else if (sub == MB_ARRIVE) {
+            /* [state,] [a] [, count or tx] */
+            int k = o[0].kind == O_MEM ? 0 : 1;
+            if (n < k + 1)
+                nops(p, n, k + 1);
+            if (k && o[0].kind == O_REG)
+                dst = D(p, &o[0]);
+            tc5_addr(p, &o[k]);
+        } else if (sub == MB_EXPECT || sub == MB_INVAL) {
+            tc5_addr(p, &o[0]);
+        } else
+            perr(p, "unsupported instruction %s", p->mn);
+        emit(p, OP_TC5, sub, dst, 0, 0, 0, x);
+        return;
+    }
+    /* tcgen05 */
+    if (mod(m, "fence") || mod(m, "wait") || mod(m, "wait::ld") || mod(m, "wait::st") || mod(m, "relinquish_alloc_permit") ||
+        mod(m, "fence::before_thread_sync") || mod(m, "fence::after_thread_sync")) {
+        for (i = 1; i < m->n; i++)
+            m->used[i] = 1;
+        return; /* (everything is done when issued) */
+    }
+    if (mod(m, "cta_group::2"))
+        perr(p, "%s: only cta_group::1 runs on the CPU", p->mn);
+    if (mod(m, "alloc")) {
+        sub = T5_ALLOC;
+        nops(p, n, 2);
+        tc5_addr(p, &o[0]);
+        xadd(p, S(p, &o[1], T_B32));
+    } else if (mod(m, "dealloc")) {
+        sub = T5_DEALLOC;
+        nops(p, n, 2);
+        xadd(p, S(p, &o[0], T_B32));
+        xadd(p, S(p, &o[1], T_B32));
+    } else if (mod(m, "ld") || mod(m, "st")) {
+        int ld = 0, nx = 0;
+        for (i = 1; i < m->n; i++)
+            if (streq(m->tok[i], "ld"))
+                ld = 1;
+        sub = ld ? T5_LD : T5_ST;
+        if (!mod(m, "32x32b"))
+            perr(p, "%s: only the 32x32b shape runs on the CPU", p->mn);
+        for (i = 1; i < m->n; i++)
+            if (!m->used[i] && m->tok[i][0] == 'x' && m->tok[i][1] >= '1' && m->tok[i][1] <= '9')
+                nx = atoi(m->tok[i] + 1), m->used[i] = 1;
+        for (i = 1; i < m->n; i++)
+            if (!m->used[i] && (streq(m->tok[i], "sync") || streq(m->tok[i], "aligned") || streq(m->tok[i], "b32") || streq(m->tok[i], "ld") || streq(m->tok[i], "st")))
+                m->used[i] = 1;
+        mn_done(p, m);
+        nops(p, n, 2);
+        if (!nx || o[ld ? 0 : 1].kind != O_VEC || o[ld ? 0 : 1].nvec != nx)
+            perr(p, "%s: wrong number of registers in a { } list", p->mn);
+        tc5_addr(p, &o[ld ? 1 : 0]);
+        xadd(p, nx);
+        for (i = 0; i < nx; i++)
+            xadd(p, ld ? D(p, &p->vpool[o[0].vec + i]) : S(p, &p->vpool[o[1].vec + i], T_B32));
+    } else if (mod(m, "mma")) {
+        int kind = -1, vec = 0, bs = mod(m, "block_scale");
+        for (i = 1; i < m->n; i++) {
+            if (m->used[i])
+                continue;
+            if (!strncmp(m->tok[i], "kind::", 6)) {
+                const char *k = m->tok[i] + 6;
+                kind = streq(k, "f16") ? 0 : streq(k, "tf32") ? 1 : streq(k, "f8f6f4") ? 2 : streq(k, "mxf8f6f4") ? 3 : streq(k, "mxf4") ? 4 : streq(k, "mxf4nvf4") ? 5 : -2;
+                m->used[i] = 1;
+            } else if (!strncmp(m->tok[i], "scale_vec::", 11)) {
+                vec = atoi(m->tok[i] + 11);
+                m->used[i] = 1;
+            } else if (streq(m->tok[i], "block16") || streq(m->tok[i], "block32")) {
+                vec = -atoi(m->tok[i] + 5); /* the block of K a scale covers */
+                m->used[i] = 1;
+            } else if (streq(m->tok[i], "cta_group::1"))
+                m->used[i] = 1;
+        }
+        mn_done(p, m);
+        if (kind < 0 || (kind >= 3) != bs)
+            perr(p, "unsupported instruction %s", p->mn);
+        if (n != (bs ? 7 : 5))
+            nops(p, n, bs ? 7 : 5);
+        sub = T5_MMA;
+        xadd(p, kind);
+        xadd(p, vec);
+        tc5_addr(p, &o[0]);
+        xadd(p, S(p, &o[1], T_B64));
+        xadd(p, S(p, &o[2], T_B64));
+        xadd(p, S(p, &o[3], T_B32));
+        if (bs) {
+            tc5_addr(p, &o[4]);
+            tc5_addr(p, &o[5]);
+        } else {
+            xadd(p, NOSLOT), xadd(p, 0), xadd(p, NOSLOT), xadd(p, 0);
+        }
+        xadd(p, S(p, &o[bs ? 6 : 4], T_PRED));
+    } else if (mod(m, "cp")) {
+        int sh = mod(m, "128x128b") ? 1 : mod(m, "32x128b") && mod(m, "warpx4") ? 0 : -1;
+        mod(m, "cta_group::1");
+        mn_done(p, m);
+        if (sh < 0)
+            perr(p, "%s: only the 32x128b.warpx4 and 128x128b copies run on the CPU", p->mn);
+        nops(p, n, 2);
+        sub = T5_CP;
+        xadd(p, sh);
+        tc5_addr(p, &o[0]);
+        xadd(p, S(p, &o[1], T_B64));
+    } else if (mod(m, "commit")) {
+        for (i = 1; i < m->n; i++)
+            m->used[i] = 1;
+        if (n != 1 && n != 2)
+            nops(p, n, 1);
+        sub = T5_COMMIT;
+        tc5_addr(p, &o[0]);
+    } else
+        perr(p, "unsupported instruction %s", p->mn);
+    emit(p, OP_TC5, sub, dst, 0, 0, 0, x);
+}
+
 static void do_ldmatrix(P *p, Mn *m, Opd *o, int n)
 {
     int num, trans, t, i, shared;
@@ -2617,6 +2784,7 @@ static void label_ref(P *p, Opd *o, s32 ins)
     p->patches[p->npatch].ins = (u32)ins;
     p->patches[p->npatch].line = p->line;
     p->patches[p->npatch].xt = -1;
+    p->patches[p->npatch].sc = p->sc;
     p->npatch++;
 }
 
@@ -2952,6 +3120,8 @@ static void instruction(P *p, const char *w, s32 pred, int pneg)
         p->f->uses_sync = 1;
     } else if (streq(b, "mma"))
         do_mma(p, m, o, n);
+    else if (streq(b, "tcgen05") || streq(b, "mbarrier"))
+        do_tc5(p, m, o, n, b);
     else if (streq(b, "ldmatrix"))
         do_ldmatrix(p, m, o, n);
     else if (streq(b, "cp") && m->n > 1 && streq(m->tok[1], "async")) {
@@ -3063,10 +3233,17 @@ static void body(P *p)
             if (++p->depth >= 64)
                 perr(p, "blocks nested too deeply", 0);
             p->scope[p->depth] = 0;
+            {
+                Scp *y = (Scp *)aalloc(&p->tmp, sizeof *y);
+                y->up = p->sc;
+                p->sc = y;
+            }
             continue;
         }
         if (c == '}') {
             p->s++;
+            if (p->sc)
+                p->sc = p->sc->up;
             pop_scope(p);
             if (p->depth-- == 0)
                 return;
@@ -3142,8 +3319,9 @@ static void body(P *p)
             Label *q;
             p->s++;
             for (q = p->labels[h]; q; q = q->next)
-                if (q->len == n && memcmp(q->name, w, n) == 0)
+                if (q->len == n && q->sc == p->sc && memcmp(q->name, w, n) == 0)
                     perr(p, "the label %s is defined twice", w);
+            l->sc = p->sc;
             l->name = astrn(&p->tmp, w, n);
             l->len = n;
             l->at = (s32)p->ncode;
@@ -3230,9 +3408,15 @@ int mc_func_decode(McFunc *f)
         Patch *pa = &p->patches[i];
         Label *l;
         Ins *ins = &p->code[pa->ins];
-        for (l = p->labels[hashn(pa->name, pa->len) & 255]; l; l = l->next)
-            if (l->len == pa->len && memcmp(l->name, pa->name, pa->len) == 0)
+        Scp *sc = pa->sc;
+        for (;;) { /* the innermost block around the reference that has the label */
+            for (l = p->labels[hashn(pa->name, pa->len) & 255]; l; l = l->next)
+                if (l->len == pa->len && l->sc == sc && memcmp(l->name, pa->name, pa->len) == 0)
+                    break;
+            if (l || !sc)
                 break;
+            sc = sc->up;
+        }
         if (!l) {
             p->line = pa->line;
             perr(p, "undefined label %s", astrn(&p->tmp, pa->name, pa->len));

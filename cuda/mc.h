@@ -65,7 +65,8 @@ void mc_mma_hw(int on);
 #define MC_DEV_SM_MAJOR 8
 #define MC_DEV_SM_MINOR 6
 #define MC_DEV_NSM 82
-#define MC_DEV_MAX_SHARED 102400UL /* bytes of shared memory a block may ask for: more than this fails the launch */
+#define MC_DEV_MAX_SHARED 102400UL /* bytes of shared memory a block may ask for, as the device reports it */
+#define MC_DEV_MAX_SHARED_LAUNCH 232448UL /* what a launch may ask for (sm_100's 227 KB): more fails it */
 #define MC_DEV_MAX_THREADS 1024
 
 /* lock.c: every lock of the library. No-ops until there are host threads. */

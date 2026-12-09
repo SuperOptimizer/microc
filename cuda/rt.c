@@ -1279,7 +1279,8 @@ int mcuda_launch_check(void *func, const unsigned grid[3], const unsigned block[
         for (i = 0; i < 3; i++)
             if (block[i] != (reqntid[i] ? reqntid[i] : 1))
                 return cudaErrorInvalidValue; /* what the driver says today, not cudaErrorInvalidConfiguration */
-    if (shared_bytes > MC_DEV_MAX_SHARED || sshared > MC_DEV_MAX_SHARED - shared_bytes)
+    /* (a launch may ask for as much as sm_100 / sm_103 give a block, 227 KB, though the device says sm_120's 100 KB) */
+    if (shared_bytes > MC_DEV_MAX_SHARED_LAUNCH || sshared > MC_DEV_MAX_SHARED_LAUNCH - shared_bytes)
         return cudaErrorInvalidValue;
     return 0;
 }

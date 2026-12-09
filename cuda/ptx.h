@@ -214,7 +214,7 @@ struct McModule {
 };
 
 /* thread states */
-enum { TS_RUN, TS_BAR, TS_WSYNC, TS_EXIT };
+enum { TS_RUN, TS_BAR, TS_WSYNC, TS_EXIT, TS_SPIN /* an mbarrier wait that failed: runs again after the others */ };
 
 typedef struct CallRec {
     Ins *ip; /* the call instruction */
@@ -260,6 +260,8 @@ typedef struct Blk {
     u64 wsync_n, wsync_usec; /* MCUDA_STATS: warp-synchronous operations and the time in them, in mc_ticks() */
     int failed;
     Thr *cur;
+    u32 *tmem;     /* tcgen05: the tensor memory, 128 lanes x 512 columns of 32 bits (lane-major), made on first use */
+    u32 tmem_next; /* its columns allocated (tcgen05.alloc), from 0 */
     char msg[900];
 } Blk;
 
@@ -268,6 +270,7 @@ enum { RUN_PARK, RUN_EXIT, RUN_FAULT };
 
 /* ptxparse.c */
 int mc_func_decode(McFunc *f); /* 0, or -1 with mc_error() set */
+int mc_tc5(Blk *b, Thr *t, Ins *ip); /* OP_TC5 (ptxops.c); -1: a fault (mc_fault called) */
 int mc_module_init_data(McModule *m);
 void mc_set_error(const char *msg);
 int mc_tbits(int t);
@@ -338,8 +341,11 @@ enum {
     OP_LD8_S, OP_LD8S32_S, OP_LD8S64_S, OP_LD16_S, OP_LD16S32_S, OP_LD16S64_S, OP_LD32_S, OP_LD32S64_S, OP_LD64_S,
     OP_LDV_S, OP_ST8_S, OP_ST16_S, OP_ST32_S, OP_ST64_S, OP_STV_S,
     OP_ATOM, OP_ATOM_S, OP_CPASYNC, OP_CVTA_TO_SHARED, OP_CVTA_SHARED, OP_ISSPACEP,
+    OP_TC5, /* tcgen05 and mbarrier: the sub-operation in aux (T5_*, MB_*), its operands in xtra (ptxparse.c do_tc5) */
     OP_COUNT
 };
+
+enum { T5_ALLOC, T5_DEALLOC, T5_LD, T5_ST, T5_MMA, T5_CP, T5_COMMIT, MB_INIT, MB_ARRIVE, MB_EXPECT, MB_WAIT, MB_INVAL };
 
 /* comparison codes */
 enum {

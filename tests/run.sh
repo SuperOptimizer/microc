@@ -1,14 +1,119 @@
 #!/bin/sh
 # Test harness. usage: tests/run.sh path/to/mcc
+#   The files of tests/pp, tests/c (each with all its variants: plain, -flto, -Os, -O3, a profile), tests/c99 and
+#   tests/c89 are tested J at a time (default: the CPUs; J=1 one at a time), each file in a process of its own
+#   (tests/run.sh MCC --unit KIND FILE), its variants in turn. The counts are the same at any J; the failures are
+#   printed together at the end, sorted.
 MCC=$1
 OUT=build/test
 mkdir -p "$OUT"
+RES=$OUT/res # a file a unit: "ok" a line for each pass, "FAIL: ..." for each failure
 pass=0
 fail=0
 skipped=0
+U=main
 
-ok() { pass=$((pass + 1)); }
-bad() { fail=$((fail + 1)); echo "FAIL: $1"; }
+ok() { echo ok >>"$RES/$U"; }
+bad() { echo "FAIL: $1" >>"$RES/$U"; }
+
+# ---- the units: one file of a directory, each a section of the old serial run ----
+u_pp() {
+    src=$1
+    [ -f "$src" ] || return
+    name=$(basename "$src" .c)
+    "$MCC" -E "$src" >"$OUT/pp_$name.out" 2>&1
+    if cmp -s "$OUT/pp_$name.out" "tests/pp/$name.expect"; then ok; else bad "pp-$name"; fi
+}
+u_c() {
+    src=$1
+    [ -f "$src" ] || return
+    name=$(basename "$src" .c)
+    if ! "$MCC" -o "$OUT/$name" "$src" 2>"$OUT/$name.err"; then
+        bad "$name (compile)"; return
+    fi
+    { "$OUT/$name"; echo "exit $?"; } >"$OUT/$name.out" 2>/dev/null
+    if cmp -s "$OUT/$name.out" "tests/c/$name.expect"; then ok; else bad "$name (output)"; fi
+}
+u_c99() {
+    src=$1
+    [ -f "$src" ] || return
+    name=$(basename "$src" .c)
+    if ! "$MCC" -std=iso9899:1999 -o "$OUT/c99_$name" "$src" 2>"$OUT/c99_$name.err"; then
+        bad "c99-$name (compile)"; return
+    fi
+    { "$OUT/c99_$name"; echo "exit $?"; } >"$OUT/c99_$name.out" 2>/dev/null
+    if cmp -s "$OUT/c99_$name.out" "tests/c99/$name.expect"; then ok; else bad "c99-$name (output)"; fi
+}
+u_c89() {
+    src=$1
+    [ -f "$src" ] || return
+    name=$(basename "$src" .c)
+    if ! "$MCC" -std=gnu89 -w -o "$OUT/c89_$name" "$src" 2>"$OUT/c89_$name.err"; then
+        bad "c89-$name (compile)"; return
+    fi
+    { "$OUT/c89_$name"; echo "exit $?"; } >"$OUT/c89_$name.out" 2>/dev/null
+    if cmp -s "$OUT/c89_$name.out" "tests/c89/$name.expect"; then ok; else bad "c89-$name (output)"; fi
+}
+u_lto() {
+    src=$1
+    [ -f "$src" ] || return
+    name=$(basename "$src" .c)
+    if ! "$MCC" -flto -o "$OUT/${name}_lto" "$src" 2>"$OUT/$name.err"; then
+        bad "$name (lto compile)"; return
+    fi
+    { "$OUT/${name}_lto"; echo "exit $?"; } >"$OUT/${name}_lto.out" 2>/dev/null
+    if cmp -s "$OUT/${name}_lto.out" "tests/c/$name.expect"; then ok; else bad "$name (lto output)"; fi
+}
+u_os() {
+    src=$1
+    [ -f "$src" ] || return
+    name=$(basename "$src" .c)
+    if ! "$MCC" -Os -o "$OUT/${name}_os" "$src" 2>"$OUT/$name.err"; then
+        bad "$name (-Os compile)"; return
+    fi
+    { "$OUT/${name}_os"; echo "exit $?"; } >"$OUT/${name}_os.out" 2>/dev/null
+    if cmp -s "$OUT/${name}_os.out" "tests/c/$name.expect"; then ok; else bad "$name (-Os output)"; fi
+}
+u_o3() {
+    src=$1
+    [ -f "$src" ] || return
+    name=$(basename "$src" .c)
+    for flags in "-O3" "-O3 -flto" "-O3 -ffast-math"; do
+        if ! "$MCC" $flags -o "$OUT/${name}_o3" "$src" 2>"$OUT/$name.err"; then
+            bad "$name ($flags compile)"; continue
+        fi
+        { "$OUT/${name}_o3"; echo "exit $?"; } >"$OUT/${name}_o3.out" 2>/dev/null
+        if cmp -s "$OUT/${name}_o3.out" "tests/c/$name.expect"; then ok; else bad "$name ($flags output)"; fi
+    done
+}
+u_prof() {
+    src=$1
+    [ -f "$src" ] || return
+    name=$(basename "$src" .c)
+    rm -f "$OUT/$name.prof"
+    if ! "$MCC" -fprofile-generate -o "$OUT/${name}_pg" "$src" 2>"$OUT/$name.err"; then
+        bad "$name (profile-generate compile)"; return
+    fi
+    { MCC_PROFILE="$OUT/$name.prof" "$OUT/${name}_pg"; echo "exit $?"; } >"$OUT/${name}_pg.out" 2>/dev/null
+    if cmp -s "$OUT/${name}_pg.out" "tests/c/$name.expect"; then ok; else bad "$name (instrumented output)"; fi
+    [ -f "$OUT/$name.prof" ] || return # the program did not leave through exit
+    for flags in "" "-flto"; do
+        if ! "$MCC" $flags "-fprofile-use=$OUT/$name.prof" -o "$OUT/${name}_pu" "$src" 2>"$OUT/$name.err"; then
+            bad "$name (profile-use $flags compile)"; continue
+        fi
+        { "$OUT/${name}_pu"; echo "exit $?"; } >"$OUT/${name}_pu.out" 2>/dev/null
+        if cmp -s "$OUT/${name}_pu.out" "tests/c/$name.expect"; then ok; else bad "$name (profile-use $flags output)"; fi
+    done
+}
+# a C test: every variant
+u_call() { u_c "$1"; u_lto "$1"; u_os "$1"; u_o3 "$1"; u_prof "$1"; }
+if [ "${2:-}" = --unit ]; then
+    U=$3.$(basename "$4" .c)
+    u_$3 "$4"
+    exit 0
+fi
+rm -rf "$RES"
+mkdir -p "$RES"
 # skip COUNT what and why: tests that this machine cannot run are said and counted, never taken for passed
 skip() { n=$1; shift; skipped=$((skipped + n)); echo "SKIP: $*"; }
 # the Mach-O writer, mcc's Mach-O linker and the arm64 assembler are checked against an arm64 Mac's own tools
@@ -72,67 +177,22 @@ for src in tests/as/*.s; do
     if cmp -s "$OUT/as_$name.txt" "$OUT/as_$name.ref.txt"; then ok; else bad "as-$name"; fi
 done
 
-# --- Preprocessor: tests/pp/NAME.c with NAME.expect (verified against the host cpp) ---
-for src in tests/pp/*.c; do
-    [ -f "$src" ] || continue
-    name=$(basename "$src" .c)
-    "$MCC" -E "$src" >"$OUT/pp_$name.out" 2>&1
-    if cmp -s "$OUT/pp_$name.out" "tests/pp/$name.expect"; then ok; else bad "pp-$name"; fi
-done
+# --- Preprocessor (tests/pp/NAME.c with NAME.expect, verified against the host cpp), C execute tests (tests/c/NAME.c with
+# NAME.expect: stdout, then "exit N"; and each again with -flto, -Os, -O3 / -O3 -flto / -O3 -ffast-math, and with a profile:
+# instrumented, then rebuilt from the counts), the same in C99 mode (-std=iso9899:1999, tests/c99: what depends on the
+# standard) and in GNU C89 mode (-std=gnu89, tests/c89: what C99 and C23 took away): J at a time ---
+J=${J:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)}
+{
+    for s in tests/c/*.c; do [ -f "$s" ] && echo "call $s"; done
+    for s in tests/pp/*.c; do [ -f "$s" ] && echo "pp $s"; done
+    for s in tests/c99/*.c; do [ -f "$s" ] && echo "c99 $s"; done
+    for s in tests/c89/*.c; do [ -f "$s" ] && echo "c89 $s"; done
+} | xargs -P "$J" -L 1 sh "$0" "$MCC" --unit
 
-# --- C execute tests: tests/c/NAME.c with NAME.expect (stdout, then "exit N") ---
-for src in tests/c/*.c; do
-    [ -f "$src" ] || continue
-    name=$(basename "$src" .c)
-    if ! "$MCC" -o "$OUT/$name" "$src" 2>"$OUT/$name.err"; then
-        bad "$name (compile)"; continue
-    fi
-    { "$OUT/$name"; echo "exit $?"; } >"$OUT/$name.out" 2>/dev/null
-    if cmp -s "$OUT/$name.out" "tests/c/$name.expect"; then ok; else bad "$name (output)"; fi
-done
 
-# --- the same in C99 mode, -std=iso9899:1999: tests/c99/NAME.c, for what depends on the standard ---
-for src in tests/c99/*.c; do
-    [ -f "$src" ] || continue
-    name=$(basename "$src" .c)
-    if ! "$MCC" -std=iso9899:1999 -o "$OUT/c99_$name" "$src" 2>"$OUT/c99_$name.err"; then
-        bad "c99-$name (compile)"; continue
-    fi
-    { "$OUT/c99_$name"; echo "exit $?"; } >"$OUT/c99_$name.out" 2>/dev/null
-    if cmp -s "$OUT/c99_$name.out" "tests/c99/$name.expect"; then ok; else bad "c99-$name (output)"; fi
-done
 
-# --- and in GNU C89 mode, -std=gnu89: tests/c89/NAME.c, for what C99 and C23 took away ---
-for src in tests/c89/*.c; do
-    [ -f "$src" ] || continue
-    name=$(basename "$src" .c)
-    if ! "$MCC" -std=gnu89 -w -o "$OUT/c89_$name" "$src" 2>"$OUT/c89_$name.err"; then
-        bad "c89-$name (compile)"; continue
-    fi
-    { "$OUT/c89_$name"; echo "exit $?"; } >"$OUT/c89_$name.out" 2>/dev/null
-    if cmp -s "$OUT/c89_$name.out" "tests/c89/$name.expect"; then ok; else bad "c89-$name (output)"; fi
-done
 
-# --- Link-time optimisation: every C test again, then several files at once ---
-for src in tests/c/*.c; do
-    [ -f "$src" ] || continue
-    name=$(basename "$src" .c)
-    if ! "$MCC" -flto -o "$OUT/${name}_lto" "$src" 2>"$OUT/$name.err"; then
-        bad "$name (lto compile)"; continue
-    fi
-    { "$OUT/${name}_lto"; echo "exit $?"; } >"$OUT/${name}_lto.out" 2>/dev/null
-    if cmp -s "$OUT/${name}_lto.out" "tests/c/$name.expect"; then ok; else bad "$name (lto output)"; fi
-done
-# --- Every C test again, optimised for size ---
-for src in tests/c/*.c; do
-    [ -f "$src" ] || continue
-    name=$(basename "$src" .c)
-    if ! "$MCC" -Os -o "$OUT/${name}_os" "$src" 2>"$OUT/$name.err"; then
-        bad "$name (-Os compile)"; continue
-    fi
-    { "$OUT/${name}_os"; echo "exit $?"; } >"$OUT/${name}_os.out" 2>/dev/null
-    if cmp -s "$OUT/${name}_os.out" "tests/c/$name.expect"; then ok; else bad "$name (-Os output)"; fi
-done
+# --- Link-time optimisation: several files at once ---
 # --- Sums of products rounded once (fmadd), and switches without jump tables ---
 for t in "fma -ffp-contract=fast" "switch -fno-jump-tables"; do
     name=${t%% *}; flags=${t#* }
@@ -142,37 +202,6 @@ for t in "fma -ffp-contract=fast" "switch -fno-jump-tables"; do
     else
         bad "$name ($flags compile)"
     fi
-done
-# --- Every C test again at -O3 (vectorisation, more optimisation rounds) ---
-for src in tests/c/*.c; do
-    [ -f "$src" ] || continue
-    name=$(basename "$src" .c)
-    for flags in "-O3" "-O3 -flto" "-O3 -ffast-math"; do
-        if ! "$MCC" $flags -o "$OUT/${name}_o3" "$src" 2>"$OUT/$name.err"; then
-            bad "$name ($flags compile)"; continue
-        fi
-        { "$OUT/${name}_o3"; echo "exit $?"; } >"$OUT/${name}_o3.out" 2>/dev/null
-        if cmp -s "$OUT/${name}_o3.out" "tests/c/$name.expect"; then ok; else bad "$name ($flags output)"; fi
-    done
-done
-# --- Every C test again with a profile: instrumented, then rebuilt from the counts ---
-for src in tests/c/*.c; do
-    [ -f "$src" ] || continue
-    name=$(basename "$src" .c)
-    rm -f "$OUT/$name.prof"
-    if ! "$MCC" -fprofile-generate -o "$OUT/${name}_pg" "$src" 2>"$OUT/$name.err"; then
-        bad "$name (profile-generate compile)"; continue
-    fi
-    { MCC_PROFILE="$OUT/$name.prof" "$OUT/${name}_pg"; echo "exit $?"; } >"$OUT/${name}_pg.out" 2>/dev/null
-    if cmp -s "$OUT/${name}_pg.out" "tests/c/$name.expect"; then ok; else bad "$name (instrumented output)"; fi
-    [ -f "$OUT/$name.prof" ] || continue # the program did not leave through exit
-    for flags in "" "-flto"; do
-        if ! "$MCC" $flags "-fprofile-use=$OUT/$name.prof" -o "$OUT/${name}_pu" "$src" 2>"$OUT/$name.err"; then
-            bad "$name (profile-use $flags compile)"; continue
-        fi
-        { "$OUT/${name}_pu"; echo "exit $?"; } >"$OUT/${name}_pu.out" 2>/dev/null
-        if cmp -s "$OUT/${name}_pu.out" "tests/c/$name.expect"; then ok; else bad "$name (profile-use $flags output)"; fi
-    done
 done
 if [ -d tests/lto ]; then
     # in one go
@@ -203,5 +232,8 @@ if [ -d tests/lto ]; then
     if nm "$OUT/lto1" | grep -q unused; then bad "lto (dead functions kept)"; else ok; fi
 fi
 
+cat "$RES"/* | grep '^FAIL' | sort
+pass=$(cat "$RES"/* | grep -c '^ok$')
+fail=$(cat "$RES"/* | grep -c '^FAIL')
 echo "$pass passed, $fail failed, $skipped skipped"
 [ "$fail" = 0 ]

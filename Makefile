@@ -26,6 +26,8 @@ libc: $(LIBC)
 $(LIBC): $(MCC) $(LIBC_SRC) mklibc.sh
 	@sh mklibc.sh $(MCC) build/stage0
 
+# The tests: tests/run.sh and tests/std.sh run theirs J at a time (default the CPUs; make test J=1: one at a time), 35 s
+# for what took 5-6 min one at a time (x86-64, 24 threads)
 test: $(MCC) $(LIBC)
 	@sh tests/run.sh build/stage$(STAGE)/mcc
 	@sh tests/std.sh build/stage$(STAGE)/mcc

@@ -26,27 +26,49 @@ while read -r line; do
 done < $D/behave.expect
 
 words="inline restrict asm typeof typeof_unqual bool true false nullptr constexpr alignas alignof static_assert thread_local _Bool _Alignof _Static_assert _Generic _Noreturn _Thread_local _Atomic"
-kw() { # kw FLAGS...: the words that are identifiers
+kw() { # kw ID FLAGS...: the words that are identifiers (ID: its files' name, the calls run side by side)
+    id=$1; shift
     got=
     for w in $words; do
-        printf 'int %s = 1;\nint main(void) { return %s - 1; }\n' $w $w > $T/k.c
-        if "$MCC" "$@" -w -fsyntax-only $T/k.c > /dev/null 2>&1; then got="$got $w"; fi
+        printf 'int %s = 1;\nint main(void) { return %s - 1; }\n' $w $w > $T/k$id.c
+        if "$MCC" "$@" -w -fsyntax-only $T/k$id.c > /dev/null 2>&1; then got="$got $w"; fi
     done
     echo "$got"
 }
+# (the standards side by side, J at a time: default the CPUs)
+J=${J:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)}
+n=0
 while read -r line; do
-    m=${line%% *}; m=${m%:}
-    is "keywords -std=$m" "$m:$(kw -std=$m)" "$line"
+    m=${line%% *}; m=${m%:}; n=$((n + 1))
+    { echo "$m:$(kw $n -std=$m)" > $T/kw$n; } &
+    [ $((n % J)) = 0 ] && wait
+done < $D/keywords.expect
+{ echo "gnu23:$(kw nostd)" > $T/kwnostd; } &
+{ echo "c89:$(kw ansi -ansi)" > $T/kwansi; } &
+wait
+n=0
+while read -r line; do
+    m=${line%% *}; m=${m%:}; n=$((n + 1))
+    is "keywords -std=$m" "$(cat $T/kw$n)" "$line"
 done < $D/keywords.expect
 # (no -std: gnu23)
-is "keywords with no -std (gnu23)" "gnu23:$(kw)" "$(grep '^gnu23:' $D/keywords.expect)"
+is "keywords with no -std (gnu23)" "$(cat $T/kwnostd)" "$(grep '^gnu23:' $D/keywords.expect)"
 printf '#if __STDC_VERSION__ != 202311L || defined __STRICT_ANSI__\n#error not gnu23\n#endif\nint main(void) { bool b = true; return !b; }\n' > $T/d.c
 if "$MCC" -fsyntax-only $T/d.c 2> $T/err; then ok; else bad "no -std is not gnu23: $(head -n 1 $T/err)"; fi
-is "keywords -ansi (c89)" "c89:$(kw -ansi)" "$(grep '^c89:' $D/keywords.expect)"
+is "keywords -ansi (c89)" "$(cat $T/kwansi)" "$(grep '^c89:' $D/keywords.expect)"
 
+i=0
 while read -r n m want; do
-    if "$MCC" -std=$m -w -o $T/acc $D/$n.c > /dev/null 2>&1; then $T/acc > /dev/null; got=$?; [ $got = 0 ] && got=ok; else got=err; fi
-    is "$n.c -std=$m" "$got" "$want"
+    i=$((i + 1))
+    { if "$MCC" -std=$m -w -o $T/acc$i $D/$n.c > /dev/null 2>&1; then $T/acc$i > /dev/null; got=$?; [ $got = 0 ] && got=ok; else got=err; fi
+      echo $got > $T/acc$i.got; } &
+    [ $((i % J)) = 0 ] && wait
+done < $D/accept.expect
+wait
+i=0
+while read -r n m want; do
+    i=$((i + 1))
+    is "$n.c -std=$m" "$(cat $T/acc$i.got)" "$want"
 done < $D/accept.expect
 
 "$MCC" -std=c24 -fsyntax-only $D/behave.c > $T/out 2>&1

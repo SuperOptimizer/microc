@@ -71,13 +71,14 @@ struct sass_enum {
 };
 
 /* The tables of the target: sm_120 (sasstab.c, from sm120.def) by default; sass_set_sm selects another. One table
-   serves sm_80, sm_86 and sm_89 (sasstab89.c, from sm89.def; docs/sass-ampere-ada.md). */
+   serves sm_80, sm_86 and sm_89 (sasstab89.c, from sm89.def; docs/sass-ampere-ada.md), one sm_100 / sm_103
+   (sasstab103.c, from sm103.def; docs/sass-sm103.md). */
 extern const struct sass_class *sass_classes;
 extern int sass_nclasses;
 extern const struct sass_enum *sass_enums;
-extern const struct sass_class sass120_classes[], sass89_classes[];
-extern const int sass120_nclasses, sass89_nclasses;
-extern const struct sass_enum sass120_enums[], sass89_enums[];
+extern const struct sass_class sass120_classes[], sass89_classes[], sass103_classes[];
+extern const int sass120_nclasses, sass89_nclasses, sass103_nclasses;
+extern const struct sass_enum sass120_enums[], sass89_enums[], sass103_enums[];
 /* the target: 120 (also sm_120a), 89, 86 or 80, and its tables; 0 and nothing changes for anything else */
 extern int sass_sm;
 int sass_set_sm(int sm);

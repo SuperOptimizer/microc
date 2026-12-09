@@ -226,6 +226,9 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
     long (*gslot0)(const char *) = px_isel_gslot;
     static const unsigned char compat[] = {0x02, 0x09, 0x01, 0x00, 0x02, 0x02, 0x01, 0x00, 0x03, 0x0d, 0x01, 0x01, 0x03, 0x07, 0x01, 0x01,
                                            0x02, 0x03, 0x00, 0x00, 0x04, 0x0b, 0x08, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+    /* (sm_100 / sm_103: what ptxas writes there for most kernels: no attribute 7, 0 in 0xb's eight bytes) */
+    static const unsigned char compat10x[] = {0x02, 0x09, 0x01, 0x00, 0x02, 0x02, 0x01, 0x00, 0x03, 0x0d, 0x01, 0x01, 0x02, 0x03, 0x00, 0x00,
+                                              0x04, 0x0b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
     static const char tool[] = "mcc px", descr[] = "microc sass/px_elf.c", build[] = "";
     /* (sm_80 .. sm_89: what ptxas writes for them differs in the machine's number, the place of the parameters
        (0x160), no shared memory reserved below the variables, no .nv.compat, and a few attributes) */
@@ -494,7 +497,7 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
         putn(b, 0x85, 4);
     }
     if (compat_s)
-        put(&e.s[compat_s].d, compat, sizeof compat);
+        put(&e.s[compat_s].d, SASS_SM10X ? compat10x : compat, SASS_SM10X ? sizeof compat10x : sizeof compat);
     for (i = 1; i <= 4; i++) {
         putn(&e.s[cg].d, 0, 4);
         putn(&e.s[cg].d, (u64)(unsigned)-i, 4);
@@ -747,7 +750,7 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
     putn(&o, 0, 8);
     putn(&o, phoff, 8);
     putn(&o, shoff, 8);
-    putn(&o, sm8x ? 0x06000004u | (unsigned)sass_sm << 8 : 0x06007802u, 4);
+    putn(&o, sm8x ? 0x06000004u | (unsigned)sass_sm << 8 : 0x06000002u | (unsigned)sass_sm << 8, 4);
     putn(&o, 64, 2);
     putn(&o, 56, 2);
     putn(&o, 0, 2); /* (the number of segments: below) */

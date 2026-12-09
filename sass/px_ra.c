@@ -18,8 +18,8 @@
 
 #define NREG 255
 #define NPRED 7
-/* (those given out: sm_8x keeps P6 for px_sm8x.c, which makes a 64-bit sum or compare of two instructions) */
-#define NPRED_USE (SASS_SM8X ? 6 : NPRED)
+/* (those given out: sm_8x and sm_10x keep P6 for px_sm8x.c, which makes a 64-bit sum or compare of two instructions) */
+#define NPRED_USE (SASS_SM8X || SASS_SM10X ? 6 : NPRED)
 
 static int ends_block(const struct px_minsn *mi)
 {

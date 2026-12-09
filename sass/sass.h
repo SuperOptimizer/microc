@@ -79,7 +79,7 @@ extern const struct sass_enum *sass_enums;
 extern const struct sass_class sass120_classes[], sass89_classes[], sass103_classes[];
 extern const int sass120_nclasses, sass89_nclasses, sass103_nclasses;
 extern const struct sass_enum sass120_enums[], sass89_enums[], sass103_enums[];
-/* the target: 120 (also sm_120a), 89, 86 or 80, and its tables; 0 and nothing changes for anything else */
+/* the target: 120 (also sm_120a), 103 (100..109), 89, 86 or 80, and its tables; 0 and nothing changes for anything else */
 extern int sass_sm;
 int sass_set_sm(int sm);
 /* The tables alone (the target stays): px selects and allocates registers for every target in sm_120's
@@ -87,6 +87,9 @@ int sass_set_sm(int sm);
 int sass_tab(int sm);
 /* Ampere / Ada: the 128-bit encoding of Volta, no desc[] operands, no LDCU, no 64-bit integer ALU */
 #define SASS_SM8X (sass_sm < 90)
+/* B200 / B300 (docs/sass-sm103.md): sm_120's ABI, but no 64-bit integer ALU (IADD, IADD.64, ISETP.S64, SEL.64):
+   px_sm8x.c translates what sm_103's table does not take */
+#define SASS_SM10X (sass_sm >= 100 && sass_sm < 110)
 
 struct sass_insn {
     int cls; /* index into sass_classes, or -1: unknown, carried as raw words */

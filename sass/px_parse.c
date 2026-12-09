@@ -449,6 +449,15 @@ static void opnd(struct ps *s)
         } else
             o->sym = str(s, a, n);
         offset(s, o);
+        /* ([tensor map, {coordinates}] of cp.async.bulk.tensor: the map as an address, the coordinates as a
+           vector, the operand after it) */
+        if (peek(s) == ',') {
+            s->p++;
+            if (peek(s) != '{')
+                fail(s, "a vector expected after the address");
+            else
+                opnds(s, '}', PX_O_VEC);
+        }
         expect(s, ']');
         return;
     }

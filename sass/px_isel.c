@@ -1266,6 +1266,346 @@ static int *fusion(const struct px_func *f)
     return fz;
 }
 
+/* ---- sm_100 / sm_103: the tensor memory and its matrix products (tcgen05), as ptxas writes them for sm_103a
+ * (docs/sass-sm103.md, section 4). What one thread issues for the warp (mma, commit, cp) goes through a loop
+ * over the threads that reach it, ELECT choosing one each time, its operands broadcast into uniform registers
+ * (R2UR.BROADCAST): the loop runs once where one thread issues, as in nwc's kernels. Their uniform registers
+ * are UR64 .. UR73, which nothing else here names (px_ra's go up to UR62, px_selur's down from it, UR79 a warp
+ * reduction's); the instruction holds scoreboard counter 1 until it has read them, and nothing writes them
+ * again before. ---- */
+
+/* operand k, an address [r] or [r+c], into a register (c added) */
+static struct val t5_addr(struct is *s, const struct px_stmt *st, int k)
+{
+    const struct px_opnd *a = arg(s, st, k);
+    struct val r;
+    if (!a || a->kind != PX_O_MEM || a->reg < 0) {
+        fail(s, "tcgen05: an address that is not a register", st);
+        return I(0);
+    }
+    if (!a->off)
+        return R(s->rb + a->reg);
+    r = R(newv(s, PX_R_B32));
+    E(s, "IADD @0, $1, $2", 3, r, R(s->rb + a->reg), I((px_u64)a->off & 0xffffffffUL));
+    return r;
+}
+
+/* the loop's head: p0 (true in every thread that is here), its label; *p1 the elected thread */
+static int t5_loop(struct is *s, struct val *p0, struct val *p1)
+{
+    int l = s->o->nlab++;
+    struct px_minsn *mi;
+    *p0 = R(newv(s, PX_R_PRED));
+    *p1 = R(newv(s, PX_R_PRED));
+    E(s, "PLOP3.LUT @0, PT, PT, PT, PT, 0x80, 0x8", 1, *p0);
+    /* (p1 written before the loop too: the guarded ELECT alone would keep it alive from the kernel's start) */
+    E(s, "PLOP3.LUT @0, PT, PT, PT, PT, 0x8, 0x80", 1, *p1);
+    mi = newi(s), mi->label = l;
+    mi = E(s, "ELECT @0, URZ, PT", 1, *p1);
+    mi->guard = p0->v;
+    return l;
+}
+
+/* a broadcast into uniform register u from the elected thread */
+static void t5_bc(struct is *s, struct val p1, int u, const char *part, struct val v)
+{
+    char f[64];
+    struct px_minsn *mi;
+    sprintf(f, "R2UR.BROADCAST UR%d, $0%s", u, part);
+    mi = E(s, f, 1, v);
+    mi->guard = p1.v;
+}
+
+/* the loop's end: the elected thread is done; the instruction (text, counter 1 held until it has read its
+   uniform registers) and the branch back while a thread is left */
+static void t5_end(struct is *s, struct val p0, struct val p1, int l, const char *insn)
+{
+    struct px_minsn *mi;
+    char f[200];
+    mi = E(s, "PLOP3.LUT @0, PT, $1, PT, PT, 0x8, 0x80", 2, p0, p1);
+    mi->guard = p1.v;
+    E(s, "PLOP3.LUT @0, PT, PT, PT, PT, 0x8, 0x80", 1, p1);
+    sprintf(f, "%s %%r1", insn);
+    E(s, f, 0);
+    E(s, "NOP %b1", 0);
+    mi = E(s, "BRA.U.ANY", 0), mi->target = l, mi->guard = p0.v;
+}
+
+static int sel_tc5(struct is *s, const struct px_stmt *st, int na)
+{
+    const char *n = st->name;
+    struct px_minsn *mi;
+    struct val p0, p1;
+    int l;
+    if (strncmp(n, "tcgen05.", 8) && strncmp(n, "cp.async.bulk.", 14) && strcmp(n, "fence.proxy.async.shared::cta") &&
+        strcmp(n, "mbarrier.arrive.shared::cta.b64") && strcmp(n, "mbarrier.expect_tx.shared::cta.b64"))
+        return 0;
+    /* (sm_10x only: elsewhere what was selected before stays as it was) */
+    if (!SASS_SM10X)
+        return 0;
+    if (st->guard) {
+        fail(s, "tcgen05 under a guard: not selected yet", st);
+        return 1;
+    }
+    if (!strcmp(n, "tcgen05.fence::before_thread_sync") || !strcmp(n, "tcgen05.fence::after_thread_sync") ||
+        !strcmp(n, "tcgen05.wait::ld.sync.aligned") || !strcmp(n, "tcgen05.wait::st.sync.aligned"))
+        return 1; /* (nothing of their own: ptxas has none; the loads below are waited for where they are) */
+    if (!strcmp(n, "fence.proxy.async.shared::cta") && na == 0) {
+        E(s, "MEMBAR.ALL.CTA %r1", 0);
+        E(s, "FENCE.VIEW.ASYNC.S %b1 %w1", 0);
+        E(s, "NOP %b1", 0);
+        return 1;
+    }
+    if (!strcmp(n, "mbarrier.arrive.shared::cta.b64") && na == 2) {
+        /* (the state it returns is not kept: "_") */
+        E(s, "SYNCS.ARRIVE.TRANS64.A1T0 RZ, [$0+URZ], RZ %r1", 1, t5_addr(s, st, 1));
+        E(s, "NOP %b1", 0);
+        return 1;
+    }
+    if (!strcmp(n, "tcgen05.alloc.cta_group::1.sync.aligned.shared::cta.b32") && na == 2) {
+        /* one thread of the warp: the columns / 32 in UR64, a place for them found (and waited for: NANOSLEEP)
+           into UR65, its column written to the shared word */
+        struct val pe = R(newv(s, PX_R_PRED)), nc = R(newv(s, PX_R_B32)), c = R(newv(s, PX_R_B32)), ad = t5_addr(s, st, 0);
+        int again = s->o->nlab++, done = s->o->nlab++, skip = s->o->nlab++;
+        E(s, "ELECT @0, URZ, PT", 1, pe);
+        mi = E(s, "BRA", 0), mi->target = skip, mi->guard = pe.v, mi->gneg = 1;
+        if (isimm(s, st, 1))
+            E(s, "MOV @0, $1", 2, nc, I(V(s, st, 1).imm >> 5));
+        else
+            E(s, "SHF.R.U32.HI @0, RZ, 0x5, $1", 2, nc, V(s, st, 1));
+        E(s, "R2UR UR64, $0", 1, nc);
+        mi = newi(s), mi->label = again;
+        E(s, "DEPBAR.LE SB0, 0x36", 0);
+        E(s, "UTCATOMSWS.FIND_AND_SET.ALIGN UP0, UR65, UR64 %w1", 0);
+        E(s, "NOP %b1", 0);
+        mi = E(s, "BRA.U UP0,", 0), mi->target = done, mi->fall = 1;
+        E(s, "NANOSLEEP 0x64", 0);
+        mi = E(s, "BRA", 0), mi->target = again;
+        mi = newi(s), mi->label = done;
+        E(s, "MOV @0, UR65", 1, c);
+        E(s, "SHF.L.U32 @0, $0, 0x5, RZ", 1, c);
+        E(s, "STS [$0], $1", 2, ad, c);
+        mi = newi(s), mi->label = skip;
+        E(s, "WARPSYNC.ALL", 0);
+        return 1;
+    }
+    if (!strcmp(n, "tcgen05.relinquish_alloc_permit.cta_group::1.sync.aligned") && na == 0) {
+        E(s, "UVIRTCOUNT.DEALLOC.SMPOOL 0x80", 0);
+        return 1;
+    }
+    if (!strcmp(n, "tcgen05.dealloc.cta_group::1.sync.aligned.b32") && na == 2) {
+        /* the columns' bits ((1 << columns / 32) - 1 at column / 32) cleared, from one thread */
+        struct val pe = R(newv(s, PX_R_PRED)), nc = R(newv(s, PX_R_B32)), m = R(newv(s, PX_R_B32)), col = R(newv(s, PX_R_B32));
+        if (isimm(s, st, 1))
+            E(s, "MOV @0, $1", 2, nc, I(V(s, st, 1).imm >> 5));
+        else
+            E(s, "SHF.R.U32.HI @0, RZ, 0x5, $1", 2, nc, V(s, st, 1));
+        E(s, "MOV @0, 0xffffffff", 1, m);
+        E(s, "SHF.L.U32 @0, $0, $1, RZ", 2, m, nc);
+        E(s, "LOP3.LUT @0, RZ, $0, RZ, 0x33, !PT", 1, m);
+        E(s, "LOP3.LUT @0, $1, 0xffff, RZ, 0xc0, !PT", 2, col, VR(s, st, 0, PX_R_B32));
+        E(s, "SHF.R.U32.HI @0, RZ, 0x5, $0", 1, col);
+        E(s, "SHF.L.U32 @0, $0, $1, RZ", 2, m, col);
+        E(s, "LOP3.LUT @0, RZ, $0, RZ, 0x33, !PT", 1, m);
+        E(s, "WARPSYNC.ALL", 0);
+        E(s, "ELECT @0, URZ, PT", 1, pe);
+        mi = E(s, "R2UR.BROADCAST UR64, $0", 1, m);
+        mi->guard = pe.v;
+        E(s, "UTCATOMSWS.AND URZ, UR64 %r1", 0);
+        E(s, "NOP %b1", 0);
+        return 1;
+    }
+    if (!strncmp(n, "tcgen05.mma.cta_group::1.kind::", 31) && (na == 5 || na == 7)) {
+        /* [d], a's descriptor, b's, the instruction's, ([a's scales], [b's scales],) whether d is added to */
+        const char *k = n + 31, *mn = 0;
+        struct val pen;
+        int mx = na == 7;
+        if (!mx && !strcmp(k, "f16"))
+            mn = "UTCHMMA";
+        else if (!mx && !strcmp(k, "f8f6f4"))
+            mn = "UTCQMMA";
+        else if (mx && !strcmp(k, "mxf4nvf4.block_scale.scale_vec::4X"))
+            mn = "UTCOMMA.BLOCK16";
+        else if (mx && !strcmp(k, "mxf8f6f4.block_scale.scale_vec::1X"))
+            mn = "UTCQMMA";
+        else if (mx && !strcmp(k, "mxf4.block_scale.scale_vec::2X"))
+            mn = "UTCOMMA";
+        if (!mn || arg(s, st, 1)->kind != PX_O_REG || arg(s, st, 2)->kind != PX_O_REG) {
+            fail(s, "tcgen05.mma of a kind not selected yet", st);
+            return 1;
+        }
+        pen = V(s, st, na - 1);
+        l = t5_loop(s, &p0, &p1);
+        if (pen.kind == 1)
+            E(s, pen.imm ? "VOTEU.ANY UP0, PT" : "VOTEU.ANY UP0, !PT", 0);
+        else
+            E(s, "VOTEU.ANY UP0, $0", 1, pen);
+        E(s, "UMOV UR70, URZ", 0);
+        t5_bc(s, p1, 64, "", V(s, st, 1));
+        t5_bc(s, p1, 65, "h", V(s, st, 1));
+        t5_bc(s, p1, 66, "", V(s, st, 2));
+        t5_bc(s, p1, 67, "h", V(s, st, 2));
+        t5_bc(s, p1, 68, "", t5_addr(s, st, 0));
+        t5_bc(s, p1, 71, "", VR(s, st, 3, PX_R_B32));
+        if (mx) {
+            t5_bc(s, p1, 72, "", t5_addr(s, st, 4));
+            t5_bc(s, p1, 73, "", t5_addr(s, st, 5));
+        }
+        {
+            char f[160];
+            sprintf(f, "%s gdesc[UR64], gdesc[UR66], tmem[UR68], tmem[UR70], idesc[UR71], %sUP0", mn, mx ? "tmem[UR72], " : "");
+            t5_end(s, p0, p1, l, f);
+        }
+        return 1;
+    }
+    if (!strcmp(n, "tcgen05.commit.cta_group::1.mbarrier::arrive::one.shared::cluster.b64") && na == 1) {
+        struct val ad = t5_addr(s, st, 0);
+        l = t5_loop(s, &p0, &p1);
+        t5_bc(s, p1, 68, "", ad);
+        t5_end(s, p0, p1, l, "UTCBAR [UR68], URZ");
+        return 1;
+    }
+    if (!strcmp(n, "tcgen05.cp.cta_group::1.32x128b.warpx4") && na == 2 && arg(s, st, 1)->kind == PX_O_REG) {
+        struct val ad = t5_addr(s, st, 0);
+        l = t5_loop(s, &p0, &p1);
+        t5_bc(s, p1, 68, "", ad);
+        t5_bc(s, p1, 64, "", V(s, st, 1));
+        t5_bc(s, p1, 65, "h", V(s, st, 1));
+        t5_end(s, p0, p1, l, "UTCCP.T.S.4x32dp128bit tmem[UR68], gdesc[UR64]");
+        return 1;
+    }
+    if (!strncmp(n, "tcgen05.ld.sync.aligned.32x32b.x", 32) && !strcmp(n + strspn(n + 32, "0123456789") + 32, ".b32") && na == 2) {
+        /* x4 at a time (px's registers come four together at most), the address the same in the warp */
+        const struct px_opnd *vec = arg(s, st, 0), *a = arg(s, st, 1);
+        int nr = atoi(n + 32), j, q;
+        static const char *const out4[] = {"MOV @0, $1", "MOV @0, $1x", "MOV @0, $1y", "MOV @0, $1z"};
+        struct val parts[32];
+        if (!vec || vec->kind != PX_O_VEC || vec->n != nr || nr % 4 || nr > 128 || !a || a->kind != PX_O_MEM || a->reg < 0) {
+            fail(s, "tcgen05.ld of a shape not selected yet", st);
+            return 1;
+        }
+        for (j = 1; j <= nr; j++)
+            if (vec[j].kind != PX_O_REG) {
+                fail(s, "tcgen05.ld into what is not a register", st);
+                return 1;
+            }
+        E(s, "R2UR UR69, $0", 1, R(s->rb + a->reg));
+        for (j = 0; j < nr / 4; j++) {
+            char f[80];
+            long off = a->off + 4 * j;
+            parts[j] = R(newv(s, PX_R_B128));
+            if (off)
+                sprintf(f, "LDTM.x4 @0, tmem[UR69+0x%lx] %%w1", off);
+            else
+                sprintf(f, "LDTM.x4 @0, tmem[UR69] %%w1");
+            E(s, f, 1, parts[j]);
+        }
+        E(s, "NOP %b1", 0);
+        for (j = 0; j < nr / 4; j++)
+            for (q = 0; q < 4; q++)
+                E(s, out4[q], 2, R(s->rb + vec[1 + 4 * j + q].reg), parts[j]);
+        return 1;
+    }
+    if (!strcmp(n, "mbarrier.expect_tx.shared::cta.b64") && na == 2) {
+        /* (bytes expected, no arrival) */
+        E(s, "SYNCS.ARRIVE.TRANS64.RED.A0TR RZ, [$0+URZ], $1 %r1", 2, t5_addr(s, st, 0), VR(s, st, 1, PX_R_B32));
+        E(s, "NOP %b1", 0);
+        return 1;
+    }
+    /* The tensor memory accelerator (TMA) and the bulk copies, from one thread as the products above: UR64 the
+       shared address, then (loads) the barrier's, then the coordinates; UR74 the tensor map's (global) address.
+       commit_group is UTMACMDFLUSH, which holds counter 1 until the group is done (the table has DEPBAR on SB0 and SB1 only; SB0 is cp.async's); wait_group n waits for it. */
+    if (!strncmp(n, "cp.async.bulk.tensor.", 21) && n[21] >= '1' && n[21] <= '5' && !strncmp(n + 22, "d.", 2)) {
+        const char *r = n + 24;
+        int dim = n[21] - '0', ld = !strncmp(r, "shared::cluster.global.", 23), j;
+        const struct px_opnd *map = arg(s, st, ld ? 1 : 0), *cv = arg(s, st, ld ? 2 : 1);
+        char f[80];
+        struct val sm, mb;
+        if (ld)
+            r += 23;
+        else if (!strncmp(r, "global.shared::cta.", 19))
+            r += 19;
+        else
+            r = "?";
+        if (!strncmp(r, "tile.", 5))
+            r += 5;
+        if (strcmp(r, ld ? "mbarrier::complete_tx::bytes" : "bulk_group") || na != (ld ? 4 : 3) || !map || map->kind != PX_O_MEM ||
+            map->reg < 0 || map->off || !cv || cv->kind != PX_O_VEC || cv->n != dim) {
+            fail(s, "cp.async.bulk.tensor of a kind not selected yet", st);
+            return 1;
+        }
+        for (j = 1; j <= dim; j++)
+            if (cv[j].kind != PX_O_REG && cv[j].kind != PX_O_IMM) {
+                fail(s, "cp.async.bulk.tensor: a coordinate that is not a register", st);
+                return 1;
+            }
+        sm = t5_addr(s, st, ld ? 0 : 2);
+        mb = ld ? t5_addr(s, st, 3) : I(0);
+        {
+            struct val cr[5];
+            for (j = 0; j < dim; j++) {
+                if (cv[j + 1].kind == PX_O_IMM) {
+                    cr[j] = R(newv(s, PX_R_B32));
+                    E(s, "MOV @0, $1", 2, cr[j], I(cv[j + 1].v & 0xffffffffUL));
+                } else
+                    cr[j] = R(s->rb + cv[j + 1].reg);
+            }
+            l = t5_loop(s, &p0, &p1);
+            t5_bc(s, p1, 64, "", sm);
+            if (ld)
+                t5_bc(s, p1, 65, "", mb);
+            for (j = 0; j < dim; j++)
+                t5_bc(s, p1, 65 + ld + j, "", cr[j]);
+            t5_bc(s, p1, 74, "", R(s->rb + map->reg));
+            t5_bc(s, p1, 75, "h", R(s->rb + map->reg));
+        }
+        sprintf(f, "%s.%dD [UR64], [UR74]", ld ? "UTMALDG" : "UTMASTG", dim);
+        t5_end(s, p0, p1, l, f);
+        return 1;
+    }
+    if ((!strcmp(n, "cp.async.bulk.shared::cluster.global.mbarrier::complete_tx::bytes") && na == 4) ||
+        (!strcmp(n, "cp.async.bulk.global.shared::cta.bulk_group") && na == 3)) {
+        /* [shared], [global], bytes, [barrier] / [global], [shared], bytes: the bytes / 16 in UR72 */
+        int ld = n[14] == 's';
+        const struct px_opnd *g = arg(s, st, ld ? 1 : 0);
+        struct val sm = t5_addr(s, st, ld ? 0 : 1), mb = ld ? t5_addr(s, st, 3) : I(0), sz = R(newv(s, PX_R_B32));
+        if (!g || g->kind != PX_O_MEM || g->reg < 0 || g->off) {
+            fail(s, "cp.async.bulk: a global address that is not a register", st);
+            return 1;
+        }
+        if (isimm(s, st, 2))
+            E(s, "MOV @0, $1", 2, sz, I((V(s, st, 2).imm >> 4) & 0xffff));
+        else {
+            E(s, "SHF.R.U32.HI @0, RZ, 0x4, $1", 2, sz, V(s, st, 2));
+            E(s, "LOP3.LUT @0, $0, 0xffff, RZ, 0xc0, !PT", 1, sz);
+        }
+        l = t5_loop(s, &p0, &p1);
+        t5_bc(s, p1, 64, "", sm);
+        if (ld)
+            t5_bc(s, p1, 65, "", mb);
+        t5_bc(s, p1, 72, "", sz);
+        t5_bc(s, p1, 74, "", R(s->rb + g->reg));
+        t5_bc(s, p1, 75, "h", R(s->rb + g->reg));
+        t5_end(s, p0, p1, l, ld ? "UBLKCP.S.G [UR64], [UR74], UR72" : "UBLKCP.G.S [UR74], [UR64], UR72");
+        return 1;
+    }
+    if (!strcmp(n, "cp.async.bulk.commit_group") && na == 0) {
+        E(s, "UTMACMDFLUSH %r1", 0);
+        return 1;
+    }
+    if ((!strcmp(n, "cp.async.bulk.wait_group") || !strcmp(n, "cp.async.bulk.wait_group.read")) && na == 1 && isimm(s, st, 0) &&
+        V(s, st, 0).imm < 63) {
+        char f[40];
+        sprintf(f, "DEPBAR.LE SB1, 0x%x", (unsigned)V(s, st, 0).imm);
+        E(s, f, 0);
+        if (n[24] != '.')
+            E(s, "CCTL.IVALL", 0);
+        return 1;
+    }
+    fail(s, "tcgen05: a statement not selected yet", st);
+    return 1;
+}
+
 static void sel(struct is *s, const struct px_stmt *st)
 {
     struct opw o;
@@ -3363,6 +3703,8 @@ static void sel(struct is *s, const struct px_stmt *st)
             return;
         }
     }
+    if (sel_tc5(s, st, na))
+        return;
     /* The barriers that count arrivals and bytes (mbarrier): 8 bytes of shared memory, their address in a
        register (it may be another block's, and differ from thread to thread), for the one that sets it in UR8. Each of these instructions is named in the kernel's attributes (px_elf.c). */
     if (!strncmp(st->name, "mbarrier.", 9) && !st->guard && na >= 2) {

@@ -126,6 +126,10 @@ int px_print(const struct px_func *f, const struct px_stmt *s, char *buf);
    call, and the sources that include this read the environment through it. */
 #include <stdlib.h>
 const char *px_getenv(const char *name);
+/* (px_super.c's switches for one compile, ahead of the environment; px_env_gen counts their changes) */
+void px_env_set(const char *name, const char *val);
+void px_env_clear(void);
+extern int px_env_gen;
 #ifndef PX_GETENV_ITSELF
 #define getenv px_getenv
 #endif

@@ -64,6 +64,8 @@ struct HwMemcpy2D { /* CUDA_MEMCPY2D */
     X(MemFreeHost, "cuMemFreeHost", (void *)) \
     X(MemAllocManaged, "cuMemAllocManaged", (CUdeviceptr *, size_t, unsigned)) \
     X(MemGetInfo, "cuMemGetInfo_v2", (size_t *, size_t *)) \
+    X(MemGetAddressRange, "cuMemGetAddressRange_v2", (CUdeviceptr *, size_t *, CUdeviceptr)) \
+    X(StreamIsCapturing, "cuStreamIsCapturing", (CUhandle, int *)) \
     X(MemHostRegister, "cuMemHostRegister_v2", (void *, size_t, unsigned)) \
     X(MemHostUnregister, "cuMemHostUnregister", (void *)) \
     X(MemHostGetDevicePointer, "cuMemHostGetDevicePointer_v2", (CUdeviceptr *, void *, unsigned)) \

@@ -6,11 +6,11 @@
      amdtool info              the GPUs the KFD shows */
 #include "gcn.h"
 #include "kfd.h"
+#include "pg.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-int gcn_parse(const struct gcn_target *t, const char *line, struct gmi *m, int (*label)(void *, const char *), void *ctx, const char **err);
 
 struct labs {
     char name[64][32];
@@ -276,8 +276,33 @@ static int cmd_info(void)
     return 0;
 }
 
+/* amdtool ptx GFXV FILE...: compiles the kernels of PTX texts (PG_LIST=1: the code) */
+static int cmd_ptx(unsigned gfxv, char **files, int n)
+{
+    struct gcn_target t;
+    struct pg_program p;
+    char why[256];
+    const char **texts = (const char **)calloc((size_t)n + 1, sizeof(char *));
+    int i;
+    if (!gcn_target_of(gfxv, &t))
+        return fprintf(stderr, "amdtool: no target %u\n", gfxv), 1;
+    for (i = 0; i < n; i++)
+        if (!(texts[i] = slurp(files[i])))
+            return fprintf(stderr, "amdtool: no %s\n", files[i]), 1;
+    if (!pg_compile(&t, texts, n, &p, why)) {
+        fprintf(stderr, "amdtool: %s\n", why);
+        return 1;
+    }
+    for (i = 0; i < p.nk; i++)
+        printf("%s: %d bytes, %d VGPRs, lds %u, frame %u, kernarg %u+%u\n", p.k[i].name, p.k[i].size - 256, p.k[i].nvgpr, p.k[i].lds, p.k[i].frame, p.k[i].hidden, 56);
+    pg_free(&p);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc >= 4 && !strcmp(argv[1], "ptx"))
+        return cmd_ptx((unsigned)atoi(argv[2]), argv + 3, argc - 3);
     atexit(amd_close);
     if (argc >= 3 && !strcmp(argv[1], "enc"))
         return cmd_enc(argv[2], argc > 3 ? argv[3] : 0);

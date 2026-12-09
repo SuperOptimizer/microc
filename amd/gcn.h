@@ -3,7 +3,7 @@
 #ifndef AMD_GCN_H
 #define AMD_GCN_H
 
-enum { GF_SOP2, GF_SOPK, GF_SOP1, GF_SOPC, GF_SOPP, GF_SMEM, GF_VOP2, GF_VOP1, GF_VOPC, GF_VOP3, GF_VOP3B, GF_VOP3P, GF_DS, GF_GLOBAL };
+enum { GF_SOP2, GF_SOPK, GF_SOP1, GF_SOPC, GF_SOPP, GF_SMEM, GF_VOP2, GF_VOP1, GF_VOPC, GF_VOP3, GF_VOP3B, GF_VOP3P, GF_DS, GF_GLOBAL, GF_FLAT, GF_MUBUF };
 
 #define G(fmt, name, a, b, c, d, na, nb, nc, nd) G_##name,
 enum { G_NONE = 0,
@@ -56,10 +56,10 @@ extern const struct gcn_opinfo gcn_ops[G_COUNT];
 #define GR_ISV(r) ((r) >= 256 && (r) < 512)
 #define GR_ISS(r) ((r) >= 0 && (r) < 128)
 /* virtual registers (gcn_isel / gcn_ra) */
-#define GR_VV(n) (0x10000 + (n)) /* a virtual VGPR (of 1, 2, 4 ... dwords: the operand's width) */
-#define GR_VS(n) (0x40000 + (n)) /* a virtual SGPR */
-#define GR_ISVV(r) ((r) >= 0x10000 && (r) < 0x40000)
-#define GR_ISVS(r) ((r) >= 0x40000 && (r) < 0x70000)
+#define GR_VV(n) (0x100000 + (n)) /* a virtual VGPR (of 1, 2, 4 ... dwords: the operand's width) */
+#define GR_VS(n) (0x4000000 + (n)) /* a virtual SGPR */
+#define GR_ISVV(r) ((r) >= 0x100000 && (r) < 0x4000000)
+#define GR_ISVS(r) ((r) >= 0x4000000 && (r) < 0x7000000)
 #define GR_NONE (-1)
 
 struct gmi {
@@ -79,6 +79,9 @@ struct gmi {
 int gcn_encode(const struct gcn_target *t, const struct gmi *mi, unsigned *w);
 /* The instruction in the assembler's syntax (LLVM's), for listings and the check against an assembler. */
 int gcn_print(const struct gcn_target *t, const struct gmi *mi, char *buf, int cap);
+
+/* gcn_parse.c: one line of assembler text into mi (labels: their numbers from label()); 0, or -1 and *err */
+int gcn_parse(const struct gcn_target *t, const char *line, struct gmi *m, int (*label)(void *, const char *), void *ctx, const char **err);
 
 /* gcn_asm.c: a sequence of instructions with G_LABEL places into code: branches resolved, s_code_end padding.
    Returns the bytes written into *code (malloc'ed). */

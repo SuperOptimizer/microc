@@ -159,6 +159,20 @@ int gcn_encode(const struct gcn_target *t, const struct gmi *m, unsigned *w)
                (m->ns > 1 && m->s[1] >= 0 ? (unsigned)m->s[1] & 255 : 0) << 8 | ((unsigned)m->s[0] & 255);
         n = 2;
         break;
+    case GF_FLAT: /* (the GLOBAL encoding, segment 0, no scalar base; no offset: gfx10's flat offsets are not used) */
+        if (t->fam == GFX11)
+            w[0] = 0xDC000000u | (unsigned)op << 18 | (unsigned)m->dlc << 13 | (unsigned)m->slc << 15 | (unsigned)m->glc << 14;
+        else
+            w[0] = 0xDC000000u | (unsigned)op << 18 | (unsigned)m->slc << 17 | (unsigned)m->glc << 16 | (unsigned)m->dlc << 12;
+        w[1] = (m->nd ? d0 & 255 : 0) << 24 | (unsigned)(t->fam == GFX11 ? 124 : GR_NULL) << 16 |
+               (m->ns > 1 && m->s[1] >= 0 ? (unsigned)m->s[1] & 255 : 0) << 8 | ((unsigned)m->s[0] & 255);
+        n = 2;
+        break;
+    case GF_MUBUF: /* (only the cache invalidations, which have no operands) */
+        w[0] = 0xE0000000u | (unsigned)op << 18;
+        w[1] = 0;
+        n = 2;
+        break;
     default:
         return -1;
     }
@@ -176,9 +190,9 @@ static int preg(char *b, int r, int wd, unsigned lit)
     if (r >= 0 && r <= 105)
         return wd > 1 ? sprintf(b, "s[%d:%d]", r, r + wd - 1) : sprintf(b, "s%d", r);
     if (GR_ISVV(r))
-        return sprintf(b, "V%d%s", r - 0x10000, wd > 1 ? "w" : "");
+        return sprintf(b, "%%v%d.%d%s", (r - GR_VV(0)) / 4, (r - GR_VV(0)) % 4, wd > 1 ? "w" : "");
     if (GR_ISVS(r))
-        return sprintf(b, "S%d%s", r - 0x40000, wd > 1 ? "w" : "");
+        return sprintf(b, "%%s%d.%d%s", (r - GR_VS(0)) / 4, (r - GR_VS(0)) % 4, wd > 1 ? "w" : "");
     switch (r) {
     case GR_VCC: return sprintf(b, wd > 1 ? "vcc" : "vcc_lo");
     case GR_VCC_HI: return sprintf(b, "vcc_hi");

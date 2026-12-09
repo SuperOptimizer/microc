@@ -10,12 +10,12 @@ TARGETS = [('gfx10', 'gfx1030'), ('gfx11', 'gfx1100'), ('gfx12', 'gfx1200'), ('g
 # where the opcode is in the first dword, by target family and format: (shift, bits)
 FIELDS = {
     'gfx10': dict(SOP2=(23, 7), SOPK=(23, 5), SOP1=(8, 8), SOPC=(16, 7), SOPP=(16, 7), SMEM=(18, 8), VOP2=(25, 6),
-                  VOP1=(9, 8), VOPC=(17, 8), VOP3=(16, 10), VOP3B=(16, 10), VOP3P=(16, 7), DS=(18, 8), GLOBAL=(18, 7)),
+                  VOP1=(9, 8), VOPC=(17, 8), VOP3=(16, 10), VOP3B=(16, 10), VOP3P=(16, 7), DS=(18, 8), GLOBAL=(18, 7), FLAT=(18, 7), MUBUF=(18, 7)),
     'gfx942': dict(SOP2=(23, 7), SOPK=(23, 5), SOP1=(8, 8), SOPC=(16, 7), SOPP=(16, 7), SMEM=(18, 8), VOP2=(25, 6),
-                   VOP1=(9, 8), VOPC=(17, 8), VOP3=(16, 10), VOP3B=(16, 10), VOP3P=(16, 7), DS=(17, 8), GLOBAL=(18, 7)),
+                   VOP1=(9, 8), VOPC=(17, 8), VOP3=(16, 10), VOP3B=(16, 10), VOP3P=(16, 7), DS=(17, 8), GLOBAL=(18, 7), FLAT=(18, 7), MUBUF=(18, 7)),
 }
 FIELDS['gfx11'] = dict(FIELDS['gfx10'])
-FIELDS['gfx12'] = dict(FIELDS['gfx10'], SMEM=(13, 6), GLOBAL=(14, 8))
+FIELDS['gfx12'] = dict(FIELDS['gfx10'], SMEM=(13, 6), GLOBAL=(14, 8), FLAT=(14, 8))
 
 RENAME11 = [
     (r'^s_load_dwordx16\b', 's_load_b512'), (r'^s_load_dwordx8\b', 's_load_b256'), (r'^s_load_dwordx4\b', 's_load_b128'),
@@ -85,8 +85,13 @@ def variants(fam, text):
     out = [text]
     t = text
     if fam in ('gfx11', 'gfx12'):
+        fl = t.startswith('flat_')
+        if fl:
+            t = 'global_' + t[5:]
         for a, b in RENAME11:
             t = re.sub(a, b, t)
+        if fl:
+            t = 'flat_' + t[7:]
         out.append(t)
     if fam == 'gfx12':
         for a, b in RENAME12:

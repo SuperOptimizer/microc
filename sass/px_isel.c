@@ -11082,14 +11082,18 @@ static void cleanup(struct px_mfunc *o)
                 /* (what only computes values of the stretch alone - written whole before anything of the
                    stretch reads them, read by nothing after it nor by the other arm before that writes
                    them - needs no guard: it then waits for no predicate. PX_IFCGUARDALL: guarded too) */
-                int free_ = !px_isel_safe && !noguard0 && cl_pure(mi) && mi->nop > 0, ndf = 0, y;
+                int free_ = !px_isel_safe && !noguard0 && cl_pure(mi) && mi->nop > 0, ndf = 0, y, nested;
                 for (y = 0; y < nst; y++)
                     if (std_[y] == ia[arm][x] || stp[y] == mi->guard)
                         break;
-                if (y < nst)
-                    continue; /* (one of the guards of their own, or what makes one: below) */
+                /* (one of the guards of their own, or what makes one: below. Its whole writes, 4, an earlier
+                   if-conversion's - both arms of that one wrote the value - stay whole only where this one's test
+                   holds for them too: else what a write before them in the first arm left is lost where their
+                   guard is false. The fp8 attention's "@P0 LDS r; @P2 MOV r, 0; @P1 LDS r": the MOV's whole write
+                   left r free between the first two, and another value took it) */
+                nested = y < nst;
                 for (k = 0; k < mi->nop; k++)
-                    if (mi->op[k].def) {
+                    if (mi->op[k].def && (!nested || mi->op[k].def == 4)) {
                         int v = mi->op[k].v, wd = cl_width(o->vkind[v]), u, y, z, firstv = 1, mine = 1, livej = 0, other = 1, oread = 0, od = mi->op[k].def;
                         ndf++;
                         for (y = 0; y <= x && firstv; y++)
@@ -11110,11 +11114,18 @@ static void cleanup(struct px_mfunc *o)
                             if (in[(size_t)blk[join] * w + (u >> 5)] >> (u & 31) & 1)
                                 livej = 1;
                         }
+                        if (nested) {
+                            if (!(firstv && mine && (!livej || (arm == 0 && other))))
+                                mi->op[k].def = 1;
+                            continue;
+                        }
                         if (firstv && mine && (!livej || (arm == 0 && other)))
                             mi->op[k].def = 4;
                         if (!(firstv && mine && !livej && !oread && mi->op[k].def == 4 && od == 1) || mi->op[k].half)
                             free_ = 0;
                     }
+                if (nested)
+                    continue;
                 if (free_ && ndf) {
                     for (k = 0; k < mi->nop; k++)
                         if (mi->op[k].def == 4)

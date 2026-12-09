@@ -992,6 +992,7 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
            cheapest to clear go to memory, or this one if it is cheaper (uses for the length alive). */
         struct sg *sg = 0, *g2;
         int rlast[260], rhi = 0, ragap = ra_gap0 ? 0 : getenv("PX_RAGAP") ? atoi(getenv("PX_RAGAP")) : 24;
+        int noaccpref = getenv("PX_NOACCPREF") != 0;
         int nsg = 0, capsg = 0, *end = (int *)malloc((size_t)(3 * nv + 3) * sizeof(int)), *lst = 0, capl = 0, *six = end + nv + 1, *sct = six + nv + 1, nl, npl = 2 * ni + 2;
         int *map = (int *)malloc((size_t)(nv + 1) * sizeof(int)), nord = 0, x, y, fail = 0;
         size_t W = ((size_t)npl + 63) / 64;
@@ -1256,6 +1257,24 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
                         ;
                     if (q == wd)
                         r = o->phys[src];
+                }
+                /* (the register of a source the instruction that makes it reads for the last time, the last one first: an
+                   accumulator stays where it was - FFMA c, a, b, c - as ptxas keeps it. Taken lowest free, a matrix product's
+                   accumulators walked through the registers, and the quads of its LDS.128 found no aligned room: ssl_heads'
+                   FMA GEMM had 82 registers for ptxas's 64, two blocks a multiprocessor for four. PX_NOACCPREF) */
+                if (r < 0 && wd == 1 && src < 0 && ord[i].s / 2 < ni && !noaccpref) {
+                    const struct px_minsn *dm = &o->i[ord[i].s / 2];
+                    for (q = dm->nop; q-- > 0 && r < 0;) {
+                        int u = dm->op[q].v, pu;
+                        if (dm->op[q].def || u < 0 || dm->op[q].half)
+                            continue;
+                        u = map[u];
+                        if (u == v || width(o->vkind[u]) != 1 || o->vkind[u] == PX_R_PRED)
+                            continue;
+                        pu = o->phys[u];
+                        if (pu >= 2 && pu < nreg && !VBUSY(pu))
+                            r = pu;
+                    }
                 }
                 /* Of the registers in use so far that are free for it: the lowest one that nothing has held
                    for ragap places before it begins, or else the one free the longest - a register written

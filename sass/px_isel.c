@@ -118,7 +118,10 @@ int px_isel_ffma(const struct px_func *f)
             bar |= !strncmp(f->st[k].name, "bar.sync", 8) || !strncmp(f->st[k].name, "barrier.sync", 12);
         }
     last = f;
-    v = k == f->nst && nf >= 512 && bar && !getenv("PX_NOFFMALS");
+    /* (or 64 with the block's threads stated, which hold the list scheduler to the registers of as many blocks as order 3
+       has: ssl_heads' f32 GEMM, 128 FMAs a tile, its four staging loads one after the other's store in order 3 - 31 ms,
+       16 so, ptxas 13) */
+    v = k == f->nst && (nf >= 512 || (nf >= 64 && f->maxntid[0])) && bar && !getenv("PX_NOFFMALS");
     return v;
 }
 int px_isel_schedv(const struct px_func *f)

@@ -13,7 +13,7 @@
 CC ?= cc
 CFLAGS = -std=c89 -pedantic -Wall -Wextra -Werror -O2
 
-SRC = sasstool.c sass.c sasstab.c cubin.c pass.c roles.c flow.c sched.c schedtab.c pxpass.c px_parse.c px_isel.c px_ra.c px_asm.c px_cc.c px_elf.c sasstab89.c schedtab89.c px_sm8x.c px_super.c sasstab103.c
+SRC = sasstool.c sass.c sasstab.c cubin.c pass.c roles.c flow.c sched.c schedtab.c pxpass.c px_parse.c px_isel.c px_ra.c px_asm.c px_cc.c px_elf.c sasstab89.c schedtab89.c px_sm8x.c px_super.c sasstab103.c schedtab103.c
 sasstool: $(SRC) sass.h cubin.h pass.h roles.h eiattr.h px.h px_isel.h px_asm.h px_cc.h sched.h px_sm8x.h px_super.h
 	$(CC) $(CFLAGS) -o $@ $(SRC)
 

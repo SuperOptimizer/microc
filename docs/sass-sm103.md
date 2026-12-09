@@ -29,6 +29,13 @@ has a table of its own (260 classes), derived like sm_89's (**confirmed**):
 
 `sass_set_sm(100..109)` selects the table (sass.c); the run time takes `sasstab103.c` through `cuda/hw/sx_sasstab103.c`.
 
+## 1a. The scheduler's table (`schedtab103.c`)
+
+`SASS_SM=103 sasstool lat` over the same 2,294 cubins: 1,061 keys, 49,525 pairs (sm_120's: from 781 cubins). `ss_tab(100..109)`
+selects it (sched.c keeps what it worked out from each of the three tables); compiler and run time take it through
+`src/sx_schedtab103.c` and `cuda/hw/sx_schedtab103.c` (and `src/sx_sasstab103.c`, which the compiler needs since sass.c
+names sm_103's tables).
+
 ## 2. What sm_103 has that sm_120 does not (the forms ptxas uses for nwc's tcgen05 kernels and the probes)
 
 | PTX | SASS |
@@ -49,6 +56,6 @@ has a table of its own (260 classes), derived like sm_89's (**confirmed**):
 
 ## 3. Next
 
-Stage 2 and 3 for sm_103: the scheduler's table from ptxas's cubins (`SASS_SM=103 sasstool lat`), the ABI (bank 0
+Stage 2 and 3 for sm_103: the ABI (bank 0
 layout, compared with sm_120's), px's selection of the statements above, and `mcuda` taking compute capability 10.x
 (cuda/hw/sass.c), measured against ptxas on the B300, with every refusal logged.

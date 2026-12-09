@@ -3837,6 +3837,25 @@ int opt_dev_cleanup(Func *fn)
                 IR_OPS(f, i, ops, nops);
                 if (!nops)
                     continue;
+                /* (one side decided is enough for and / or of an integer: x & 0, x | 0. A guard (row < M && k < K)
+                   whose row a range already put past M is "0 & (k < K)": papyrus' GEMM of one row kept the loads of
+                   its 127 others, 3720 instructions and 226 registers where ptxas has 936 and 40) */
+                if ((i->op == OP_AND || i->op == OP_OR) && nops == 2 && i->ty != IT_F32 && i->ty != IT_F64) {
+                    u32 a0 = ir_resolve(f, ops[0]), a1 = ir_resolve(f, ops[1]);
+                    int c0 = ir_is_const(f, a0, &c), z0 = c0 && c == 0, z1;
+                    u64 c1v;
+                    z1 = ir_is_const(f, a1, &c1v) && c1v == 0;
+                    r = 0;
+                    if (i->op == OP_AND && (z0 || z1))
+                        r = z0 ? a0 : a1;
+                    else if (i->op == OP_OR && (z0 || z1))
+                        r = z0 ? a1 : a0;
+                    if (r && f->ins[r].ty == i->ty && r != v) {
+                        ir_replace(f, v, r);
+                        changed = 1;
+                        continue;
+                    }
+                }
                 for (o = 0; o < nops; o++)
                     if (!ir_is_const(f, ir_resolve(f, ops[o]), &c))
                         break;

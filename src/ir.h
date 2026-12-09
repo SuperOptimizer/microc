@@ -136,6 +136,7 @@ typedef struct AsmStmt {
     u64 clobbers; /* registers */
     u32 loc;
     u8 dev;       /* CUDA: PTX, from a device function; where host code holds it, it traps */
+    u8 pure;      /* device code: not volatile, outputs, no memory operand or clobber: unread, it goes (opt_dce) */
 } AsmStmt;
 
 extern AsmStmt *asm_stmts; /* parse.c */

@@ -12806,8 +12806,11 @@ static void asm_statement(int top)
     u64 clobbers = 0;
     int part = 0;
 
-    while (tok.kind == KW(KW_VOLATILE) || tok.kind == KW(KW_INLINE) || tok.kind == KW(KW_GOTO))
+    int vol = 0, memclob = 0;
+    while (tok.kind == KW(KW_VOLATILE) || tok.kind == KW(KW_INLINE) || tok.kind == KW(KW_GOTO)) {
+        vol |= tok.kind != KW(KW_INLINE);
         next();
+    }
     expect(T_LPAREN);
     memset(&b, 0, sizeof b);
     if (tok.kind != T_STR)
@@ -12826,6 +12829,7 @@ static void asm_statement(int top)
                     error_at(tok.loc, "expected the name of a clobbered register");
                 memset(&c, 0, sizeof c);
                 string_literal(&c);
+                memclob |= !strcmp((char *)c.p, "memory");
                 r = opt_arch == ARCH_X64 ? x64_asm_reg((char *)c.p) : asm_reg((char *)c.p);
                 if (r >= 0)
                     clobbers |= (u64)1 << r;
@@ -12970,6 +12974,17 @@ static void asm_statement(int top)
     st->clobbers = clobbers;
     st->loc = loc;
     st->dev = (u8)(cur_fn_dev != 0);
+    /* (a matrix product nothing reads - a GEMM tile's rows past the matrix's end, their stores decided away - goes, as
+       ptxas drops it: papyrus' GEMM of one row kept 32 mma.sync for ptxas's 4. MCC_NOASMDCE) */
+    st->pure = 0;
+    if (st->dev && !vol && !memclob && !getenv("MCC_NOASMDCE")) {
+        for (k = 0; k < nops && ops[k].kind != 'm'; k++)
+            ;
+        if (k == nops)
+            for (k = 0; k < nops; k++)
+                if (ops[k].out)
+                    st->pure = 1;
+    }
     call = ir_call(F, IT_VOID, ir_const(F, IT_I64, nasm_stmts++), args, nargs, nargs, IF_ASM);
     for (k = 0; k < nops; k++)
         if (ops[k].kind == 'r' && ops[k].out) {

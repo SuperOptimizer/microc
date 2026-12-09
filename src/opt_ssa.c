@@ -1667,6 +1667,16 @@ int opt_split(Func *f)
 
 /* ---- dead code elimination ---- */
 
+/* inline assembly whose statement is pure (AsmStmt.pure): alive only through an OP_ASMOUT that is read */
+static int dce_pure_asm(Func *f, u32 v)
+{
+    Ins *i = &f->ins[v];
+    u64 idx;
+    if (!(i->flags & IF_ASM) || !asm_stmts || !ir_is_const(f, i->c, &idx))
+        return 0;
+    return asm_stmts[idx].pure;
+}
+
 void opt_dce(Func *f)
 {
     u8 *live = (u8 *)xmalloc(f->nins);
@@ -1683,7 +1693,7 @@ void opt_dce(Func *f)
             int op = f->ins[v].op;
             /* (a pure library call, IF_PURE, is only what it returns: unread, it goes. MCC_NOPUREDCE: it stays) */
             if (op == OP_STORE ||
-                (op == OP_CALL && (!(f->ins[v].flags & IF_PURE) || (f->ins[v].flags & (IF_SRET | IF_ASM | IF_ATOMIC | IF_ALLOCA)) ||
+                (op == OP_CALL && !dce_pure_asm(f, v) && (!(f->ins[v].flags & IF_PURE) || (f->ins[v].flags & (IF_SRET | IF_ASM | IF_ATOMIC | IF_ALLOCA)) ||
                                    nopuredce)) ||
                 op == OP_MEMCPY || op == OP_MEMZERO || op == OP_PARAM || op == OP_VSTORE || op == OP_ASSUME ||
                 (op == OP_XI && (f->ins[v].flags & XI_EFFECT))) {

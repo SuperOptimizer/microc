@@ -1058,8 +1058,50 @@ static const struct {
     {"cuStreamCreate", (Fn)cuStreamCreate},
     {"cuStreamDestroy", (Fn)cuStreamDestroy},
     {"cuStreamSynchronize", (Fn)cuStreamSynchronize},
-    {"cuStreamQuery", (Fn)cuStreamQuery}
+    {"cuStreamQuery", (Fn)cuStreamQuery},
+    {"cuTensorMapEncodeTiled", (Fn)cuTensorMapEncodeTiled}
 };
+
+/* A tiled tensor map, checked as NVIDIA's driver checks it (the address 16-byte aligned, the strides multiples of 16,
+   the box at most 256 an edge, its innermost edge within the swizzle's span), in our own layout (mc.h McTmap) */
+CUresult cuTensorMapEncodeTiled(CUtensorMap *tm, CUtensorMapDataType dt, unsigned int rank, void *g,
+                                const unsigned long long *dim, const unsigned long long *str, const unsigned int *box,
+                                const unsigned int *es, CUtensorMapInterleave il, CUtensorMapSwizzle sw,
+                                CUtensorMapL2promotion l2, CUtensorMapFloatOOBfill fill)
+{
+    static const u8 esz[] = {1, 2, 4, 4, 8, 8, 2, 4, 8, 2, 4, 4, 4};
+    McTmap m;
+    unsigned i;
+    (void)l2;
+    if (!tm || !g || !dim || !box || !es || rank < 1 || rank > 5 || (unsigned)dt > 12 || il != CU_TENSOR_MAP_INTERLEAVE_NONE ||
+        (unsigned)sw > 3 || ((u64)g & 15) || (rank > 1 && !str))
+        return CUDA_ERROR_INVALID_VALUE;
+    memset(&m, 0, sizeof m);
+    m.magic = MC_TMAP_MAGIC;
+    m.rank = rank;
+    m.esz = esz[dt];
+    m.dtype = dt;
+    m.swz = sw ? 16u << sw : 0;
+    m.nanfill = fill == CU_TENSOR_MAP_FLOAT_OOB_FILL_NAN_REQUEST_ZERO_FMA;
+    m.g = (u64)g;
+    m.str[0] = m.esz;
+    for (i = 0; i < rank; i++) {
+        if (!dim[i] || dim[i] >= (1ULL << 32) || !box[i] || box[i] > 256 || !es[i] || es[i] > 8)
+            return CUDA_ERROR_INVALID_VALUE;
+        if (i && (str[i - 1] % 16 || str[i - 1] >= 1ULL << 40))
+            return CUDA_ERROR_INVALID_VALUE;
+        m.dim[i] = (u32)dim[i];
+        if (i)
+            m.str[i] = str[i - 1];
+        m.box[i] = box[i];
+        m.estr[i] = (u8)es[i];
+    }
+    if ((box[0] * m.esz) % 16 || (m.swz && box[0] * m.esz > m.swz))
+        return CUDA_ERROR_INVALID_VALUE;
+    memset(tm, 0, sizeof *tm);
+    memcpy(tm, &m, sizeof m);
+    return CUDA_SUCCESS;
+}
 
 /* The run time hands out driver functions after it has initialised the driver and made the device's
    primary context current, as NVIDIA's does; so the functions work without cuInit and cuCtxCreate. */

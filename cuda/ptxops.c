@@ -2113,7 +2113,7 @@ int mc_builtin_call(Blk *b, Thr *t, int id, Ins *ip)
     return 0;
 }
 
-/* ---- tcgen05 and mbarrier (ptxparse.c do_tc5): every asynchronous operation is done when it is issued ---- */
+/* ---- tcgen05, mbarrier and TMA (ptxparse.c do_tc5): every asynchronous operation is done when it is issued ---- */
 
 /* the block's shared memory at a shared-window offset or a generic address of it; 0 outside */
 static u8 *tc5_sh(Blk *b, u64 a, u64 n)
@@ -2124,14 +2124,84 @@ static u8 *tc5_sh(Blk *b, u64 a, u64 n)
         return (u8 *)a;
     return 0;
 }
-/* an mbarrier (our own layout of its 64 bits: arrivals pending 0..19, expected 20..39, the phase 63) */
-static void mb_arrive(u64 *w, u32 cnt)
+/* an mbarrier (our own layout of its 64 bits: arrivals pending 0..19, expected 20..39, the transaction bytes pending
+   40..61 (signed: a copy may complete before its bytes are expected), the phase 63). Its phase completes when no
+   arrival and no byte is pending. */
+static void mb_update(u64 *w, u32 cnt, s64 tx)
 {
     u64 v = *w, pend = v & 0xfffff, exp = v >> 20 & 0xfffff;
+    s64 t = (s64)(v << 2) >> 42; /* bits 40..61, sign-extended */
     pend = pend > cnt ? pend - cnt : 0;
-    if (!pend)
+    t += tx;
+    if (!pend && !t)
         v ^= 1ULL << 63, pend = exp;
-    *w = (v & ~0xfffffULL) | pend;
+    *w = (v & (1ULL << 63)) | (u64)(t & 0x3fffff) << 40 | exp << 20 | pend;
+}
+static void mb_arrive(u64 *w, u32 cnt)
+{
+    mb_update(w, cnt, 0);
+}
+/* a shared address (a window offset or a generic address of the block's shared memory) as a window offset */
+static u64 tc5_off(Blk *b, u64 a)
+{
+    return a >= (u64)b->shared && a < (u64)b->shared + b->shared_size ? a - (u64)b->shared : a;
+}
+/* cp.async.bulk.tensor: the box at coordinates c of tensor map m between global memory and shared memory at window
+   offset so (dense, the innermost dimension first, its 16-byte pieces swizzled as the map says). Loads fill outside
+   the tensor with zeros (NaN with the map's NaN fill); stores leave it. The box's bytes, or -1 for a bad address. */
+static s64 tma_copy(Blk *b, const McTmap *m, u64 so, const s32 *c, int ld)
+{
+    u32 n[5] = {1, 1, 1, 1, 1}, j[5] = {0, 0, 0, 0, 0}, i, k, d, rowb;
+    u64 tot = 1, off = 0;
+    for (d = 0; d < m->rank; d++)
+        n[d] = (m->box[d] + m->estr[d] - 1) / m->estr[d], tot *= n[d];
+    rowb = n[0] * m->esz;
+    for (;;) {
+        /* one row of the innermost dimension at the outer indices j[1..] */
+        int outer = 1;
+        u64 g = m->g;
+        for (d = 1; d < m->rank; d++) {
+            s64 cc = (s64)c[d] + (s64)j[d] * m->estr[d];
+            if (cc < 0 || cc >= m->dim[d])
+                outer = 0;
+            g += (u64)cc * m->str[d];
+        }
+        for (i = 0; i < n[0]; i++) {
+            s64 c0 = (s64)c[0] + (s64)i * m->estr[0];
+            u64 a = so + off + (u64)i * m->esz;
+            u8 *sp;
+            if (m->swz)
+                a ^= (a >> 7 & (m->swz / 16 - 1)) << 4;
+            if (!(sp = tc5_sh(b, a, m->esz)))
+                return -1;
+            if (outer && c0 >= 0 && c0 < m->dim[0]) {
+                u8 *gp = (u8 *)(g + (u64)c0 * m->esz);
+                if ((u64)gp < 4096)
+                    return -1;
+                if (ld)
+                    memcpy(sp, gp, m->esz);
+                else
+                    memcpy(gp, sp, m->esz);
+            } else if (ld) {
+                memset(sp, 0, m->esz);
+                if (m->nanfill && (m->dtype == 6 || m->dtype == 9))
+                    sp[0] = 0xff, sp[1] = 0x7f;
+                else if (m->nanfill && (m->dtype == 7 || m->dtype >= 10))
+                    sp[0] = sp[1] = sp[2] = 0xff, sp[3] = 0x7f;
+                else if (m->nanfill && m->dtype == 8)
+                    memset(sp, 0xff, 7), sp[7] = 0x7f;
+            }
+        }
+        off += rowb;
+        for (k = 1; k < m->rank; k++) {
+            if (++j[k] < n[k])
+                break;
+            j[k] = 0;
+        }
+        if (k >= m->rank)
+            break;
+    }
+    return (s64)(tot * m->esz);
 }
 /* byte i of row `row` of an mma operand in shared memory, by its descriptor (start, leading and stride byte offsets):
    K-major, no swizzle (cores of 8 rows x 16 bytes) or the 128-byte one (rows of 128 bytes, their 16-byte pieces
@@ -2295,10 +2365,18 @@ int mc_tc5(Blk *b, Thr *t, Ins *ip)
         case MB_INIT:
             *w = (u64)(R[x[2]].w & 0xfffff) << 20 | (R[x[2]].w & 0xfffff);
             break;
-        case MB_ARRIVE:
+        case MB_ARRIVE: {
+            u32 v = x[2] == NOSLOT ? 1 : R[x[2]].w;
             if (ip->d)
                 R[ip->d].u = *w >> 63;
-            mb_arrive(w, 1);
+            if (x[3])
+                mb_update(w, 1, v); /* arrive.expect_tx: the bytes, then the arrival */
+            else
+                mb_update(w, v, 0);
+            break;
+        }
+        case MB_EXPECT:
+            mb_update(w, 0, R[x[2]].w);
             break;
         case T5_COMMIT:
             mb_arrive(w, 1);
@@ -2309,6 +2387,50 @@ int mc_tc5(Blk *b, Thr *t, Ins *ip)
         default:
             break;
         }
+        return 0;
+    }
+    case TMA_LD:
+    case TMA_ST: {
+        u64 so = tc5_off(b, XA()), ga = R[x[2]].u + (u64)(s64)x[3];
+        const McTmap *m = (const McTmap *)ga;
+        s32 c[5] = {0, 0, 0, 0, 0};
+        int d, nd = x[6];
+        s64 nb;
+        u8 *mp = 0;
+        if (x[4] != NOSLOT && (!(mp = tc5_sh(b, R[x[4]].u + (u64)(s64)x[5], 8)) || ((u64)mp & 7)))
+            goto bad;
+        if (ga < 4096 || (ga & 63) || m->magic != MC_TMAP_MAGIC || (u32)nd != m->rank) {
+            mc_fault(b, t, "cp.async.bulk.tensor%s: not a tensor map of as many dimensions (cuTensorMapEncodeTiled)", "", 0);
+            return -1;
+        }
+        if (m->swz && (so & (m->swz == 128 ? 1023 : m->swz == 64 ? 511 : 255))) {
+            mc_fault(b, t, "cp.async.bulk.tensor%s: a swizzled box's shared memory not aligned to its pattern", "", 0);
+            return -1;
+        }
+        for (d = 0; d < nd; d++)
+            c[d] = (s32)R[x[7 + d]].w;
+        if ((nb = tma_copy(b, m, so, c, ip->aux == TMA_LD)) < 0)
+            goto bad;
+        if (mp)
+            mb_update((u64 *)mp, 0, -nb);
+        return 0;
+    }
+    case BULK_LD:
+    case BULK_ST: {
+        u64 a0 = XA(), a1 = R[x[2]].u + (u64)(s64)x[3], nb = R[x[4]].w;
+        u8 *sp = tc5_sh(b, ip->aux == BULK_LD ? a0 : a1, nb), *gp = (u8 *)(ip->aux == BULK_LD ? a1 : a0), *mp = 0;
+        if (!sp || (nb & 15))
+            goto bad;
+        if (x[5] != NOSLOT && (!(mp = tc5_sh(b, R[x[5]].u + (u64)(s64)x[6], 8)) || ((u64)mp & 7)))
+            goto bad;
+        if (nb && (u64)gp < 4096)
+            goto bad;
+        if (ip->aux == BULK_LD)
+            memcpy(sp, gp, nb);
+        else
+            memcpy(gp, sp, nb);
+        if (mp)
+            mb_update((u64 *)mp, 0, -(s64)nb);
         return 0;
     }
     }

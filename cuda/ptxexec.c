@@ -2285,7 +2285,7 @@ static void job_run(void *arg, int w)
         wk->frames = (u8 *)malloc(need);
         wk->frames_cap = wk->frames ? need : 0;
     }
-    need = L->shared_bytes + 256;
+    need = L->shared_bytes + 1024; /* (aligned to 1024 bytes: the 128-byte swizzle's pattern, as on the GPU) */
     if (wk->shared_cap < need) {
         free(wk->shared);
         wk->shared = (u8 *)malloc(need);
@@ -2307,7 +2307,7 @@ static void job_run(void *arg, int w)
     b->nthr = nthr;
     b->nwarp = (nthr + 31) / 32;
     b->frames = (u8 *)(((u64)wk->frames + 15) & ~15UL);
-    b->shared = (u8 *)(((u64)wk->shared + 127) & ~127UL);
+    b->shared = (u8 *)(((u64)wk->shared + 1023) & ~1023UL);
     b->shared_size = L->shared_bytes;
     for (i = 0; i < nthr; i++) {
         Thr *t = &b->thr[i];

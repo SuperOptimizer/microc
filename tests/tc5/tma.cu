@@ -1,4 +1,4 @@
-/* tests/tc5/tma.cu (a GPU program: sm_100a / sm_103a; TMA does not run on the CPU): tcgen05 GEMM fed by TMA (cp.async.bulk.tensor, 128-byte swizzle) and mbarriers, warp-specialized:
+/* tests/tc5/tma.cu (tests/tc5.sh; on the CPU too): tcgen05 GEMM fed by TMA (cp.async.bulk.tensor, 128-byte swizzle) and mbarriers, warp-specialized:
    warp 0 lane 0 loads (TMA for A and B, a 1-D bulk copy for the scale chunks), warp 1 lane 0 issues the mmas, all 4
    warps read the sums out of tensor memory at the end. KIND as in tc5.cu (0 bf16, 1 e4m3, 2 mxf8f6f4, 3 mxf4,
    4 mxf4nvf4). A stage: 128 bytes of K a row (4 mmas). Scale factors prepacked on the host in the chunk layout (row

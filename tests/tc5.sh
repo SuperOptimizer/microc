@@ -1,5 +1,5 @@
 #!/bin/sh
-# tc5.sh DIR: tcgen05 (sm_100a / sm_103a) on mcuda's CPU run time: tests/tc5/tc5.cu built --cuda-arch=1030a for each kind
+# tc5.sh DIR: tcgen05 and TMA (sm_100a / sm_103a) on mcuda's CPU run time: tests/tc5/tc5.cu built --cuda-arch=1030a for each kind
 # (bf16, e4m3, block-scaled mxf8f6f4, mxf4, mxf4nvf4), a 128 x N x 256 product (N 128 and 256, the B scales of N 256 in two
 # chunks) against the C reference; then the arch check: tcgen05 refused for sm_120a, block-scaled mma.sync for sm_103a.
 # With a ptxas on PATH (or PTXAS=) the sm_103a modules (tc5.cu, tma.cu) assemble. GPU=1: run them on the device too (sm_100 / 103).
@@ -22,7 +22,22 @@ for k in 0 1 2 3 4; do
         [ -x "$P" ] && { "$P" -arch=sm_103a $T/k$k.ptx -o $T/k$k.cubin > $T/k$k.pas 2>&1 && ok || bad "kind $k: ptxas: $(head -2 $T/k$k.pas)"; }
     else bad "kind $k build: $(tail -2 $T/k$k.log)"; fi
 done
+# TMA: box loads / stores (3-D, partly outside, every swizzle, the bytes expected before and after), a 1-D bulk copy;
+# the tcgen05 GEMM fed by TMA (tma.cu, 2 x 2 tiles of 128 x 256, K 512) for each kind
+if $CC $CU --cuda-arch=1030a -c tests/tc5/tmap.cu -o $T/tmap.o --ptx-out=$T/tmap.ptx > $T/tmap.log 2>&1 &&
+   $CC -static -o $T/tmap $T/tmap.o -L$L -lcudart -lstdc++ -lpthread -lm >> $T/tmap.log 2>&1; then
+    MCUDA_BACKEND=${BACKEND:-cpu} timeout ${SECS:-600} $T/tmap > $T/tmap.out 2>&1
+    grep -q '^ok' $T/tmap.out && ok || bad "tmap: $(head -3 $T/tmap.out)"
+else bad "tmap build: $(tail -2 $T/tmap.log)"; fi
+for k in 0 3; do
+    if $CC $CU --cuda-arch=1030a -DKIND=$k -c tests/tc5/tma.cu -o $T/tma$k.o > $T/tma$k.log 2>&1 &&
+       $CC -static -o $T/tma$k $T/tma$k.o -L$L -lcudart -lstdc++ -lpthread -lm >> $T/tma$k.log 2>&1; then
+        MCUDA_BACKEND=${BACKEND:-cpu} timeout ${SECS:-600} $T/tma$k 256 256 512 2 1 > $T/tma$k.out 2>&1
+        grep -q '^ok' $T/tma$k.out && ok || bad "tma kind $k: $(grep -v '^tma kind' $T/tma$k.out | head -3)"
+    else bad "tma kind $k build: $(tail -2 $T/tma$k.log)"; fi
+done
 if [ -x "$P" ]; then
+    "$P" -arch=sm_103a $T/tmap.ptx -o $T/tmap.cubin > $T/tmap.pas 2>&1 && ok || bad "tmap: ptxas: $(head -2 $T/tmap.pas)"
     $CC $CU --cuda-arch=1030a -DKIND=4 -c tests/tc5/tma.cu -o $T/tma.o --ptx-out=$T/tma.ptx > $T/tma.log 2>&1 &&
         "$P" -arch=sm_103a $T/tma.ptx -o $T/tma.cubin >> $T/tma.log 2>&1 && ok || bad "tma.cu: $(tail -2 $T/tma.log)"
 fi

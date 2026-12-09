@@ -1083,6 +1083,9 @@ McModule *mc_module_load(const char *ptx, const char *name)
     }
     p->f = 0;
     m->shared_static = alignup(m->shared_static, 16);
+    for (g = m->gvars; g; g = g->next) /* the dynamic part as aligned as its declarations ask (1024: TMA's swizzle) */
+        if (g->is_extern && g->space == SP_SHARED && g->align > 16 && g->align <= 1024)
+            m->shared_static = alignup(m->shared_static, g->align);
     for (g = m->gvars; g; g = g->next)
         if (g->is_extern && g->space == SP_SHARED)
             g->off = m->shared_static; /* the dynamic part */
@@ -1485,6 +1488,15 @@ static void operand(P *p, Opd *o)
             }
         } else if (b.kind != O_SYM && b.kind != O_IMM)
             perr(p, "bad address", 0);
+        if (accept(p, ',')) {
+            /* [tensor map, {coordinates}] (cp.async.bulk.tensor): the coordinates at p->vpool[vec...] */
+            Opd v;
+            operand(p, &v);
+            if (v.kind != O_VEC || v.nvec < 1 || v.nvec > 5)
+                perr(p, "tensor coordinates expected", 0);
+            o->vec = v.vec;
+            o->nvec = v.nvec;
+        }
         expect(p, ']');
         return;
     }
@@ -2597,15 +2609,75 @@ static void do_tc5(P *p, Mn *m, Opd *o, int n, const char *b)
 {
     int i, sub = -1;
     s32 x = xadd(p, NOSLOT), dst = 0;
+    if (streq(b, "bulk")) {
+        /* cp.async.bulk[.tensor.Nd] (TMA): global -> shared completing an mbarrier's transactions, shared -> global in a
+           bulk group (done at once: commit_group / wait_group have nothing to wait for) */
+        int ten = mod(m, "tensor"), nd = 0, toshared;
+        if (mod(m, "commit_group") || mod(m, "wait_group")) {
+            for (i = 1; i < m->n; i++)
+                m->used[i] = 1;
+            return;
+        }
+        for (i = 1; i < m->n; i++) {
+            const char *t = m->tok[i];
+            if (m->used[i])
+                continue;
+            if (t[0] >= '1' && t[0] <= '5' && t[1] == 'd' && !t[2])
+                nd = t[0] - '0', m->used[i] = 1;
+            else if (streq(t, "tile") || streq(t, "mbarrier::complete_tx::bytes") || streq(t, "bulk_group") ||
+                     streq(t, "cta_group::1") || streq(t, "L2::cache_hint") || streq(t, "shared::cluster") ||
+                     streq(t, "shared::cta") || streq(t, "global"))
+                m->used[i] = 1;
+            else if (!strncmp(t, "im2col", 6) || streq(t, "multicast::cluster") || streq(t, "cta_group::2"))
+                perr(p, "%s: not run on the CPU", p->mn);
+        }
+        mn_done(p, m);
+        /* the destination's space is the first one named: cp.async.bulk.shared::cluster.global... */
+        toshared = strstr(p->mn, ".shared") && (!strstr(p->mn, ".global") || strstr(p->mn, ".shared") < strstr(p->mn, ".global"));
+        if (ten && (nd < 1 || nd > 5))
+            perr(p, "%s: the dimensions (.1d to .5d) are missing", p->mn);
+        if (ten) {
+            Opd *tm = toshared ? &o[1] : &o[0];
+            if (tm->kind != O_MEM || tm->nvec != nd)
+                perr(p, "%s: [tensor map, {coordinates}] expected", p->mn);
+            sub = toshared ? TMA_LD : TMA_ST;
+            if (toshared && n < 3)
+                nops(p, n, 3);
+            if (!toshared && n != 2)
+                nops(p, n, 2);
+            tc5_addr(p, &o[toshared ? 0 : 1]); /* the shared memory */
+            tc5_addr(p, tm);
+            if (toshared)
+                tc5_addr(p, &o[2]);
+            else
+                xadd(p, NOSLOT), xadd(p, 0);
+            xadd(p, nd);
+            for (i = 0; i < nd; i++)
+                xadd(p, S(p, &p->vpool[tm->vec + i], T_B32));
+        } else {
+            sub = toshared ? BULK_LD : BULK_ST;
+            if (n < (toshared ? 4 : 3))
+                nops(p, n, toshared ? 4 : 3);
+            tc5_addr(p, &o[0]);
+            tc5_addr(p, &o[1]);
+            xadd(p, S(p, &o[2], T_B32));
+            if (toshared)
+                tc5_addr(p, &o[3]);
+            else
+                xadd(p, NOSLOT), xadd(p, 0);
+        }
+        emit(p, OP_TC5, sub, 0, 0, 0, 0, x);
+        return;
+    }
     if (streq(b, "mbarrier")) {
-        int par = mod(m, "parity");
+        int par = mod(m, "parity"), ex = mod(m, "expect_tx"), arr = mod(m, "arrive") || mod(m, "arrive_drop");
         if (mod(m, "init"))
             sub = MB_INIT;
         else if (mod(m, "try_wait") || mod(m, "test_wait"))
             sub = MB_WAIT;
-        else if (mod(m, "expect_tx") && !mod(m, "arrive"))
+        else if (ex && !arr)
             sub = MB_EXPECT;
-        else if (mod(m, "arrive") || mod(m, "arrive_drop"))
+        else if (arr)
             sub = MB_ARRIVE;
         else if (mod(m, "inval"))
             sub = MB_INVAL;
@@ -2631,7 +2703,13 @@ static void do_tc5(P *p, Mn *m, Opd *o, int n, const char *b)
             if (k && o[0].kind == O_REG)
                 dst = D(p, &o[0]);
             tc5_addr(p, &o[k]);
-        } else if (sub == MB_EXPECT || sub == MB_INVAL) {
+            xadd(p, n > k + 1 ? S(p, &o[k + 1], T_B32) : NOSLOT); /* the count, or the transaction bytes of expect_tx */
+            xadd(p, ex);
+        } else if (sub == MB_EXPECT) {
+            nops(p, n, 2);
+            tc5_addr(p, &o[0]);
+            xadd(p, S(p, &o[1], T_B32));
+        } else if (sub == MB_INVAL) {
             tc5_addr(p, &o[0]);
         } else
             perr(p, "unsupported instruction %s", p->mn);
@@ -3126,7 +3204,9 @@ static void instruction(P *p, const char *w, s32 pred, int pneg)
         do_ldmatrix(p, m, o, n);
     else if (streq(b, "cp") && m->n > 1 && streq(m->tok[1], "async")) {
         m->used[1] = 1;
-        if (mod(m, "commit_group") || mod(m, "wait_group") || mod(m, "wait_all")) {
+        if (mod(m, "bulk"))
+            do_tc5(p, m, o, n, "bulk");
+        else if (mod(m, "commit_group") || mod(m, "wait_group") || mod(m, "wait_all")) {
             mn_done(p, m); /* copies are done at once */
         } else {
             s32 db, dd, sb, sd, x;

@@ -91,4 +91,16 @@ u32 mc_bf16_to_f32(u32 bf16bits);
 /* a * b + c with one rounding */
 float mc_fmaf(float a, float b, float c);
 double mc_fma(double a, double b, double c);
+/* A tensor map as cuTensorMapEncodeTiled (driver.c) fills it on the CPU, read by cp.async.bulk.tensor (ptxops.c): our own
+   layout of the 128 bytes */
+#define MC_TMAP_MAGIC 0x4d544d43u /* "CMTM" */
+typedef struct McTmap {
+    u32 magic, rank, esz, swz; /* swz: the swizzle's span in bytes, 0 (none), 32, 64, 128 */
+    u32 nanfill, dtype;
+    u64 g;       /* the tensor's first byte */
+    u32 dim[5];  /* elements in each dimension, the innermost first */
+    u64 str[5];  /* bytes between neighbours in each dimension (str[0]: the element) */
+    u32 box[5];  /* the box's elements in each dimension */
+    u8 estr[5];  /* the box's traversal stride in each dimension */
+} McTmap;
 #endif

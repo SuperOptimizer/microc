@@ -2284,6 +2284,21 @@ static void sel(struct is *s, const struct px_stmt *st)
                                             {"gt", "GT", "GT.U32"}, {"ge", "GE", "GE.U32"}, {"lo", "LT.U32", "LT.U32"},
                                             {"ls", "LE.U32", "LE.U32"}, {"hi", "GT.U32", "GT.U32"}, {"hs", "GE.U32", "GE.U32"}, {0, 0, 0}};
         int k;
+        /* (a predicate turned into 1 or 0 and tested again - "selp.b32 r, 1, 0, q; ...; setp.ne p, r, 0", as mcc
+           writes a C condition kept in an int: p is q, or its opposite for eq; a copy for SEL and ISETP, whose
+           latencies stood in a row: 30 such in papyrus' mxf4 dconv. PX_NOSELSETP) */
+        if ((!strcmp(o.w[1], "ne") || !strcmp(o.w[1], "eq")) && isimm(s, st, 2) && !V(s, st, 2).imm && arg(s, st, 1) &&
+            arg(s, st, 1)->kind == PX_O_REG && !getenv("PX_NOSELSETP")) {
+            const struct px_stmt *d = line_def(s->f, st, arg(s, st, 1)->reg);
+            const struct px_opnd *q0 = d ? &s->f->op[d->op0] : 0;
+            if (d && !d->guard && !strcmp(d->name, "selp.b32") && d->nop == 4 && q0[1].kind == PX_O_IMM && q0[1].v == 1 && q0[2].kind == PX_O_IMM &&
+                q0[2].v == 0 && q0[3].kind == PX_O_REG && q0[3].reg2 < 0 && line_def(s->f, st, q0[3].reg) == line_def(s->f, d, q0[3].reg)) {
+                if (strcmp(o.w[1], "ne") || V(s, st, 0).v != V(s, d, 3).v || st->guard)
+                    E(s, !strcmp(o.w[1], "ne") ? "PLOP3.LUT @0, PT, $1, PT, PT, 0x80, 0x8" : "PLOP3.LUT @0, PT, $1, PT, PT, 0x8, 0x80", 2, V(s, st, 0),
+                      V(s, d, 3));
+                return;
+            }
+        }
         for (k = 0; cc[k][0]; k++)
             if (!strcmp(o.w[1], cc[k][0])) {
                 sprintf(fmt, "ISETP.%s.AND @0, PT, $1, $2, PT", cc[k][t[0] == 'u' ? 2 : 1]);
@@ -10571,6 +10586,396 @@ static void cl_fabs(struct px_mfunc *o)
 
 static void cl_rzprop(struct px_mfunc *o);
 static void cl_widen(struct px_mfunc *o);
+/* Loop invariants made again where they are read (ptxas's way): a value computed from constants alone - the kernel's
+   parameters (LDC c[0x0][..]), the thread's and the block's indices (S2R), immediates - by a short chain of plain
+   integer instructions, written once and read after a loop that begins behind its write, is computed again for
+   those reads and does not stay alive through what lies between.
+   - In a loop that holds many registers at once (PX_SINKP percent of what px_ra may name, 85; the estimate as
+     sk_peak's), it is made again in each block that reads it, for the reads of the block up to PX_SINKW
+     instructions further on (0: the whole block): dinovol's bf16 dconv (k7) kept 14 registers besides its 64
+     accumulators alive around its loop, ptxas 4, and those are the load hoist's (cl_reorder). If the copies come
+     to more than PX_SINKR percent of such a loop's instructions (4), as in front of the loop.
+   - In another loop, once in front of it (only for a loop entered from the instruction before it alone): papyrus'
+     mxf4 dconv is straight code with short loops at its end, and what is made again only there keeps 16 fewer
+     registers through all of it: 124 for 140, two blocks on the multiprocessor for one, 6.2 ms for 10.3; its mx4
+     store, a grid-stride loop of 288 instructions, was 9% slower with 53 copies in it.
+   - Elsewhere, in each block that reads it, as in a heavy loop.
+   A chain costs PX_SINKMAX instructions at most (3). PX_NOSINK; PX_SINKLOG (2: each copy). */
+static int sk_ok(const struct px_mfunc *o, const struct px_minsn *mi)
+{
+    static const char *const ok[] = {"MOV", "LOP3", "IADD", "IADD3", "SHF", "IMAD", "LEA", "VIMNMX", "IABS", 0};
+    char m[40];
+    int k, n = 0;
+    const char *p = mi->text;
+    if (!*p || mi->guard >= 0 || mi->target >= 0 || mi->label >= 0 || mi->nop < 1 || mi->nop > 5 || strchr(p, '%') || mi->op[0].def != 1)
+        return 0;
+    for (k = 0; k < mi->nop; k++)
+        if (o->vkind[mi->op[k].v] == PX_R_PRED || (k && mi->op[k].def))
+            return 0;
+    for (p = mi->text; (p = strstr(p, "UR")) != 0; p += 2)
+        if (p[2] >= '0' && p[2] <= '9')
+            return 0;
+    p = mi->text;
+    while (*p && *p != ' ' && *p != '.' && n < 39)
+        m[n++] = *p++;
+    m[n] = 0;
+    if (!strcmp(m, "LDC"))
+        return mi->nop == 1 && strstr(mi->text, ", c[0x0][0x") != 0 && !strchr(strstr(mi->text, "][") + 2, '\1');
+    if (!strcmp(m, "S2R"))
+        return mi->nop == 1 && (strstr(mi->text, "SR_TID.") || strstr(mi->text, "SR_CTAID.") || strstr(mi->text, "SR_CgaCtaId"));
+    if (strchr(mi->text, '['))
+        return 0;
+    for (k = 0; ok[k]; k++)
+        if (!strcmp(m, ok[k]))
+            return 1;
+    return 0;
+}
+
+struct sk {
+    struct px_mfunc *o;
+    int *di, *cost, *cv, *cpos, *cblk; /* (of each register: its write, the chain's cost; the copy at hand, where, for
+                                          which block - or -2 - L: for all of loop L) */
+    struct px_minsn *out;
+    int n, cap, blk, scope, win, stmt, nadd, capv;
+    unsigned char *pk;
+};
+
+static int sk_cost(struct sk *s, int v, int depth)
+{
+    const struct px_minsn *d;
+    int c = 1, k;
+    if (s->cost[v] != -2)
+        return s->cost[v];
+    s->cost[v] = 99;
+    if (s->di[v] < 0 || s->pk[v] || depth > 6)
+        return 99;
+    d = &s->o->i[s->di[v]];
+    if (!sk_ok(s->o, d) || d->op[0].v != v)
+        return 99;
+    for (k = 1; k < d->nop; k++) {
+        c += sk_cost(s, d->op[k].v, depth + 1);
+        if (c > 99)
+            c = 99;
+    }
+    return s->cost[v] = c;
+}
+
+/* the copy of v for a read in block blk (scope -1) or in loop L (scope -2 - L) */
+static int sk_get(struct sk *s, int v)
+{
+    struct px_minsn m;
+    int k, t;
+    if (s->cv[v] >= 0 && (s->scope < -1 ? s->cblk[v] == s->scope : s->cblk[v] == s->blk && (!s->win || s->n - s->cpos[v] <= s->win)))
+        return s->cv[v];
+    m = s->o->i[s->di[v]];
+    for (k = 1; k < m.nop; k++)
+        m.op[k].v = sk_get(s, m.op[k].v);
+    m.label = -1;
+    m.stmt = s->stmt;
+    if (s->o->nv >= s->capv) {
+        s->capv = 2 * s->capv + 64;
+        s->o->vkind = (unsigned char *)realloc(s->o->vkind, (size_t)s->capv);
+    }
+    t = s->o->nv++;
+    s->o->vkind[t] = s->o->vkind[v];
+    m.op[0].v = t;
+    if (s->n == s->cap) {
+        s->cap *= 2;
+        s->out = (struct px_minsn *)realloc(s->out, (size_t)s->cap * sizeof *s->out);
+    }
+    s->out[s->n++] = m;
+    s->nadd++;
+    if (getenv("PX_SINKLOG") && atoi(getenv("PX_SINKLOG")) > 1) {
+        char b[PX_MTEXT + 80];
+        px_mprint(s->o, &m, b);
+        fprintf(stderr, "sink: at %d (%s %d) v%d: %s\n", s->n, s->scope < -1 ? "loop" : "block", s->scope < -1 ? -2 - s->scope : s->blk, v, b);
+    }
+    s->cv[v] = t, s->cpos[v] = s->n, s->cblk[v] = s->scope < -1 ? s->scope : s->blk;
+    return t;
+}
+
+/* first and last place each register is named, the last through the end of a loop where it lives around it (see
+   cl_sinkinv): fo[v] the first (-2 - i: first named at i by a read; -1: not named), lo[v] the last */
+static void sk_span(const struct px_mfunc *o, const struct px_minsn *in, int ni, int nv, const int *lab, int *fo, int *lo)
+{
+    int i, j, k;
+    for (j = 0; j < nv; j++)
+        fo[j] = -1, lo[j] = -1;
+    for (i = 0; i < ni; i++)
+        for (k = 0; k < in[i].nop; k++) {
+            int v = in[i].op[k].v;
+            if (fo[v] == -1)
+                fo[v] = in[i].op[k].def ? i : -2 - i;
+            lo[v] = i;
+        }
+    for (i = 0; i < ni; i++) {
+        int t = in[i].target, h = t >= 0 && t < o->nlab ? lab[t] : -1;
+        if (h < 0 || h > i || !strncmp(in[i].text, "BSSY", 4))
+            continue;
+        for (j = 0; j < nv; j++) {
+            int f0 = fo[j] < -1 ? -2 - fo[j] : fo[j];
+            if (fo[j] == -1 || lo[j] < h || f0 > i)
+                continue;
+            if ((f0 < h || fo[j] < -1) && lo[j] < i)
+                lo[j] = i;
+        }
+    }
+}
+
+/* the most 32-bit units alive at once in [a, b] (whole function: 0, ni - 1) */
+static int sk_peak(const struct px_mfunc *o, const struct px_minsn *in, int ni, int nv, int a, int b)
+{
+    int *fo = (int *)malloc((size_t)(2 * nv + 2) * sizeof(int)), *lo = fo + nv + 1, *dlt = (int *)calloc((size_t)ni + 2, sizeof(int));
+    int *lab = (int *)malloc((size_t)(o->nlab + 1) * sizeof(int)), i, j, mx = 0, cur = 0;
+    for (j = 0; j < o->nlab; j++)
+        lab[j] = -1;
+    for (i = 0; i < ni; i++)
+        if (in[i].label >= 0 && in[i].label < o->nlab)
+            lab[in[i].label] = i;
+    sk_span(o, in, ni, nv, lab, fo, lo);
+    for (j = 0; j < nv; j++) {
+        int f0 = fo[j] < -1 ? -2 - fo[j] : fo[j];
+        if (fo[j] == -1 || o->vkind[j] == PX_R_PRED)
+            continue;
+        dlt[f0] += cl_width(o->vkind[j]);
+        dlt[lo[j] + 1] -= cl_width(o->vkind[j]);
+    }
+    for (i = 0; i <= b && i < ni; i++) {
+        cur += dlt[i];
+        if (i >= a && cur > mx)
+            mx = cur;
+    }
+    free(fo);
+    free(dlt);
+    free(lab);
+    return mx;
+}
+
+static void cl_sinkinv(struct px_mfunc *o)
+{
+    int ni = o->ni, nv = o->nv, i, j, k, nl = 0, blk, att, *lab, *nd, *from, *lh, *le, *outer, *inner, *mode, *cnt, *pre, *npre, *prev;
+    int maxc = getenv("PX_SINKMAX") ? atoi(getenv("PX_SINKMAX")) : 3, pct = getenv("PX_SINKP") ? atoi(getenv("PX_SINKP")) : 85;
+    int rat = getenv("PX_SINKR") ? atoi(getenv("PX_SINKR")) : 4, lim, log = getenv("PX_SINKLOG") != 0, npairs = 0;
+    struct sk s;
+    if (getenv("PX_NOSINK") || ni < 8)
+        return;
+    lab = (int *)malloc((size_t)(o->nlab + 1) * sizeof(int));
+    for (j = 0; j < o->nlab; j++)
+        lab[j] = -1;
+    for (i = 0; i < ni; i++)
+        if (o->i[i].label >= 0 && o->i[i].label < o->nlab)
+            lab[o->i[i].label] = i;
+    lh = (int *)malloc((size_t)(7 * ni + 8) * sizeof(int));
+    le = lh + ni + 1;
+    outer = le + ni + 1;
+    inner = outer + ni + 1;
+    mode = inner + ni + 1; /* (of each loop: 0 copies in it, 1 in front of it, 2 none) */
+    cnt = mode + ni + 1;
+    npre = cnt + ni + 1;
+    for (i = 0; i < ni; i++) {
+        int t = o->i[i].target, h = t >= 0 && t < o->nlab ? lab[t] : -1;
+        outer[i] = inner[i] = -1;
+        if (h >= 0 && h <= i && strncmp(o->i[i].text, "BSSY", 4))
+            lh[nl] = h, le[nl++] = i;
+    }
+    if (!nl) {
+        free(lab);
+        free(lh);
+        return;
+    }
+    for (k = 0; k < nl; k++)
+        for (i = lh[k]; i <= le[k]; i++) {
+            if (inner[i] < 0 || le[inner[i]] - lh[inner[i]] > le[k] - lh[k])
+                inner[i] = k;
+            if (outer[i] < 0 || le[outer[i]] - lh[outer[i]] < le[k] - lh[k])
+                outer[i] = k;
+        }
+    lim = px_ra_limit(o->f);
+    for (k = 0; k < nl; k++) {
+        int pk = sk_peak(o, o->i, ni, nv, lh[k], le[k]), entry = 1, t;
+        /* (entered only from the instruction in front of it: no branch from outside it into it - to its head, or
+           to a block laid out inside it, as a trampoline "L: bra L2" of the front end's is - and that instruction
+           goes on to it) */
+        for (i = 0; i < ni && entry; i++)
+            if ((i < lh[k] || i > le[k]) && (t = o->i[i].target) >= 0 && t < o->nlab && lab[t] >= lh[k] && lab[t] <= le[k])
+                entry = 0;
+        if (lh[k] == 0 || (o->i[lh[k] - 1].target >= 0 && o->i[lh[k] - 1].guard < 0 && !o->i[lh[k] - 1].fall) || !strcmp(o->i[lh[k] - 1].text, "EXIT"))
+            entry = 0;
+        mode[k] = 100 * pk >= pct * lim ? 0 : entry ? 1 : 2;
+        if (outer[lh[k]] != k && mode[k] == 1)
+            mode[k] = 2; /* (in front of an outermost loop only) */
+        if (mode[k] == 1 && !entry)
+            mode[k] = 2;
+        npre[k] = entry; /* (whether it may fall back to copies in front) */
+        if (log)
+            fprintf(stderr, "sink: loop %d..%d (%d): at most %d units alive, limit %d: %s\n", lh[k], le[k], le[k] - lh[k] + 1, pk, lim,
+                    mode[k] == 0 ? "copies in it" : mode[k] == 1 ? "copies in front" : "none");
+    }
+    memset(&s, 0, sizeof s);
+    s.o = o;
+    s.di = (int *)malloc((size_t)(6 * nv + 6) * sizeof(int));
+    s.cost = s.di + nv + 1;
+    s.cv = s.cost + nv + 1;
+    s.cpos = s.cv + nv + 1;
+    s.cblk = s.cpos + nv + 1;
+    nd = s.cblk + nv + 1;
+    s.pk = (unsigned char *)calloc((size_t)nv + 1, 1);
+    for (i = 0; i < o->npack; i++) {
+        s.pk[o->pack[i].g] = 1;
+        for (k = 0; k < o->pack[i].n; k++)
+            s.pk[o->pack[i].v[k]] = 1;
+    }
+    for (j = 0; j < nv; j++)
+        s.di[j] = -1, s.cost[j] = -2, nd[j] = 0;
+    for (i = 0; i < ni; i++)
+        for (k = 0; k < o->i[i].nop; k++)
+            if (o->i[i].op[k].def) {
+                int v = o->i[i].op[k].v;
+                s.di[v] = nd[v]++ ? -1 : i;
+            }
+    for (j = 0; j < nv; j++)
+        if (nd[j] != 1)
+            s.di[j] = -1;
+    /* from[v]: the reads at or after it are made again - the first loop head behind its write */
+    from = (int *)malloc((size_t)(nv + 1) * sizeof(int));
+    for (j = 0; j < nv; j++) {
+        from[j] = -1;
+        if (s.di[j] < 0 || o->vkind[j] == PX_R_PRED || sk_cost(&s, j, 0) > maxc)
+            continue;
+        for (k = 0; k < nl; k++)
+            if (lh[k] > s.di[j] && (from[j] < 0 || lh[k] < from[j]))
+                from[j] = lh[k];
+    }
+    /* what each loop copied in front of it needs there: pairs (loop, register) in pre, of each loop npre's list */
+    pre = (int *)malloc((size_t)(2 * ni + 2) * sizeof(int));
+    prev = (int *)malloc((size_t)(nv + 1) * sizeof(int));
+    s.cap = ni + 64;
+    s.out = (struct px_minsn *)malloc((size_t)s.cap * sizeof *s.out);
+    s.win = getenv("PX_SINKW") ? atoi(getenv("PX_SINKW")) : 0;
+    s.capv = nv + ni / 8 + 64;
+    o->vkind = (unsigned char *)realloc(o->vkind, (size_t)s.capv);
+    for (att = 0; att < 4; att++) {
+        int more = 0, np = 0, q;
+        /* (a read's loop: the outermost one that holds it, if that is copied in front, else the innermost) */
+        for (j = 0; j < nv; j++)
+            prev[j] = -1;
+        for (i = 0; i < ni; i++) {
+            int L = outer[i];
+            if (L < 0 || mode[L] != 1)
+                continue;
+            for (k = 0; k < o->i[i].nop; k++) {
+                int v = o->i[i].op[k].v;
+                if (o->i[i].op[k].def || v >= nv || from[v] < 0 || lh[L] < from[v] || prev[v] == L || np >= ni)
+                    continue;
+                prev[v] = L;
+                pre[2 * np] = L, pre[2 * np + 1] = v;
+                np++;
+            }
+        }
+        for (k = 0; k < nl; k++)
+            cnt[k] = 0;
+        s.n = 0, s.nadd = 0, blk = 0;
+        o->nv = nv;
+        for (j = 0; j < nv; j++)
+            s.cv[j] = -1;
+        for (i = 0, q = 0; i < ni; i++) {
+            struct px_minsn mi = o->i[i];
+            int n0 = s.n, L = outer[i], M;
+            if (i && (mi.label >= 0 || o->i[i - 1].target >= 0 || !strcmp(o->i[i - 1].text, "EXIT")))
+                blk++;
+            s.stmt = mi.stmt;
+            /* (in front of a loop's head: its copies, in the block before it) */
+            if (L >= 0 && lh[L] == i && mode[L] == 1) {
+                s.scope = -2 - L;
+                s.blk = blk - 1;
+                for (q = 0; q < np; q++)
+                    if (pre[2 * q] == L)
+                        (void)sk_get(&s, pre[2 * q + 1]);
+            }
+            M = L >= 0 && mode[L] == 1 ? L : inner[i];
+            s.scope = M >= 0 && mode[M] == 1 ? -2 - M : -1;
+            s.blk = blk;
+            n0 = s.n;
+            for (k = 0; k < mi.nop && (M < 0 || mode[M] != 2); k++) {
+                int v = mi.op[k].v;
+                if (mi.op[k].def || v >= nv || from[v] < 0 || i < from[v] || (s.scope < -1 && lh[M] < from[v]))
+                    continue;
+                mi.op[k].v = sk_get(&s, v);
+            }
+            if (inner[i] >= 0)
+                cnt[inner[i]] += s.n - n0;
+            if (s.n > n0 && mi.label >= 0) {
+                s.out[n0].label = mi.label;
+                mi.label = -1;
+            }
+            if (s.n == s.cap) {
+                s.cap *= 2;
+                s.out = (struct px_minsn *)realloc(s.out, (size_t)s.cap * sizeof *s.out);
+            }
+            s.out[s.n++] = mi;
+        }
+        for (k = 0; k < nl; k++)
+            if (mode[k] == 0 && 100 * cnt[k] > rat * (le[k] - lh[k] + 1)) {
+                mode[k] = npre[k] && outer[lh[k]] == k ? 1 : 2, more = 1;
+                if (log)
+                    fprintf(stderr, "sink: loop %d..%d: %d copies in it, %s\n", lh[k], le[k], cnt[k], mode[k] == 1 ? "in front" : "none");
+            }
+        npairs = np;
+        if (!more)
+            break;
+    }
+    if (log) {
+        int nval = 0, p0 = sk_peak(o, o->i, ni, nv, 0, ni - 1), p1 = sk_peak(o, s.out, s.n, o->nv, 0, s.n - 1);
+        for (j = 0; j < nv; j++)
+            nval += from[j] >= 0;
+        fprintf(stderr, "sink: %d loops, %d values, %d in front of loops, %d instructions made again (%d -> %d); peak estimate %d -> %d\n", nl, nval,
+                npairs, s.nadd, ni, s.n, p0, p1);
+    }
+    free(o->i);
+    o->i = s.out;
+    o->ni = s.n;
+    /* (what the reads no longer need goes: a parameter's load in front of the loop, and its chain) */
+    {
+        int *nu = (int *)calloc((size_t)o->nv + 1, sizeof(int)), again = 1, ndead = 0;
+        for (i = 0; i < o->ni; i++) {
+            if (o->i[i].guard >= 0)
+                nu[o->i[i].guard]++;
+            for (k = 0; k < o->i[i].nop; k++)
+                if (!o->i[i].op[k].def)
+                    nu[o->i[i].op[k].v]++;
+        }
+        while (again) {
+            again = 0;
+            for (i = 0; i < o->ni; i++) {
+                struct px_minsn *mi = &o->i[i];
+                int v = mi->nop ? mi->op[0].v : -1;
+                if (!mi->text[0] || v < 0 || v >= nv || from[v] < 0 || nu[v] || !mi->op[0].def)
+                    continue;
+                for (k = 1; k < mi->nop; k++)
+                    nu[mi->op[k].v]--;
+                mi->text[0] = 0;
+                mi->nop = 0;
+                again = 1;
+                ndead++;
+            }
+        }
+        for (i = j = 0; i < o->ni; i++)
+            if (o->i[i].text[0] || o->i[i].label >= 0)
+                o->i[j++] = o->i[i];
+        o->ni = j;
+        if (log)
+            fprintf(stderr, "sink: %d writes no longer read went\n", ndead);
+        free(nu);
+    }
+    free(s.di);
+    free(s.pk);
+    free(from);
+    free(pre);
+    free(prev);
+    free(lab);
+    free(lh);
+}
+
 static void cleanup(struct px_mfunc *o)
 {
     int navmax = getenv("PX_CSEWIN") ? atoi(getenv("PX_CSEWIN")) : 200;
@@ -11237,6 +11642,19 @@ static void cleanup(struct px_mfunc *o)
     cl_rzprop(o);
     cl_widen(o);
     cl_deadlab(o);
+    {
+        int nv0 = o->nv;
+        cl_sinkinv(o);
+        if (o->nv != nv0) {
+            c.ub = (int *)realloc(c.ub, (size_t)(o->nv + 1) * sizeof(int));
+            c.nu = 0;
+            for (i = 0; i < o->nv; i++) {
+                c.ub[i] = c.nu;
+                c.nu += cl_width(o->vkind[i]);
+            }
+            c.w = (c.nu + 31) / 32 + 1;
+        }
+    }
     cl_reorder(o, &c);
     free(gone);
     free(refs);

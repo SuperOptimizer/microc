@@ -1399,6 +1399,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
     unsigned lastset = 0;       /* those the instruction before set */
     long bar_age[6];
     const char *bar_cls[6] = {0, 0, 0, 0, 0, 0};
+    int bar_rw[6] = {0, 0, 0, 0, 0, 0}; /* (each barrier: held for a result 0 or 2, for the reading of operands 1) */
     int nobar = ss_sched_bar < 0 ? getenv("SASS_SCHED_NOBAR") != 0 : !ss_sched_bar; /* (the scheduler without the scoreboard) */
     unsigned resv = 0;          /* barriers that are not given out */
     /* Control flow that gets ptxas's common smallest stall count instead of the drain, once everything on its
@@ -1409,6 +1410,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
     int mmaldanti = getenv("SASS_SCHED_MMALDANTI") ? atoi(getenv("SASS_SCHED_MMALDANTI")) : 1;
     int sjoin = getenv("SASS_SCHED_NOJOIN") ? 0 : getenv("SASS_SCHED_JOIN") ? atoi(getenv("SASS_SCHED_JOIN")) : 2; /* (see below) */
     int shb = getenv("SASS_SCHED_NOSHB") == 0, shw = -1, shr = -1; /* (the barriers the loads from shared memory share) */
+    int gjoin = getenv("SASS_SCHED_GJOIN") ? atoi(getenv("SASS_SCHED_GJOIN")) : 0, shg_w = -1;
     int ldord = 0;
     unsigned char *nobarld = 0;
     unsigned char *keep = (unsigned char *)calloc((size_t)f->n + 1, 1), *ctls;
@@ -1797,7 +1799,11 @@ int ss_schedule(struct sp_func *f, long *nstalled)
                    one or two of its own, a batch of four fragments and their scales held more than the six there
                    are, and the oldest was waited for where it was not needed yet. SASS_SCHED_NOSHB: as before. */
                 int shl = shb && !ldord && !strncmp(sass_classes[in->cls].name, "LDS", 3) && (need[i] & 15) < 2;
-                int *sh = (need[i] & 15) == 1 ? &shr : &shw;
+                /* Loads from global memory share one result barrier the same way while nothing has waited for it
+                   (SASS_SCHED_GJOIN=1): ptxas's 48 loads of a flash attention's key tile all set W5 */
+                int shg = gjoin && !ldord && !strncmp(sass_classes[in->cls].name, "LDG", 3) && (need[i] & 15) == 0;
+                int *sh = shg ? &shg_w : (need[i] & 15) == 1 ? &shr : &shw;
+                shl |= shg;
                 if (shl && *sh >= 0 && (pending & ~w) >> *sh & 1 && !((set | resv) >> *sh & 1)) {
                     b = *sh;
                     set |= 1u << b;
@@ -1811,12 +1817,17 @@ int ss_schedule(struct sp_func *f, long *nstalled)
                        nothing waits here. Waiting for the oldest held the third and later loads of each staging
                        group of ultra's conv kernels, whose results are read only after the tile's products
                        (7500 stall samples each in conv_k<1,3>); with loads of another kind (LDS, S2R) the
-                       forward kernels lost a little. SASS_SCHED_NOJOIN: the oldest is waited for, as before;
+                       forward kernels lost a little. A read barrier joins a read barrier (of any kind: reading operands
+                       takes a few cycles), a result's only a result's of the same kind: an LDG's read barrier on a barrier that held an earlier LDG's result made the next
+                       write of the address register wait for that load's data (nwc's flash attention, its 48 key and
+                       value loads a tile prefetched for the next: waited for 24 cycles after issue against ptxas's
+                       970). SASS_SCHED_NOJOIN: the oldest is waited for, as before;
                        SASS_SCHED_JOIN=1: the youngest of any kind. */
                     int o = -1;
                     for (b = 0; b < 6; b++)
                         if (!((set | resv) >> b & 1) && (pending & ~w) >> b & 1 && (o < 0 || bar_age[b] > bar_age[o]) &&
-                            (sjoin < 2 || (bar_cls[b] && !strncmp(bar_cls[b], sass_classes[in->cls].name, 3))))
+                            (sjoin < 2 || (bar_rw[b] == 1 && (need[i] & 15) == 1) ||
+                             (bar_rw[b] != 1 && (need[i] & 15) != 1 && bar_cls[b] && !strncmp(bar_cls[b], sass_classes[in->cls].name, 3))))
                             o = b;
                     b = o >= 0 ? o : 6;
                 }
@@ -1825,6 +1836,14 @@ int ss_schedule(struct sp_func *f, long *nstalled)
                     int o = -1;
                     for (b = 0; b < 6; b++)
                         if (!((set | resv) >> b & 1) && (o < 0 || bar_age[b] < bar_age[o])) o = b;
+                    if (gjoin && o >= 0 && b == 6 && o == shg_w) {
+                        /* (not the global loads' shared result barrier, if another will do: it holds loads a
+                           prefetch wants waited for an iteration later) */
+                        int o2 = -1;
+                        for (b = 0; b < 6; b++)
+                            if (b != shg_w && !((set | resv) >> b & 1) && (o2 < 0 || bar_age[b] < bar_age[o2])) o2 = b;
+                        if (o2 >= 0) o = o2;
+                    }
                     b = o;
                     w |= 1u << b;
                 }
@@ -1840,6 +1859,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
             if (w) {
                 if (shw >= 0 && w >> shw & 1) shw = -1;
                 if (shr >= 0 && w >> shr & 1) shr = -1;
+                if (shg_w >= 0 && w >> shg_w & 1) shg_w = -1;
                 in->wait = w;
                 for (i = 0; i < NSLOT; i++) {
                     wmask[i] &= (unsigned char)~w;
@@ -1866,6 +1886,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
             pending |= 1u << b;
             bar_age[b] = j + 1;
             bar_cls[b] = in->cls >= 0 ? sass_classes[in->cls].name : 0;
+            bar_rw[b] = need[i] & 15;
             lastset |= 1u << b;
             if ((need[i] & 15) == 1) {
                 in->rbar = (unsigned)b;

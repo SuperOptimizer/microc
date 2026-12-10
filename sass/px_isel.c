@@ -10793,10 +10793,11 @@ static void cl_sinkinv(struct px_mfunc *o)
     lim = px_ra_limit(o->f);
     for (k = 0; k < nl; k++) {
         int pk = sk_peak(o, o->i, ni, nv, lh[k], le[k]), entry = 1, t;
-        /* (entered only from the instruction in front of it: no branch from outside it to its head, and that
-           instruction goes on to it) */
+        /* (entered only from the instruction in front of it: no branch from outside it into it - to its head, or
+           to a block laid out inside it, as a trampoline "L: bra L2" of the front end's is - and that instruction
+           goes on to it) */
         for (i = 0; i < ni && entry; i++)
-            if ((i < lh[k] || i > le[k]) && (t = o->i[i].target) >= 0 && t < o->nlab && lab[t] == lh[k])
+            if ((i < lh[k] || i > le[k]) && (t = o->i[i].target) >= 0 && t < o->nlab && lab[t] >= lh[k] && lab[t] <= le[k])
                 entry = 0;
         if (lh[k] == 0 || (o->i[lh[k] - 1].target >= 0 && o->i[lh[k] - 1].guard < 0 && !o->i[lh[k] - 1].fall) || !strcmp(o->i[lh[k] - 1].text, "EXIT"))
             entry = 0;

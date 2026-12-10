@@ -10661,6 +10661,11 @@ static int sk_get(struct sk *s, int v)
     }
     s->out[s->n++] = m;
     s->nadd++;
+    if (getenv("PX_SINKLOG") && atoi(getenv("PX_SINKLOG")) > 1) {
+        char b[PX_MTEXT + 80];
+        px_mprint(s->o, &m, b);
+        fprintf(stderr, "sink: at %d (block %d) v%d: %s\n", s->n, s->blk, v, b);
+    }
     s->cv[v] = t, s->cpos[v] = s->n, s->cblk[v] = s->blk;
     return t;
 }
@@ -10722,7 +10727,7 @@ static void cl_sinkinv(struct px_mfunc *o)
     /* from[v]: the place from which v's reads are made again: the first loop header after its write */
     from = (int *)malloc((size_t)(nv + 1) * sizeof(int));
     {
-        int nh = 0, *hs = (int *)malloc((size_t)(nlp + 1) * sizeof(int)), cnt = 0;
+        int nh = 0, *hs = (int *)malloc((size_t)(nlp + 1) * sizeof(int));
         for (i = 0; i < ni; i++)
             if (hd[i])
                 hs[nh++] = i;
@@ -10736,7 +10741,6 @@ static void cl_sinkinv(struct px_mfunc *o)
                 from[j] = hs[k];
         }
         free(hs);
-        (void)cnt;
     }
     s.cap = ni + 64;
     s.out = (struct px_minsn *)malloc((size_t)s.cap * sizeof *s.out);
@@ -10775,6 +10779,39 @@ static void cl_sinkinv(struct px_mfunc *o)
     free(o->i);
     o->i = s.out;
     o->ni = s.n;
+    /* (what the reads no longer need goes: a parameter's load in front of the loop, and its chain) */
+    {
+        int *nu = (int *)calloc((size_t)o->nv + 1, sizeof(int)), again = 1, ndead = 0;
+        for (i = 0; i < o->ni; i++) {
+            if (o->i[i].guard >= 0)
+                nu[o->i[i].guard]++;
+            for (k = 0; k < o->i[i].nop; k++)
+                if (!o->i[i].op[k].def)
+                    nu[o->i[i].op[k].v]++;
+        }
+        while (again) {
+            again = 0;
+            for (i = 0; i < o->ni; i++) {
+                struct px_minsn *mi = &o->i[i];
+                int v = mi->nop ? mi->op[0].v : -1;
+                if (!mi->text[0] || v < 0 || v >= nv || from[v] < 0 || nu[v] || !mi->op[0].def)
+                    continue;
+                for (k = 1; k < mi->nop; k++)
+                    nu[mi->op[k].v]--;
+                mi->text[0] = 0;
+                mi->nop = 0;
+                again = 1;
+                ndead++;
+            }
+        }
+        for (i = j = 0; i < o->ni; i++)
+            if (o->i[i].text[0] || o->i[i].label >= 0)
+                o->i[j++] = o->i[i];
+        o->ni = j;
+        if (getenv("PX_SINKLOG"))
+            fprintf(stderr, "sink: %d writes no longer read went\n", ndead);
+        free(nu);
+    }
     free(s.di);
     free(s.pk);
     free(from);

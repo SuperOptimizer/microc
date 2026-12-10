@@ -10976,6 +10976,167 @@ static void cl_sinkinv(struct px_mfunc *o)
     free(lh);
 }
 
+/* Two 32-bit additions in a row, the first one's sum read by the second alone - "IADD x, a, b; ...; IADD y, x, c" in
+   one straight line, a and b not written again between - are one IADD3 y, a, b, c (ptxas's form: one instruction
+   and one latency for two); numbers among the three are added together (IADD y, a, i + j). nwc's winding attention
+   backward had 1060 IADD and no IADD3 (ptxas 316 and 180). PX_NOIADD3; PX_IADD3LOG (2: each). */
+struct ia_term {
+    int k;    /* the operand (-1: a number) */
+    int neg;  /* subtracted */
+    long imm; /* the number */
+};
+
+/* the two terms of "IADD \10, A, B" (A, B: \1k, -\1k, RZ, a number), 1; else 0 */
+static int ia_parse(const struct px_minsn *mi, struct ia_term t[2])
+{
+    const char *p = mi->text;
+    int n;
+    if (strncmp(p, "IADD \1" "0, ", 9) || mi->nop < 1 || mi->nop > 3 || mi->guard >= 0 || mi->label >= 0 || mi->target >= 0 || mi->op[0].def != 1 ||
+        mi->op[0].half)
+        return 0;
+    p += 9;
+    for (n = 0; n < 2; n++) {
+        t[n].neg = 0, t[n].k = -1, t[n].imm = 0;
+        if (*p == '-')
+            t[n].neg = 1, p++;
+        if (p[0] == '\1' && p[1] >= '1' && p[1] <= '2' && p[1] - '0' < mi->nop)
+            t[n].k = p[1] - '0', p += 2;
+        else if (!strncmp(p, "RZ", 2))
+            p += 2;
+        else if (!strncmp(p, "0x", 2)) {
+            char *e;
+            t[n].imm = (long)strtoul(p, &e, 16);
+            if (e == p + 2)
+                return 0;
+            p = e;
+        } else
+            return 0;
+        if (n == 0) {
+            if (strncmp(p, ", ", 2))
+                return 0;
+            p += 2;
+        }
+    }
+    return !*p;
+}
+
+static void cl_iadd3(struct px_mfunc *o)
+{
+    int ni = o->ni, nv = o->nv, i, j, k, n = 0, *nrd, *ndf, *at, *last, span = getenv("PX_IADD3W") ? atoi(getenv("PX_IADD3W")) : 4;
+    if (getenv("PX_NOIADD3") || px_isel_safe || ni < 2)
+        return;
+    nrd = (int *)calloc((size_t)(4 * nv + 4), sizeof(int));
+    ndf = nrd + nv + 1, at = ndf + nv + 1, last = at + nv + 1;
+    for (i = 0; i < ni; i++) {
+        const struct px_minsn *mi = &o->i[i];
+        if (mi->guard >= 0)
+            nrd[mi->guard]++;
+        for (k = 0; k < mi->nop; k++)
+            if (mi->op[k].def)
+                ndf[mi->op[k].v]++, at[mi->op[k].v] = i;
+            else
+                nrd[mi->op[k].v]++, last[mi->op[k].v] = i;
+    }
+    for (i = 1; i < ni; i++) {
+        struct px_minsn *y = &o->i[i], *d = 0;
+        struct ia_term ty[2], td[2], r[3];
+        int xs, x = -1, ok = 1, nr = 0, nneg = 0, rv[3], m;
+        long imm = 0;
+        char txt[PX_MTEXT], *p = txt;
+        if (!ia_parse(y, ty) || o->vkind[y->op[0].v] != PX_R_B32)
+            continue;
+        /* (the term that is a sum: read once, written once, by an IADD before in the same straight line) */
+        for (xs = 0; xs < 2; xs++) {
+            if (ty[xs].k < 0 || ty[xs].neg)
+                continue;
+            x = y->op[ty[xs].k].v;
+            if (y->op[ty[xs].k].half || o->vkind[x] != PX_R_B32 || nrd[x] != 1 || ndf[x] != 1 || at[x] >= i)
+                continue;
+            d = &o->i[at[x]];
+            if (ia_parse(d, td) && d->op[0].v == x)
+                break;
+        }
+        if (xs == 2)
+            continue;
+        for (j = at[x] + 1; j <= i && ok; j++) {
+            if (o->i[j].label >= 0 || o->i[j - 1].target >= 0 || !strcmp(o->i[j - 1].text, "EXIT"))
+                ok = 0;
+            for (k = 0; j < i && k < o->i[j].nop && ok; k++)
+                if (o->i[j].op[k].def)
+                    for (m = 0; m < 2; m++)
+                        if (td[m].k >= 0 && o->i[j].op[k].v == d->op[td[m].k].v)
+                            ok = 0;
+        }
+        /* (the three terms: registers in r, numbers summed) */
+        for (m = 0; m < 3 && ok; m++) {
+            const struct px_minsn *s = m < 2 ? d : y;
+            struct ia_term t = m < 2 ? td[m] : ty[1 - xs];
+            if (t.k < 0) {
+                imm += t.neg ? -t.imm : t.imm;
+                continue;
+            }
+            if (s->op[t.k].half || o->vkind[s->op[t.k].v] != PX_R_B32)
+                ok = 0;
+            rv[nr] = s->op[t.k].v;
+            nneg += t.neg;
+            r[nr++] = t;
+        }
+        imm = (long)(int)(unsigned)(unsigned long)imm;
+        if (!ok || !nr)
+            continue;
+        /* (no register kept longer than the sum was, beyond PX_IADD3W instructions (4): two of d's that die there
+           would live on to y, where one did) */
+        {
+            int die = 0;
+            for (m = 0; m < 2; m++)
+                if (td[m].k >= 0 && last[d->op[td[m].k].v] == at[x] && (m == 0 || td[1].k < 0 || d->op[td[1].k].v != d->op[td[0].k].v))
+                    die++;
+            if (die > 1 && i - at[x] > span)
+                continue;
+        }
+        if (nr + (imm != 0) <= 2) {
+            /* (IADD: a register first, not two subtracted, nor one alone subtracted with no number) */
+            if (nneg > 1 || (nr == 1 && r[0].neg && !imm))
+                continue;
+            if (nr == 2 && r[0].neg) {
+                struct ia_term t = r[0];
+                int v = rv[0];
+                r[0] = r[1], rv[0] = rv[1], r[1] = t, rv[1] = v;
+            }
+            p += sprintf(p, "IADD \1" "0, %s\1" "1", r[0].neg ? "-" : "");
+            if (nr == 2)
+                p += sprintf(p, ", %s\1" "2", r[1].neg ? "-" : "");
+            else
+                p += sprintf(p, ", 0x%lx", (unsigned long)(unsigned)imm);
+        } else if (nr == 3)
+            p += sprintf(p, "IADD3 \1" "0, PT, PT, %s\1" "1, %s\1" "2, %s\1" "3", r[0].neg ? "-" : "", r[1].neg ? "-" : "", r[2].neg ? "-" : "");
+        else
+            p += sprintf(p, "IADD3 \1" "0, PT, PT, %s\1" "1, 0x%lx, %s\1" "2", r[0].neg ? "-" : "", (unsigned long)(unsigned)imm, r[1].neg ? "-" : "");
+        strcpy(y->text, txt);
+        y->nop = 1 + nr;
+        for (k = 0; k < nr; k++)
+            y->op[1 + k].v = rv[k], y->op[1 + k].def = 0, y->op[1 + k].half = 0, last[rv[k]] = last[rv[k]] > i ? last[rv[k]] : i;
+        d->text[0] = 0;
+        d->nop = 0;
+        nrd[x] = 0;
+        n++;
+        if (getenv("PX_IADD3LOG") && atoi(getenv("PX_IADD3LOG")) > 1) {
+            char b[PX_MTEXT + 80];
+            px_mprint(o, y, b);
+            fprintf(stderr, "iadd3: %s\n", b);
+        }
+    }
+    if (n) {
+        for (i = j = 0; i < ni; i++)
+            if (o->i[i].text[0] || o->i[i].label >= 0 || o->i[i].target >= 0)
+                o->i[j++] = o->i[i];
+        o->ni = j;
+    }
+    if (getenv("PX_IADD3LOG"))
+        fprintf(stderr, "iadd3: %d pairs of additions are one\n", n);
+    free(nrd);
+}
+
 static void cleanup(struct px_mfunc *o)
 {
     int navmax = getenv("PX_CSEWIN") ? atoi(getenv("PX_CSEWIN")) : 200;
@@ -11645,6 +11806,7 @@ static void cleanup(struct px_mfunc *o)
     {
         int nv0 = o->nv;
         cl_sinkinv(o);
+        cl_iadd3(o);
         if (o->nv != nv0) {
             c.ub = (int *)realloc(c.ub, (size_t)(o->nv + 1) * sizeof(int));
             c.nu = 0;

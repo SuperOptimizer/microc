@@ -55,7 +55,7 @@ static int base_is(const char *mn, const char *b)
 }
 
 /* mnemonics whose field at bits 16..23, if any, is not a destination */
-static const char *const nodest[] = {"ST", "STG", "STL", "STS", "STSM", "REDG", "REDS", "LDGSTS", "BMOV_TO_B", 0};
+static const char *const nodest[] = {"ST", "STG", "STL", "STS", "STSM", "REDG", "RED", "REDS", "LDGSTS", "BMOV_TO_B", 0};
 
 /* does the template print ".64" straight after field idx? (an address) */
 static int addr64(const struct sass_class *c, int idx)
@@ -75,6 +75,9 @@ static int addr64(const struct sass_class *c, int idx)
 
 /* the register field the template prints last (the addend of a multiply-add,
  * wherever the encoding puts it) */
+/* the 64-bit addend of IMAD.WIDE / IMAD.HI: the last operand, when it is a register (IMAD.WIDE R, R, R, c[0x0][0x160]
+   has none: its register at bit 64 is b, 32 bits - taken as a pair, ptxas's "gap" of 1 to the register after b, never
+   read, stood in the scheduler's fallback for every IMAD.WIDE's addend) */
 static int last_reg(const struct sass_class *c)
 {
     const char *p;
@@ -86,6 +89,9 @@ static int last_reg(const struct sass_class *c)
         while (*q >= '0' && *q <= '9') n = n * 10 + (*q++ - '0');
         if (*q != '}' || n >= c->nf) continue;
         if (c->f[n].kind == SASS_K_REG || c->f[n].kind == SASS_K_UREG) best = n;
+        else if (c->f[n].kind == SASS_K_HEX || c->f[n].kind == SASS_K_SHEX || c->f[n].kind == SASS_K_DEC ||
+                 c->f[n].kind == SASS_K_F32)
+            best = -1;
     }
     return best;
 }
@@ -165,7 +171,8 @@ static void roles_of(const struct sass_insn *in, struct sass_ru *o)
     } else if (base_is(mn, "ST") || base_is(mn, "STG") || base_is(mn, "STL") || base_is(mn, "STS")) {
         bw = size_tok(mn);
         if (has(mn, "256")) data16 = 1; /* two data registers, at 32 and at 16 */
-    } else if (base_is(mn, "REDG") || base_is(mn, "ATOM") || base_is(mn, "ATOMG") || base_is(mn, "ATOMS")) {
+    } else if (base_is(mn, "REDG") || base_is(mn, "RED") || base_is(mn, "ATOM") || base_is(mn, "ATOMG") || base_is(mn, "ATOMS")) {
+        /* (RED: Ampere / Ada's REDG - its 64-bit data a register pair too) */
         if (has(mn, "64") || has(mn, "F64") || has(mn, "S64") || has(mn, "U64")) dw = bw = cw = 2;
     } else if (base_is(mn, "F2I")) {
         if (has(mn, "S64") || has(mn, "U64")) dw = 2;
@@ -198,6 +205,12 @@ static void roles_of(const struct sass_insn *in, struct sass_ru *o)
             bw = 2;
             ow = 1;
         }
+        /* (the dense m16n8k16 f16 / bf16, m16n8k32 8-bit and m16n8k8 tf32 products: b is two registers too - taken as
+           four, ptxas's "gaps" to the two it never reads (1 and 2) were in the tables as reads, and HMMA's b was held
+           for loads of the next fragment) */
+        if ((!strncmp(mn, "HMMA.16816.", 11) || !strncmp(mn, "QMMA.16832.", 11) || !strncmp(mn, "IMMA.16832.", 11) ||
+             (!strncmp(mn, "HMMA.1688.", 10) && has(mn, "TF32"))) && !getenv("SASS_ROLES_MMA4"))
+            bw = 2;
         /* (the sparse products without scales: the metadata at 40 is one register) */
         if (!strncmp(mn, "HMMA.SP.", 8) || !strncmp(mn, "QMMA.SP.", 8))
             ow = 1;

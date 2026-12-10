@@ -220,6 +220,8 @@ int (*px_cubin_code)(const struct px_module *m, const struct px_func *f, struct 
 void (*px_cubin_post)(const struct px_func *f, struct px_code *c);
 int px_cubin_nosched;
 
+int px_elf_abi7;
+
 int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *olen, FILE *log, char *why)
 {
     const struct px_func *(*find0)(const char *, const struct px_module **) = px_isel_find;
@@ -760,14 +762,21 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
     shoff = (off + 7) / 8 * 8;
     phoff = shoff + (u64)e.ns * 64;
     /* the file */
-    put(&o, "\177ELF\2\1\1\101\10\0\0\0\0\0\0\0", 16);
+    /* (px_elf_abi7, Ampere / Ada for a driver before CUDA 13: ptxas 12's header, ELF OS ABI 0x33, ABI version 7, the flags
+       sm | virtual sm << 16 | 64-bit addresses 0x400 | unified textures 0x100 - a 550 driver (CUDA 12.4) jumps into the
+       middle of an instruction (SIGILL) on ptxas 13's header, ours too) */
+    if (px_elf_abi7 && sm8x)
+        put(&o, "\177ELF\2\1\1\63\7\0\0\0\0\0\0\0", 16);
+    else
+        put(&o, "\177ELF\2\1\1\101\10\0\0\0\0\0\0\0", 16);
     putn(&o, 2, 2);
     putn(&o, 190, 2);
     putn(&o, 1, 4);
     putn(&o, 0, 8);
     putn(&o, phoff, 8);
     putn(&o, shoff, 8);
-    putn(&o, sm8x ? 0x06000004u | (unsigned)sass_sm << 8 : 0x06000002u | (unsigned)sass_sm << 8, 4);
+    putn(&o, px_elf_abi7 && sm8x ? (unsigned)sass_sm | (unsigned)sass_sm << 16 | 0x500u
+             : sm8x ? 0x06000004u | (unsigned)sass_sm << 8 : 0x06000002u | (unsigned)sass_sm << 8, 4);
     putn(&o, 64, 2);
     putn(&o, 56, 2);
     putn(&o, 0, 2); /* (the number of segments: below) */

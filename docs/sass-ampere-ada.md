@@ -145,5 +145,21 @@ dgrad 0.79, wgrad 0.90; 128 16 fwd 0.99, dgrad 1.04, wgrad 1.09; 128 32 fwd 1.09
 128 64 fwd 1.13, dgrad 1.13, wgrad 0.96. The scheduler's table has no fp8 QMMA pairs (it drains), and nwc's
 profile for P64 C16 fwd has the GEMM at 41 ms (ptxas) against 78 ms (own) per run.
 
-Own is not at least ptxas's everywhere, so the driver's compiler stays the default on sm_8x (MCUDA_SASS=own /
-mcc --cuda-sass=own to choose ours).
+## 7. Own SASS on the devices (12-10)
+
+Until 12-10 mcuda never used it: job_own / pre_own took compute capability 12 and 10 only, so nwc's NWC_SASS=own ran
+ptxas on these GPUs. With them taken (own_arch, mod.c) nwc's GPU suite failed 14 to 17 of 119 tests a mode on an RTX
+4070 Ti (sm_89) and an RTX A4000 (sm_86), all from the scheduler's table:
+- pairs that read nothing: roles.c took IMAD.WIDE R, R, R, c[..]'s b (bit 64, 32 bits) as a 64-bit addend and HMMA's
+  b as four registers; ptxas's "gaps" of 1 and 2 to the registers after them were in the table as reads, and the
+  scheduler's fallback (the smallest gap over a reader's class or mnemonic) gave every IMAD.WIDE's addend 1 cycle
+  (MOV R29, UR19 right before IMAD.WIDE R30, R33, 0x2, R28: the old R29, an illegal address). roles.c is fixed for
+  every machine; gen/tab89pure.py drops such pairs from a table (sm_8x 185, sm_120 91).
+- fixed-latency arithmetic left uncounted by tabmax.py's merge (FFMA, IMAD, ISETP, LEA, SHF ...: ptxas spreads their
+  readers out here, so their smallest gaps were 18 to 250): each drained behind a stall of 15. tab89pure.py counts the
+  108 keys sm_120's table counts with sm_120's latency (the same 4-cycle pipes).
+- RED (sm_8x's REDG) unknown to roles.c: its 64-bit data one register.
+Also: HMMA.SP (sm_120's class; ptxas -arch sm_86 writes the same words), ISETP.S64 with a uniform operand, and a
+driver before CUDA 13 (a 550 driver faults on cuModuleLoadData of 13's ELF header: px_elf_abi7 writes 12's).
+Since then: microc's GPU tests 72/72 and nwc's suite 116 of 119 in def / fp8 / mx4 / graphopt (3: sm_100a / sm_120a
+only) on both, own SASS the default as on sm_120.

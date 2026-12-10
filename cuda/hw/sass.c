@@ -29,5 +29,10 @@ int hw_sass_cubin(const char *const *text, int ntext, unsigned char **out, size_
         sprintf(why, "no tables of our own for sm_%d%d (sm_80, sm_86, sm_89, sm_100, sm_103, sm_120)", maj, min);
         return -1;
     }
+    {
+        /* (a driver before CUDA 13 reads only ptxas 12's ELF header on Ampere / Ada) */
+        int ver = 0;
+        px_elf_abi7 = !hw.DriverGetVersion(&ver) && ver > 0 && ver < 13000;
+    }
     return px_cubin(text, ntext, out, olen, 0, why);
 }

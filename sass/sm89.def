@@ -78,6 +78,9 @@ E UP0 UP0|UP1|UP2|UP3|UP4|UP5|UP6|UPT|!UP0|!UP1|!UP2|!UP3|!UP4|!UP5|!UP6|!UPT
 E UP0_2 UP0, |UP1, |UP2, |UP3, |UP4, |UP5, |UP6, |
 E U_2 |.U|.C|.I
 E X4 |.X4|.X8|.X16
+E 1688SP .1688|.16816|<bad>|.16832
+E BF16TF32 |.BF16|.TF32|<bad>
+E UP6_2 |UP6, |UP5, |UP4, |UP3, |UP2, |UP1, |UP0, |!UPT, |!UP6, |!UP5, |!UP4, |!UP3, |!UP2, |!UP1, |!UP0, 
 
 C MOV_202 0x202
 # base 000fe20000000f000000005b00217202  MOV R33, R91
@@ -4183,3 +4186,21 @@ F f13 E:P0_6 87+4
 F fd U 64+6
 T LDGSTS.E{f9=0?.BYPASS}{f11}{f5}{f6}{f10?.ZFILL}{f8} [{f4}{f1}], {f12?desc}desc[{fd}][{f2}.64{f0}{f7=0?+{fd}}]{f13}
 
+# the sparse products (mma.sp::ordered_metadata), sm_120's class: ptxas -arch sm_86 writes the same words
+# (HMMA.SP.16832.F32.BF16 R4, R4, R8, R12, R0, 0x0: 004ff60000045a0c 000000080404723c on both)
+# cubin (every mma.sp shape and type ptxas writes as HMMA.SP): R40 the metadata, 48+2 its selector
+C HMMA_23c_1 0x23c 73=1 81=0
+# base 004fe2000008120c000109060a10723c  HMMA.SP.1688.F32.TF32 R16, R10, R6, R12, R9, 0x1
+F f0 R 32+8
+F f1 R 64+8
+F f2 R 40+8
+F f3 X 48+2
+F f4 R 16+8
+F f5 R 24+8
+F f6 FLAG 63+1
+F f7 FLAG 72+1
+F f8 E:1688SP 75+1,78+1
+F f9 FLAG 76+1
+F f10 E:BF16TF32 82+2
+F f11 E:UP6_2 87+4
+T HMMA.SP{f8}{f9?.F32}{f9=0?.F16}{f10} {f4}, {f7?-}{f5}, {f6?-}{f0}{r1?.reuse}, {f1}, {f11}{f2}, {f3}

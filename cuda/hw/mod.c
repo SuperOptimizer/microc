@@ -1793,6 +1793,17 @@ static void sass_fallback(const char *kname, const char *why)
     }
 }
 
+/* the device is one our code is for: sm_120's, sm_100 / sm_103's, Ampere / Ada's (sm_80, sm_86, sm_87, sm_89; sass.c's
+   sass_set_sm); another GPU's kernels go to the driver's compiler */
+static int own_arch(void)
+{
+    int major = 0, minor = 0;
+    if (hw.DeviceGetAttribute(&major, 75 /* COMPUTE_CAPABILITY_MAJOR */, hw_dev) ||
+        hw.DeviceGetAttribute(&minor, 76 /* COMPUTE_CAPABILITY_MINOR */, hw_dev))
+        return 0;
+    return major == 12 || major == 10 || (major == 8 && (minor == 0 || minor == 6 || minor == 7 || minor == 9));
+}
+
 static int job_own(const Job *J)
 {
     static int env = -1;
@@ -1808,9 +1819,7 @@ static int job_own(const Job *J)
         }
     }
     {
-        /* (our code is sm_120's and sm_100 / sm_103's: another GPU's kernels go to the driver's compiler) */
-        int major = 0;
-        if (hw.DeviceGetAttribute(&major, 75 /* COMPUTE_CAPABILITY_MAJOR */, hw_dev) || (major != 12 && major != 10)) {
+        if (!own_arch()) {
             static int said;
             if (env == 1 && !said++) /* (asked for: once a process, the whole GPU is the gap) */
                 sass_fallback("*", "no own SASS assembler for this GPU");
@@ -2096,7 +2105,7 @@ static void job_check_version(Job *J)
     static const struct {
         int cuda;
         const char *ptx;
-    } tab[] = {{12080, "8.7"}, {12090, "8.8"}, {13000, "9.0"}, {13010, "9.1"}, {13020, "9.2"}, {0, 0}};
+    } tab[] = {{12000, "8.0"}, {12010, "8.1"}, {12020, "8.2"}, {12030, "8.3"}, {12040, "8.4"}, {12050, "8.5"}, {12080, "8.7"}, {12090, "8.8"}, {13000, "9.0"}, {13010, "9.1"}, {13020, "9.2"}, {0, 0}};
     static const char *dv;
     static int done, told, ver;
     int i;
@@ -3256,14 +3265,13 @@ static int pre_spawn(int n, double t0)
    program with a large module at run time (a JIT's) starts itself again `parts` times, each child calling this with its
    part, and launches after they finish. Returns the kernels of its part (those found in a cache too); -1 without a device. */
 static int mod_of(struct __mcuda_module *m);
-/* MCUDA_SASS=own on a GPU our code is for (sm_12x, sm_10x): precompiling needs no context */
+/* MCUDA_SASS=own on a GPU our code is for (own_arch): precompiling needs no context */
 static int pre_own(void)
 {
     const char *e = getenv("MCUDA_SASS");
-    int major = 0;
     if (!e || strcmp(e, "own") || hw_open())
         return 0;
-    return !hw.DeviceGetAttribute(&major, 75, hw_dev) && (major == 12 || major == 10);
+    return own_arch();
 }
 int __mcuda_precompile(struct __mcuda_module *m, int part, int parts)
 {

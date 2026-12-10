@@ -19,5 +19,8 @@ extern int (*px_cubin_code)(const struct px_module *m, const struct px_func *f, 
 /* Not 0: called with each kernel's code once the scheduler has set its control bits (px_super.c's edits of them). */
 extern void (*px_cubin_post)(const struct px_func *f, struct px_code *c);
 extern int px_cubin_nosched;
+/* px_elf_abi7: Ampere / Ada cubins with ptxas 12's ELF header (OS ABI 0x33, ABI version 7), for a driver before CUDA 13,
+   which does not read 13's (a 550 driver faults in cuModuleLoadData); mcuda sets it from the driver's version */
+extern int px_elf_abi7;
 
 #endif

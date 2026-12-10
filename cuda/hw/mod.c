@@ -1877,7 +1877,9 @@ static void job_path(Job *J)
     if (hw_amd_on) /* (an AMD GPU: our compiler's code, of this build) */
         h2 = fnv(h2, hw_amd_stamp, strlen(hw_amd_stamp));
     if (job_own(J)) { /* (our code, and of this build of it) */
-        h1 = fnv(h1, getenv("PX_FAST") && atoi(getenv("PX_FAST")) > 0 ? "sass own fast" : "sass own", getenv("PX_FAST") && atoi(getenv("PX_FAST")) > 0 ? 13 : 8);
+        /* (PX_FAST, and under it PX_FAST_NOPICK: other code for the same PTX, px_cc.c px_compile1) */
+        const char *mo = !(getenv("PX_FAST") && atoi(getenv("PX_FAST")) > 0) ? "sass own" : getenv("PX_FAST_NOPICK") ? "sass own fast nopick" : "sass own fast";
+        h1 = fnv(h1, mo, strlen(mo));
         h2 = fnv(h2, hw_sass_stamp, strlen(hw_sass_stamp));
     }
     J->have_path = cache_path(J->path, sizeof J->path, h1, h2);

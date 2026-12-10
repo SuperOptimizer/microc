@@ -37,6 +37,51 @@ static int wide(int kind)
     return width(kind) > 1;
 }
 
+/* What names 64 bits (.64, WIDE, S64, F64 ...), a double's arithmetic and the matrix products: they read and write their
+   64-bit registers whole */
+static int ra_op64(const struct px_minsn *mi)
+{
+    char m[40];
+    int n = 0;
+    const char *p = mi->text;
+    while (*p && *p != ' ' && n < 39)
+        m[n++] = *p++;
+    m[n] = 0;
+    return strstr(m, "64") || strstr(m, "WIDE") || strstr(m, "128") || strstr(m, "MMA") || strstr(m, "LDSM") || m[0] == 'D' ||
+           !strncmp(m, "CS2R", 4);
+}
+
+/* A 32-bit instruction writing the low half of a 64-bit register (def 1, half 0) keeps the upper half where that is
+   read before it is written again: isel's convention (cleanup marks the write 2 where the upper half is dead, but not
+   everywhere), where this allocator took every such write for a whole one. "SHF.R.U32.HI V, RZ, 0x1b, W" whose upper
+   half an earlier "MOV Vh, RZ" made and an unrolled copy's "MOV Vh, Vh" read again: the upper half's register was free
+   before it and another value took it (lasagna's fp8 map, CUDA error 700). The rest of the block is looked at: a read of
+   Vh, or of V by a 64-bit instruction, before a write of Vh - or the block's end - and the write is a part. PX_NOLO32 */
+static int ra_lo32(const struct px_mfunc *o, int i, int k)
+{
+    const struct px_minsn *mi = &o->i[i];
+    int v = mi->op[k].v, j, q, n;
+    if (width(o->vkind[v]) != 2 || mi->op[k].def != 1 || mi->op[k].half || ra_op64(mi) || getenv("PX_NOLO32"))
+        return 0;
+    for (j = i + 1, n = 0; j < o->ni && n < 256; j++, n++) {
+        const struct px_minsn *m2 = &o->i[j];
+        int w64 = ra_op64(m2), kill = 0;
+        if (m2->label >= 0)
+            return 1;
+        for (q = 0; q < m2->nop; q++)
+            if (m2->op[q].v == v && !m2->op[q].def && (m2->op[q].half == 1 || w64))
+                return 1;
+        for (q = 0; q < m2->nop; q++)
+            if (m2->op[q].v == v && m2->op[q].def && m2->guard < 0 && m2->op[q].def != 3 && (m2->op[q].half == 1 || (w64 && !m2->op[q].half)))
+                kill = 1;
+        if (kill)
+            return 0;
+        if (m2->target >= 0)
+            return 1;
+    }
+    return 1;
+}
+
 struct iv {
     int v, a, b;
 };
@@ -758,7 +803,7 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
         /* (what is read first; a 64-bit register written by halves, or anything written under a guard, is read too) */
         for (k = 0; k < mi->nop; k++) {
             /* (a write of one part of a wider register by a MOV keeps the rest: it is read too) */
-            int v = mi->op[k].v, partial = mi->op[k].def && mi->op[k].def != 4 && (mi->guard >= 0 || mi->op[k].def != 2) && (mi->guard >= 0 || mi->op[k].def == 3 || (wide(o->vkind[v]) && (mi->op[k].half || !strncmp(mi->text, "MOV \1", 5))));
+            int v = mi->op[k].v, partial = mi->op[k].def && mi->op[k].def != 4 && (mi->guard >= 0 || mi->op[k].def != 2) && (mi->guard >= 0 || mi->op[k].def == 3 || (wide(o->vkind[v]) && (mi->op[k].half || !strncmp(mi->text, "MOV \1", 5) || ra_lo32(o, i, k))));
             if ((!mi->op[k].def || partial) && !BIT(kill, b, v))
                 SET(gen, b, v);
         }
@@ -1027,7 +1072,7 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
                 const struct px_minsn *mi = &o->i[i];
                 int noshare = strstr(mi->text, "MMA") || !strncmp(mi->text, "LDSM", 4) || !strncmp(mi->text, "ATOM", 4);
 #define PARTIAL(k_) (mi->op[k_].def && mi->op[k_].def != 4 && (mi->guard >= 0 || mi->op[k_].def != 2) && (mi->guard >= 0 || mi->op[k_].def == 3 || \
-                     (wide(o->vkind[mi->op[k_].v]) && (mi->op[k_].half || !strncmp(mi->text, "MOV \1", 5)))))
+                     (wide(o->vkind[mi->op[k_].v]) && (mi->op[k_].half || !strncmp(mi->text, "MOV \1", 5) || ra_lo32(o, i, k_)))))
                 for (k = 0; k < mi->nop; k++)
                     if (mi->op[k].def && !PARTIAL(k)) {
                         int v = mi->op[k].v;

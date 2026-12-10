@@ -5374,6 +5374,7 @@ static int opt_norange64 = -1;
 static int opt_nonarrow = -1; /* MCC_NONARROW: no narrow64 */
 
 static void rg_of(u32 v, i64 *lo, i64 *hi);
+static int opt_norangediv;
 static u32 ld_tz(u32 v, int d);
 
 /* the limits of a value of type ty that has a range */
@@ -5847,6 +5848,14 @@ static void rg_of(u32 v, i64 *lo, i64 *hi)
             l = a0 >= 0 ? 0 : -(-a0 < b0 - 1 ? -a0 : b0 - 1);
             h = a1 <= 0 ? 0 : a1 < b0 - 1 ? a1 : b0 - 1;
         }
+        /* (by one number: the quotients of the ends, and the remainders where those are one quotient - nwc's staging
+           element e = threadIdx.x + 128 j of a block of 128 has e / 600 known: 0 for j below 4. MCC_NORANGEDIV: not) */
+        if (a0 >= 0 && b0 > 0 && b0 == b1 && !opt_norangediv) {
+            if (i->op == OP_SDIV || i->op == OP_UDIV)
+                l = a0 / b0, h = a1 / b0;
+            else if (a0 / b0 == a1 / b0)
+                l = a0 % b0, h = a1 % b0;
+        }
         break;
     case OP_EQ: case OP_NE: case OP_SLT: case OP_SLE: case OP_SGT: case OP_SGE: case OP_ULT: case OP_ULE: case OP_UGT:
     case OP_UGE: case OP_FEQ: case OP_FNE: case OP_FLT: case OP_FLE: case OP_FGT: case OP_FGE:
@@ -5976,7 +5985,7 @@ static int blk_in_loop(Func *f, u32 b)
     return r;
 }
 
-static int range_rounds, opt_norange2 = -1, opt_norangecmp = -1;
+static int range_rounds, opt_norange2 = -1, opt_norangecmp = -1, opt_norangediv = -1;
 /* x >> 31 (logical or arithmetic) of an x known not to be negative is 0, and so is what it is the bias of */
 static void range_fold(Func *f)
 {
@@ -5985,6 +5994,8 @@ static void range_fold(Func *f)
     i64 lo, hi;
     if (opt_norange2 < 0)
         opt_norange2 = getenv("MCC_NORANGE2") != 0;
+    if (opt_norangediv < 0)
+        opt_norangediv = getenv("MCC_NORANGEDIV") != 0;
     if (opt_norange)
         return;
     rg_lo = (i64 *)xmalloc((size_t)(n + 1) * sizeof(i64));
@@ -6022,6 +6033,22 @@ static void range_fold(Func *f)
         rg_of(i->a, &lo, &hi);
         if (lo >= 0) {
             zero[v] = 1;
+            any = 1;
+        }
+    }
+    /* Arithmetic the ranges make one number is that number: a quotient by a constant (as the folder wrote it: a
+       high product and shifts) of a value whose range lies between two multiples (see rg_of) */
+    for (v = 1; v < n && !opt_norangediv; v++) {
+        Ins *i = &f->ins[v];
+        if (!i->blk || !rg_ty(i->ty) || !(i->op == OP_SMULH || i->op == OP_UMULH || i->op == OP_SAR || i->op == OP_SHR ||
+                                          (i->op >= OP_SDIV && i->op <= OP_UREM)))
+            continue;
+        rg_of(v, &lo, &hi);
+        if (lo == hi && lo >= 0 && lo <= 1) {
+            zero[v] = (u8)(2 + lo);
+            any = 1;
+        } else if (lo == hi && lo > 1) {
+            ir_replace(f, v, ir_const(f, i->ty, (u64)lo));
             any = 1;
         }
     }

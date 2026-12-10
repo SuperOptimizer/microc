@@ -5911,7 +5911,7 @@ static void range_fold(Func *f)
             continue;
         rg_of(v, &lo, &hi);
         if (lo == hi && lo >= 0 && lo <= 1) {
-            zero[v] = (u8)(2 + lo);
+            zero[v] = (u8)(lo ? 3 : 1); /* (0 as the sign's copy is: what reads it folds too) */
             any = 1;
         } else if (lo == hi && lo > 1) {
             ir_replace(f, v, ir_const(f, i->ty, (u64)lo));

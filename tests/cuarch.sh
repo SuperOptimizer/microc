@@ -81,5 +81,41 @@ refuse fp4 890 sm_100a; refuse fp4 860 sm_100a; accept fp4 1200a
 # --cuda-sass=own: sm_120's text is marked for the run time's own code, another GPU's goes to the driver's compiler
 cc base own120 --cuda-arch=1200a --cuda-sass=own && grep -q "^// sass: own" $T/own120.ptx && ok || bad "--cuda-sass=own sm_120a: not marked $(head -1 $T/own120.log)"
 cc base own89 --cuda-arch=890 --cuda-sass=own && ! grep -q "sass: own" $T/own89.ptx && ok || bad "--cuda-sass=own sm_89: marked, or $(head -1 $T/own89.log)"
+# a constant offset past 2^30 bytes: added to the base register once, not kept as the address's "+N" as well (addr_sum
+# left an out-of-range constant as the offset of a load or store whose base already held it: the access went twice as far)
+cat > $T/off30.cu <<'EOF'
+extern "C" __global__ void k(float *o, const float *x)
+{
+    const long i = threadIdx.x;
+    const float a = x[i + 272097792l], b = x[i - 272097792l], c = x[i + 4];
+    o[i + 272097792l] = a + c;
+    o[i - 272097792l] = b;
+}
+EOF
+if cc off30 off30 --cuda-arch=1200a; then
+    if grep -qE '\[[^]]*[+-][0-9]{10,}\]' $T/off30.ptx; then
+        bad "off30: an offset past 2^30 in an address: $(grep -E '\[[^]]*[+-][0-9]{10,}\]' $T/off30.ptx | head -1)"
+    elif [ "$(grep -cE '(add|sub)\.[su]64 .*1088391168;' $T/off30.ptx)" -lt 2 ]; then
+        bad "off30: the offsets are not added: $(grep -c 1088391168 $T/off30.ptx) mentions"
+    else ok; fi
+else bad "off30: $(head -1 $T/off30.log)"; fi
+# the same for local memory: a local array's place 2^28 floats on (past 2^30 bytes: summed, not "+N")
+cat > $T/loc30.cu <<'EOF'
+extern "C" __global__ void k(float *o, const float *x)
+{
+    float l[8];
+    for (int j = 0; j < 8; j++) l[j] = x[threadIdx.x * 8 + j];
+    volatile float *q = l;
+    q[(1ll << 28) + threadIdx.x] = x[0];
+    o[threadIdx.x] = q[(1ll << 28) + 1];
+}
+EOF
+if cc loc30 loc30 --cuda-arch=1200a; then
+    if grep -qE '\[[^]]*[+-]([2-9][0-9]{9}|1[1-9][0-9]{8}|10[8-9][0-9]{7}|107[4-9][0-9]{6})\]' $T/loc30.ptx; then
+        bad "loc30: an offset past 2^30 in an address: $(grep -E '\[[^]]*[+-][0-9]{10,}\]' $T/loc30.ptx | head -1)"
+    elif ! grep -qE 'add\.[su]64 .*1073741828;' $T/loc30.ptx; then
+        bad "loc30: the offset 2^30 + 4 is not added"
+    else ok; fi
+else bad "loc30: $(head -1 $T/loc30.log)"; fi
 echo "cuarch: $pass passed, $fail failed"
 [ $fail = 0 ]

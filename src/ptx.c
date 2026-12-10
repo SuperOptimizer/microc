@@ -507,8 +507,14 @@ static int addr_sum(u32 v, i64 *off)
     c = &PF->ins[RV(i->b)];
     if (c->op != OP_CONST)
         return 0;
-    *off = (i64)((u64)c->a | ((u64)c->b << 32));
-    return *off >= -0x40000000 && *off <= 0x40000000;
+    {
+        /* (*off only for a sum taken: a caller that keeps the sum as its base must not add the constant again) */
+        i64 o = (i64)((u64)c->a | ((u64)c->b << 32));
+        if (o < -0x40000000 || o > 0x40000000)
+            return 0;
+        *off = o;
+    }
+    return 1;
 }
 
 /* The address a of a load or a store, as the instruction takes it: a register, or a register and a constant. */

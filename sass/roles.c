@@ -55,7 +55,7 @@ static int base_is(const char *mn, const char *b)
 }
 
 /* mnemonics whose field at bits 16..23, if any, is not a destination */
-static const char *const nodest[] = {"ST", "STG", "STL", "STS", "STSM", "REDG", "REDS", "LDGSTS", "BMOV_TO_B", 0};
+static const char *const nodest[] = {"ST", "STG", "STL", "STS", "STSM", "REDG", "RED", "REDS", "LDGSTS", "BMOV_TO_B", 0};
 
 /* does the template print ".64" straight after field idx? (an address) */
 static int addr64(const struct sass_class *c, int idx)
@@ -165,7 +165,8 @@ static void roles_of(const struct sass_insn *in, struct sass_ru *o)
     } else if (base_is(mn, "ST") || base_is(mn, "STG") || base_is(mn, "STL") || base_is(mn, "STS")) {
         bw = size_tok(mn);
         if (has(mn, "256")) data16 = 1; /* two data registers, at 32 and at 16 */
-    } else if (base_is(mn, "REDG") || base_is(mn, "ATOM") || base_is(mn, "ATOMG") || base_is(mn, "ATOMS")) {
+    } else if (base_is(mn, "REDG") || base_is(mn, "RED") || base_is(mn, "ATOM") || base_is(mn, "ATOMG") || base_is(mn, "ATOMS")) {
+        /* (RED: Ampere / Ada's REDG - its 64-bit data a register pair too) */
         if (has(mn, "64") || has(mn, "F64") || has(mn, "S64") || has(mn, "U64")) dw = bw = cw = 2;
     } else if (base_is(mn, "F2I")) {
         if (has(mn, "S64") || has(mn, "U64")) dw = 2;

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""tab89pure.py SCHEDTAB89 SCHEDTAB120: counts the fixed-latency arithmetic of sm_80 / sm_86 / sm_89 that the merged
+"""tab89pure.py SCHEDTAB [SCHEDTAB120]: counts the fixed-latency arithmetic of sm_80 / sm_86 / sm_89 that the merged
 table left uncounted.
 
 `sasstool lat` counts a key (pure) only where its full latency, the largest of its smallest gaps to readers seen often,
@@ -20,6 +20,7 @@ IMAD.WIDE: MOV R29, UR19 one cycle before IMAD.WIDE R30, R33, 0x2, R28 read the 
 (and 14 other tests) faulted on the A4000 and 4070 Ti. The rest is unchanged. Run after tabmax.py:
 
     python3 sass/gen/tab89pure.py sass/schedtab89.c sass/schedtab.c
+    python3 sass/gen/tab89pure.py sass/schedtab.c      (sm_120's: only the pairs that read nothing dropped)
 """
 import re, sys
 
@@ -31,9 +32,9 @@ def text(name):
 
 
 def main():
-    f89, f120 = sys.argv[1], sys.argv[2]
+    f89, f120 = sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else None
     t120 = {}
-    for m in R.finditer(open(f120).read()):
+    for m in R.finditer(open(f120).read() if f120 else ''):
         if int(m.group(4)):
             t120[text(m.group(2))] = (int(m.group(5)), int(m.group(7)))
     s = open(f89).read()
@@ -71,7 +72,7 @@ def main():
     i = s.index('_tab_keys[] = {')
     j = s.index('};', i)
     s = s[:i] + R.sub(fix, s[i:j]) + s[j:]
-    if '(tab89pure.py' not in s:
+    if f120 and '(tab89pure.py' not in s:
         s = s.replace(' */\n', ' */\n/* (tab89pure.py: %d keys counted with sm_120\'s latency) */\n' % n, 1)
     open(f89, 'w').write(s)
     print('tab89pure: %d keys counted' % n)

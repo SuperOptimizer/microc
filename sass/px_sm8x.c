@@ -259,9 +259,8 @@ int px_sm8x(const char *line, char (*out)[PX_XLINE], char *why)
         int u = strstr(mn, ".U64.") != 0;
         if (n != 5 || strcmp(o[1], "PT") || x[2].neg || x[3].neg || !isreg(&x[2]) ||
             sscanf(mn + 6, "%15[A-Z]", cc) != 1 || sscanf(w + 3, "%15[A-Z]", bop) != 1 ||
-            !half(&x[2], 0, 0, al) || !half(&x[2], 1, 0, ah) || !half(&x[3], 0, 0, bl) || !half(&x[3], 1, 0, bh) ||
-            x[3].kind == 'U' || x[3].kind == 'z')
-            goto no;
+            !half(&x[2], 0, 0, al) || !half(&x[2], 1, 0, ah) || !half(&x[3], 0, 0, bl) || !half(&x[3], 1, 0, bh))
+            goto no; /* (b a uniform pair too: both compares have that form, the table's .U32 and .EX with UR) */
         sprintf(out[0], "%sISETP.%s.U32.AND P%d, PT, %s, %s, PT", g, cc, PX_SM8X_PRED, al, bl);
         sprintf(out[1], "%sISETP.%s%s.%s.EX %s, PT, %s, %s, %s, P%d", g, cc, u ? ".U32" : "", bop, o[0], ah, bh, o[4], PX_SM8X_PRED);
         return 2;

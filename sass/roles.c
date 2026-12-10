@@ -75,6 +75,9 @@ static int addr64(const struct sass_class *c, int idx)
 
 /* the register field the template prints last (the addend of a multiply-add,
  * wherever the encoding puts it) */
+/* the 64-bit addend of IMAD.WIDE / IMAD.HI: the last operand, when it is a register (IMAD.WIDE R, R, R, c[0x0][0x160]
+   has none: its register at bit 64 is b, 32 bits - taken as a pair, ptxas's "gap" of 1 to the register after b, never
+   read, stood in the scheduler's fallback for every IMAD.WIDE's addend) */
 static int last_reg(const struct sass_class *c)
 {
     const char *p;
@@ -86,6 +89,9 @@ static int last_reg(const struct sass_class *c)
         while (*q >= '0' && *q <= '9') n = n * 10 + (*q++ - '0');
         if (*q != '}' || n >= c->nf) continue;
         if (c->f[n].kind == SASS_K_REG || c->f[n].kind == SASS_K_UREG) best = n;
+        else if (c->f[n].kind == SASS_K_HEX || c->f[n].kind == SASS_K_SHEX || c->f[n].kind == SASS_K_DEC ||
+                 c->f[n].kind == SASS_K_F32)
+            best = -1;
     }
     return best;
 }
@@ -199,6 +205,12 @@ static void roles_of(const struct sass_insn *in, struct sass_ru *o)
             bw = 2;
             ow = 1;
         }
+        /* (the dense m16n8k16 f16 / bf16, m16n8k32 8-bit and m16n8k8 tf32 products: b is two registers too - taken as
+           four, ptxas's "gaps" to the two it never reads (1 and 2) were in the tables as reads, and HMMA's b was held
+           for loads of the next fragment) */
+        if ((!strncmp(mn, "HMMA.16816.", 11) || !strncmp(mn, "QMMA.16832.", 11) || !strncmp(mn, "IMMA.16832.", 11) ||
+             (!strncmp(mn, "HMMA.1688.", 10) && has(mn, "TF32"))) && !getenv("SASS_ROLES_MMA4"))
+            bw = 2;
         /* (the sparse products without scales: the metadata at 40 is one register) */
         if (!strncmp(mn, "HMMA.SP.", 8) || !strncmp(mn, "QMMA.SP.", 8))
             ow = 1;

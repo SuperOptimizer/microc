@@ -5850,7 +5850,7 @@ static void rg_of(u32 v, i64 *lo, i64 *hi)
         }
         /* (by one number: the quotients of the ends, and the remainders where those are one quotient - nwc's staging
            element e = threadIdx.x + 128 j of a block of 128 has e / 600 known: 0 for j below 4. MCC_NORANGEDIV: not) */
-        if (a0 >= 0 && b0 > 0 && b0 == b1 && !opt_norangediv) {
+        if (a0 >= 0 && b0 > 0 && b0 == b1 && !opt_norangediv && (ty != IT_I64 || a1 < RG64_MAX)) { /* (an unbounded end stays one) */
             if (i->op == OP_SDIV || i->op == OP_UDIV)
                 l = a0 / b0, h = a1 / b0;
             else if (a0 / b0 == a1 / b0)
@@ -6045,7 +6045,7 @@ static void range_fold(Func *f)
             continue;
         rg_of(v, &lo, &hi);
         if (lo == hi && lo >= 0 && lo <= 1) {
-            zero[v] = (u8)(2 + lo);
+            zero[v] = (u8)(lo ? 3 : 1); /* (0 as the sign's copy is: what reads it folds too) */
             any = 1;
         } else if (lo == hi && lo > 1) {
             ir_replace(f, v, ir_const(f, i->ty, (u64)lo));

@@ -2284,6 +2284,21 @@ static void sel(struct is *s, const struct px_stmt *st)
                                             {"gt", "GT", "GT.U32"}, {"ge", "GE", "GE.U32"}, {"lo", "LT.U32", "LT.U32"},
                                             {"ls", "LE.U32", "LE.U32"}, {"hi", "GT.U32", "GT.U32"}, {"hs", "GE.U32", "GE.U32"}, {0, 0, 0}};
         int k;
+        /* (a predicate turned into 1 or 0 and tested again - "selp.b32 r, 1, 0, q; ...; setp.ne p, r, 0", as mcc
+           writes a C condition kept in an int: p is q, or its opposite for eq; a copy for SEL and ISETP, whose
+           latencies stood in a row: 30 such in papyrus' mxf4 dconv. PX_NOSELSETP) */
+        if ((!strcmp(o.w[1], "ne") || !strcmp(o.w[1], "eq")) && isimm(s, st, 2) && !V(s, st, 2).imm && arg(s, st, 1) &&
+            arg(s, st, 1)->kind == PX_O_REG && !getenv("PX_NOSELSETP")) {
+            const struct px_stmt *d = line_def(s->f, st, arg(s, st, 1)->reg);
+            const struct px_opnd *q0 = d ? &s->f->op[d->op0] : 0;
+            if (d && !d->guard && !strcmp(d->name, "selp.b32") && d->nop == 4 && q0[1].kind == PX_O_IMM && q0[1].v == 1 && q0[2].kind == PX_O_IMM &&
+                q0[2].v == 0 && q0[3].kind == PX_O_REG && q0[3].reg2 < 0 && line_def(s->f, st, q0[3].reg) == line_def(s->f, d, q0[3].reg)) {
+                if (strcmp(o.w[1], "ne") || V(s, st, 0).v != V(s, d, 3).v || st->guard)
+                    E(s, !strcmp(o.w[1], "ne") ? "PLOP3.LUT @0, PT, $1, PT, PT, 0x80, 0x8" : "PLOP3.LUT @0, PT, $1, PT, PT, 0x8, 0x80", 2, V(s, st, 0),
+                      V(s, d, 3));
+                return;
+            }
+        }
         for (k = 0; cc[k][0]; k++)
             if (!strcmp(o.w[1], cc[k][0])) {
                 sprintf(fmt, "ISETP.%s.AND @0, PT, $1, $2, PT", cc[k][t[0] == 'u' ? 2 : 1]);

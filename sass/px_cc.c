@@ -55,9 +55,12 @@ static int px_compile1c(const struct px_module *m, const struct px_func *f, stru
 /* The list scheduler's order (PX_SCHEDV=4) and that of PX_SCHEDV=3 are both made, and the first is kept unless its
    stall sum is more than PX_LS_PICK percent (110) of the other's: nwc's bf16 weight gradient at C=64 was 10% slower
    with it, its stall sum 19% higher; where the sums are within some percent, the list order was the faster one in
-   every kernel timed. Only where PX_SCHEDV is not set. */
+   every kernel timed. Only where PX_SCHEDV is not set. Under PX_FAST too (PX_FAST_NOPICK: not): it costs a second
+   selection and allocation, about twice the time of one, where taking the list order unweighed made nwc's bf16 dconv
+   32x32 at 128^3 on the B300 23.5 ms against 11.0 (ptxas 6.4): its stall sum was 21% higher. */
 /* PX_FAST=1: each kernel made once - none of the tries below for a faster kernel (the other scheduler order, fewer
-   registers, the other look ahead, S2R kept, the frame's regions), each a whole selection and allocation again: nwc's
+   registers, the other look ahead, S2R kept, the frame's regions; the other scheduler order is still made and
+   weighed, px_compile1), each a whole selection and allocation again: nwc's
    largest test modules 25 times faster to make (1.7 s for 44), about ptxas's time; the code is correct the same, only
    maybe slower to run. For what is compiled often and run little (test suites). */
 int px_fast(void)
@@ -82,7 +85,7 @@ static int px_compile1(const struct px_module *m, const struct px_func *f, struc
     const char *err3 = 0;
     long s4, s3;
     int r, r3, pick = getenv("PX_LS_PICK") ? atoi(getenv("PX_LS_PICK")) : 110;
-    if (getenv("PX_SCHEDV") || px_isel_schedv(f) != 4 || pick <= 0 || px_fast())
+    if (getenv("PX_SCHEDV") || px_isel_schedv(f) != 4 || pick <= 0 || (px_fast() && getenv("PX_FAST_NOPICK")))
         return px_compile1c(m, f, out, err);
     r = px_compile1c(m, f, out, err);
     if (!r)

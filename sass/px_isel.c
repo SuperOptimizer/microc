@@ -4881,6 +4881,14 @@ static int u4_ok(const struct px_minsn *mi)
     return k;
 }
 
+/* A 64-bit comparison (ISETP.*.S64 / U64, no .EX): it writes a predicate only, so it goes when nothing reads that - the
+   comparisons the and-fold leaves behind it (plain() leaves the 64-bit forms out of cleanup) */
+static int cl_cmp64(const struct px_minsn *mi)
+{
+    return !strncmp(mi->text, "ISETP.", 6) && (strstr(mi->text, "S64.AND") || strstr(mi->text, "U64.AND")) && !strstr(mi->text, ".EX") &&
+           mi->target < 0 && mi->nop >= 2 && mi->op[0].def == 1;
+}
+
 static void cl_unroll4(struct px_mfunc *o)
 {
     int i, j, k, h, done = 0;
@@ -7774,7 +7782,7 @@ static void cl_fold(struct px_mfunc *o)
                 d = &o->i[defat[pb]];
                 ln = strlen(d->text);
                 if (d->guard >= 0 || d->nop < 2 || d->nop > 3 || d->op[0].def != 1 || d->op[0].v != pb || (strncmp(d->text, "ISETP.", 6) && strncmp(d->text, "FSETP.", 6)) ||
-                    !strstr(d->text, ".AND \1" "0, PT, ") || ln < 5 || strcmp(d->text + ln - 4, ", PT") || strstr(d->text, "64"))
+                    !strstr(d->text, ".AND \1" "0, PT, ") || ln < 5 || strcmp(d->text + ln - 4, ", PT") || strstr(d->text, ".EX") || (strstr(d->text, "64") && !strstr(d->text, "S64.AND") && !strstr(d->text, "U64.AND")))
                     continue;
                 for (x = 1; x < d->nop; x++)
                     if (d->op[x].def || d->op[x].v == dst.v || (stamp[d->op[x].v] == blkid && defat[d->op[x].v] > defat[pb]))
@@ -10802,7 +10810,7 @@ static void cleanup(struct px_mfunc *o)
 #define CL_STEP(del) \
     for (i = last[b]; i >= first[b]; i--) { \
         struct px_minsn *mi = &o->i[i]; \
-        int pl = plain(mi), u0, n, use, def, u, dead = pl && mi->nop > 0, any = 0; \
+        int pl = plain(mi), u0, n, use, def, u, dead = (pl || cl_cmp64(mi)) && mi->nop > 0, any = 0; \
         if ((del) == 2) { \
             /* (a write of one half of a register of two, the other half not read after as it is: the \
                register's value begins here, nothing of the old one is kept) */ \

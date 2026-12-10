@@ -1410,7 +1410,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
     int mmaldanti = getenv("SASS_SCHED_MMALDANTI") ? atoi(getenv("SASS_SCHED_MMALDANTI")) : 1;
     int sjoin = getenv("SASS_SCHED_NOJOIN") ? 0 : getenv("SASS_SCHED_JOIN") ? atoi(getenv("SASS_SCHED_JOIN")) : 2; /* (see below) */
     int shb = getenv("SASS_SCHED_NOSHB") == 0, shw = -1, shr = -1; /* (the barriers the loads from shared memory share) */
-    int gjoin = getenv("SASS_SCHED_GJOIN") ? atoi(getenv("SASS_SCHED_GJOIN")) : 0, shg_w = -1;
+    int gjoin = getenv("SASS_SCHED_GJOIN") ? atoi(getenv("SASS_SCHED_GJOIN")) : 1, shg_w = -1;
     int ldord = 0;
     unsigned char *nobarld = 0;
     unsigned char *keep = (unsigned char *)calloc((size_t)f->n + 1, 1), *ctls;
@@ -1800,7 +1800,9 @@ int ss_schedule(struct sp_func *f, long *nstalled)
                    are, and the oldest was waited for where it was not needed yet. SASS_SCHED_NOSHB: as before. */
                 int shl = shb && !ldord && !strncmp(sass_classes[in->cls].name, "LDS", 3) && (need[i] & 15) < 2;
                 /* Loads from global memory share one result barrier the same way while nothing has waited for it
-                   (SASS_SCHED_GJOIN=1): ptxas's 48 loads of a flash attention's key tile all set W5 */
+                   (SASS_SCHED_GJOIN=0: not), as ptxas's 48 loads of nwc's flash attention's key tile all set W5:
+                   each had a barrier of its own, the six ran out and the oldest load was waited for 24 cycles after
+                   it was issued; nwc's winding encoder 1051 -> 1021 ms a cube, the GN U-Nets within 1% */
                 int shg = gjoin && !ldord && !strncmp(sass_classes[in->cls].name, "LDG", 3) && (need[i] & 15) == 0;
                 int *sh = shg ? &shg_w : (need[i] & 15) == 1 ? &shr : &shw;
                 shl |= shg;

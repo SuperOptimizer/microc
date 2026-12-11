@@ -3,9 +3,8 @@
    the host; nvidia-smi is a glibc program and does not run in a root file system without glibc, the libraries
    load with our dlopen (src/dl.c; dlcheck says what one imports that it lacks). Each GPU that CUDA sees, by
    the driver API: name, compute capability, multiprocessors, memory (total and free), clocks, PCI bus, UUID;
-   then NVML's view when libnvidia-ml.so.1 loads (driver version, every physical GPU, MIG mode, temperature,
-   power, utilisation, memory as the board sees it; a MIG slice's container may be refused some of these, as
-   nvidia-smi is). CUDA_VISIBLE_DEVICES applies to the CUDA part as to any CUDA program.
+   (NVML is not used: memory, utilisation and processes as nvidia-smi gives them come from mcuda-smi, on the driver's
+   RM API, cuda/nvrm/smi.c). CUDA_VISIBLE_DEVICES applies to the CUDA part as to any CUDA program.
        gpuinfo        the report
        gpuinfo -L     one line per CUDA device, as nvidia-smi -L
        gpuinfo -V     the revision it was built from (GPUINFO_REV; mkhostfs.sh gives the tree's)
@@ -35,21 +34,6 @@ typedef int (*cu_release)(int);
 typedef int (*cu_setctx)(void *);
 typedef int (*cu_meminfo)(size_t *, size_t *);
 typedef int (*cu_err)(int, const char **);
-
-typedef struct { unsigned long long total, free, used; } nvml_mem;
-typedef struct { unsigned gpu, memory; } nvml_util;
-typedef int (*nv_v)(void);
-typedef int (*nv_str)(char *, unsigned);
-typedef int (*nv_pi)(int *);
-typedef int (*nv_pu)(unsigned *);
-typedef int (*nv_handle)(unsigned, void **);
-typedef int (*nv_dstr)(void *, char *, unsigned);
-typedef int (*nv_dmem)(void *, nvml_mem *);
-typedef int (*nv_dtemp)(void *, int, unsigned *);
-typedef int (*nv_du)(void *, unsigned *);
-typedef int (*nv_dutil)(void *, nvml_util *);
-typedef int (*nv_dmig)(void *, unsigned *, unsigned *);
-typedef const char *(*nv_errs)(int);
 
 /* CU_DEVICE_ATTRIBUTE_* */
 enum { A_CLOCK = 13, A_SMS = 16, A_PCI_BUS = 33, A_PCI_DEV = 34, A_MEMCLOCK = 36, A_BUSWIDTH = 37, A_PCI_DOMAIN = 50, A_MAJOR = 75, A_MINOR = 76 };
@@ -143,75 +127,6 @@ static int cuda(int list)
     return n > 0 ? 0 : 1;
 }
 
-static void nvml(void)
-{
-    void *h = dlopen("libnvidia-ml.so.1", RTLD_NOW);
-    nv_v init, shut;
-    nv_str drv;
-    nv_pi cudav;
-    nv_pu count;
-    nv_handle handle;
-    nv_dstr name;
-    nv_dmem mem;
-    nv_dtemp temp;
-    nv_du power, limit;
-    nv_dutil util;
-    nv_dmig mig;
-    nv_errs es;
-    char s[96] = "?";
-    int cv = 0, e;
-    unsigned n = 0, i;
-    if (!h) {
-        printf("nvml: libnvidia-ml.so.1 not loaded (%s)\n", dlerror());
-        return;
-    }
-    init = (nv_v)sym(h, "nvmlInit_v2");
-    shut = (nv_v)sym(h, "nvmlShutdown");
-    drv = (nv_str)sym(h, "nvmlSystemGetDriverVersion");
-    cudav = (nv_pi)sym(h, "nvmlSystemGetCudaDriverVersion_v2");
-    count = (nv_pu)sym(h, "nvmlDeviceGetCount_v2");
-    handle = (nv_handle)sym(h, "nvmlDeviceGetHandleByIndex_v2");
-    name = (nv_dstr)sym(h, "nvmlDeviceGetName");
-    mem = (nv_dmem)sym(h, "nvmlDeviceGetMemoryInfo");
-    temp = (nv_dtemp)sym(h, "nvmlDeviceGetTemperature");
-    power = (nv_du)sym(h, "nvmlDeviceGetPowerUsage");
-    limit = (nv_du)sym(h, "nvmlDeviceGetPowerManagementLimit");
-    util = (nv_dutil)sym(h, "nvmlDeviceGetUtilizationRates");
-    mig = (nv_dmig)sym(h, "nvmlDeviceGetMigMode");
-    es = (nv_errs)sym(h, "nvmlErrorString");
-    if (!init || !count || !handle) {
-        printf("nvml: libnvidia-ml.so.1 lacks a function\n");
-        return;
-    }
-    if ((e = init()) != 0) {
-        printf("nvml: nvmlInit: %s\n", es ? es(e) : "error");
-        return;
-    }
-    if (drv) drv(s, sizeof s);
-    if (cudav) cudav(&cv);
-    count(&n);
-    printf("nvml: driver %s, CUDA %d.%d, %u GPU%s\n", s, cv / 1000, cv % 1000 / 10, n, n == 1 ? "" : "s");
-    for (i = 0; i < n; i++) {
-        void *d = 0;
-        char nm[96] = "?";
-        nvml_mem m;
-        nvml_util ut;
-        unsigned t = 0, p = 0, pl = 0, cur = 0, pend = 0;
-        if (handle(i, &d) != 0) continue;
-        if (name) name(d, nm, sizeof nm);
-        printf("nvml %u: %s", i, nm);
-        if (mig && mig(d, &cur, &pend) == 0) printf(", MIG %s", cur ? "on" : "off");
-        if (mem && (e = mem(d, &m)) == 0) printf(", memory %.2f of %.2f GB used", m.used / 1e9, m.total / 1e9);
-        else if (mem) printf(", memory: %s", es ? es(e) : "refused");
-        if (temp && temp(d, 0, &t) == 0) printf(", %u C", t);
-        if (power && power(d, &p) == 0) printf(", %u W", p / 1000);
-        if (limit && limit(d, &pl) == 0) printf(" of %u W", pl / 1000);
-        if (util && util(d, &ut) == 0) printf(", utilisation %u%% (memory %u%%)", ut.gpu, ut.memory);
-        printf("\n");
-    }
-    if (shut) shut();
-}
-
 int main(int argc, char **argv)
 {
     int list = argc > 1 && !strcmp(argv[1], "-L"), st;
@@ -224,6 +139,5 @@ int main(int argc, char **argv)
         return 2;
     }
     st = cuda(list);
-    if (!list) nvml();
     return st;
 }

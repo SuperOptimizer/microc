@@ -11693,7 +11693,9 @@ static void cl_fabs(struct px_mfunc *o)
 }
 
 /* The same computation again in a straight line is not made again (only with PX_LVN=1: in the corpus it
-   took small kernels from 8 to 43 loads from the stack - a8cd9d44b3b91595 - even within 8 instructions): an instruction that only computes
+   took small kernels from 8 to 43 loads from the stack - a8cd9d44b3b91595 - even within 8 instructions; that is
+   one merge, of tid >> 5 read twice within 4 instructions, which moves px_compile's pick among its tighter tries
+   to one with a larger frame, not a longer life: PX_LVNN=n merges n at most, PX_LVNLOG=2 names each): an instruction that only computes
    (plain()), without a guard, into one register of 32 bits that nothing else writes (not a predicate, nor a member
    of a pack), is the same as an earlier one up to PX_LVNMAX (200) before it in its block with the same text and the
    same registers when nothing between writes those - cl_gvn asks that each be written once in the whole function, so
@@ -11745,6 +11747,10 @@ static void cl_lvn(struct px_mfunc *o)
             same = LV_ONE(mj) && mj->nop == mi->nop && !strcmp(mj->text, mi->text);
             for (k = 1; same && k < mi->nop; k++)
                 same = !mj->op[k].def && rep[mj->op[k].v] == mi->op[k].v && mj->op[k].half == mi->op[k].half;
+            if (same && getenv("PX_LVNN") && n >= atoi(getenv("PX_LVNN")))
+                same = 0;
+            if (same && getenv("PX_LVNLOG") && atoi(getenv("PX_LVNLOG")) > 1)
+                fprintf(stderr, "lvn %d: %d (%s) is %d, %d before\n", n, i, mi->text, j, i - j);
             if (same) {
                 rep[mi->op[0].v] = mj->op[0].v;
                 mi->text[0] = 0;

@@ -151,6 +151,11 @@ int px_isel_fp8mma(const struct px_func *f)
             return 1;
     return 0;
 }
+/* the registers the list order leaves below the limit (PX_LS_MARGIN; none for an fp8 kernel under PX_LS_FP8) */
+static int ls_margin(const struct px_func *f)
+{
+    return getenv("PX_LS_MARGIN") ? atoi(getenv("PX_LS_MARGIN")) : getenv("PX_LS_FP8") && px_isel_fp8mma(f) ? 0 : 16;
+}
 int px_isel_nols;   /* the list scheduler (PX_SCHEDV=4) is not used: its order did not fit the registers */
 int px_isel_lsrmax; /* >0: the list scheduler keeps at most this many alive (px_compile: occupancy) */
 int px_isel_lsused; /* it was used for a stretch of the last function selected */
@@ -7358,9 +7363,11 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
             for (u = 0; u < c->nu; u++)
                 liveo[u] = (unsigned char)(lv[u >> 5] >> (u & 31) & 1);
             free(lv);
-            rlim = px_ra_limit(o->f) - (getenv("PX_LS_MARGIN") ? atoi(getenv("PX_LS_MARGIN")) : 16);
-            if (px_isel_lsrmax > 0 && rlim > px_isel_lsrmax - (getenv("PX_LS_MARGIN") ? atoi(getenv("PX_LS_MARGIN")) : 16))
-                rlim = px_isel_lsrmax - (getenv("PX_LS_MARGIN") ? atoi(getenv("PX_LS_MARGIN")) : 16);
+            /* (an fp8 kernel under PX_LS_FP8 has no margin: the mxf8q 48x48 conv, .minnctapersm 2, 128 registers as
+               ptxas has it, gave up the list order at 110 - loads 4 instructions ahead of their products for ptxas's 14) */
+            rlim = px_ra_limit(o->f) - ls_margin(o->f);
+            if (px_isel_lsrmax > 0 && rlim > px_isel_lsrmax - ls_margin(o->f))
+                rlim = px_isel_lsrmax - ls_margin(o->f);
             if (px_isel_noldhoist)
                 rlim -= rlim / 4;
             for (k = 0; k < c->nu; k++)

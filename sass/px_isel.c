@@ -1262,6 +1262,29 @@ static int fuse_srcok(const struct px_func *f, int m, int a, const int *ndef)
     return 1;
 }
 
+/* operand k of statement st: a register that a cvt.s64.s32 earlier in the same straight line wrote, from a 32-bit
+   register not written since: that register (its PTX number), else -1 (sx_src) */
+static int sx_src(struct is *s, const struct px_stmt *st, int k)
+{
+    const struct px_func *f = s->f;
+    const struct px_opnd *a = arg(s, st, k);
+    int i = (int)(st - f->st), j, x;
+    if (getenv("PX_NOSXSRC") || !a || a->kind != PX_O_REG || a->reg < 0 || a->reg >= f->nreg || a->reg2 >= 0)
+        return -1;
+    for (j = i - 1; j >= 0 && !fuse_edge(&f->st[j]); j--)
+        if (st_occ(f, &f->st[j], a->reg) & 1)
+            break;
+    if (j < 0 || fuse_edge(&f->st[j]) || f->st[j].guard || strcmp(f->st[j].name, "cvt.s64.s32") || f->st[j].nop != 2)
+        return -1;
+    if (f->op[f->st[j].op0 + 1].kind != PX_O_REG || f->op[f->st[j].op0 + 1].reg2 >= 0)
+        return -1;
+    x = f->op[f->st[j].op0 + 1].reg;
+    for (j = j + 1; j < i; j++)
+        if (st_occ(f, &f->st[j], x) & 1)
+            return -1;
+    return x;
+}
+
 /* "mul.lo.s64 t, x, C; shl.b64 d, t, k" where t is read by the shift alone is "mul.lo.s64 d, x, C << k": a product by a
    number is two instructions (IMAD.WIDE.U32 and IMAD for the upper half) and a 64-bit shift two more (SHF.L.U32,
    SHF.L.U64.HI) - mcc's row * width * sizeof of nwc's conv tiles, 23 of them in a winograd kernel (q44b6c1415ef18e5a),
@@ -2550,6 +2573,25 @@ static void sel(struct is *s, const struct px_stmt *st)
         if (sx_kind(s, st, 1) && sx_kind(s, st, 1) == sx_kind(s, st, 2)) {
             E(s, sx_kind(s, st, 1) == 1 ? "IMAD.WIDE @0, $1, $2, RZ" : "IMAD.WIDE.U32 @0, $1, $2, RZ", 3, V(s, st, 0), a, b);
             return;
+        }
+        /* (one of them a cvt.s64.s32 of a 32-bit x made earlier in the straight line: x and its sign read where they
+           are, "IMAD.WIDE.U32 t, a, x; IMAD t.h, a.h, x, t.h; IMAD t.h, a, sign(x), t.h", and the conversion goes
+           when nothing else reads it. Each conversion of the same x was a pair of its own, two MOVs: 218 in a
+           winograd kernel of winding's (q0f849c048ebd6321), whose sizes come so. PX_NOSXSRC) */
+        {
+            int side, x = -1;
+            for (side = 2; side >= 1 && x < 0; side--)
+                x = sx_src(s, st, side);
+            side++;
+            if (x >= 0) {
+                struct val o64 = side == 2 ? a : b, xv = R(s->rb + x), sg = R(newv(s, PX_R_B32));
+                E(s, "SHF.R.S32.HI @0, RZ, 0x1f, $1", 2, sg, xv);
+                E(s, "IMAD.WIDE.U32 @0, $1, $2, RZ", 3, tmp, o64, xv);
+                E(s, "IMAD @0h, $1h, $2, $0h", 3, tmp, o64, xv);
+                E(s, "IMAD @0h, $1, $2, $0h", 3, tmp, o64, sg);
+                E(s, "MOV.64 @0, $1", 2, V(s, st, 0), tmp);
+                return;
+            }
         }
         E(s, "IMAD.WIDE.U32 @0, $1, $2, RZ", 3, tmp, a, b);
         E(s, "IMAD @0h, $1h, $2, $0h", 3, tmp, a, b);

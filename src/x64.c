@@ -8512,6 +8512,8 @@ void x64_gen(Func *fn, Obj *o)
     fn_serial++;
     if (perf_remark_all())
         perf_ir_remarks(fn, o);
+    if (opt_san & SAN_ADDRESS)
+        asan_instrument(fn, o);
     if (getenv("MCC_DUMPIR") && strstr(intern_str(o->syms[fn->sym].name), getenv("MCC_DUMPIR")))
         ir_dump(fn); /* (debugging: the IR a function is selected from; --ir shows it before the whole-unit passes) */
     sel_loc = opt_debug ? dwarf_get_func_loc(f->sym) : 0;
@@ -8519,7 +8521,7 @@ void x64_gen(Func *fn, Obj *o)
     prepare();
     select_all();
     if (opt_nofpo < 0)
-        opt_nofpo = getenv("MCC_NOFPO") != 0;
+        opt_nofpo = getenv("MCC_NOFPO") != 0 || (opt_san & SAN_ADDRESS) != 0; /* (ASan: its backtraces follow rbp) */
     fpo = !opt_nofpo && opt_level >= 1 && !uses_fp && !uses_alloca;
     for (k = 0; k < mf.n && fpo; k++)
         if (mf.ins[k].op == X_ASM || mf.ins[k].op == X_FRAMEADDR || mf.ins[k].op == X_ALLOCA)

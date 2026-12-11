@@ -107,6 +107,22 @@ Cost, mcc compiling its own source: built with all of `undefined` it runs 2.1 ti
 as long to build. `tests/ubsan.sh` (in `make test`). Compiling tests/c with it found one fault of mcc's own: wide
 string literals (`U"..."`) were placed at any byte, not aligned for their elements.
 
+    mcc -g -fsanitize=address prog.c         # x86-64 Linux: glibc (the default) or -static (mcc's C library)
+
+`-fsanitize=address` (src/asan.c puts the checks in, libc/src/asan.c is the run time, in the C library and in
+`glibc/lib/libmcc.a`): a shadow byte for each 8 bytes at `(addr >> 3) + 0x7fff8000`. Every load and store whose
+address is not a frame slot or an object at a fixed offset is checked, and so are block copies and fills and calls
+of `mem*` / `str*` (the library is not instrumented: the bytes they read and write are checked before the call).
+The heap (`malloc`, `free`, `realloc`, `calloc`, `aligned_alloc`, `posix_memalign`, `memalign`, `valloc`) has a
+64-byte redzone in front holding the block's header and where it was made, at least 32 behind, and a quarantine of
+freed blocks (`ASAN_OPTIONS=quarantine_size_mb=N`, default 64). A frame slot whose address escapes gets a 32-byte
+redzone behind it. Reports are clang's (`heap-buffer-overflow`, `heap-use-after-free`, `stack-buffer-overflow`,
+`attempting double-free`, `bad-free`), with backtraces by the frame pointers (kept under `-fsanitize=address`) as
+addresses for `addr2line -e PROG`, and end the program with status 1. Not yet: global redzones, use-after-return,
+leak checking, threads' own stacks beyond the main one's frames, recovery, and checks in vector code (vectorising is
+off under it). Each check is a call: mcc built with it compiles itself 7.1 times as slowly (14.3 s against 2.0 s),
+with the same output; tests/c run clean under it. `tests/asanmcc.sh` (in `make test`).
+
 ## Performance remarks
 
     mcc -O2 -Rperf -c k.c                    # tier 1, fallbacks: one line per remark on stderr

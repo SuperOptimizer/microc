@@ -369,6 +369,7 @@ extern int opt_no_jump_tables; /* -fno-jump-tables: a switch stays a tree of com
 int inline_saved(u32 sym);
 /* remark_ir.c: -Rperf */
 void perf_ir_remarks(Func *f, Obj *o);
+void asan_instrument(Func *f, Obj *o); /* asan.c: -fsanitize=address's checks, x86-64 host code */
 void inline_note(u32 sym, const char *why); /* opt_inline.c: why sym's body is not kept for inlining */
 void perf_cycles(u32 n, u32 (*succ)(u32, u32, void *), void *ctx, u8 *in_cycle);
 void perf_loc(Func *f, u32 v, char *out); /* "file:line:col" of v (256 bytes), or "-" */

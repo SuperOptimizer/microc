@@ -1474,8 +1474,8 @@ static int cc_main(const char *argv0, int argc, char **argv)
     /* the checks of signed sums are made from the sums themselves: nothing may be concluded from their not wrapping */
     if (opt_san & SAN_SIGNED)
         opt_wrapv = 1;
-    if (opt_san & SAN_ADDRESS)
-        die("-fsanitize=address is not done yet");
+    if ((opt_san & SAN_ADDRESS) && !(opt_arch == ARCH_X64 && opt_target == TARGET_LINUX))
+        die("-fsanitize=address: x86-64 Linux only");
     if (perf_dest && strcmp(perf_dest, "1") == 0 && getenv("MCC_PERF_REMARKS") && getenv("MCC_PERF_REMARKS")[0] == '/')
         perf_dest = 0; /* (-Rperf where the environment names a file, as nwc's run sets: the file) */
     perf_remark_set(perf_dest, out_path); /* (with no option: MCC_PERF_REMARKS) */

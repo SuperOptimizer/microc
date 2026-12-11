@@ -23,17 +23,17 @@ if [ "$3" = x86_64 ]; then
     if [ -n "$GS" ] || { [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ]; }; then
         mkdir -p $2/glibc/lib $2/glibc/obj
         # (prof: the -fprofile-generate run time, __mcc_prof_enter, which writes MCC_PROFILE / mcc.prof at exit)
-        for f in f16 int128 prof ubsan; do $MCC --target=x86_64-linux-gnu -mglibc $FP $GS -c libc/src/$f.c -o $2/glibc/obj/$f.o; done
+        for f in f16 int128 prof ubsan asan; do $MCC --target=x86_64-linux-gnu -mglibc -DMCC_GLIBC_LIB $FP $GS -c libc/src/$f.c -o $2/glibc/obj/$f.o; done
         rm -f $2/glibc/lib/libmcc.a
-        $MCC elf ar rcs $2/glibc/lib/libmcc.a $2/glibc/obj/f16.o $2/glibc/obj/int128.o $2/glibc/obj/prof.o $2/glibc/obj/ubsan.o 2>/dev/null ||
-            ${AR:-llvm-ar} rcs $2/glibc/lib/libmcc.a $2/glibc/obj/f16.o $2/glibc/obj/int128.o $2/glibc/obj/prof.o $2/glibc/obj/ubsan.o
+        $MCC elf ar rcs $2/glibc/lib/libmcc.a $2/glibc/obj/f16.o $2/glibc/obj/int128.o $2/glibc/obj/prof.o $2/glibc/obj/ubsan.o $2/glibc/obj/asan.o 2>/dev/null ||
+            ${AR:-llvm-ar} rcs $2/glibc/lib/libmcc.a $2/glibc/obj/f16.o $2/glibc/obj/int128.o $2/glibc/obj/prof.o $2/glibc/obj/ubsan.o $2/glibc/obj/asan.o
     fi
 fi
 mkdir -p $D/lib $T
 rm -rf $D/include && cp -R libc/linux/include $D/include
 objs=
 for f in $SYS/syscall.S $ARCHSRC libc/linux/src/*.c libc/src/string.c libc/src/ctype.c libc/src/fmt.c \
-         libc/src/stdlib.c libc/src/strtod.c libc/src/math.c libc/src/math99.c libc/src/mathgnu.c libc/src/mathd.c libc/src/mathx.c libc/src/mathf.c libc/src/stdio.c libc/src/misc.c libc/src/f16.c libc/src/int128.c libc/src/prof.c libc/src/ubsan.c; do
+         libc/src/stdlib.c libc/src/strtod.c libc/src/math.c libc/src/math99.c libc/src/mathgnu.c libc/src/mathd.c libc/src/mathx.c libc/src/mathf.c libc/src/stdio.c libc/src/misc.c libc/src/f16.c libc/src/int128.c libc/src/prof.c libc/src/ubsan.c libc/src/asan.c; do
     o=$T/$(basename ${f%.*}).o
     [ $f = libc/linux/src/sys.c ] && o=$T/lxsys.o
     $CC -D__environ=environ -c $f -o $o
@@ -49,7 +49,7 @@ if [ "$3" = x86_64 ]; then
     mkdir -p $T/pic
     pobjs=
     for f in $SYS/syscall.S $ARCHSRC libc/linux/src/*.c libc/src/string.c libc/src/ctype.c libc/src/fmt.c \
-             libc/src/stdlib.c libc/src/strtod.c libc/src/math.c libc/src/math99.c libc/src/mathgnu.c libc/src/mathd.c libc/src/mathx.c libc/src/mathf.c libc/src/stdio.c libc/src/misc.c libc/src/f16.c libc/src/int128.c libc/src/prof.c libc/src/ubsan.c; do
+             libc/src/stdlib.c libc/src/strtod.c libc/src/math.c libc/src/math99.c libc/src/mathgnu.c libc/src/mathd.c libc/src/mathx.c libc/src/mathf.c libc/src/stdio.c libc/src/misc.c libc/src/f16.c libc/src/int128.c libc/src/prof.c libc/src/ubsan.c libc/src/asan.c; do
         o=$T/pic/$(basename ${f%.*}).o
         [ $f = libc/linux/src/sys.c ] && o=$T/pic/lxsys.o
         $CC -fPIC -fno-semantic-interposition -ftls-model=initial-exec -D__MCC_LIBC_SO__ -D__environ=environ -c $f -o $o

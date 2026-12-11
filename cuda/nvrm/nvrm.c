@@ -541,6 +541,16 @@ void *nvrm_alloc(struct nvrm_dev *d, size_t size, int kind, nvrm_u64 *va)
     if (*va) {
         u64 page = kind == NVRM_HOST ? 4096 : size >= (8u << 20) ? (2u << 20) : 4096;
         track(d, *va, (size + page - 1) & ~(page - 1), h, kind);
+    } else if (kind != NVRM_HOST) { /* (out of device memory: what this process holds, by kind) */
+        u64 b[4] = {0}, tot = 0, fr = 0;
+        int n[4] = {0}, i;
+        for (i = 0; i < nallocs; i++)
+            if (allocs[i].d == d && allocs[i].kind >= 0 && allocs[i].kind < 4)
+                b[allocs[i].kind] += allocs[i].size, n[allocs[i].kind]++;
+        nvrm_mem_info(d, &tot, &fr);
+        fprintf(stderr, "mcuda: nvrm: %zu bytes of device memory%s refused: held %d device allocations (%.1f MB), %d mapped "
+                "(modules, QMDs: %.1f MB), %d host (%.1f MB); the device: %.1f MB free of %.1f MB\n", size,
+                kind == NVRM_VRAM_MAPPED ? " (mapped)" : "", n[0], b[0] / 1e6, n[1], b[1] / 1e6, n[2], b[2] / 1e6, fr / 1e6, tot / 1e6);
     }
     return p;
 }

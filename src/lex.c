@@ -331,9 +331,19 @@ void error_note(u32 loc, u32 nloc, const char *note, const char *fmt, ...)
     exit(1);
 }
 
+/* a warning, or an error (and the end) */
+void vdiag(u32 loc, int err, const char *fmt, va_list ap)
+{
+    vreport(loc, err ? "error" : "warning", fmt, ap);
+    if (err)
+        exit(1);
+}
+
 void warn_at(u32 loc, const char *fmt, ...)
 {
     va_list ap;
+    if (opt_nowarn)
+        return;
     va_start(ap, fmt);
     vreport(loc, "warning", fmt, ap);
     va_end(ap);

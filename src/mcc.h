@@ -2,6 +2,7 @@
 #ifndef MCC_H
 #define MCC_H
 
+#include <stdarg.h>
 #include <stddef.h>
 
 typedef unsigned char u8;
@@ -304,6 +305,15 @@ void loc_decode(u32 loc, const char **file, u32 *line, u32 *col);
 void loc_line(u32 loc, const char **file, u32 *line, u32 *col); /* the same, quickly: for line tables (-g) */
 void error_at(u32 loc, const char *fmt, ...);
 void warn_at(u32 loc, const char *fmt, ...);
+/* named warnings (warn.c) */
+enum { W_UNUSED_RESULT, W_RETURN_TYPE, W_FORMAT, W_ARRAY_BOUNDS, W_UNINIT, W_SIGN_COMPARE, W_SHORTEN, W_FLOAT_CONV,
+       W_UNKNOWN_OPT, W_COUNT };
+extern int opt_nowarn;
+void warn_init(void);                 /* after the flags: the defaults of those no flag set */
+int warn_option(const char *a);       /* a -W flag or -w: 1 if dealt with */
+int warn_on(int w);
+void warnw(int w, u32 loc, const char *fmt, ...);
+void vdiag(u32 loc, int err, const char *fmt, va_list ap);
 void error_note(u32 loc, u32 nloc, const char *note, const char *fmt, ...);
 extern const char *diag_note;
 extern int opt_static_map;

@@ -691,6 +691,9 @@ static u32 div_const(Func *f, int sgn, int ty, u32 a, u64 c)
 
 /* v is the low 16 bits of a 32-bit x, or (high) its high 16, as a whole number: x, or 0. */
 /* A bound of the 32-bit value v read as an unsigned number: v <= the result. */
+static u64 umax_of(Func *f, u32 v, int depth);
+u64 ir_umax(Func *f, u32 v) { return umax_of(f, v, 6); }
+
 static u64 umax_of(Func *f, u32 v, int depth)
 {
     Ins *i = &f->ins[v];

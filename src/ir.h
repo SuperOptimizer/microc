@@ -251,6 +251,7 @@ int ptx_single_trip(Func *f); /* device code: loops that run at most once lose t
 extern int opt_nostrip, opt_noldcomb;
 
 int ir_is_const(Func *f, u32 v, u64 *val); /* integer constant */
+u64 ir_umax(Func *f, u32 v);              /* an upper bound of a 32-bit value (unsigned), from what it is made of */
 int ir_eval_with(Func *f, u32 v, u32 x, u64 k, int depth, u64 *out); /* v if x were the constant k */
 u64 ir_umax32(Func *f, u32 v);             /* a bound of the 32-bit v read as unsigned (0xffffffff: none known) */
 int ir_is_fconst(Func *f, u32 v, double *val);
@@ -325,6 +326,7 @@ void ir_dump(Func *f);
 /* opt_ssa.c */
 void opt_promote(Func *f); /* stack slots -> SSA values */
 extern u32 opt_promoted;
+extern u32 promote_warn; /* opt_promote: -Wuninitialized for the locals of slots below this (0: none) */
 int opt_split(Func *f);    /* local arrays and records read and written only at constant places: one slot for each place */
 void opt_dce(Func *f);
 void opt_cfg_clean(Func *f);

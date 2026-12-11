@@ -1312,9 +1312,11 @@ static int cc_main(const char *argv0, int argc, char **argv)
             opt_werror_ptr = 1;
         else if (strcmp(a, "-Wno-error=incompatible-pointer-types") == 0)
             opt_werror_ptr = 0;
+        else if (warn_option(a))
+            ;
         else if (strncmp(a, "-W", 2) == 0 || strncmp(a, "-f", 2) == 0 || strncmp(a, "-m", 2) == 0 ||
                  strncmp(a, "-g", 2) == 0 || strncmp(a, "-O", 2) == 0 || strncmp(a, "-Q", 2) == 0 ||
-                 strcmp(a, "-pipe") == 0 || strcmp(a, "-w") == 0)
+                 strcmp(a, "-pipe") == 0)
             ; /* accepted for compatibility with other compilers */
         else if (a[0] == '-' && a[1])
             die("unknown option %s", a);
@@ -1324,6 +1326,7 @@ static int cc_main(const char *argv0, int argc, char **argv)
             nall_inputs = ninputs;
         }
     }
+    warn_init();
     if (want_deps && !dep_path && out_path) {
         /* next to the output, with .d for its suffix */
         size_t n = strlen(out_path);

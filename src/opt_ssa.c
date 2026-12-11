@@ -321,6 +321,122 @@ static u32 narrow(u32 store, u32 val, int mem)
 }
 
 u32 opt_promoted; /* how many locals the last opt_promote turned into values */
+u32 promote_warn;
+
+/* -Wuninitialized: a load of a local that no path from the entry has stored to (each local is named once). Found
+   before the locals become values: a must-analysis of "nothing stored yet" over the blocks come to from the entry. */
+/* whether anything uses the value v ("(void)x;" reads x for nothing) */
+static int value_used(Func *f, u32 v)
+{
+    u32 b, x, k, n;
+    for (b = 1; b < f->nblk; b++) {
+        if (f->blk[b].arg == v)
+            return 1;
+        for (x = f->blk[b].phis; x; x = f->ins[x].next)
+            for (k = 0; k < f->ins[x].b; k++)
+                if (f->xargs[f->ins[x].a + k] == v)
+                    return 1;
+        for (x = f->blk[b].first; x; x = f->ins[x].next) {
+            u32 *ops;
+            IR_OPS(f, &f->ins[x], ops, n);
+            for (k = 0; k < n; k++)
+                if (ops[k] == v)
+                    return 1;
+        }
+    }
+    return 0;
+}
+
+static void uninit_check(Func *f, u32 nvar)
+{
+    u32 w = (nvar + 63) / 64, b, k, v, changed, *stack, ns = 0;
+    u64 *in, *kill, *cur, *warned;
+    u8 *reach;
+    if (!nvar || (u64)f->nblk * w > (1u << 22))
+        return;
+    in = (u64 *)xmalloc((size_t)f->nblk * w * 8);
+    kill = (u64 *)xmalloc((size_t)f->nblk * w * 8);
+    cur = (u64 *)xmalloc(w * 8);
+    warned = (u64 *)xmalloc(w * 8);
+    reach = (u8 *)xmalloc(f->nblk);
+    stack = (u32 *)xmalloc(f->nblk * sizeof(u32));
+    memset(in, 0xff, (size_t)f->nblk * w * 8);
+    memset(kill, 0, (size_t)f->nblk * w * 8);
+    memset(warned, 0, w * 8);
+    memset(reach, 0, f->nblk);
+    if (f->nblk > 1) {
+        reach[1] = 1;
+        stack[ns++] = 1;
+    }
+    while (ns) {
+        Block *bb = &f->blk[stack[--ns]];
+        for (k = 0; k < 2; k++) {
+            u32 s = bb->term == TERM_JMP ? (k ? 0 : bb->succ[0]) : bb->term == TERM_BR ? bb->succ[k] : 0;
+            if (s && s < f->nblk && !reach[s]) {
+                reach[s] = 1;
+                stack[ns++] = s;
+            }
+        }
+    }
+    for (b = 1; b < f->nblk; b++)
+        for (v = f->blk[b].first; v; v = f->ins[v].next) {
+            Ins *i = &f->ins[v];
+            if (i->op == OP_STORE && f->ins[i->a].op == OP_SLOT && slot_var[f->ins[i->a].a] != NOVAR) {
+                u32 x = slot_var[f->ins[i->a].a];
+                kill[(size_t)b * w + x / 64] |= (u64)1 << (x % 64);
+            }
+        }
+    do {
+        changed = 0;
+        for (b = 2; b < f->nblk; b++) {
+            Block *bb = &f->blk[b];
+            u32 p;
+            if (!reach[b])
+                continue;
+            for (k = 0; k < w; k++)
+                cur[k] = ~(u64)0;
+            for (p = 0; p < bb->npreds; p++) {
+                u32 q = bb->preds[p];
+                if (!reach[q])
+                    continue;
+                for (k = 0; k < w; k++)
+                    cur[k] &= in[(size_t)q * w + k] & ~kill[(size_t)q * w + k];
+            }
+            for (k = 0; k < w; k++)
+                if (cur[k] != in[(size_t)b * w + k]) {
+                    in[(size_t)b * w + k] = cur[k];
+                    changed = 1;
+                }
+        }
+    } while (changed);
+    for (b = 1; b < f->nblk; b++) {
+        if (!reach[b])
+            continue;
+        memcpy(cur, in + (size_t)b * w, w * 8);
+        for (v = f->blk[b].first; v; v = f->ins[v].next) {
+            Ins *i = &f->ins[v];
+            u32 x, s;
+            if ((i->op != OP_STORE && i->op != OP_LOAD) || f->ins[i->a].op != OP_SLOT)
+                continue;
+            s = f->ins[i->a].a;
+            x = slot_var[s];
+            if (x == NOVAR)
+                continue;
+            if (i->op == OP_STORE) {
+                cur[x / 64] &= ~((u64)1 << (x % 64));
+            } else if (((cur[x / 64] >> (x % 64)) & 1) && s < promote_warn && !((warned[x / 64] >> (x % 64)) & 1) && i->loc && value_used(f, v)) {
+                warned[x / 64] |= (u64)1 << (x % 64);
+                warnw(W_UNINIT, i->loc, "a local variable is read here before anything is stored in it");
+            }
+        }
+    }
+    free(in);
+    free(kill);
+    free(cur);
+    free(warned);
+    free(reach);
+    free(stack);
+}
 
 static int cmp_u32_desc(const void *a, const void *b)
 {
@@ -433,6 +549,8 @@ void opt_promote(Func *f)
         }
     }
     opt_promoted = nvars;
+    if (promote_warn && warn_on(W_UNINIT))
+        uninit_check(f, nvars);
     if (nvars) {
         if ((u64)f->nblk * nvars <= DEF_DENSE) {
             defs = (u32 *)xmalloc((size_t)f->nblk * nvars * sizeof(u32));

@@ -43,6 +43,7 @@ enum {
     ATB_VISDEFAULT,
     ATB_CHECK_ASSUME,
     ATB_MSTATIC,
+    ATB_NODISCARD,
     ATB_COUNT
 };
 typedef char at_bits_fit[ATB_COUNT <= 32 ? 1 : -1];
@@ -74,6 +75,7 @@ typedef char at_bits_fit[ATB_COUNT <= 32 ? 1 : -1];
 #define AT_HIDDEN ((u32)1 << ATB_HIDDEN) /* visibility("hidden"): the symbol is this program's or shared object's own */
 #define AT_PROTECTED ((u32)1 << ATB_PROTECTED) /* visibility("protected"): seen from outside, but our own references mean ours */
 #define AT_VISDEFAULT ((u32)1 << ATB_VISDEFAULT) /* visibility("default"), said */
+#define AT_NODISCARD ((u32)1 << ATB_NODISCARD) /* [[nodiscard]], warn_unused_result: the caller uses the value (-Wunused-result) */
 #define AT_MSTATIC ((u32)1 << ATB_MSTATIC) /* [[mcc::static]] on a parameter: the function is made anew for each value of it */
 #define AT_CHECK_ASSUME ((u32)1 << ATB_CHECK_ASSUME) /* [[mcc::check_assume]]: the function's assumptions are tested where they stand (-fcheck-assume) */
 
@@ -476,6 +478,11 @@ static void fetch(Token *t)
                         ours = 0;
                         continue;
                     }
+                    if (start && !gnu && t->kind == T_IDENT &&
+                        (strcmp(intern_str(t->v), "nodiscard") == 0 || strcmp(intern_str(t->v), "noreturn") == 0 ||
+                         strcmp(intern_str(t->v), "_Noreturn") == 0 || strcmp(intern_str(t->v), "__nodiscard__") == 0 ||
+                         strcmp(intern_str(t->v), "__noreturn__") == 0))
+                        gnu = 1, ours = 0; /* the standard attributes mcc acts on: on as the GNU attributes of their names */
                     if (start && t->kind == T_IDENT && strcmp(intern_str(t->v), "mcc") == 0) {
                         gnu = 1; /* mcc::check_assume goes on as the attribute of that name; the others of ours are read elsewhere */
                         start = 0;
@@ -988,8 +995,10 @@ static void attributes(Attr *a)
                 a->flags |= AT_PACKED;
             else if (strcmp(name, "weak") == 0)
                 a->flags |= AT_WEAK;
-            else if (strcmp(name, "noreturn") == 0)
+            else if (strcmp(name, "noreturn") == 0 || strcmp(name, "_Noreturn") == 0)
                 a->flags |= AT_NORETURN;
+            else if (strcmp(name, "warn_unused_result") == 0 || strcmp(name, "nodiscard") == 0)
+                a->flags |= AT_NODISCARD;
             else if (strcmp(name, "always_inline") == 0)
                 a->flags |= AT_ALWAYS_INLINE;
             else if (strcmp(name, "noinline") == 0)
@@ -2248,6 +2257,78 @@ static void ptr_pair(Type *a, Type *b, int void_ok, u32 loc, const char *what)
     warn_at(loc, "%s of pointers to different types", what);
 }
 
+/* whether the code being read can run: warnings are not for what a constant condition left out (an unrolled loop's
+   "if (i < 4) a[i] = x" when i is 4, the float branch of glibc's isnan on a double) */
+static int live(void)
+{
+    return F->cur && F != const_func && (F->cur == 1 || F->blk[F->cur].npreds);
+}
+
+/* an upper bound of a 64-bit value (unsigned), from what it is made of: x >> 16 & 1 is at most 1 */
+static u64 bound64(u32 v, int depth)
+{
+    Ins *i = &F->ins[v];
+    u64 c, a, b;
+    if (ir_is_const(F, v, &c))
+        return c;
+    if (depth <= 0)
+        return ~(u64)0;
+    if (i->ty == IT_I32 || i->op == OP_ZEXT32)
+        return i->op == OP_ZEXT32 ? ir_umax(F, i->a) : ir_umax(F, v);
+    if (i->op == OP_AND) {
+        a = bound64(i->a, depth - 1);
+        b = bound64(i->b, depth - 1);
+        return a < b ? a : b;
+    }
+    if (i->op == OP_SHR && ir_is_const(F, i->b, &c) && c < 64)
+        return bound64(i->a, depth - 1) >> c;
+    if (i->op == OP_UREM && ir_is_const(F, i->b, &c) && c)
+        return c - 1;
+    return ~(u64)0;
+}
+
+/* whether e (an integer) is never negative: a constant that is not, or a 32-bit value bounded below 2^31 */
+static int nonneg(const Expr *e)
+{
+    u64 c;
+    if (type_is_unsigned(e->ty) && type_size(e->ty) < 4)
+        return 1;
+    if (!e->v)
+        return 0;
+    if (ir_is_const(F, e->v, &c))
+        return type_size(e->ty) >= 8 ? (i64)c >= 0 : (c & 0x80000000u) == 0;
+    return F->ins[e->v].ty == IT_I32 && ir_umax(F, e->v) < 0x80000000u;
+}
+
+/* -Wshorten-64-to-32, -Wfloat-conversion: an implicit conversion of e to the type to that may change its value */
+static void narrow_conv(const Expr *e, Type *to, u32 loc, const char *what)
+{
+    u64 c;
+    double d;
+    if (!e->ty || !to || !live())
+        return;
+    to = unqual(to);
+    if (type_is_int(e->ty) && type_is_int(to) && to->kind != TY_BOOL && type_size(e->ty) == 8 && type_size(to) <= 4 &&
+        !type_is_128(e->ty) && warn_on(W_SHORTEN)) {
+        if (e->v && ir_is_const(F, e->v, &c)) {
+            i64 s = (i64)c;
+            u32 bits = 8 * type_size(to);
+            if ((s >= -((i64)1 << (bits - 1)) && s < ((i64)1 << (bits - 1))) || c < ((u64)1 << bits))
+                return;
+        }
+        if (e->v && bound64(e->v, 6) < ((u64)1 << (8 * type_size(to) - 1)))
+            return;
+        warnw(W_SHORTEN, loc, "%s: an implicit conversion of a 64-bit integer to a %u-bit one, which may lose its value", what,
+              8 * type_size(to));
+    }
+    if (type_is_float(e->ty) && to->kind == TY_FLOAT && (e->ty->kind == TY_DOUBLE || e->ty->kind == TY_LDOUBLE) &&
+        warn_on(W_FLOAT_CONV)) {
+        if (e->v && ir_is_fconst(F, e->v, &d) && (double)(float)d == d)
+            return;
+        warnw(W_FLOAT_CONV, loc, "%s: an implicit conversion of a double to float, which may lose precision", what);
+    }
+}
+
 static void ptr_conv(const Expr *e, Type *to, u32 loc, const char *what)
 {
     Type *fb;
@@ -2271,12 +2352,17 @@ static void binop(int op, Expr *l, Expr *r, u32 loc);
 static void cx_binop(int op, Expr *l, Expr *r, u32 loc);
 static void vec_binop(int op, Expr *l, Expr *r, u32 loc);
 
+static int in_addrof; /* reading the operand of unary &: a[n] of an array of n is its end, no element (-Warray-bounds) */
+static u32 nd_call; /* the value of the last call of a [[nodiscard]] function (-Wunused-result): not if it was assigned */
+
 static void assign(Expr *lhs, Expr *rhs)
 {
+    nd_call = 0;
     need_lvalue(lhs);
     qual_keep(rhs, lhs->ty, tok.loc, "assignment");
     int_ptr(rhs, lhs->ty, tok.loc, "assignment");
     ptr_conv(rhs, lhs->ty, tok.loc, "assignment");
+    narrow_conv(rhs, lhs->ty, tok.loc, "assignment");
     if (special_pair(lhs->ty, rhs->ty))
         convert(rhs, lhs->ty);
     if (type_is_record(lhs->ty)) {
@@ -2566,6 +2652,10 @@ static void binop(int op, Expr *l, Expr *r, u32 loc)
     t = type_usual(l->ty, r->ty);
     isf = type_is_float(t);
     uns = type_is_unsigned(t);
+    if (uns && op >= T_LT && op <= T_NE && !l->bitwidth && !r->bitwidth && warn_on(W_SIGN_COMPARE) && live() &&
+        type_is_unsigned(type_promote(l->ty)) != type_is_unsigned(type_promote(r->ty)) &&
+        !nonneg(type_is_unsigned(type_promote(l->ty)) ? r : l))
+        warnw(W_SIGN_COMPARE, loc, "comparison of a signed and an unsigned integer: the signed one is taken as unsigned");
     if (isf && (op == T_PERCENT || op == T_AMP || op == T_PIPE || op == T_CARET))
         error_at(loc, "invalid operands to binary '%s'", tok_names[op]);
     convert(l, t);
@@ -4581,6 +4671,221 @@ static int cx_call(Expr *e, u32 loc, Expr *pre, u32 npre, Sym *csym)
     return 1;
 }
 
+static Sym *last_fn_sym; /* the function named last, and the address that was its value: call() knows its callee by it */
+static u32 last_fn_v;
+static u8 *nr_blk;        /* blocks of the function being read that end in a call of a noreturn function */
+static u32 nr_cap;
+
+static void nr_mark(u32 b)
+{
+    if (b >= nr_cap) {
+        u32 n = nr_cap ? nr_cap : 64;
+        while (n <= b)
+            n *= 2;
+        nr_blk = (u8 *)xrealloc(nr_blk, n);
+        memset(nr_blk + nr_cap, 0, n - nr_cap);
+        nr_cap = n;
+    }
+    nr_blk[b] = 1;
+}
+
+/* -Wreturn-type: whether the block end, where the function's closing brace is, is come to from its entry (a block
+   that ends in a call of a noreturn function goes nowhere) */
+static int end_reached(u32 end)
+{
+    u32 *stack = (u32 *)xmalloc((F->nblk + 1) * 2 * sizeof(u32)), n = 0;
+    u8 *seen = (u8 *)xmalloc(F->nblk + 1);
+    int found = 0;
+    memset(seen, 0, F->nblk + 1);
+    stack[n++] = 1;
+    seen[1] = 1;
+    while (n && !found) {
+        u32 b = stack[--n], k;
+        Block *bk = &F->blk[b];
+        if (b < nr_cap && nr_blk[b])
+            continue;
+        if (b == end) {
+            found = 1;
+            break;
+        }
+        for (k = 0; k < 2; k++) {
+            u32 s = bk->term == TERM_JMP ? (k ? 0 : bk->succ[0]) : bk->term == TERM_BR ? bk->succ[k] : 0;
+            if (s && s < F->nblk && !seen[s]) {
+                seen[s] = 1;
+                stack[n++] = s;
+            }
+        }
+    }
+    free(stack);
+    free(seen);
+    return found;
+}
+
+/* -Wformat: the class of a variadic argument as it is passed (i: integer, f: floating, p: pointer) and its size */
+static int fmt_class(Type *t, u32 *size)
+{
+    t = unqual(t);
+    if (t->kind == TY_ARRAY || t->kind == TY_FUNC) {
+        *size = 8;
+        return 'p';
+    }
+    if (type_is_int(t)) {
+        *size = type_size(t) < 4 ? 4 : type_size(t);
+        return 'i';
+    }
+    if (type_is_float(t) && !VK(t)) {
+        *size = t->kind == TY_LDOUBLE ? 16 : 8;
+        return 'f';
+    }
+    if (t->kind == TY_PTR) {
+        *size = 8;
+        return 'p';
+    }
+    *size = 0;
+    return 'o';
+}
+
+static const char *fmt_what(int cl, u32 size)
+{
+    if (cl == 'i')
+        return size == 8 ? "a 64-bit integer" : size == 2 ? "a 16-bit integer" : size == 1 ? "an 8-bit integer" : "a 32-bit integer";
+    if (cl == 'f')
+        return size == 16 ? "a long double" : size == 4 ? "a float" : "a double";
+    if (cl == 'p')
+        return "a pointer";
+    return "something else";
+}
+
+/* -Wformat: the arguments of a call of printf or scanf (or one of their family) against its format, when that is a
+   string literal. fmt: the index of the format among the arguments; a: the first argument it formats */
+static void fmt_check(const char *fn, int scan, Type **aty, u32 *av, u32 n, u32 fmt, u32 a, u32 loc)
+{
+    Ins *fi;
+    ObjSym *os;
+    const char *p, *end;
+    u32 k = a;
+    if (fmt >= n || n > 64 || !av[fmt])
+        return;
+    fi = &F->ins[av[fmt]];
+    if (fi->op != OP_ADDR || fi->b || aty[fmt]->kind != TY_PTR || type_size(aty[fmt]->base) != 1)
+        return;
+    os = &O->syms[fi->a];
+    if (os->sec != SEC_CONST || os->name || !os->dsize || os->value + os->dsize > O->sec[SEC_CONST].len)
+        return;
+    p = (const char *)O->sec[SEC_CONST].p + os->value;
+    end = p + os->dsize;
+    if (memchr(p, '$', os->dsize))
+        return; /* (positional arguments: not checked) */
+    for (; p < end && *p; p++) {
+        int len = 0, cl, want, star = 0;
+        u32 wsize = 4, size;
+        char conv;
+        if (*p != '%')
+            continue;
+        p++;
+        if (*p == '%')
+            continue;
+        if (scan && *p == '*') {
+            star = 1;
+            p++;
+        }
+        while (!scan && *p && strchr("-+ #0'I", *p))
+            p++;
+        for (;;) { /* width, then precision: '*' takes an int */
+            if (*p == '*' && !scan) {
+                if (k >= n) {
+                    warnw(W_FORMAT, loc, "%s: the format wants more arguments than there are", fn);
+                    return;
+                }
+                if (fmt_class(aty[k], &size) != 'i' || size != 4)
+                    warnw(W_FORMAT, loc, "%s: argument %u: the format's '*' wants an int, the argument is %s", fn, k + 1,
+                          fmt_what(fmt_class(aty[k], &size), size));
+                k++;
+                p++;
+            } else {
+                while (*p >= '0' && *p <= '9')
+                    p++;
+            }
+            if (*p != '.' || scan)
+                break;
+            p++;
+        }
+        if (*p == 'h') {
+            len = 'h';
+            if (*++p == 'h')
+                len = 'H', p++;
+        } else if (*p == 'l') {
+            len = 'l';
+            if (*++p == 'l')
+                len = 'q', p++;
+        } else if (*p == 'L' || *p == 'q' || *p == 'j' || *p == 'z' || *p == 't') {
+            len = *p == 'q' ? 'q' : *p;
+            p++;
+        }
+        conv = *p;
+        if (!conv)
+            break;
+        if (conv == 'm' || conv == '%')
+            continue;
+        if ((!scan && strchr("diouxXcn", conv)) || (scan && strchr("diouxXn", conv))) {
+            want = 'i';
+            wsize = len == 'l' || len == 'q' || len == 'j' || len == 'z' || len == 't' || len == 'L' ? 8 : 4;
+            if (scan)
+                wsize = len == 'H' ? 1 : len == 'h' ? 2 : wsize;
+            if (conv == 'c' && !scan)
+                wsize = 4;
+        } else if (strchr("fFeEgGaA", conv)) {
+            want = 'f';
+            wsize = len == 'L' ? 16 : scan && len != 'l' ? 4 : 8;
+        } else if (conv == 's' || conv == 'p' || (scan && (conv == 'c' || conv == '['))) {
+            want = 'p';
+            wsize = 8;
+            if (conv == '[') {
+                p++;
+                if (*p == '^')
+                    p++;
+                if (*p == ']')
+                    p++;
+                while (p < end && *p && *p != ']')
+                    p++;
+            }
+        } else {
+            return; /* a conversion not known here: the rest is not checked */
+        }
+        if (star)
+            continue;
+        if (k >= n) {
+            warnw(W_FORMAT, loc, "%s: the format wants more arguments than there are", fn);
+            return;
+        }
+        cl = fmt_class(aty[k], &size);
+        if (scan || (!scan && conv == 'n')) {
+            /* a pointer to what is read */
+            Type *b = cl == 'p' && unqual(aty[k])->kind == TY_PTR ? unqual(unqual(aty[k])->base) : 0;
+            if (cl != 'p') {
+                warnw(W_FORMAT, loc, "%s: argument %u: the format's %%%c wants a pointer, the argument is %s", fn, k + 1, conv,
+                      fmt_what(cl, size));
+            } else if (b && b->kind != TY_VOID && want != 'p') {
+                u32 bs = type_size(b);
+                int bc = type_is_int(b) ? 'i' : type_is_float(b) ? 'f' : 'o';
+                if (bc != want || bs != wsize)
+                    warnw(W_FORMAT, loc, "%s: argument %u: the format's %%%c wants a pointer to %s, the argument points to %s", fn,
+                          k + 1, conv, fmt_what(want, wsize), fmt_what(bc, bs));
+            }
+        } else if (cl != want || (want != 'p' && size != wsize)) {
+            if (!(want == 'p' && conv == 's' && cl == 'p'))
+                warnw(W_FORMAT, loc, "%s: argument %u: the format's %%%c wants %s, the argument is %s", fn, k + 1, conv,
+                      fmt_what(want, wsize), fmt_what(cl, size));
+        } else if (conv == 's' && unqual(aty[k])->kind == TY_PTR && type_size(unqual(aty[k])->base) != (len == 'l' ? 4u : 1u) &&
+                   unqual(aty[k])->base->kind != TY_VOID) {
+            warnw(W_FORMAT, loc, "%s: argument %u: the format's %%s wants a pointer to characters", fn, k + 1);
+        }
+        k++;
+    }
+    if (k < n)
+        warnw(W_FORMAT, loc, "%s: more arguments than the format uses", fn);
+}
+
 static void call(Expr *e)
 {
     Type *ft = e->ty, *ret;
@@ -4588,7 +4893,8 @@ static void call(Expr *e)
     int flags = 0, lx = opt_target == TARGET_LINUX, saved_stop = launch_stop, more;
     struct Launch lc = launch;
     Expr a, *pre = call_pre;
-    u32 npre = call_npre, pi = 0, ms_sel = 0;
+    u32 npre = call_npre, pi = 0, ms_sel = 0, fn_n = 0, fn_v[64];
+    Type *fn_ty[64];
     Sym *csym = call_sym;
     Ms *msm = 0;
 
@@ -4602,6 +4908,8 @@ static void call(Expr *e)
     ft = e->ty->base;
     ret = ft->base;
     callee = e->v;
+    if (!csym && F->ins[callee].op == OP_ADDR && callee == last_fn_v)
+        csym = last_fn_sym;
     if (!cx_pass && !lc.on && F->ins[callee].op == OP_ADDR && !F->ins[callee].b && cx_is_fn(F->ins[callee].a) &&
         cx_call(e, loc, pre, npre, csym))
         return;
@@ -4728,6 +5036,11 @@ static void call(Expr *e)
             continue;
         }
         rvalue(&a);
+        if (fn_n < 64) {
+            fn_ty[fn_n] = a.ty;
+            fn_v[fn_n] = a.v;
+        }
+        fn_n++;
         if (!ft->oldstyle && np < ft->nparams) {
             Type *pt = ft->params[np];
             if (type_is_record(pt) && !type_is_record(a.ty) && (pt->canon ? pt->canon : pt)->transparent &&
@@ -4740,6 +5053,7 @@ static void call(Expr *e)
             qual_keep(&a, pt, loc, "argument");
             int_ptr(&a, pt, loc, "argument");
             ptr_conv(&a, pt, loc, "argument");
+            narrow_conv(&a, pt, loc, "argument");
             convert(&a, pt);
         } else {
             if (!ft->oldstyle && !ft->variadic)
@@ -5028,6 +5342,19 @@ static void call(Expr *e)
         if (strcmp(cn, "malloc") == 0 || strcmp(cn, "calloc") == 0 || strcmp(cn, "realloc") == 0 || strcmp(cn, "aligned_alloc") == 0)
             F->ins[v].flags |= IF_FRESH;
     }
+    if (csym && F->cur && (csym->aflags & AT_NORETURN))
+        nr_mark(F->cur);
+    if (csym && !csym->local && ft->variadic && !cur_fn_dev && !opt_dev_parse && warn_on(W_FORMAT) && live()) {
+        static const struct { const char *n; u8 fmt, a, scan; } ff[] = {
+            {"printf", 0, 1, 0}, {"fprintf", 1, 2, 0}, {"dprintf", 1, 2, 0}, {"sprintf", 1, 2, 0}, {"snprintf", 2, 3, 0},
+            {"asprintf", 1, 2, 0}, {"scanf", 0, 1, 1}, {"fscanf", 1, 2, 1}, {"sscanf", 1, 2, 1}, {0, 0, 0, 0}};
+        const char *cn = intern_str(csym->name);
+        int q;
+        for (q = 0; ff[q].n; q++)
+            if (strcmp(cn, ff[q].n) == 0)
+                fmt_check(cn, ff[q].scan, fn_ty, fn_v, fn_n, ff[q].fmt, ff[q].a, loc);
+    }
+    nd_call = csym && (csym->aflags & AT_NODISCARD) && ret->kind != TY_VOID ? v : 0;
     /* and its functions that write nothing but errno (opt.c, call_nowrite) */
     if (!flags && F->cur && !cur_fn_dev && opt_alias_roots() && F->ins[callee].op == OP_ADDR && !F->ins[callee].b &&
         O->syms[F->ins[callee].a].name && O->syms[F->ins[callee].a].sec == SEC_UNDEF && F->ins[v].op == OP_CALL && !F->ins[v].flags) {
@@ -6593,6 +6920,8 @@ static int builtin(Expr *e)
         expect(T_LPAREN);
         if (b[0] == 'u') {
             expect(T_RPAREN);
+            if (F->cur)
+                nr_mark(F->cur);
             if (chk) {
                 u32 after = ir_new_block(F);
                 assume_failed(loc, "unreachable");
@@ -8830,6 +9159,10 @@ static void primary(Expr *e)
             error_at(tok.loc, "'%s' has a [[mcc::static]] parameter: it can be called or launched, but has no address (each value is another function)",
                      intern_str(s->name));
         set_expr(e, s->ty, ir_addr(F, sym_obj(o), 0), s->ty->kind != TY_FUNC);
+        if (s->ty->kind == TY_FUNC) {
+            last_fn_sym = s;
+            last_fn_v = e->v;
+        }
     }
     }
 }
@@ -8859,6 +9192,16 @@ static void postfix_ops(Expr *e)
             if (VK(e->ty) == 1) {
                 e->ty = type_ptr(e->ty->canon->base); /* the elements, as an array */
                 e->lval = 0;
+            }
+            if (aty && aty->kind == TY_ARRAY && !aty->vslot && aty->len > 1 && type_is_int(idx.ty) && idx.v &&
+                warn_on(W_ARRAY_BOUNDS) && live()) {
+                u64 c;
+                if (ir_is_const(F, idx.v, &c)) {
+                    i64 s = type_is_unsigned(idx.ty) || type_size(idx.ty) == 8 ? (i64)c : (i64)(i32)(u32)c;
+                    if (s < 0 || (u64)s > aty->len || ((u64)s == aty->len && !in_addrof))
+                        warnw(W_ARRAY_BOUNDS, loc, "the index %ld is outside the array (of %lu elements)", (long)s,
+                              (unsigned long)aty->len);
+                }
             }
             binop(T_PLUS, e, &idx, loc);
             if (e->ty->kind != TY_PTR)
@@ -8993,7 +9336,9 @@ static void unary(Expr *e)
                 cv_lvalue = cs; /* a constant with no storage is given some for the occasion */
         }
         reg_addr_v = 0;
+        in_addrof++;
         cast_expr(e);
+        in_addrof--;
         cv_lvalue = 0;
         if (e->ty->kind == TY_FUNC) {
             e->ty = type_ptr(e->ty);
@@ -10749,6 +11094,7 @@ static void init_scalar(Init *in, Type *ty, u64 off, Field *bf)
     qual_keep(&e, ty, loc, "initializer");
     int_ptr(&e, ty, loc, "initializer");
     ptr_conv(&e, ty, loc, "initializer");
+    narrow_conv(&e, ty, loc, "initializer");
     if (special_pair(ty, e.ty))
         convert(&e, ty);
     if (type_is_record(ty) != type_is_record(e.ty))
@@ -14306,6 +14652,8 @@ static void statement1(void)
                 int_ptr(&e, cur_ret, loc, "return");
             if (cur_ret->kind != TY_VOID)
                 ptr_conv(&e, cur_ret, loc, "return");
+            if (cur_ret->kind != TY_VOID)
+                narrow_conv(&e, cur_ret, loc, "return");
             if (cur_ret->kind != TY_VOID && special_pair(cur_ret, e.ty))
                 convert(&e, cur_ret);
             if (cur_ret->kind == TY_VOID) {
@@ -14403,7 +14751,10 @@ static void statement1(void)
         }
         /* fall through */
     default:
+        nd_call = 0;
         expr(&e);
+        if (!want && nd_call && e.v == nd_call && e.ty->kind != TY_VOID)
+            warnw(W_UNUSED_RESULT, loc, "the value of a call of a function declared nodiscard is discarded");
         if (want) {
             rvalue(&e);
             sv_val = e;
@@ -14417,6 +14768,8 @@ static void statement1(void)
     break_level = saved_bl;
     cont_level = saved_cl;
 }
+
+static u32 rbrace_loc; /* where the last block read ends */
 
 static void compound(int new_scope)
 {
@@ -14432,6 +14785,7 @@ static void compound(int new_scope)
         while (ncleanup && cleanups[ncleanup - 1].level >= level)
             ncleanup--;
     }
+    rbrace_loc = tok.loc;
     next();
     if (new_scope)
         pop_scope();
@@ -14921,6 +15275,11 @@ static void func_def(Sym *s, Type *ty, u32 loc)
     pop_scope();
     dw_fn_level = dw_fn_save;
 
+    if (F->cur && cur_ret->kind != TY_VOID && s->name != id_main && !cgoto_blk && warn_on(W_RETURN_TYPE) &&
+        end_reached(F->cur))
+        warnw(W_RETURN_TYPE, rbrace_loc, "the end of '%s', which returns a value, is reached without a return", intern_str(s->name));
+    if (nr_cap)
+        memset(nr_blk, 0, nr_cap);
     if (F->cur) {
         if (cur_ret->kind == TY_VOID || type_is_record(cur_ret) || type_is_128(cur_ret))
             ir_ret(F, 0);

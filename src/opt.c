@@ -8407,12 +8407,14 @@ static void run_passes(Func *fn)
         return;
     }
     /* x86-64 too: records and arrays of a few scalars, and the locals of memcpy type puns, become values */
+    promote_warn = f->nslots; /* (-Wuninitialized: the locals as they were declared, not the pieces split makes) */
     if ((opt_cuda || (opt_arch == ARCH_X64 && opt_level >= 1)) && !opt_nosplit) {
         opt_split(f);
         if (opt_slotcheck)
             slot_check(fn, "first split");
     }
     opt_promote(f);
+    promote_warn = 0;
     if (opt_slotcheck)
         slot_check(fn, "first promote");
     if (inline_calls(f)) {

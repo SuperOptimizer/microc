@@ -541,6 +541,16 @@ void *nvrm_alloc(struct nvrm_dev *d, size_t size, int kind, nvrm_u64 *va)
     if (*va) {
         u64 page = kind == NVRM_HOST ? 4096 : size >= (8u << 20) ? (2u << 20) : 4096;
         track(d, *va, (size + page - 1) & ~(page - 1), h, kind);
+    } else if (kind != NVRM_HOST) { /* (out of device memory: what this process holds, by kind) */
+        u64 b[4] = {0}, tot = 0, fr = 0;
+        int n[4] = {0}, i;
+        for (i = 0; i < nallocs; i++)
+            if (allocs[i].d == d && allocs[i].kind >= 0 && allocs[i].kind < 4)
+                b[allocs[i].kind] += allocs[i].size, n[allocs[i].kind]++;
+        nvrm_mem_info(d, &tot, &fr);
+        fprintf(stderr, "mcuda: nvrm: %zu bytes of device memory%s refused: held %d device allocations (%.1f MB), %d mapped "
+                "(modules, QMDs: %.1f MB), %d host (%.1f MB); the device: %.1f MB free of %.1f MB\n", size,
+                kind == NVRM_VRAM_MAPPED ? " (mapped)" : "", n[0], b[0] / 1e6, n[1], b[1] / 1e6, n[2], b[2] / 1e6, fr / 1e6, tot / 1e6);
     }
     return p;
 }
@@ -785,7 +795,7 @@ int nvrm_mem_info(struct nvrm_dev *d, nvrm_u64 *total, nvrm_u64 *free_)
     struct { u32 n; u32 l[2 * 128]; } fb;
     memset(&fb, 0, sizeof fb);
     fb.n = 2;
-    fb.l[0] = 0x8;  /* TOTAL_RAM_SIZE (KiB) */
+    fb.l[0] = 0x9;  /* HEAP_SIZE (KiB): the usable part, as libcuda counts the total (TOTAL_RAM_SIZE, 0x8, has the reserved too) */
     fb.l[2] = 0x16; /* HEAP_FREE (KiB) */
     if (rm_control(d, d->subdevice, 0x20801303, &fb, sizeof fb))
         return -1;
@@ -1856,7 +1866,12 @@ nvrm_u64 nvrm_record(struct nvrm_dev *d, nvrm_u64 tsva)
         pb_put(c, 1 | (1u << 20) | (1u << 24) | (1u << 25) /* RELEASE_TIMESTAMP */);
     }
     if (d->cap) {
-        d->prev_qmd = 0; /* (what comes after waits for what came before: a launch of its own, not a dependent QMD) */
+        /* With a timestamp, its release waits for idle and the next launch starts a chain of its own after it. Without
+           one nothing went into the graph's commands: the chain goes on (a fresh launch here would not wait for the
+           QMDs before it, and ran beside them: nwc's plan_budget under NWC_MEM_OVERLAP, its events recorded mid-graph,
+           read offloaded buffers before their uploads were done) */
+        if (tsva)
+            d->prev_qmd = 0;
         return 0;
     }
     return nvrm_submit(d);

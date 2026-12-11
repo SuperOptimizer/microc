@@ -1643,6 +1643,11 @@ int ss_schedule(struct sp_func *f, long *nstalled)
             } else if (isb && ru.nd && what == 1) {
                 isb = 0;
                 isp = !slow || listed(slow, sass_classes[in->cls].name);
+            } else if (isb && ru.nd && what == 0 && key >= 0 && (ss_tab_keys[key].bar & 1) && sass_classes[in->cls].name[0] == 'L' &&
+                       !getenv("SASS_SCHED_NOLDBAR")) {
+                /* A load the groups say nothing of, which ptxas gives a write barrier (LDSM.16.M88.2: 12,000 of them
+                   drained in a 1500-kernel sample of nwc's cache, SASS_SCHED_UNTAB): it holds one, as the loads the
+                   groups know do. SASS_SCHED_NOLDBAR. */
             } else if (isb && ru.nd && what == 0) {
                 isb = 0;
             }

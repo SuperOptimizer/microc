@@ -617,9 +617,9 @@ static int tab_key0(const struct sass_insn *in, int *what)
            "VIMNMX.U32 R, R, UR, !PT") is as fast as the one that does not: ptxas's corpus has some of these shapes
            and not others (FMUL.FTZ's, not FMUL's), and those it lacks drained (stall 15 and a yield) - each
            multiply of a loop whose factor px_ra put in a uniform register (PX_URPRO). Unknown, the shape with a
-           register there (any class: the operands are what differ) stands for it, if it is arithmetic.
-           SASS_SCHED_NOURKEY. */
-        if (k0 < 0 && strstr(kb, " UR") && !getenv("SASS_SCHED_NOURKEY")) {
+           register there (any class: the operands are what differ) stands for it, if it is arithmetic - and for a
+           shape it has seen without a time of its own ("FMUL R, R, UR": pure 0, full 0). SASS_SCHED_NOURKEY. */
+        if ((k0 < 0 || (!ss_tab_keys[k0].pure && !ss_tab_keys[k0].full)) && strstr(kb, " UR") && !getenv("SASS_SCHED_NOURKEY")) {
             static char mk[64][96];
             static int mv[64], nm;
             static const struct ss_tkey *mt;
@@ -628,7 +628,9 @@ static int tab_key0(const struct sass_insn *in, int *what)
             int m, o = 0, q;
             if (mt != ss_tab_keys) mt = ss_tab_keys, nm = 0;
             for (m = 0; m < nm; m++)
-                if (!strcmp(mk[m], kb)) return mv[m];
+                if (!strcmp(mk[m], kb)) break;
+            if (m < nm && mv[m] >= 0) return mv[m];
+            if (m < nm) sp = 0; /* (looked for before: none) */
             for (q = 0; sp && sp[q] && o < (int)sizeof rb - 1; q++) {
                 /* (an operand that is "UR" whole, after ' ', '[' or '+', ends at ',' ']' '+' or the end) */
                 if (sp[q] == 'U' && sp[q + 1] == 'R' && (sp[q - 1] == ' ' || sp[q - 1] == '-' || sp[q - 1] == '|') &&
@@ -637,8 +639,9 @@ static int tab_key0(const struct sass_insn *in, int *what)
                 rb[o++] = sp[q];
             }
             rb[o] = 0;
-            k0 = -1;
-            if (sp && !strchr(kb, '[') && !strstr(kb, "MMA"))
+            {
+                int kk = -1;
+                if (sp && !strchr(kb, '[') && !strstr(kb, "MMA"))
                 for (m = 0; m < ss_tab_nkeys; m++) {
                     const char *t = strchr(ss_tab_keys[m].name, ' ');
                     size_t lm = (size_t)(sp - kb), lt = t ? (size_t)(t - ss_tab_keys[m].name) : 0;
@@ -647,12 +650,13 @@ static int tab_key0(const struct sass_insn *in, int *what)
                     if (!t || !u1 || !u2 || u1 - kb != u2 - ss_tab_keys[m].name || memcmp(kb, ss_tab_keys[m].name, (size_t)(u1 - kb)))
                         continue;
                     if (ss_tab_keys[m].pure && !strcmp(t, rb)) {
-                        k0 = m;
+                        kk = m;
                         break;
                     }
                 }
-            if (nm < 64 && strlen(kb) < sizeof mk[0]) strcpy(mk[nm], kb), mv[nm++] = k0;
-            if (k0 >= 0) return k0;
+                if (sp && nm < 64 && strlen(kb) < sizeof mk[0]) strcpy(mk[nm], kb), mv[nm++] = kk;
+                if (kk >= 0) return kk; /* (else on with what it was: unknown, or known without a time) */
+            }
         }
         if ((k0 < 0 || !ss_tab_keys[k0].pure) && l > 3 && !strcmp(kb + l - 3, ", P") && l + 2 < sizeof kb && !getenv("SASS_SCHED_NOPAND")) {
             unsigned long h2;

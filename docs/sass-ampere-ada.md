@@ -163,3 +163,14 @@ Also: HMMA.SP (sm_120's class; ptxas -arch sm_86 writes the same words), ISETP.S
 driver before CUDA 13 (a 550 driver faults on cuModuleLoadData of 13's ELF header: px_elf_abi7 writes 12's).
 Since then: microc's GPU tests 72/72 and nwc's suite 116 of 119 in def / fp8 / mx4 / graphopt (3: sm_100a / sm_120a
 only) on both, own SASS the default as on sm_120.
+
+## 8. sm_86's own table (12-11)
+
+tabmax.py's merge kept the largest of three machines' distances: 49 counted keys came out above sm_120's full latency
+(LEA 12 against 5, FSEL 13 against 6, IMAD.HI 14 against 5) on the same 4-cycle pipes, and 3181 read pairs sm_120's
+table has were missing (each such pair waits the producer's full latency, or 15). gen/tab89cap.py caps those keys and
+their read pairs at sm_120's and adds the pairs; the result is schedtab86.c (sm_80 / sm_86 / sm_87). sm_89 keeps
+schedtab89.c until an Ada GPU has run nwc's suite with it. On the RTX A4000: microc's GPU tests 72 of 72, nwc's suite 116
+of 119 in def / fp8 / mx4 / graphopt; winding infer bf16 1703 -> 1562 ms (ptxas 1243), fp8 2459 -> 2222 ms. Checked
+before landing: pxtool's cubins of nwc's dconv kernel for sm_89 and sm_120 are byte-identical to microc main's (only
+sm_86's differ), so the desk gate (sm_120, CPU) runs the same code as main's.

@@ -115,11 +115,6 @@ struct px_module {
 
 /* Parses text (n bytes). 0 and *err (a static buffer: "line N: ...") if it is not understood. */
 struct px_module *px_parse(const char *text, size_t n, const char **err);
-
-/* Which of the module's variables kernel f may name, one byte each of m->nvar (malloc'd, the caller frees): those f
-   names, and all that a function of the module that is not a kernel names (it may be called). A kernel's shared memory
-   is the shared ones of these alone, as ptxas has it; with PX_SHALL (or for want of memory, 0) all of them. */
-unsigned char *px_vars_used(const struct px_module *m, const struct px_func *f);
 void px_free(struct px_module *m);
 
 /* A statement as PTX text (no newline). Returns the length; buf must hold PX_MAXLINE bytes. */

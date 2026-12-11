@@ -583,12 +583,6 @@ static long param_off(struct is *s, const char *name, long *size)
 /* Where a .shared variable stands in the block's shared memory, or -1: the variables in the order they are
    declared, each at a multiple of its alignment, from 0x400 on (what ptxas reserves below: the value of its
    symbol .nv.reservedSmem.cap; confirmed on one module of two variables only). */
-/* (the kernel's module and the variables it may name, px_vars_used: the shared ones of other kernels of the module have
-   no place in its block - dinovol_vit's GEMM module, two kernels of 30 KB each, had 61 KB a block, one block a
-   multiprocessor where ptxas has three) */
-static const struct px_module *is_um;
-static unsigned char *is_used;
-
 static long shared_off(struct is *s, const char *name)
 {
     long off = 0, found = -1, fal = 1;
@@ -597,7 +591,7 @@ static long shared_off(struct is *s, const char *name)
         const struct px_var *v = &s->m->var[i];
         long esz = strstr(v->type, "64") ? 8 : strstr(v->type, "32") ? 4 : strstr(v->type, "16") ? 2 : 1;
         long sz = esz * (v->count ? (long)v->count : 1), al = v->align ? (long)v->align : esz;
-        if (!strstr(v->space, ".shared") || (s->m == is_um && is_used && !is_used[i]))
+        if (!strstr(v->space, ".shared"))
             continue;
         if (strstr(v->space, ".extern")) {
             /* (an array whose size the launch gives: all of them begin after the ones of known size) */
@@ -12929,9 +12923,6 @@ struct px_mfunc *px_isel(const struct px_module *m, const struct px_func *f, con
     s.selmax = getenv("PX_NOSELUR") ? 0 : 12;
     s.m = m;
     s.f = f;
-    free(is_used);
-    is_used = px_vars_used(m, f);
-    is_um = m;
     s.o = (struct px_mfunc *)calloc(1, sizeof *s.o);
     s.o->f = f;
     s.o->nlab = f->nst;

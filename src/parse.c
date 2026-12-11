@@ -98,6 +98,7 @@ typedef struct Sym {
     u32 maxntid;  /* CUDA: from launch_bounds, 0 if none */
     u32 cluster;  /* CUDA: __cluster_dims__ x | y << 8 | z << 16, 0 if none */
     u32 maxnreg;  /* CUDA: __maxnreg__, 0 if none */
+    u32 fmt;      /* Attr.fmt */
     u32 section, alias, asmname; /* interned strings from attributes, 0 if none */
     Type *ty;
     u32 slot;
@@ -927,6 +928,7 @@ typedef struct Attr {
     u32 maxntid; /* CUDA, launch_bounds(): the most threads a block of the kernel is launched with */
     u32 cluster; /* CUDA, cluster_dims(): the kernel's thread-block cluster, x | y << 8 | z << 16 */
     u32 maxnreg; /* CUDA, maxnreg(): the registers a thread of the kernel gets at most */
+    u32 fmt;     /* format(printf or scanf, m, n): 1 (printf) or 2 (scanf) << 16 | m << 8 | n (-Wformat) */
 } Attr;
 
 static Attr ds_attr;  /* attributes among the last declaration specifiers */
@@ -1035,7 +1037,22 @@ static void attributes(Attr *a)
                 a->flags |= AT_SHARED;
             else if (strcmp(name, "constant") == 0)
                 a->flags |= AT_CONSTANT;
-            else if (strcmp(name, "aligned") == 0) {
+            else if (strcmp(name, "format") == 0 && tok.kind == T_LPAREN) {
+                /* format(printf, m, n): the m-th parameter is a format, the n-th and later what it formats */
+                const char *k;
+                i64 m, n2;
+                next();
+                k = tok.kind == T_IDENT ? intern_str(tok.v) : "";
+                next();
+                expect(T_COMMA);
+                m = const_int_expr();
+                expect(T_COMMA);
+                n2 = const_int_expr();
+                expect(T_RPAREN);
+                if (m > 0 && m < 256 && n2 >= 0 && n2 < 256 && (strstr(k, "printf") || strstr(k, "scanf")))
+                    a->fmt = (u32)(strstr(k, "scanf") ? 2 : 1) << 16 | (u32)m << 8 | (u32)n2;
+                continue;
+            } else if (strcmp(name, "aligned") == 0) {
                 a->align = 16;
                 if (accept(T_LPAREN)) {
                     i64 n2 = const_int_expr();
@@ -5723,8 +5740,12 @@ static void call(Expr *e)
         const char *cn = intern_str(csym->name);
         int q;
         for (q = 0; ff[q].n; q++)
-            if (strcmp(cn, ff[q].n) == 0)
+            if (strcmp(cn, ff[q].n) == 0) {
                 fmt_check(cn, ff[q].scan, fn_ty, fn_v, fn_n, ff[q].fmt, ff[q].a, loc);
+                break;
+            }
+        if (!ff[q].n && csym->fmt && (csym->fmt & 0xff)) /* (n 0: a va_list, not checked) */
+            fmt_check(cn, (csym->fmt >> 16) == 2, fn_ty, fn_v, fn_n, ((csym->fmt >> 8) & 0xff) - 1, (csym->fmt & 0xff) - 1, loc);
     }
     nd_call = csym && (csym->aflags & AT_NODISCARD) && ret->kind != TY_VOID ? v : 0;
     /* and its functions that write nothing but errno (opt.c, call_nowrite) */
@@ -13059,6 +13080,8 @@ static void sym_attrs(Sym *s, const Attr *a, int is_inline, int storage)
         s->cluster = a->cluster;
     if (a->maxnreg)
         s->maxnreg = a->maxnreg;
+    if (a->fmt)
+        s->fmt = a->fmt;
     if (a->section)
         s->section = a->section;
     if (a->alias && !s->alias) {

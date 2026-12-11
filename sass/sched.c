@@ -1361,8 +1361,8 @@ static int mma_dep(int pk, int rk, int pos)
    SASS_SCHED_UNTAB names them one by one), by its key (or class, with no key), weighted 16 for each loop it is
    in (the back branches around it). "ptx" marks a key ptxas gives a write barrier (a load: no miss); the rest
    are the misses, the forms the table has no times for (HMMA.16816.F32.BF16 R, R, R, RZ was one: each drained
-   and serialised the products). After each function scheduled (not at exit: px_compile's tries run in children
-   that leave by _exit): "schedmiss KIND PTX WEIGHT COUNT NAME" per key, most weight first, and
+   and serialised the products). After each function scheduled (each of px_compile's tries
+   is one: the lines say what every try met): "schedmiss KIND PTX WEIGHT COUNT NAME" per key, most weight first, and
    "schedmiss-total WEIGHT COUNT" of the misses; sum them over functions and processes. */
 struct missent { char name[120]; char kind; char ptx; long n; double w; };
 static struct missent *miss_t;

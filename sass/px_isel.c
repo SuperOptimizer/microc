@@ -3129,18 +3129,20 @@ static void sel(struct is *s, const struct px_stmt *st)
         E(s, "IADD @0, $1, $2", 3, V(s, st, 0), lo, hi);
         return;
     }
-    /* statements that are one instruction whatever their operands */
+    /* statements that are one instruction whatever their operands. (A single f32 to f16 / bf16 is the ALU's pack with
+       RZ for the upper half, as ptxas has it, not F2F: F2F is a MUFU-class conversion of 32 cycles on sm_86, the pack
+       10, on the fp8 decode path.) */
     {
         static const struct {
             const char *ptx, *fmt;
             int kind; /* of a constant source's temporary */
         } one[] = {
-            {"cvt.rn.f32.s32", "I2FP.F32.S32 @0, $1", PX_R_B32}, {"cvt.rn.f16.f32", "F2F.F16.F32 @0, $1", PX_R_B32},
+            {"cvt.rn.f32.s32", "I2FP.F32.S32 @0, $1", PX_R_B32}, {"cvt.rn.f16.f32", "F2FP.F16.F32.PACK_AB @0, RZ, $1", PX_R_B32},
             {"cvt.f64.f32", "F2F.F64.F32 @0, $1", PX_R_B32}, {"cvt.rn.f32.f64", "F2F.F32.F64 @0, $1", PX_R_B64},
             {"cvt.rn.f32.s64", "I2F.S64 @0, $1", PX_R_B64}, {"cvt.rn.f32.u64", "I2F.U64 @0, $1", PX_R_B64},
             {"cvt.rzi.s32.f32", "F2I.TRUNC.NTZ @0, $1", PX_R_B32}, {"cvt.rzi.ftz.s32.f32", "F2I.FTZ.TRUNC.NTZ @0, $1", PX_R_B32}, {"cvt.rzi.u32.f32", "F2I.U32.TRUNC.NTZ @0, $1", PX_R_B32},
             {"cvt.s32.s8", "PRMT @0, $1, 0x8880, RZ", PX_R_B32}, {"cvt.f32.bf16", "SHF.L.U32 @0, $1, 0x10, RZ", PX_R_B32},
-            {"cvt.rn.bf16.f32", "F2F.BF16.F32 @0, $1", PX_R_B32}, {"cvt.rn.f64.s64", "I2F.F64.S64 @0, $1", PX_R_B64},
+            {"cvt.rn.bf16.f32", "F2FP.BF16.F32.PACK_AB @0, RZ, $1", PX_R_B32}, {"cvt.rn.f64.s64", "I2F.F64.S64 @0, $1", PX_R_B64},
             {"cvt.rn.f64.s32", "I2F.F64 @0, $1", PX_R_B32}, {"cvt.rn.f64.u32", "I2F.F64.U32 @0, $1", PX_R_B32},
             {"cvt.rni.s64.f32", "F2I.S64 @0, $1", PX_R_B32}, {"cvt.rni.f32.f32", "FRND @0, $1", PX_R_B32},
             {"cvt.rpi.f32.f32", "FRND.CEIL @0, $1", PX_R_B32}, {"cvt.rzi.f32.f32", "FRND.TRUNC @0, $1", PX_R_B32},

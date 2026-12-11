@@ -579,6 +579,17 @@ static int tab_key0(const struct sass_insn *in, int *what)
     unsigned long h;
     int g;
     key_text(in, kb);
+    {
+        /* A load whose address has an offset that ptxas's corpus never wrote with it ("LDSM.16.M88.2 R, [R+#]": only
+           [R] and [R+UR] are in the table) is the load without it: the offset changes nothing of when its result
+           comes, and a load holds a barrier for it anyway. Unknown, it drained: 129 times in each of nwc's
+           attention kernels (SASS_SCHED_UNTAB). SASS_SCHED_NOOFFKEY. */
+        char *o = strstr(kb, "+#]");
+        unsigned long h0 = hash_str(kb) & (unsigned long)(thcap - 1);
+        while (th[h0] >= 0 && strcmp(ss_tab_keys[th[h0]].name, kb)) h0 = (h0 + 1) & (unsigned long)(thcap - 1);
+        if (th[h0] < 0 && o && !strstr(kb, "MMA") && !getenv("SASS_SCHED_NOOFFKEY"))
+            memmove(o, o + 2, strlen(o + 2) + 1);
+    }
     g = grp_find(kb);
     *what = g < 0 ? 0 : tg[g].what | tg[g].pad << 4;
     if (!(*what & 15) && !getenv("SASS_SCHED_NOBASE")) {
@@ -1632,10 +1643,23 @@ int ss_schedule(struct sp_func *f, long *nstalled)
             } else if (isb && ru.nd && what == 1) {
                 isb = 0;
                 isp = !slow || listed(slow, sass_classes[in->cls].name);
+            } else if (isb && ru.nd && what == 0 && key >= 0 && (ss_tab_keys[key].bar & 1) && sass_classes[in->cls].name[0] == 'L' &&
+                       !getenv("SASS_SCHED_NOLDBAR")) {
+                /* A load the groups say nothing of, which ptxas gives a write barrier (LDSM.16.M88.2: 12,000 of them
+                   drained in a 1500-kernel sample of nwc's cache, SASS_SCHED_UNTAB): it holds one, as the loads the
+                   groups know do. SASS_SCHED_NOLDBAR. */
             } else if (isb && ru.nd && what == 0) {
                 isb = 0;
             }
             if (isb && only && !listed(only, sass_classes[in->cls].name)) isb = 0;
+            /* SASS_SCHED_UNTAB: each instruction with a register result that is not counted (no fixed latency
+               from the table: it holds a barrier or drains), one line on stderr, "untab bar|drain CLASS TEXT"
+               (the audit of what the table lacks) */
+            if (ru.nd && !isp && !ctl && !nop && !ismma && j >= rlo && j < rhi && getenv("SASS_SCHED_UNTAB")) {
+                char tx[256];
+                sass_print(in, 0, tx);
+                fprintf(stderr, "untab %s %s %s key%d\n", isb ? "bar" : "drain", sass_classes[in->cls].name, tx, key);
+            }
         }
         if (ctl && !nobar && in->cls >= 0 && key >= 0 && !keep[j] && j >= rlo && j < rhi && (ss_tab_keys[key].bar & 4) && ss_tab_keys[key].smin &&
             !(ru.flags & (getenv("SASS_SCHED_CTLF") ? SASS_RU_UNSURE : SASS_RU_UNSURE | SASS_RU_CALL | SASS_RU_RET | SASS_RU_EXIT))) {

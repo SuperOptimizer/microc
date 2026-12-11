@@ -39,6 +39,7 @@ test: $(MCC) $(LIBC)
 	@sh tests/asanmcc.sh build/stage$(STAGE)/mcc
 	@sh tests/pxreduce.sh
 	@sh tests/pxasm.sh
+	@if [ "$(TEST_GPU)" = 1 ]; then sh tests/pxdiff.sh; fi
 	@sh tests/cuarch.sh build/stage$(STAGE)
 	@sh tests/tc5.sh build/stage$(STAGE)
 	@if [ "$(TEST_GPU)" = 1 ]; then sh tests/hwpre.sh build/stage$(STAGE); fi

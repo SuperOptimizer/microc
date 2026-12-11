@@ -8700,6 +8700,8 @@ static void cl_gvn(struct px_mfunc *o)
                 break;
             }
             if (j >= 0) {
+                if (getenv("PX_GVNLOG") && atoi(getenv("PX_GVNLOG")) > 1)
+                    fprintf(stderr, "gvn: %d V%d (%s) is %d V%d\n", i, v, mi->text, j, o->i[j].op[0].v);
                 ren[v] = o->i[j].op[0].v;
                 mi->text[0] = 0;
                 mi->nop = 0;
@@ -11823,17 +11825,26 @@ static void cleanup(struct px_mfunc *o)
         int pl = plain(mi), u0, n, use, def, u, dead = (pl || cl_cmp64(mi)) && mi->nop > 0, any = 0; \
         if ((del) == 2) { \
             /* (a write of one half of a register of two, the other half not read after as it is: the \
-               register's value begins here, nothing of the old one is kept) */ \
+               register's value begins here, nothing of the old one is kept. And the other way: where the \
+               other half is read after all, a mark made before is taken back - cl_unroll copies the marks \
+               with the body, and "a repeat of an earlier instruction of the block" then makes the copy's \
+               "MOV Vh, RZ" the "MOV Vh, Vh" that keeps the first copy's half: the low half's write kept \
+               its mark, px_ra began V there and gave the upper half's register away between the two \
+               (nwc's winding bf16 1x1x1 conv qf4511c96a4266b4a, CUDA error 700 on an address's upper \
+               word; ra_lo32 is the same for a write marked 1) */ \
             if (pl && mi->guard < 0) \
                 for (k = 0; k < mi->nop; k++) \
-                    if (mi->op[k].def == 1 && cl_width(o->vkind[mi->op[k].v]) == 2 && mi->op[k].half < 2) { \
-                        int r_ = 0, q_; \
+                    if ((mi->op[k].def == 1 || mi->op[k].def == 2) && cl_width(o->vkind[mi->op[k].v]) == 2 && mi->op[k].half < 2) { \
+                        int r_ = 0, q_, l_; \
                         u = c.ub[mi->op[k].v] + !mi->op[k].half; \
+                        l_ = (int)(live[u >> 5] >> (u & 31) & 1); \
                         for (q_ = 0; q_ < mi->nop; q_++) \
                             if (mi->op[q_].v == mi->op[k].v && q_ != k) \
                                 r_ = 1; \
-                        if (!r_ && !(live[u >> 5] >> (u & 31) & 1)) \
+                        if (!r_ && !l_) \
                             mi->op[k].def = 2; \
+                        else if (l_ && mi->op[k].def == 2 && !strstr(mi->text, "64") && !strstr(mi->text, "WIDE")) \
+                            mi->op[k].def = 1; /* (a write of 32 bits: a wider one has both halves) */ \
                     } \
         } else if (del) { \
             for (k = 0; k < mi->nop && dead; k++) \

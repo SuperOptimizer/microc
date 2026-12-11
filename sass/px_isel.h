@@ -71,7 +71,7 @@ extern int px_isel_nols, px_isel_lsused, px_isel_lsrmax;
 extern int px_isel_forcesv; /* >= 0: the scheduling order px_isel_schedv gives, whatever the kernel */
 extern int px_isel_nocoal, px_isel_ncoal; /* cl_coalesce: not done; registers it made one (summed) */
 int px_isel_schedv(const struct px_func *f); /* the order cl_reorder makes (PX_SCHEDV) */
-int px_isel_fp8mma(const struct px_func *f); /* it has an fp8 matrix product (PX_LS_FP8) */
+int px_isel_fp8mma(const struct px_func *f); /* it has an fp8 matrix product: the list order, as ptxas (PX_NOLSFP8: not) */
 int px_isel_ffma(const struct px_func *f);   /* an f32 multiply-add product from shared memory (list order, stretches over the limit in order 3) */
 /* whether conditions get registers of their own (cl_pweb): by default since 2026-12-07 (nwc's weight gradient kernel:
    the guarded loads of its staging steps go ahead of each other only so); PX_NOPWEB: not */

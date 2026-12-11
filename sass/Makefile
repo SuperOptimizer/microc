@@ -2,6 +2,7 @@
 # Stand-alone; nothing here is built by the top-level Makefile.
 #
 #   make            build ./sasstool from the checked-in tables
+#   make pxreduce   build ./pxreduce (a PTX case reducer, see pxreduce.c)
 #   make tables     regenerate sasstab.c from sm120.def
 #   make check WORK=dir PTX="dirs or files"
 #                   compile the PTX with ptxas, then run the round-trip and
@@ -23,7 +24,11 @@ tables:
 check: sasstool
 	python3 corpus.py $(WORK) $(PTX)
 
+# pxreduce: shrink a differential PTX case (CASEDIR: k.ptx, case.txt) to CASEDIR.min/; tests/pxreduce.sh
+pxreduce: pxreduce.c
+	$(CC) $(CFLAGS) -o $@ pxreduce.c
+
 clean:
-	rm -f sasstool
+	rm -f sasstool pxreduce
 
 .PHONY: tables check clean

@@ -60,6 +60,59 @@ static int hz_var(const struct sass_insn *in, const struct ss_gi *g)
     return g->key >= 0 && (ss_tab_keys[g->key].bar & 1);
 }
 
+static int hz_cls(const struct sass_insn *in, const char *pre) { return in->cls >= 0 && !strncmp(sass_classes[in->cls].name, pre, strlen(pre)); }
+
+static int hz_breg(const struct sass_insn *in)
+{
+    const struct sass_class *k = &sass_classes[in->cls];
+    int i;
+    for (i = 0; i < k->nf; i++)
+        if (k->f[i].kind == SASS_K_BREG) return (int)in->f[i];
+    return -1;
+}
+
+/* BSYNC Bn's edges: to the target of each BSSY Bn whose setting reaches it (the forward edges from the BSSY on, not
+   through another BSSY Bn). flow.c takes the BSSY Bn before it in the code whose target is after it, which is not the
+   one that set Bn where the code of two regions interleaves (an own-SASS kernel: BSYNC B2 at 0x1110 of a region begun
+   at 0x08e0, inside 0x1040's in address only): an edge no thread takes, and a result on its way there it never has. */
+static int hz_bsync_edges(const struct sp_func *f, const struct sf_flow *w, int **out)
+{
+    int n = f->n, i, k, *pos, *stk, ns, ne = 0, cap = 64, *e = (int *)malloc(64 * 2 * sizeof(int));
+    unsigned char *seen = (unsigned char *)malloc((size_t)n + 1);
+    pos = (int *)malloc(((size_t)f->nextid + 1) * sizeof(int));
+    stk = (int *)malloc(((size_t)n + 1) * sizeof(int));
+    for (i = 0; i <= f->nextid; i++) pos[i] = -1;
+    for (i = 0; i < n; i++)
+        if (f->v[i].id >= 0 && f->v[i].id <= f->nextid) pos[f->v[i].id] = i;
+    for (k = 0; k < n; k++) {
+        int b, t;
+        if (!hz_cls(&f->v[k].in, "BSSY_") || f->v[k].tgt < 0 || (t = pos[f->v[k].tgt]) < 0) continue;
+        b = hz_breg(&f->v[k].in);
+        memset(seen, 0, (size_t)n + 1);
+        ns = 0;
+        if (k + 1 < n) stk[ns++] = k + 1, seen[k + 1] = 1;
+        while (ns) {
+            int j = stk[--ns], q;
+            if (hz_cls(&f->v[j].in, "BSSY_") && hz_breg(&f->v[j].in) == b) continue;
+            if (hz_cls(&f->v[j].in, "BSYNC_") && hz_breg(&f->v[j].in) == b) {
+                if (t != j + 1 || w->succ[2 * j] < 0) {
+                    if (ne == cap) cap *= 2, e = (int *)realloc(e, (size_t)cap * 2 * sizeof(int));
+                    e[2 * ne] = j, e[2 * ne + 1] = t, ne++;
+                }
+            }
+            for (q = 0; q < 2; q++) {
+                int x = w->succ[2 * j + q];
+                if (x >= 0 && !seen[x]) seen[x] = 1, stk[ns++] = x;
+            }
+        }
+    }
+    free(seen);
+    free(pos);
+    free(stk);
+    *out = e;
+    return ne;
+}
+
 static int hz_merge(struct hzst *d, const struct hzst *s)
 {
     int i, ch = 0;
@@ -197,7 +250,7 @@ int ss_hazard(const struct sp_func *f, FILE *log, const char *name)
     struct hzctx c;
     struct hzst **at, cur;
     unsigned char *lead, *inq;
-    int *q, nq = 0, n = f->n, i, j, pass;
+    int *q, nq = 0, n = f->n, i, j, pass, nbs, *bs;
     if (n <= 0) return 0;
     if (sf_build(&w, f)) return 0;
     memset(&c, 0, sizeof c);
@@ -211,6 +264,7 @@ int ss_hazard(const struct sp_func *f, FILE *log, const char *name)
         ss_gap_prep(&f->v[i].in, &c.gi[i]);
         c.var[i] = f->v[i].in.cls >= 0 && hz_var(&f->v[i].in, &c.gi[i]);
     }
+    nbs = hz_bsync_edges(f, &w, &bs);
     lead = (unsigned char *)calloc((size_t)n + 1, 1);
     lead[0] = 1;
     for (i = 0; i < n; i++) {
@@ -218,9 +272,9 @@ int ss_hazard(const struct sp_func *f, FILE *log, const char *name)
         if (b >= 0) lead[b] = 1;
         if (b >= 0 || a != i + 1) lead[i + 1] = 1;
     }
-    for (i = 0; i < w.nbs; i++) {
-        lead[w.bsync_to[2 * i + 1]] = 1;
-        lead[w.bsync_to[2 * i] + 1] = 1;
+    for (i = 0; i < nbs; i++) {
+        lead[bs[2 * i + 1]] = 1;
+        lead[bs[2 * i] + 1] = 1;
     }
     at = (struct hzst **)calloc((size_t)n + 1, sizeof *at);
     q = (int *)malloc(((size_t)n + 1) * sizeof *q);
@@ -250,8 +304,8 @@ int ss_hazard(const struct sp_func *f, FILE *log, const char *name)
                 int sx[2 + 64], ns = 0, k2;
                 if (w.succ[2 * last] >= 0) sx[ns++] = w.succ[2 * last];
                 if (w.succ[2 * last + 1] >= 0) sx[ns++] = w.succ[2 * last + 1];
-                for (k2 = 0; k2 < w.nbs && ns < 66; k2++)
-                    if (w.bsync_to[2 * k2] == last) sx[ns++] = w.bsync_to[2 * k2 + 1];
+                for (k2 = 0; k2 < nbs && ns < 66; k2++)
+                    if (bs[2 * k2] == last) sx[ns++] = bs[2 * k2 + 1];
                 for (k2 = 0; k2 < ns; k2++) {
                     int t = sx[k2], ch;
                     if (!at[t]) {
@@ -272,6 +326,7 @@ int ss_hazard(const struct sp_func *f, FILE *log, const char *name)
     free(q);
     free(inq);
     free(lead);
+    free(bs);
     free(c.gi);
     free(c.var);
     sf_free(&w);

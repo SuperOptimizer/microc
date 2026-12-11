@@ -105,9 +105,10 @@ int px_isel_noldhoist;
    convs. The list scheduler for its stretches, those it keeps more alive in than the limit (the products) in the order
    of PX_SCHEDV=3: the staging loads go out together - ink3d's f32 weight gradient 23.3 -> 21.7 ms on an RTX PRO 4500
    (ptxas 17.5). PX_NOFFMALS: not. */
+static const struct px_func *ff_f; /* (px_isel_ffma's function: px_isel_forget) */
 int px_isel_ffma(const struct px_func *f)
 {
-    static const struct px_func *last;
+    const struct px_func *last = ff_f;
     static int v;
     int k, nf = 0, bar = 0;
     if (f == last)
@@ -119,7 +120,7 @@ int px_isel_ffma(const struct px_func *f)
             nf += !strncmp(f->st[k].name, "fma.rn", 6) && strstr(f->st[k].name, ".f32") != 0;
             bar |= !strncmp(f->st[k].name, "bar.sync", 8) || !strncmp(f->st[k].name, "barrier.sync", 12);
         }
-    last = f;
+    ff_f = f;
     /* (or 64 with the block's threads stated, which hold the list scheduler to the registers of as many blocks as order 3
        has: ssl_heads' f32 GEMM, 128 FMAs a tile, its four staging loads one after the other's store in order 3 - 31 ms,
        16 so, ptxas 13) */
@@ -1184,6 +1185,20 @@ static const struct px_stmt *line_def(const struct px_func *f, const struct px_s
 /* How often a register stands in the function's statements, written or read or as a guard. */
 static const struct px_func *ru_f;
 static int *ru_tab;
+
+/* The tables above are of one function, known by its address: a function of the next module (or the next text) can
+   stand where the last one stood, and the tables would be that one's. Forgotten at each function's start (px_isel,
+   px_compile). zero_vec's stale table made 12 of the 48 HMMAs of an attention forward kernel (qe1ff1bdfa8bd76ef)
+   add to RZ where their accumulators were not zeros, in a process that had compiled other kernels before it (nwc's
+   precompile children; pxtool alone was right): winding --ref pts_r2 rel 1.6e-1 to 2.8e-1, by the plan. */
+void px_isel_forget(void)
+{
+    rc_f = 0;
+    zr_f = 0;
+    sx_f = 0;
+    ru_f = 0;
+    ff_f = 0;
+}
 static int reg_occ(const struct px_func *f, int reg)
 {
     int i;
@@ -13037,9 +13052,7 @@ struct px_mfunc *px_isel(const struct px_module *m, const struct px_func *f, con
     static struct is s;
     int i;
     long tot;
-    sx_f = 0;
-    rc_f = 0;
-    ru_f = 0;
+    px_isel_forget();
     px_isel_lsused = 0;
     memset(&s, 0, sizeof s);
     s.selmax = getenv("PX_NOSELUR") ? 0 : 12;

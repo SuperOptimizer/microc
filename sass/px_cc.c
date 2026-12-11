@@ -756,7 +756,9 @@ static int px_compileK(const struct px_module *m, const struct px_func *f, struc
 
 int px_compile(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err)
 {
-    int r = px_compileK(m, f, out, err);
+    int r;
+    px_isel_forget(); /* (f can stand where the last function compiled stood) */
+    r = px_compileK(m, f, out, err);
     if (perf_remark_on()) {
         if (r)
             px_remark_code(f, out);

@@ -1351,9 +1351,15 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
                     int bj = -1, bg = -1;
                     for (j = from; j + wd <= rhi && j + wd <= nreg; j += step) {
                         int gp = 1 << 30;
-                        for (q = 0; q < wd && !VBUSY(j + q); q++)
+                        /* (the gap first, from rlast alone: a place that could neither end the search nor beat the best
+                           so far needs no look at whether it is free - the bitmap test was a fifth of own SASS's time) */
+                        for (q = 0; q < wd; q++)
                             if (g2[0].s - rlast[j + q] < gp)
                                 gp = g2[0].s - rlast[j + q];
+                        if (gp < 2 * ragap && gp <= bg)
+                            continue;
+                        for (q = 0; q < wd && !VBUSY(j + q); q++)
+                            ;
                         if (q < wd)
                             continue;
                         if (gp >= 2 * ragap) {

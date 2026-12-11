@@ -579,6 +579,17 @@ static int tab_key0(const struct sass_insn *in, int *what)
     unsigned long h;
     int g;
     key_text(in, kb);
+    {
+        /* A load whose address has an offset that ptxas's corpus never wrote with it ("LDSM.16.M88.2 R, [R+#]": only
+           [R] and [R+UR] are in the table) is the load without it: the offset changes nothing of when its result
+           comes, and a load holds a barrier for it anyway. Unknown, it drained: 129 times in each of nwc's
+           attention kernels (SASS_SCHED_UNTAB). SASS_SCHED_NOOFFKEY. */
+        char *o = strstr(kb, "+#]");
+        unsigned long h0 = hash_str(kb) & (unsigned long)(thcap - 1);
+        while (th[h0] >= 0 && strcmp(ss_tab_keys[th[h0]].name, kb)) h0 = (h0 + 1) & (unsigned long)(thcap - 1);
+        if (th[h0] < 0 && o && !strstr(kb, "MMA") && !getenv("SASS_SCHED_NOOFFKEY"))
+            memmove(o, o + 2, strlen(o + 2) + 1);
+    }
     g = grp_find(kb);
     *what = g < 0 ? 0 : tg[g].what | tg[g].pad << 4;
     if (!(*what & 15) && !getenv("SASS_SCHED_NOBASE")) {

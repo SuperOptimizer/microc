@@ -691,6 +691,9 @@ static u32 div_const(Func *f, int sgn, int ty, u32 a, u64 c)
 
 /* v is the low 16 bits of a 32-bit x, or (high) its high 16, as a whole number: x, or 0. */
 /* A bound of the 32-bit value v read as an unsigned number: v <= the result. */
+int opt_divnow = -1; /* MCC_DIVNOW (fold) */
+u32 opt_ntid; /* the kernel being optimised: its launch_bounds threads (0: not stated, or not a kernel) */
+
 static u64 umax_of(Func *f, u32 v, int depth)
 {
     Ins *i = &f->ins[v];
@@ -713,6 +716,8 @@ static u64 umax_of(Func *f, u32 v, int depth)
         int sp = a->op == OP_ADDR && a->b <= 8 && !(a->b & 3) ? ptx_special(a->a) : -1;
         static const u64 lim[4][3] = {{1023, 1023, 63}, {0x7ffffffeUL, 65534, 65534}, {1024, 1024, 64},
                                       {0x7fffffffUL, 65535, 65535}};
+        if (sp == 0 && opt_ntid)
+            return opt_ntid - 1; /* (launch_bounds: no more threads than that, in any dimension) */
         if (sp >= 0)
             return lim[sp][a->b >> 2];
     }
@@ -954,6 +959,8 @@ static u32 fold(Func *f, int op, int ty, u32 a, u32 b)
     u64 xa = 0, xb = 0;
     int ca, cb;
 
+    if (opt_divnow < 0)
+        opt_divnow = getenv("MCC_DIVNOW") != 0;
     if (op == OP_ISCONST)
         return ia->op == OP_CONST || ia->op == OP_FCONST ? ir_const(f, IT_I32, 1) : 0;
     if (IT_ISVEC(ty)) {
@@ -1078,6 +1085,17 @@ static u32 fold(Func *f, int op, int ty, u32 a, u32 b)
         if (cb) {
             if (ty == IT_I32)
                 y = (u64)(i64)(i32)y;
+            /* a value below the divisor: x / c is 0 and x % c is x (e / 4800 of nwc's dconv staging, e = tid + 256 j: the
+               elements' channel is then one, and so are their group-norm loads) */
+            if ((op == OP_SDIV || op == OP_UDIV || op == OP_SREM || op == OP_UREM) && ty == IT_I32 && !opt_noumax &&
+                y > 0 && y < 0x80000000UL && umax_of(f, a, 4) < y)
+                return op == OP_SDIV || op == OP_UDIV ? ir_const(f, ty, 0) : a;
+            /* device code being read: a local's value is a load of its slot until mem2reg, which hides what umax_of would
+               see (the thread's number, its sum with a constant); the division waits for GVN's fold, which expands it
+               the same way if nothing better is known. MCC_DIVNOW: expanded at once, as before. */
+            if ((op == OP_SDIV || op == OP_UDIV || op == OP_SREM || op == OP_UREM) && opt_dev_parse && opt_level >= 1 &&
+                ia->op == OP_LOAD && y > 1 && !opt_divnow)
+                return 0;
             switch (op) {
             case OP_ADD:
             case OP_SUB:

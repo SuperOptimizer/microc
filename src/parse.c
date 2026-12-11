@@ -14530,9 +14530,11 @@ static void ptx_one(u32 sym, int entry)
     memcpy(ptx_fact, lazy[sym].fact_grid, 3 * sizeof(u32));
     memcpy(ptx_fact + 3, lazy[sym].fact_block, 3 * sizeof(u32));
     ptx_fact[6] = lazy[sym].fact_shared;
+    opt_ntid = entry ? lazy[sym].maxntid & 0xffff : 0; /* (ir.c's umax_of: threadIdx below it while this kernel is optimised) */
     func_realise(fn_func, sym);
     func_unstash(fn_func, sym);
     opt_finish(fn_func);
+    opt_ntid = 0;
     ptx_maxntid = entry ? lazy[sym].maxntid : 0;
     ptx_cluster = entry ? lazy[sym].cluster : 0;
     ptx_maxnreg = entry ? lazy[sym].maxnreg : 0;

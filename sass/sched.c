@@ -1636,6 +1636,14 @@ int ss_schedule(struct sp_func *f, long *nstalled)
                 isb = 0;
             }
             if (isb && only && !listed(only, sass_classes[in->cls].name)) isb = 0;
+            /* SASS_SCHED_UNTAB: each instruction with a register result that is not counted (no fixed latency
+               from the table: it holds a barrier or drains), one line on stderr, "untab bar|drain CLASS TEXT"
+               (the audit of what the table lacks) */
+            if (ru.nd && !isp && !ctl && !nop && !ismma && j >= rlo && j < rhi && getenv("SASS_SCHED_UNTAB")) {
+                char tx[256];
+                sass_print(in, 0, tx);
+                fprintf(stderr, "untab %s %s %s key%d\n", isb ? "bar" : "drain", sass_classes[in->cls].name, tx, key);
+            }
         }
         if (ctl && !nobar && in->cls >= 0 && key >= 0 && !keep[j] && j >= rlo && j < rhi && (ss_tab_keys[key].bar & 4) && ss_tab_keys[key].smin &&
             !(ru.flags & (getenv("SASS_SCHED_CTLF") ? SASS_RU_UNSURE : SASS_RU_UNSURE | SASS_RU_CALL | SASS_RU_RET | SASS_RU_EXIT))) {

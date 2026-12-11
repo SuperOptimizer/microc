@@ -9543,6 +9543,110 @@ static int fw_reg(int kind)
     return kind == PX_R_B64 || kind == PX_R_F64 ? 8 : kind == PX_R_PRED || kind == PX_R_B128 || kind == PX_R_OTHER ? 0 : 4;
 }
 
+/* Each place of the frame that is only ever stored and loaded whole - by R1, at one offset, 32 or 64 bits, no other
+   access overlapping it, nothing in the function naming the frame any other way - is a register: STL becomes a MOV
+   into it (under the store's guard), LDL a MOV out of it, and cl_web then makes each of its values one of its own.
+   An inlined call passes its arguments and its result through such places: nwc's fp8 output-tile encodes, 88 of them,
+   stored and reloaded each (PX_NOFRAME2REG; PX_STLFWDLOG). */
+static int f2r_r1(const char *t)
+{
+    const char *p;
+    for (p = t; (p = strstr(p, "R1")) != 0; p += 2)
+        if ((p == t || (p[-1] != 'U' && p[-1] != '[' && p[-1] != 'S')) && !(p[2] >= '0' && p[2] <= '9'))
+            return 1; /* (R1 itself, not in an address of the frame: the frame's address is taken) */
+    return 0;
+}
+
+static void cl_frame2reg(struct px_mfunc *o)
+{
+    int ni = o->ni, i, k, k2, ns = 0, cap = 64, bad = 0, nmade = 0, nacc = 0;
+    long *so;
+    int *sw, *sv, *sok;
+    if (getenv("PX_NOFRAME2REG") || px_isel_safe || ni < 2)
+        return;
+    so = (long *)malloc((size_t)cap * sizeof(long));
+    sw = (int *)malloc((size_t)cap * 3 * sizeof(int));
+    sv = sw + cap, sok = sv + cap;
+    for (i = 0; i < ni && !bad; i++) {
+        const struct px_minsn *mi = &o->i[i];
+        const char *t = mi->text;
+        int isl = !strncmp(t, "LDL", 3), iss = !strncmp(t, "STL", 3), lb, lw, ok;
+        long lo;
+        if (strstr(t, "CALL") || strchr(t, '%') || f2r_r1(t) || (!isl && !iss && strstr(t, "[R1")) ||
+            (strncmp(t, "LDL", 3) && strncmp(t, "STL", 3) && (strstr(t, "LDL") || strstr(t, "STL") || !strncmp(t, "LDLK", 4))))
+            bad = 1;
+        if (bad || (!isl && !iss))
+            continue;
+        if (!dse_place(mi, &lb, &lo, &lw) || lb >= 0) {
+            bad = 1;
+            continue;
+        }
+        ok = lw == 4 || lw == 8;
+        if (isl)
+            ok = ok && mi->nop == 1 && mi->op[0].def == 1 && !mi->op[0].half && fw_reg(o->vkind[mi->op[0].v]) == lw;
+        else {
+            const char *c = strstr(t, "], \1");
+            ok = ok && mi->nop == 1 && c && c[4] == '0' && !mi->op[0].def && !mi->op[0].half && fw_reg(o->vkind[mi->op[0].v]) == lw;
+        }
+        for (k = 0; k < ns; k++)
+            if (so[k] < lo + lw && lo < so[k] + sw[k])
+                break;
+        if (k < ns) {
+            if (so[k] != lo || sw[k] != lw || !ok)
+                sok[k] = 0;
+            /* (one overlapping two: neither) */
+            for (k2 = k + 1; k2 < ns; k2++)
+                if (so[k2] < lo + lw && lo < so[k2] + sw[k2])
+                    sok[k] = sok[k2] = 0;
+            continue;
+        }
+        if (ns == cap) {
+            int *nw = (int *)malloc((size_t)cap * 6 * sizeof(int));
+            memcpy(nw, sw, (size_t)cap * sizeof(int)), memcpy(nw + 2 * cap, sv, (size_t)cap * sizeof(int)), memcpy(nw + 4 * cap, sok, (size_t)cap * sizeof(int));
+            free(sw);
+            sw = nw, sv = nw + 2 * cap, sok = nw + 4 * cap;
+            cap *= 2;
+            so = (long *)realloc(so, (size_t)cap * sizeof(long));
+        }
+        so[ns] = lo, sw[ns] = lw, sv[ns] = -1, sok[ns] = ok, ns++;
+    }
+    if (!bad) {
+        for (k = 0; k < ns; k++)
+            if (sok[k])
+                nmade++;
+        o->vkind = (unsigned char *)realloc(o->vkind, (size_t)(o->nv + nmade + 8));
+        for (k = 0; k < ns; k++)
+            if (sok[k]) {
+                sv[k] = o->nv;
+                o->vkind[o->nv++] = sw[k] == 8 ? PX_R_B64 : PX_R_B32;
+            }
+        for (i = 0; i < ni; i++) {
+            struct px_minsn *mi = &o->i[i];
+            int isl = !strncmp(mi->text, "LDL", 3), lb, lw;
+            long lo;
+            if ((!isl && strncmp(mi->text, "STL", 3)) || !dse_place(mi, &lb, &lo, &lw))
+                continue;
+            for (k = 0; k < ns && !(so[k] == lo && sw[k] == lw); k++)
+                ;
+            if (k == ns || !sok[k])
+                continue;
+            sprintf(mi->text, lw == 8 ? "MOV.64 \1" "0, \1" "1" : "MOV \1" "0, \1" "1");
+            mi->nop = 2;
+            if (isl) {
+                mi->op[1].v = sv[k], mi->op[1].def = 0, mi->op[1].half = 0;
+            } else {
+                mi->op[1] = mi->op[0];
+                mi->op[1].def = 0;
+                mi->op[0].v = sv[k], mi->op[0].def = 1, mi->op[0].half = 0;
+            }
+            nacc++;
+        }
+    }
+    if (getenv("PX_STLFWDLOG"))
+        fprintf(stderr, "frame2reg: %d places of the frame of %d are registers (%d accesses)%s\n", nmade, ns, nacc, bad ? "; the frame is named otherwise" : "");
+    free(so), free(sw);
+}
+
 static void cl_stlfwd(struct px_mfunc *o)
 {
     int ni = o->ni, i, k, k2, q, n = 0, nsel = 0, np = 0;
@@ -9632,6 +9736,52 @@ static void cl_stlfwd(struct px_mfunc *o)
                         FW_DROP(k), k--;
     }
 #undef FW_DROP
+    /* the stores to places of the frame (by R1) that no load reads, when every load is by R1 and nothing else names
+       the frame: not done */
+    if (n) {
+        int nr = 0, cap = 64, other = 0, nst = 0;
+        long *ro = (long *)malloc((size_t)cap * sizeof(long));
+        int *rw = (int *)malloc((size_t)cap * sizeof(int));
+        for (i = 0; i < ni && !other; i++) {
+            const char *t = o->i[i].text;
+            int lb, lw;
+            long lo;
+            if (!strncmp(t, "LDL", 3) || (strchr(t, '[') && strstr(t, "R1") && strncmp(t, "STL", 3)) || strstr(t, "CALL") || strchr(t, '%')) {
+                if (strncmp(t, "LDL", 3) || !dse_place(&o->i[i], &lb, &lo, &lw) || lb >= 0) {
+                    other = 1;
+                    break;
+                }
+                if (nr == cap)
+                    cap *= 2, ro = (long *)realloc(ro, (size_t)cap * sizeof(long)), rw = (int *)realloc(rw, (size_t)cap * sizeof(int));
+                ro[nr] = lo, rw[nr++] = lw;
+            } else if (!strncmp(t, "STL", 3) && (!dse_place(&o->i[i], &lb, &lo, &lw) || lb >= 0))
+                other = 1;
+        }
+        for (i = 0; i < ni && !other; i++) {
+            struct px_minsn *mi = &o->i[i];
+            int lb, lw;
+            long lo;
+            if (strncmp(mi->text, "STL", 3) || mi->label >= 0 || !dse_place(mi, &lb, &lo, &lw))
+                continue;
+            for (k = 0; k < nr && !(ro[k] < lo + lw && lo < ro[k] + rw[k]); k++)
+                ;
+            if (k == nr) {
+                mi->text[0] = 0;
+                mi->nop = 0;
+                mi->guard = -1;
+                nst++;
+            }
+        }
+        if (nst) {
+            for (i = 0, k = 0; i < ni; i++)
+                if (o->i[i].text[0] || o->i[i].label >= 0)
+                    o->i[k++] = o->i[i];
+            o->ni = k;
+        }
+        if (getenv("PX_STLFWDLOG"))
+            fprintf(stderr, "stlfwd: %d stores to the frame that nothing reads are not done\n", nst);
+        free(ro), free(rw);
+    }
     if (getenv("PX_STLFWDLOG"))
         fprintf(stderr, "stlfwd: %d loads from the frame are copies of what was stored (%d of them a choice of two)\n", n, nsel);
 }
@@ -11438,6 +11588,7 @@ static void cleanup(struct px_mfunc *o)
     cl_addr(o);
     cl_ldsvec(o);
     cl_dse(o);
+    cl_frame2reg(o);
     cl_stlfwd(o);
     cl_dse(o);
     cl_ldlcse(o);
@@ -12083,8 +12234,6 @@ static void cleanup(struct px_mfunc *o)
     o->ni = ni = j;
     if (!getenv("PX_NOGVN2"))
         cl_gvn(o); /* (again: the arms if-conversion took in are one block with what was around them now) */
-    cl_stlfwd(o); /* (again: a call's result that both arms stored is under the two senses of a guard now) */
-    cl_dse(o);
     cl_selfold(o);
     cl_minmax(o);
     cl_ldsx4(o);
@@ -12093,6 +12242,9 @@ static void cleanup(struct px_mfunc *o)
     cl_rzprop(o);
     cl_widen(o);
     cl_deadlab(o);
+    cl_stlfwd(o); /* (again: a call's result that both arms stored is under the two senses of a guard now, and the
+                     label where the arms met is gone) */
+    cl_dse(o);
     {
         int nv0 = o->nv;
         cl_sinkinv(o);

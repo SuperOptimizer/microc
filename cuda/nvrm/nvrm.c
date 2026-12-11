@@ -674,6 +674,19 @@ static void sem_release(struct chan *c, u64 va, u64 v)
     c->relpos = c->pbpos;
 }
 
+/* GPPut written, the doorbell: the ring and USERD are VRAM written through BAR1, the doorbell is BAR0's, and the GPU can
+   take the doorbell before the BAR1 writes land. With the channel resident that did not show (the host looks at GPPut
+   again); with another context on the GPU the channel was switched out, the doorbell brought it in with the old GPPut,
+   and its work waited forever (winding train beside a second process: "not done", the semaphore one short; ink_hecate
+   and plan_inplace at -j 2). A read of GPPut back first: the writes before it are done. */
+static void ring_doorbell(struct nvrm_dev *d, struct chan *c)
+{
+    __sync_synchronize(); /* (sfence: the write-combined stores out) */
+    (void)*c->gpput;      /* (and landed: a read through the same BAR waits for them) */
+    __sync_synchronize();
+    d->mmio[0x90 / 4] = c->token;
+}
+
 static void kick(struct nvrm_dev *d, struct chan *c)
 {
     u64 va = c->pbva + 4ull * c->pbstart, len = c->pbpos - c->pbstart;
@@ -686,8 +699,7 @@ static void kick(struct nvrm_dev *d, struct chan *c)
     c->put++;
     __sync_synchronize(); /* (the entry and the commands before GPPut; sfence for the write-combined ring) */
     *c->gpput = c->put % GPFIFO_ENTRIES;
-    __sync_synchronize();
-    d->mmio[0x90 / 4] = c->token;
+    ring_doorbell(d, c);
     c->pbstart = c->pbpos;
 }
 
@@ -703,6 +715,10 @@ static void pb_room(struct nvrm_dev *d, struct chan *c, u32 n)
     kick(d, c);
     wait_sem(d, c->sem, c->value, 600000);
     c->pbpos = c->pbstart = 0;
+    /* (the launches before are sent and done: the next is not chained to the last of them - dependent-QMD words
+       written into a QMD the GPU has finished would never schedule it) */
+    if (c == &d->cc)
+        d->prev_qmd = 0;
 }
 
 static int chan_new(struct nvrm_dev *d, struct chan *c, u32 gpfifo_h, u64 gpfifo_va, u8 *gpfifo_cpu, u64 off,
@@ -1847,8 +1863,7 @@ nvrm_u64 nvrm_graph_launch(struct nvrm_dev *d, struct nvrm_graph *g)
     c->put++;
     __sync_synchronize();
     *c->gpput = c->put % GPFIFO_ENTRIES;
-    __sync_synchronize();
-    d->mmio[0x90 / 4] = c->token;
+    ring_doorbell(d, c);
     g->last = c->value;
     return c->value;
 }
@@ -1929,7 +1944,7 @@ int nvrm_sync(struct nvrm_dev *d)
     if (d->prev_qmd || d->cc.pbpos != d->cc.pbstart)
         nvrm_submit(d);
     if (wait_sem(d, d->cc.sem, d->cc.value, 600000))
-        r = d->fault ? -1 : fail("compute channel: not done in 10 minutes (%llu of %llu)", *d->cc.sem, d->cc.value);
+        r = d->fault ? -1 : fail("compute channel: not done (%llu of %llu)", *d->cc.sem, d->cc.value);
     else if (d->dc.sem && wait_sem(d, d->dc.sem, d->dc.value, 600000))
         r = d->fault ? -1 : fail("copy channel: not done");
     if (g)
@@ -1954,14 +1969,22 @@ static int wait_sem(struct nvrm_dev *d, volatile u64 *s, u64 v, unsigned ms)
 {
     struct timespec t0, t;
     unsigned spins = 0;
+    static int cap = -1; /* NVRM_WAIT_MS (debugging a hang): no wait longer */
+    if (cap < 0)
+        cap = getenv("NVRM_WAIT_MS") ? atoi(getenv("NVRM_WAIT_MS")) : 0;
+    if (cap > 0 && ms > (unsigned)cap)
+        ms = (unsigned)cap;
     clock_gettime(CLOCK_MONOTONIC, &t0);
     while (*s < v) {
         if (++spins % 4096 == 0) {
             if (faulted(d))
                 return -1;
             clock_gettime(CLOCK_MONOTONIC, &t);
-            if ((t.tv_sec - t0.tv_sec) * 1000 + (t.tv_nsec - t0.tv_nsec) / 1000000 > ms)
+            if ((t.tv_sec - t0.tv_sec) * 1000 + (t.tv_nsec - t0.tv_nsec) / 1000000 > ms) {
+                fail("not done in %u ms: the semaphore at %llu, waited for %llu (released %llu; %u GPFIFO entries, the command buffer at %u)",
+                     ms, (unsigned long long)*s, (unsigned long long)v, (unsigned long long)d->cc.value, d->cc.put, d->cc.pbpos);
                 return -1;
+            }
         }
     }
     return 0;

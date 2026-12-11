@@ -319,7 +319,7 @@ static int dev_open(int i)
         fprintf(stderr, "mcuda: nvrm: GPU %d: %s\n", i, why);
         return EUNKNOWN_;
     }
-    nvrm_set_eager(v->d, 1);
+    nvrm_set_eager(v->d, getenv("NVRM_EAGER") ? atoi(getenv("NVRM_EAGER")) : 1); /* (NVRM_EAGER=0: submitted only when asked) */
     v->open = 1; /* (the code generator asks for the device's attributes) */
     {
         static char text[sizeof copy_ptx + 64];

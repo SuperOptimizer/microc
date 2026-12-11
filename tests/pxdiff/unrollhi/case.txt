@@ -1,0 +1,11 @@
+entry k
+grid 1 1 1
+block 32 1 1
+smem 0
+seed 3
+model ulp
+buf 0 128 zero
+buf 1 65536 seed
+scalar 2 u32 7
+scalar 3 u32 16
+out 0

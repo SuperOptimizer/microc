@@ -613,6 +613,51 @@ static int tab_key0(const struct sass_insn *in, int *what)
            SASS_SCHED_NOPAND. */
         int k0 = th[h];
         size_t l = strlen(kb);
+        /* An arithmetic instruction that reads a uniform register in place of a register ("FMUL R, R, UR",
+           "VIMNMX.U32 R, R, UR, !PT") is as fast as the one that does not: ptxas's corpus has some of these shapes
+           and not others (FMUL.FTZ's, not FMUL's), and those it lacks drained (stall 15 and a yield) - each
+           multiply of a loop whose factor px_ra put in a uniform register (PX_URPRO). Unknown, the shape with a
+           register there (any class: the operands are what differ) stands for it, if it is arithmetic - and for a
+           shape it has seen without a time of its own ("FMUL R, R, UR": pure 0, full 0). SASS_SCHED_NOURKEY. */
+        if ((k0 < 0 || (!ss_tab_keys[k0].pure && !ss_tab_keys[k0].full)) && strstr(kb, " UR") && !getenv("SASS_SCHED_NOURKEY")) {
+            static char mk[64][96];
+            static int mv[64], nm;
+            static const struct ss_tkey *mt;
+            const char *sp = strchr(kb, ' ');
+            char rb[400];
+            int m, o = 0, q;
+            if (mt != ss_tab_keys) mt = ss_tab_keys, nm = 0;
+            for (m = 0; m < nm; m++)
+                if (!strcmp(mk[m], kb)) break;
+            if (m < nm && mv[m] >= 0) return mv[m];
+            if (m < nm) sp = 0; /* (looked for before: none) */
+            for (q = 0; sp && sp[q] && o < (int)sizeof rb - 1; q++) {
+                /* (an operand that is "UR" whole, after ' ', '[' or '+', ends at ',' ']' '+' or the end) */
+                if (sp[q] == 'U' && sp[q + 1] == 'R' && (sp[q - 1] == ' ' || sp[q - 1] == '-' || sp[q - 1] == '|') &&
+                    (sp[q + 2] == ',' || sp[q + 2] == 0 || sp[q + 2] == '|'))
+                    continue;
+                rb[o++] = sp[q];
+            }
+            rb[o] = 0;
+            {
+                int kk = -1;
+                if (sp && !strchr(kb, '[') && !strstr(kb, "MMA"))
+                for (m = 0; m < ss_tab_nkeys; m++) {
+                    const char *t = strchr(ss_tab_keys[m].name, ' ');
+                    size_t lm = (size_t)(sp - kb), lt = t ? (size_t)(t - ss_tab_keys[m].name) : 0;
+                    /* (the same mnemonic: the class's name before its '_') */
+                    const char *u1 = memchr(kb, '_', lm), *u2 = t ? memchr(ss_tab_keys[m].name, '_', lt) : 0;
+                    if (!t || !u1 || !u2 || u1 - kb != u2 - ss_tab_keys[m].name || memcmp(kb, ss_tab_keys[m].name, (size_t)(u1 - kb)))
+                        continue;
+                    if (ss_tab_keys[m].pure && !strcmp(t, rb)) {
+                        kk = m;
+                        break;
+                    }
+                }
+                if (sp && nm < 64 && strlen(kb) < sizeof mk[0]) strcpy(mk[nm], kb), mv[nm++] = kk;
+                if (kk >= 0) return kk; /* (else on with what it was: unknown, or known without a time) */
+            }
+        }
         if ((k0 < 0 || !ss_tab_keys[k0].pure) && l > 3 && !strcmp(kb + l - 3, ", P") && l + 2 < sizeof kb && !getenv("SASS_SCHED_NOPAND")) {
             unsigned long h2;
             strcpy(kb + l, "T");
@@ -1398,6 +1443,80 @@ static void settle(struct sched *c, int start, int sb, const struct sass_ru *rus
     }
 }
 
+/* ---- operand reuse flags ----
+ * An instruction that reads a register in operand slot A, B or C (the class's "{rN?.reuse}" after the field) may keep
+ * it in the slot's reuse cache for the warp's next instruction, which then does not read the register file for it:
+ * ptxas sets the flag wherever the next instruction reads the same register in the same slot ("FFMA R7, R2.reuse, R7,
+ * R2.reuse"), and an SM issuing independent arithmetic every cycle has the register file's ports as its limit. Set
+ * when: the instruction does not yield (the flags are another field else), neither has a guard, the next one is not a
+ * branch target (it may be reached from elsewhere), and the first does not write the register. */
+static int reuse_field(const struct sass_class *c, int slot)
+{
+    char pat[8];
+    const char *p;
+    sprintf(pat, "{r%d?", slot);
+    p = strstr(c->fmt, pat);
+    if (!p) return -1;
+    {
+        /* (the operand's plain "{N}" field: the last one between the operand's start - a ',' or ' ' outside braces -
+           and the flag, past conditional groups such as "{7?|}") */
+        const char *q, *st = c->fmt;
+        int depth = 0, k = -1;
+        for (q = c->fmt; q < p; q++) {
+            if (*q == '{') depth++;
+            else if (*q == '}') depth--;
+            else if (!depth && (*q == ',' || *q == ' ')) st = q + 1;
+        }
+        for (q = st; q < p; q++)
+            if (q[0] == '{' && q[1] >= '0' && q[1] <= '9') {
+                const char *e = q + 1;
+                while (*e >= '0' && *e <= '9') e++;
+                if (*e == '}') k = atoi(q + 1);
+            }
+        return k >= 0 && k < c->nf && c->f[k].kind == SASS_K_REG ? k : -1;
+    }
+}
+
+static long set_reuse(struct sp_func *f)
+{
+    unsigned char *tg;
+    long n = 0;
+    int j, k, s;
+    if (!getenv("SASS_REUSE")) return 0;
+    {
+        int mx = 0;
+        unsigned char *tid;
+        for (j = 0; j < f->n; j++) mx = f->v[j].id > mx ? f->v[j].id : mx;
+        tid = (unsigned char *)calloc((size_t)mx + 1, 1);
+        tg = (unsigned char *)calloc((size_t)f->n + 1, 1);
+        for (j = 0; j < f->n; j++)
+            if (f->v[j].tgt >= 0 && f->v[j].tgt <= mx) tid[f->v[j].tgt] = 1;
+        for (k = 0; k < f->n; k++) tg[k] = f->v[k].id >= 0 && tid[f->v[k].id];
+        free(tid);
+    }
+    for (j = 0; j + 1 < f->n; j++) {
+        struct sass_insn *a = &f->v[j].in;
+        const struct sass_insn *b = &f->v[j + 1].in;
+        struct sass_ru ru;
+        if (a->cls < 0 || b->cls < 0 || !a->noyield || tg[j + 1] || a->pg != 7 || b->pg != 7) continue;
+        sass_roles(a, &ru);
+        if (ru.flags & SASS_RU_UNSURE) continue;
+        for (s = 0; s < 3; s++) {
+            int fa = reuse_field(&sass_classes[a->cls], s), fb = reuse_field(&sass_classes[b->cls], s), r, d, w = 0;
+            if (fa < 0 || fb < 0) continue;
+            r = (int)a->f[fa];
+            if (r == 255 || (int)b->f[fb] != r) continue;
+            for (d = 0; d < ru.nd; d++)
+                if (ru.def[d].kind == SASS_RK_R && r >= ru.def[d].n && r < ru.def[d].n + (ru.def[d].w ? ru.def[d].w : 1)) w = 1;
+            if (w) continue;
+            a->ex |= 1u << s;
+            n++;
+        }
+    }
+    free(tg);
+    return n;
+}
+
 int ss_schedule(struct sp_func *f, long *nstalled)
 {
     struct sched c;
@@ -1775,7 +1894,24 @@ int ss_schedule(struct sp_func *f, long *nstalled)
                 }
             }
         if (carry) settle(&c, tix, cstall, rus, ctls, mmaanti, !nobssy);
-        if (ctl && !carry) {
+        /* A branch back (a loop's): its target's instructions are placed already and wait for no barrier this one
+           holds, so those held are waited for here as at all control flow (below); but what is counted needs only
+           the time its readers there are away, as behind a forward branch, not all a result can need - the last
+           FFMA of an 8 by 8 loop waited 8 cycles in front of the branch (lat's thr_ffma), ptxas's none.
+           SASS_SCHED_NOBACKSETTLE */
+        else if (ctl && cstall && !nobar && in->cls >= 0 && !keep[j] && j >= rlo && j < rhi && (!strncmp(sass_classes[in->cls].name, "BRA_947", 7) || !strncmp(sass_classes[in->cls].name, "BRA_1547", 8)) &&
+                 f->v[j].tgt >= 0 && f->v[j].tgt < f->nextid && ixof[f->v[j].tgt] >= 0 && ixof[f->v[j].tgt] <= j && !getenv("SASS_SCHED_NOBACKSETTLE")) {
+            settle(&c, ixof[f->v[j].tgt], cstall, rus, ctls, mmaanti, !nobssy);
+            /* (and the code behind it, where it falls through, as at any branch: settle of it too) */
+            if (j + 1 < f->n) settle(&c, j + 1, cstall, rus, ctls, mmaanti, !nobssy);
+            for (i = 0; i < NSLOT; i++) {
+                struct pend *q = &c.pd[i];
+                if (q->told >= 0) want(&c, q->told, 0, q->oix);
+                if (q->rold >= 0) want(&c, q->rold, 0, q->roix);
+            }
+            ctl = 2; /* (closed: below) */
+        }
+        if (ctl == 1 && !carry) {
             /* control flow: everything on its way gets all the time a result can need */
             for (i = 0; i < NSLOT; i++) {
                 struct pend *q = &c.pd[i];
@@ -2099,6 +2235,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
         if (in->cls >= 0 && oy && f->v[j].id >= 0 && f->v[j].id < oyn && (oy[f->v[j].id] & 2) && in->stall >= 1 && in->stall <= 11) in->noyield = oy[f->v[j].id] & 1;
     }
     free(oy);
+    set_reuse(f);
     if (nstalled) *nstalled += ns;
     for (j = 0; j <= f->n; j++) free(imps[j]);
     free(imps);

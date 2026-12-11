@@ -1176,7 +1176,8 @@ static void test_engine(void)
     block[1] = 32;
     printf(", block of 64x32 %d", __mcuda_launch(&module, "saxpy", grid, block, 0, 0, args));
     block[1] = 1;
-    printf(", too much shared memory %d", __mcuda_launch(&module, "saxpy", grid, block, 200000, 0, args));
+    /* (more than any device gives a block: MC_DEV_MAX_SHARED_LAUNCH, sm_100's 227 KB; 200000 fitted once that came) */
+    printf(", too much shared memory %d", __mcuda_launch(&module, "saxpy", grid, block, 240000, 0, args));
     printf(", bad stream %d", __mcuda_launch(&module, "saxpy", grid, block, 0, (void *)x, args));
     printf(" (%s)\n", cudaGetErrorName(cudaGetLastError()));
     printf("unparsable module %d", __mcuda_launch(&bad, "broken", grid, block, 0, 0, args));

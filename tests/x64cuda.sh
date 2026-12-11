@@ -42,7 +42,10 @@ $CC -DRT_TEST_ENGINE $inc -o $T/run/rt_test $S/rt_test.c $L/lib/libmcuda.a || { 
 : > $T/run/tests
 for t in $tests; do
     if [ -f $S/$t.cu ]; then
-        if $CC $CU -c $S/$t.cu -o $T/$t.o 2> $T/$t.err && $CC -o $T/run/$t $T/$t.o -L$L/lib -lcudart -lcublasLt -lstdc++ 2>> $T/$t.err; then
+        # (the GPU a program is for, from its first line "nvcc: -gencode arch=compute_120a,..." - mx and spmma: sm_120a's
+        # conversions and products - else mcc's default, sm_86, refuses them; the CPU's run time takes any)
+        ga=$(sed -n '1s/.*arch=compute_\([0-9]*a\{0,1\}\),.*/\1/p' $S/$t.cu)
+        if $CC $CU ${ga:+--cuda-arch=sm_$ga} -c $S/$t.cu -o $T/$t.o 2> $T/$t.err && $CC -o $T/run/$t $T/$t.o -L$L/lib -lcudart -lcublasLt -lstdc++ 2>> $T/$t.err; then
             echo "$t prog" >> $T/run/tests
         else
             echo "FAIL $t (build): see $T/$t.err"; fail=$((fail + 1))

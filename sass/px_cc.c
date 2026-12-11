@@ -531,7 +531,7 @@ static int px_compile1d(const struct px_module *m, const struct px_func *f, stru
     while ((!px_fast() || o->ni <= px_fasttight()) && !getenv("PX_NOTIGHT") && !getenv("PX_NOTIGHTB") && !getenv("PX_MAXREG") && !getenv("PX_REGLIM") && f->maxntid[0] &&
            o->ni <= (getenv("PX_TIGHTMAX") ? atoi(getenv("PX_TIGHTMAX")) : 20000)) {
         long thr = 1, w, b, lim, smem = 0;
-        int n1 = o->ni, l1 = 0, tr, l2 = 0, smext = 0, slack;
+        int n1 = o->ni, l1 = 0, tr, l2 = 0, smext = 0, slack, tbn;
         struct px_mfunc *o2 = 0;
         /* (the shared memory a block has, where the module says: all it uses is declared with its size) */
         for (j = 0; j < m->nvar; j++)
@@ -560,6 +560,11 @@ static int px_compile1d(const struct px_module *m, const struct px_func *f, stru
         lim = 65536 / (w * 32 * (b + 1)) / 8 * 8;
         if (lim < 24)
             break;
+        /* (a block more for up to an eighth more instructions, PX_TIGHTBN=n: n1/n. It was a sixteenth: ultra's
+           mx4/fp8 stores and maps and its small GEMMs' finishing kernels stayed a block short for the constants made
+           again where they are read; RTX PRO 4500, ms in kernels: ultra infer 89.2 -> 86.4, train 220.8 -> 217.1,
+           ufsm_tiny train 181.9 -> 180.3, dinovol_vit train 1309 -> 1301, ink3d infer and lasagna train the same) */
+        tbn = getenv("PX_TIGHTBN") && atoi(getenv("PX_TIGHTBN")) > 0 ? atoi(getenv("PX_TIGHTBN")) : 8;
         /* (and without a register for every value, cl_web, where that is what takes the registers: ufsm's
            stride-2 backward kernel is made with 76 so and 80 with, three blocks or two, 3.47 ms or 4.22.
            PX_NOWEBTRY) */
@@ -585,7 +590,7 @@ static int px_compile1d(const struct px_module *m, const struct px_func *f, stru
                 l2 += !strncmp(o2->i[j].text, "LDL", 3);
             if (getenv("PX_TIGHTLOG"))
                 fprintf(stderr, "tight: %s: %ld blocks with limit %ld: %d registers, %d instructions (%d), loads %d (%d)\n", f->name, b + 1, lim, o2->nregs, o2->ni, n1, l2, l1);
-            if (o2->ni > n1 + n1 / 16 || l2 > l1 + slack) {
+            if (o2->ni > n1 + n1 / tbn || l2 > l1 + slack) {
                 px_mfree(o2);
                 o2 = 0;
             } else {
@@ -615,7 +620,7 @@ static int px_compile1d(const struct px_module *m, const struct px_func *f, stru
                     l2 += !strncmp(o2->i[j].text, "LDL", 3);
                 if (getenv("PX_TIGHTLOG"))
                     fprintf(stderr, "tight: %s: %ld blocks with limit %ld in the PTX's order: %d registers, %d instructions (%d), loads %d (%d)\n", f->name, b + 1, lim, o2->nregs, o2->ni, n1, l2, l1);
-                if (o2->ni > n1 + n1 / 16 || l2 > l1 + slack) {
+                if (o2->ni > n1 + n1 / tbn || l2 > l1 + slack) {
                     px_mfree(o2);
                     o2 = 0;
                 }

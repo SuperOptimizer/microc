@@ -9533,6 +9533,78 @@ static void cl_dse(struct px_mfunc *o)
         fprintf(stderr, "dse: %d frame stores are not done\n", n);
 }
 
+/* A load from the frame that a store to the same place - by the same register, of the same width, unguarded - stands
+   in front of in one straight line, with no other store that may be that place, nothing else that names memory other
+   than global, shared or constant, and neither register written between, is a copy of what was stored. An inlined
+   call passes its arguments and its result through the frame ("st.param; call; ld.param"): the e4m3 encode of nwc's
+   fp8 output tiles, 88 of them, stored and loaded each argument (PX_NOSTLFWD; PX_STLFWDLOG). */
+static int fw_reg(int kind)
+{
+    return kind == PX_R_B64 || kind == PX_R_F64 ? 8 : kind == PX_R_PRED || kind == PX_R_B128 || kind == PX_R_OTHER ? 0 : 4;
+}
+
+static void cl_stlfwd(struct px_mfunc *o)
+{
+    int ni = o->ni, i, k, q, n = 0, np = 0;
+    int pi[64], pb[64], pw[64], pv[64];
+    long po[64];
+    if (getenv("PX_NOSTLFWD") || px_isel_safe)
+        return;
+    for (i = 0; i < ni; i++) {
+        struct px_minsn *mi = &o->i[i];
+        const char *t = mi->text;
+        int stl = !strncmp(t, "STL", 3), ldl = !strncmp(t, "LDL", 3), lb, lw;
+        long lo;
+        if (mi->label >= 0)
+            np = 0;
+        if (ldl && mi->guard < 0 && mi->nop >= 1 && mi->nop <= 2 && mi->op[0].def == 1 && !mi->op[0].half && dse_place(mi, &lb, &lo, &lw)) {
+            for (k = np; k-- > 0;)
+                if (pb[k] == lb && po[k] == lo && pw[k] == lw)
+                    break;
+            if (k >= 0 && fw_reg(o->vkind[mi->op[0].v]) == lw && fw_reg(o->vkind[pv[k]]) == lw) {
+                struct px_mop d = mi->op[0], v = o->i[pi[k]].op[0];
+                for (q = 0; q < o->i[pi[k]].nop; q++)
+                    if (o->i[pi[k]].op[q].v == pv[k])
+                        v = o->i[pi[k]].op[q];
+                v.def = 0;
+                v.half = 0;
+                sprintf(mi->text, lw == 8 ? "MOV.64 \1" "0, \1" "1" : "MOV \1" "0, \1" "1");
+                mi->nop = 2;
+                mi->op[0] = d;
+                mi->op[1] = v;
+                n++;
+            }
+        } else if (stl) {
+            const char *c = strstr(t, "], \1");
+            int sv = c && c[4] >= '0' && c[4] < '0' + mi->nop ? mi->op[c[4] - '0'].v : -1, half = sv >= 0 && mi->op[c[4] - '0'].half;
+            if (!dse_place(mi, &lb, &lo, &lw))
+                np = 0;
+            else
+                for (k = 0; k < np; k++)
+                    if (pb[k] != lb || (po[k] < lo + lw && lo < po[k] + pw[k])) {
+                        pi[k] = pi[np - 1], pb[k] = pb[np - 1], po[k] = po[np - 1], pw[k] = pw[np - 1], pv[k] = pv[np - 1];
+                        np--, k--;
+                    }
+            if (sv >= 0 && !half && mi->guard < 0 && (lw == 4 || lw == 8) && np < 64 && dse_place(mi, &lb, &lo, &lw))
+                pi[np] = i, pb[np] = lb, po[np] = lo, pw[np] = lw, pv[np] = sv, np++;
+            continue;
+        } else if (mi->target >= 0 || !strncmp(t, "BRA", 3) || strstr(t, "CALL") || !strncmp(t, "RET", 3) || !strncmp(t, "EXIT", 4) ||
+                   (strchr(t, '[') && !ldl && strncmp(t, "LDS", 3) && strncmp(t, "STS", 3) && strncmp(t, "LDG", 3) && strncmp(t, "STG", 3) &&
+                    strncmp(t, "LDC", 3)))
+            np = 0;
+        /* (a register written: what it stored, or the address it named, is not that any more) */
+        for (q = 0; q < mi->nop; q++)
+            if (mi->op[q].def)
+                for (k = 0; k < np; k++)
+                    if (pv[k] == mi->op[q].v || pb[k] == mi->op[q].v) {
+                        pi[k] = pi[np - 1], pb[k] = pb[np - 1], po[k] = po[np - 1], pw[k] = pw[np - 1], pv[k] = pv[np - 1];
+                        np--, k--;
+                    }
+    }
+    if (getenv("PX_STLFWDLOG"))
+        fprintf(stderr, "stlfwd: %d loads from the frame are copies of what was stored\n", n);
+}
+
 /* A load from the frame that the same load - the same place by the same register, the same width - stands in
    front of on every way to it, with no store to the frame that may be that place nor anything else that names
    memory other than global, shared or constant since, both registers written once in the kernel, is a copy
@@ -11334,6 +11406,8 @@ static void cleanup(struct px_mfunc *o)
         navmax = 2;
     cl_addr(o);
     cl_ldsvec(o);
+    cl_dse(o);
+    cl_stlfwd(o);
     cl_dse(o);
     cl_ldlcse(o);
     cl_ldscse(o);

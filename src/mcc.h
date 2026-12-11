@@ -241,6 +241,32 @@ enum {
 extern int opt_cuda;           /* CUDA: device code goes to PTX */
 extern int opt_c23, opt_cxx;   /* C23 keywords and syntax; C++ subset */
 extern int opt_check_assume; /* parse.c: -fcheck-assume */
+/* -fsanitize= (main.c): the checks asked for, those that trap (ud2, no run time: -fsanitize-trap=), those after which the
+   program does not go on (-fno-sanitize-recover=). parse.c puts the undefined-behaviour checks in host code as it reads
+   it; the run time is libc/src/ubsan.c */
+enum {
+    SAN_SIGNED = 1,         /* signed-integer-overflow: + - * of signed int and long, unary -, INT_MIN / -1 */
+    SAN_SHIFT_BASE = 2,     /* shift-base: a negative value shifted left, or bits shifted out through the sign */
+    SAN_SHIFT_EXP = 4,      /* shift-exponent: a shift by a negative count or by the width or more */
+    SAN_DIVZERO = 8,        /* integer-divide-by-zero */
+    SAN_NULL = 0x10,        /* null: *p, p->m, p[i] with p null */
+    SAN_ALIGN = 0x20,       /* alignment: ... with p not aligned for what it points to */
+    SAN_BOUNDS = 0x40,      /* bounds (array-bounds): a[i] of an array of known length outside it (not a trailing member) */
+    SAN_UNREACH = 0x80,     /* unreachable: __builtin_unreachable () reached */
+    SAN_RETURN = 0x100,     /* return: C++ only in clang and gcc; accepted, no check (in C it is no fault unless the value is used) */
+    SAN_PTROVF = 0x200,     /* pointer-overflow: p + n that wraps around, or a nonzero offset on a null pointer */
+    SAN_VLA = 0x400,        /* vla-bound: a variable length array whose length is not positive */
+    SAN_FCAST = 0x800,      /* float-cast-overflow: a floating value out of the range of the integer type it is converted to */
+    SAN_BOOL = 0x1000,      /* bool: a _Bool read from memory that is neither 0 nor 1 */
+    SAN_ENUM = 0x2000,      /* enum: C++ only; accepted, no check */
+    SAN_BUILTIN = 0x4000,   /* builtin: __builtin_clz / ctz of 0 */
+    SAN_FDIVZERO = 0x8000,  /* float-divide-by-zero (not part of "undefined") */
+    SAN_NOOP = 0x10000,     /* names of "undefined" mcc has no check for: function, vptr, object-size, nonnull-attribute,
+                               returns-nonnull-attribute */
+    SAN_ADDRESS = 0x100000, /* address */
+    SAN_UNDEFINED = 0x17fff & ~SAN_FDIVZERO
+};
+extern int opt_san, opt_san_trap, opt_san_norecover;
 extern int opt_gnu;         /* 0: a standard without GNU's additions (-std=c99, -ansi): asm and, before C23, typeof are plain identifiers */
 extern int opt_std;         /* the standard: STD_C89 ... (with no -std: STD_C23 with opt_gnu for C) */
 extern int opt_std_said;    /* a -std was given (with none, thread_local stays the keyword it has always been here) */

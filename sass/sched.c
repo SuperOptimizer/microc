@@ -2121,7 +2121,7 @@ static const int tab_sms[4] = {120, 89, 103, 86};
 
 int ss_tab(int sm)
 {
-    int ti = sm == 89 ? 1 : sm == 80 || sm == 86 || sm == 87 ? 3 : sm >= 100 && sm < 110 ? 2 : 0;
+    int ti = sm == 80 || sm == 86 || sm == 87 || sm == 89 ? 3 : sm >= 100 && sm < 110 ? 2 : 0;
     int wi = ss_tab_keys == ss89_tab_keys ? 1 : ss_tab_keys == ss103_tab_keys ? 2 : ss_tab_keys == ss86_tab_keys ? 3 : 0, was = tab_sms[wi];
     struct tabst *o = &tabst[wi], *n = &tabst[ti];
     static const struct ss_tkey *const keys[4] = {ss120_tab_keys, ss89_tab_keys, ss103_tab_keys, ss86_tab_keys};

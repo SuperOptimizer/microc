@@ -1,5 +1,6 @@
 /* mcc driver. One binary: mcc (compiler), mas (assembler), mld (linker). */
 #include "cc.h"
+#include "../sass/remark.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -202,7 +203,7 @@ static int is_c(const char *path)
 static int unsupported(const char *a)
 {
     static const char *const pre[] = {"-fstack-protector", "-mbranch-protection", "-msign-return-address",
-                                      "-fsanitize", "-fpatchable-function-entry", "-mstack-protector-guard",
+                                      "-fsanitize-coverage", "-fpatchable-function-entry", "-mstack-protector-guard",
                                       "-fplugin", "-fsplit-stack", "-fcf-protection", "-mrecord-mcount",
                                       "-fzero-call-used-regs", "-ftrivial-auto-var-init", "-fprofile-arcs",
                                       "-ftest-coverage", "-mfentry", "-fstack-clash-protection", "-fstack-check",
@@ -218,6 +219,79 @@ static int unsupported(const char *a)
         if (strncmp(a, pre[k], strlen(pre[k])) == 0)
             return 1;
     return 0;
+}
+
+/* -fsanitize= and its companions: the names are clang's. */
+int opt_san, opt_san_trap, opt_san_norecover = SAN_UNREACH | SAN_RETURN | SAN_ADDRESS;
+
+static int san_mask(const char *list, int all)
+{
+    static const struct { const char *name; int bits; } names[] = {
+        {"undefined", SAN_UNDEFINED}, {"signed-integer-overflow", SAN_SIGNED}, {"shift", SAN_SHIFT_BASE | SAN_SHIFT_EXP},
+        {"shift-base", SAN_SHIFT_BASE}, {"shift-exponent", SAN_SHIFT_EXP}, {"integer-divide-by-zero", SAN_DIVZERO},
+        {"null", SAN_NULL}, {"alignment", SAN_ALIGN}, {"bounds", SAN_BOUNDS}, {"array-bounds", SAN_BOUNDS},
+        {"local-bounds", 0}, {"unreachable", SAN_UNREACH}, {"return", SAN_RETURN}, {"pointer-overflow", SAN_PTROVF},
+        {"vla-bound", SAN_VLA}, {"float-cast-overflow", SAN_FCAST}, {"bool", SAN_BOOL}, {"enum", SAN_ENUM},
+        {"builtin", SAN_BUILTIN}, {"float-divide-by-zero", SAN_FDIVZERO}, {"function", SAN_NOOP}, {"vptr", SAN_NOOP},
+        {"object-size", SAN_NOOP}, {"nonnull-attribute", SAN_NOOP}, {"returns-nonnull-attribute", SAN_NOOP},
+        {"address", SAN_ADDRESS}, {0, 0}};
+    int mask = 0, k;
+    const char *p = list, *e;
+    for (; *p; p = *e ? e + 1 : e) {
+        size_t n;
+        e = p + strcspn(p, ",");
+        n = (size_t)(e - p);
+        if (n == 3 && all && strncmp(p, "all", 3) == 0) {
+            mask |= ~0;
+            continue;
+        }
+        for (k = 0; names[k].name; k++)
+            if (strlen(names[k].name) == n && strncmp(p, names[k].name, n) == 0)
+                break;
+        if (!names[k].name)
+            die("unsupported option -fsanitize=%.*s (mcc has: undefined and its parts, float-divide-by-zero, address)",
+                (int)n, p);
+        mask |= names[k].bits;
+    }
+    return mask;
+}
+
+static const char *perf_dest; /* -Rperf, -fperf-remarks[=DEST]: where the performance remarks go (sass/remark.h) */
+
+/* 1 if a is one of the -fsanitize options (and is taken) */
+static int san_option(const char *a)
+{
+    if (strcmp(a, "-Rperf") == 0 || strcmp(a, "-fperf-remarks") == 0)
+        perf_dest = "1";
+    else if (strncmp(a, "-fperf-remarks=", 15) == 0)
+        perf_dest = a + 15;
+    else if (strcmp(a, "-fno-perf-remarks") == 0)
+        perf_dest = "0";
+    else if (strncmp(a, "-fsanitize=", 11) == 0)
+        opt_san |= san_mask(a + 11, 0);
+    else if (strncmp(a, "-fno-sanitize=", 14) == 0)
+        opt_san &= ~san_mask(a + 14, 1);
+    else if (strcmp(a, "-fsanitize-trap") == 0 || strcmp(a, "-fsanitize-undefined-trap-on-error") == 0)
+        opt_san_trap = ~SAN_ADDRESS;
+    else if (strncmp(a, "-fsanitize-trap=", 16) == 0)
+        opt_san_trap |= san_mask(a + 16, 1) & ~SAN_ADDRESS;
+    else if (strcmp(a, "-fno-sanitize-trap") == 0)
+        opt_san_trap = 0;
+    else if (strncmp(a, "-fno-sanitize-trap=", 19) == 0)
+        opt_san_trap &= ~san_mask(a + 19, 1);
+    else if (strcmp(a, "-fsanitize-recover") == 0)
+        opt_san_norecover &= SAN_UNREACH | SAN_RETURN;
+    else if (strncmp(a, "-fsanitize-recover=", 19) == 0)
+        opt_san_norecover &= ~san_mask(a + 19, 1) | SAN_UNREACH | SAN_RETURN;
+    else if (strcmp(a, "-fno-sanitize-recover") == 0)
+        opt_san_norecover = ~0;
+    else if (strncmp(a, "-fno-sanitize-recover=", 22) == 0)
+        opt_san_norecover |= san_mask(a + 22, 1);
+    else if (strcmp(a, "-fsanitize-minimal-runtime") == 0 || strcmp(a, "-fno-sanitize-minimal-runtime") == 0)
+        ; /* the run time is small anyway */
+    else
+        return 0;
+    return 1;
 }
 
 static int hosted;  /* --hosted: the POSIX flavour of the library on this machine */
@@ -955,6 +1029,8 @@ static int cc_main(const char *argv0, int argc, char **argv)
         if (sysroot && (strcmp(a, "-fPIC") == 0 || strcmp(a, "-fpic") == 0 || strcmp(a, "-fPIE") == 0 ||
                         strcmp(a, "-fpie") == 0))
             continue; /* said for objects that go into an executable: what is made here will do */
+        if (san_option(a))
+            continue;
         if (unsupported(a))
             die("unsupported option %s", a);
         if (strcmp(a, "-E") == 0)
@@ -1387,6 +1463,12 @@ static int cc_main(const char *argv0, int argc, char **argv)
        the output does not depend on timing. */
     if (prof_path && !opt_prof_gen)
         prof_load(prof_path);
+    /* the checks of signed sums are made from the sums themselves: nothing may be concluded from their not wrapping */
+    if (opt_san & SAN_SIGNED)
+        opt_wrapv = 1;
+    if (opt_san & SAN_ADDRESS)
+        die("-fsanitize=address is not done yet");
+    perf_remark_set(perf_dest, out_path); /* (with no option: MCC_PERF_REMARKS) */
     if (jobs == 0)
         jobs = os_ncpu();
     if (nsources < 2 || preprocess_only || dump_ir || opt_target == TARGET_LINUX)

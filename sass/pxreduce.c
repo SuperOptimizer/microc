@@ -20,6 +20,7 @@
    The work is on copies: CASEDIR.min/ is the result (updated at every step kept, so an interrupted run leaves the
    smallest case so far), CASEDIR.min.try/ the candidate (removed at the end). */
 #include <dirent.h>
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -197,12 +198,144 @@ static int run_pred(const char *dir, int *out, char *model)
     return r;
 }
 
+
+/* ---- registers read before any write (the reduction must not make the case read garbage) ----
+   A candidate in which an instruction reads a register (one the .reg lines declare) that no instruction at an
+   earlier line writes is not a case: both sides compute with whatever the register holds, and a fault on one side
+   is no bug (the 700 of a conv kernel reduced to stores through undefined addresses). The original's own uses are
+   the limit: if the original has such a read, the check is off. */
+#define RG_MAX 4096
+static void body_range(const Lines *L, int *b, int *e);
+static int is_label(const char *s);
+static int is_ins(const char *s);
+static char rg_vec[64][16], rg_one[256][32]; /* the declared %name<N> prefixes, the declared single names */
+static int rg_nvec, rg_none, rg_check = 1;
+
+static int rg_declared(const char *n, size_t len)
+{
+    size_t k = len;
+    int i;
+    while (k > 0 && n[k - 1] >= '0' && n[k - 1] <= '9')
+        k--;
+    if (k < len)
+        for (i = 0; i < rg_nvec; i++)
+            if (strlen(rg_vec[i]) == k && !strncmp(rg_vec[i], n, k))
+                return 1;
+    for (i = 0; i < rg_none; i++)
+        if (strlen(rg_one[i]) == len && !strncmp(rg_one[i], n, len))
+            return 1;
+    return 0;
+}
+
+static void rg_decls(const Lines *L)
+{
+    int i;
+    rg_nvec = rg_none = 0;
+    for (i = 0; i < L->n; i++) {
+        const char *s = skipws(L->l[i]), *q;
+        if (strncmp(s, ".reg", 4))
+            continue;
+        for (q = s; (q = strchr(q, '%')) != 0;) {
+            const char *a = ++q;
+            while (*q && (isalnum((unsigned char)*q) || *q == '_' || *q == '$'))
+                q++;
+            if (*q == '<' && rg_nvec < 64 && q - a < 16) {
+                memcpy(rg_vec[rg_nvec], a, (size_t)(q - a));
+                rg_vec[rg_nvec++][q - a] = 0;
+            } else if (rg_none < 256 && q - a < 32 && q > a) {
+                memcpy(rg_one[rg_none], a, (size_t)(q - a));
+                rg_one[rg_none++][q - a] = 0;
+            }
+        }
+    }
+}
+
+/* 1: every read register was written at an earlier line */
+static int rg_ok(const Lines *L)
+{
+    static char def[RG_MAX][32];
+    int nd = 0, b, e, i;
+    body_range(L, &b, &e);
+    for (i = b; i < e; i++) {
+        const char *s = skipws(L->l[i]), *q, *ops, *end;
+        char op[64];
+        int nodef, pass, depth;
+        size_t k;
+        if (!is_ins(s) || is_label(s))
+            continue;
+        end = strchr(s, ';');
+        if (!end)
+            end = s + strlen(s);
+        q = s;
+        if (*q == '@') /* the guard: read */
+            while (*q && *q != ' ' && *q != '\t')
+                q++;
+        q = skipws(q);
+        for (k = 0; q[k] && q[k] != ' ' && q[k] != '\t' && q[k] != ';' && k < sizeof op - 1; k++)
+            op[k] = q[k];
+        op[k] = 0;
+        ops = q + k;
+        nodef = !strncmp(op, "st", 2) || !strncmp(op, "red", 3) || !strncmp(op, "bar", 3) || !strncmp(op, "bra", 3) ||
+                !strncmp(op, "ret", 3) || !strncmp(op, "exit", 4) || !strncmp(op, "trap", 4) || !strncmp(op, "cp.", 3) ||
+                !strncmp(op, "prefetch", 8) || !strncmp(op, "fence", 5) || !strncmp(op, "membar", 6) ||
+                !strncmp(op, "mbarrier.init", 13) || !strncmp(op, "mbarrier.arrive", 15) || !strncmp(op, "griddep", 7) ||
+                !strncmp(op, "setmaxnreg", 10) || !strncmp(op, "call", 4);
+        /* pass 0: the reads (the guard, and every operand but the destination, whose [..] are reads too);
+           pass 1: the destination's registers become written */
+        for (pass = 0; pass < 2; pass++) {
+            const char *t = pass ? ops : s;
+            int indest = 0, inbr = 0, seen_op = pass;
+            depth = 0;
+            for (; t < end; t++) {
+                if (t == ops) {
+                    seen_op = 1;
+                    indest = !nodef;
+                }
+                if (*t == '{')
+                    depth++;
+                else if (*t == '}')
+                    depth--;
+                else if (*t == '[')
+                    inbr++;
+                else if (*t == ']')
+                    inbr--;
+                else if (*t == ',' && !depth && !inbr && seen_op)
+                    indest = 0;
+                if (*t == '%') {
+                    const char *a = t + 1, *z = a;
+                    int isdef;
+                    while (z < end && (isalnum((unsigned char)*z) || *z == '_' || *z == '$'))
+                        z++;
+                    t = z - 1;
+                    if (!rg_declared(a, (size_t)(z - a)))
+                        continue;
+                    isdef = seen_op && indest && !inbr;
+                    if (pass == 0 && !isdef) {
+                        int j, found = 0;
+                        for (j = 0; j < nd && !found; j++)
+                            found = strlen(def[j]) == (size_t)(z - a) && !strncmp(def[j], a, (size_t)(z - a));
+                        if (!found)
+                            return 0;
+                    }
+                    if (pass == 1 && isdef && nd < RG_MAX && z - a < 32) {
+                        memcpy(def[nd], a, (size_t)(z - a));
+                        def[nd++][z - a] = 0;
+                    }
+                }
+            }
+        }
+    }
+    return 1;
+}
+
 /* does the candidate (p, c) fail the same way? If so it becomes the smallest case. */
 static int try_case(Lines *p, Lines *c, int new_out)
 {
     int out, r;
     char model[64];
     ntry++;
+    if (rg_check && !rg_ok(p))
+        return 0;
     writelines(tryd, "k.ptx", p);
     writelines(tryd, "case.txt", c);
     r = run_pred(tryd, &out, model);
@@ -713,6 +846,10 @@ int main(int argc, char **argv)
         free(c);
     }
     find_pred(casedir, argv[0], opt);
+    rg_decls(&ptx);
+    rg_check = rg_ok(&ptx);
+    if (verbose && !rg_check)
+        fprintf(stderr, "pxreduce: the case reads a register before writing it: the check of that is off\n");
     if (strchr(pred, '\'')) {
         fprintf(stderr, "pxreduce: a quote in the predicate's path\n");
         return 2;

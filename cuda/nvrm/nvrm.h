@@ -38,6 +38,8 @@ enum {
 /* memory kinds: also 3 for host memory registered (nvrm_range) */
 /* The device of ordinal i (0 when it opens, -1 with why, 256 bytes). */
 int nvrm_open(int i, struct nvrm_dev **d, char *why);
+int nvrm_ident(int i, struct nvrm_dev **d, char *why);  /* (nvrm_open = nvrm_ident + nvrm_start) */
+int nvrm_start(struct nvrm_dev *d, char *why);
 void nvrm_close(struct nvrm_dev *d);
 /* what the device is: "sm_120 (0xa04) GB20x, compute 0xcec0, gpfifo 0xca6f, copy 0xcab5, driver 595.99.02" */
 const char *nvrm_desc(struct nvrm_dev *d);

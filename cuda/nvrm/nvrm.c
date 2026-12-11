@@ -988,7 +988,9 @@ int nvrm_mapped(struct nvrm_dev *d, nvrm_u64 p, nvrm_u64 n)
     return 0;
 }
 
-int nvrm_open(int ordinal, struct nvrm_dev **out, char *why)
+/* GPU ordinal identified: its client, device and subdevice, classes, the GR's shape, name and UUID, but no address space
+   or channels (nvrm_start's): what the device's attributes and memory need, at a few RM calls. 0 or -1 (why). */
+int nvrm_ident(int ordinal, struct nvrm_dev **out, char *why)
 {
     static nv_card_info cards[64];
     struct nvrm_dev *d = calloc(1, sizeof *d);
@@ -1115,22 +1117,37 @@ cards:
     if (query_gr(d))
         return -1;
     {
-        NV_VASPACE_ALLOC vp;
-        UVM_REGISTER_GPU_PARAMS rg;
-        UVM_REGISTER_GPU_VASPACE_PARAMS rv;
         static struct { u32 index, flags, length; u8 data[256]; } gid;
-        memset(&vp, 0, sizeof vp);
-        vp.vaBase = 0x1000;
-        vp.vaSize = 0x1fffffb000000ull;
-        vp.flags = (1u << 6) /* ENABLE_PAGE_FAULTING */ | (1u << 3) /* IS_EXTERNALLY_OWNED */;
-        if (!(d->vaspace = rm_alloc(d, d->device, FERMI_VASPACE_A, &vp, sizeof vp)))
-            return -1;
         memset(&gid, 0, sizeof gid);
         gid.flags = 2; /* FORMAT_BINARY */
         gid.length = 16;
         if (rm_control(d, d->subdevice, NV2080_CTRL_CMD_GPU_GET_GID_INFO, &gid, sizeof gid))
             return -1;
         memcpy(d->uuid.uuid, gid.data, 16);
+    }
+    snprintf(d->desc, sizeof d->desc,
+             "sm_version 0x%x, %u GPCs x %u TPCs x %u SMs, %u warps/SM; compute 0x%x, gpfifo 0x%x, copy 0x%x, usermode 0x%x; "
+             "driver %s; /dev/nvidia%d%s%s",
+             d->sm_version, d->gpcs, d->tpc_per_gpc, d->sm_per_tpc, d->warps_per_sm, d->compute_class, d->gpfifo_class,
+             d->dma_class, d->usermode_class, d->drv, d->minor, d->mig[0] ? "; " : "", d->mig);
+    *out = d;
+    return 0;
+}
+
+/* The device started (nvrm_ident's): its address space, the channels, local memory, the QMD ring. 0 or -1 (why). */
+int nvrm_start(struct nvrm_dev *d, char *why)
+{
+    why_buf = why;
+    {
+        NV_VASPACE_ALLOC vp;
+        UVM_REGISTER_GPU_PARAMS rg;
+        UVM_REGISTER_GPU_VASPACE_PARAMS rv;
+        memset(&vp, 0, sizeof vp);
+        vp.vaBase = 0x1000;
+        vp.vaSize = 0x1fffffb000000ull;
+        vp.flags = (1u << 6) /* ENABLE_PAGE_FAULTING */ | (1u << 3) /* IS_EXTERNALLY_OWNED */;
+        if (!(d->vaspace = rm_alloc(d, d->device, FERMI_VASPACE_A, &vp, sizeof vp)))
+            return -1;
         memset(&rg, 0, sizeof rg);
         rg.gpu_uuid = d->uuid;
         rg.rmCtrlFd = -1;
@@ -1241,11 +1258,15 @@ cards:
         if (nvrm_wait(d, d->cc.value, 2000) || (d->dc.sem && nvrm_copy_wait(d, d->dc.value, 2000)))
             return fail("the channels' set-up did not complete (compute sem %llu copy sem %llu)", *d->cc.sem, *d->dc.sem);
     }
-    snprintf(d->desc, sizeof d->desc,
-             "sm_version 0x%x, %u GPCs x %u TPCs x %u SMs, %u warps/SM; compute 0x%x, gpfifo 0x%x, copy 0x%x, usermode 0x%x; "
-             "driver %s; /dev/nvidia%d%s%s",
-             d->sm_version, d->gpcs, d->tpc_per_gpc, d->sm_per_tpc, d->warps_per_sm, d->compute_class, d->gpfifo_class,
-             d->dma_class, d->usermode_class, d->drv, d->minor, d->mig[0] ? "; " : "", d->mig);
+    return 0;
+}
+
+int nvrm_open(int ordinal, struct nvrm_dev **out, char *why)
+{
+    struct nvrm_dev *d;
+    *out = 0;
+    if (nvrm_ident(ordinal, &d, why) || nvrm_start(d, why))
+        return -1;
     *out = d;
     return 0;
 }

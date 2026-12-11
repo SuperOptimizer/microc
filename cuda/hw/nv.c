@@ -301,6 +301,26 @@ static void pf_exit(void)
     pf_drain();
 }
 
+/* device i identified (nvrm_ident: what its attributes, name, UUID and memory need), not started: 0 or an error. A
+   process that only asks (an own-SASS precompile worker, a dry run) makes no address space, channels or VRAM of its own. */
+static int dev_ident(int i)
+{
+    struct dev *v;
+    if (i < 0 || i >= count())
+        return EBADDEV_;
+    v = &devs[i];
+    if (v->d)
+        return OK;
+    if (v->open)
+        return v->open > 0 ? OK : EUNKNOWN_;
+    if (nvrm_ident(vis[i], &v->d, why)) {
+        fprintf(stderr, "mcuda: nvrm: GPU %d: %s\n", i, why);
+        v->open = -1;
+        return EUNKNOWN_;
+    }
+    return OK;
+}
+
 /* device i, opened (with its copy kernels, staging buffer, timestamps): 0 or an error */
 static int dev_open(int i)
 {
@@ -314,8 +334,10 @@ static int dev_open(int i)
     v = &devs[i];
     if (v->open)
         return v->open > 0 ? OK : EUNKNOWN_;
+    if (!v->d && dev_ident(i))
+        return EUNKNOWN_;
     v->open = -1;
-    if (nvrm_open(vis[i], &v->d, why)) {
+    if (nvrm_start(v->d, why)) {
         fprintf(stderr, "mcuda: nvrm: GPU %d: %s\n", i, why);
         return EUNKNOWN_;
     }
@@ -523,7 +545,7 @@ static CUresult nv_DeviceGetName(char *s, int n, CUdevice d)
 {
     int r;
     LOCK();
-    if ((r = dev_open(d)))
+    if ((r = dev_ident(d)))
         RET(r);
     snprintf(s, (size_t)n, "%s", nvrm_name(devs[d].d));
     RET(OK);
@@ -532,7 +554,7 @@ static CUresult nv_DeviceGetUuid(void *u, CUdevice d)
 {
     int r;
     LOCK();
-    if ((r = dev_open(d)))
+    if ((r = dev_ident(d)))
         RET(r);
     nvrm_uuid(devs[d].d, u);
     RET(OK);
@@ -542,7 +564,7 @@ static CUresult nv_DeviceTotalMem(size_t *t, CUdevice d)
     u64 tot = 0, fr = 0;
     int r;
     LOCK();
-    if ((r = dev_open(d)))
+    if ((r = dev_ident(d)))
         RET(r);
     nvrm_mem_info(devs[d].d, &tot, &fr);
     *t = (size_t)tot;
@@ -564,7 +586,7 @@ static CUresult nv_DeviceGetAttribute(int *v, int a, CUdevice d)
     if (a < 1 || a > 148)
         return EINVAL_;
     LOCK();
-    if ((r = dev_open(d)))
+    if ((r = dev_ident(d)))
         RET(r);
     nvrm_props(devs[d].d, &sms, &bus, &dv, &dom, &bw, &l2);
     nvrm_cc(devs[d].d, &maj, &min);

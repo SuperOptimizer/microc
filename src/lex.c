@@ -18,7 +18,7 @@ const char *const tok_names[] = {
 };
 
 int opt_gnu = 1, opt_syntax_only, opt_skip_asm, opt_c23, opt_cxx, opt_cuda;
-int opt_c99, opt_permissive, opt_std, opt_std_said, opt_trigraphs;
+int opt_c99, opt_permissive, opt_werror_ptr, opt_std, opt_std_said, opt_trigraphs;
 Buf *opt_asm_text;
 
 /* Other spellings of keywords; those marked 1 are GNU's (identifiers under -std=cNN), those marked 2 are keywords

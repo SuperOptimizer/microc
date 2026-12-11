@@ -1306,6 +1306,12 @@ static int cc_main(const char *argv0, int argc, char **argv)
             opt_permissive |= PERM_INT_CONV;
         else if (strcmp(a, "-Wno-int-conversion") == 0)
             opt_permissive |= PERM_INT_CONV | PERM_INT_CONV_QUIET;
+        else if (strcmp(a, "-Wno-incompatible-pointer-types") == 0)
+            opt_permissive |= PERM_PTR_CONV_QUIET;
+        else if (strcmp(a, "-Werror=incompatible-pointer-types") == 0)
+            opt_werror_ptr = 1;
+        else if (strcmp(a, "-Wno-error=incompatible-pointer-types") == 0)
+            opt_werror_ptr = 0;
         else if (strncmp(a, "-W", 2) == 0 || strncmp(a, "-f", 2) == 0 || strncmp(a, "-m", 2) == 0 ||
                  strncmp(a, "-g", 2) == 0 || strncmp(a, "-O", 2) == 0 || strncmp(a, "-Q", 2) == 0 ||
                  strcmp(a, "-pipe") == 0 || strcmp(a, "-w") == 0)

@@ -412,7 +412,13 @@ static int px_compile1b(const struct px_module *m, const struct px_func *f, stru
                 thr *= (long)f->maxntid[j];
         w = (thr + 63) / 64 * 2;
         b = 65536 / (w * 32 * (((o->nregs < 2 ? 2 : o->nregs) + 2 + 7) / 8 * 8));
-        if (b < 1 || (b + 1) * thr > (getenv("PX_TIGHTTHR") ? atol(getenv("PX_TIGHTTHR")) : 768))
+        for (j = 0; j < o->ni; j++)
+            l1 += !strncmp(o->i[j].text, "LDL", 3);
+        /* (768 threads for a kernel that reads the frame, the kron kernel's kind; 1536 for one that does not: the
+           winding model's mx4/fp8 stores and maps, grid-stride loops of 256 threads held to 76 registers, three
+           blocks, got 4 to 6 - store-mx4 11.4 ms -> 9.6 (ptxas 7.5, 40 registers), the train step's kernels 2495 ms
+           -> 2459 on an RTX PRO 4500) */
+        if (b < 1 || (b + 1) * thr > (getenv("PX_TIGHTTHR") ? atol(getenv("PX_TIGHTTHR")) : l1 ? 768 : 1536))
             break;
         if (!smext && (b + 1) * smem > 101376)
             break;
@@ -420,8 +426,6 @@ static int px_compile1b(const struct px_module *m, const struct px_func *f, stru
         lim = 65536 / (w * 32 * (b + 1)) / 8 * 8;
         if (lim < 24)
             break;
-        for (j = 0; j < o->ni; j++)
-            l1 += !strncmp(o->i[j].text, "LDL", 3);
         /* (and without a register for every value, cl_web, where that is what takes the registers: ufsm's
            stride-2 backward kernel is made with 76 so and 80 with, three blocks or two, 3.47 ms or 4.22.
            PX_NOWEBTRY) */

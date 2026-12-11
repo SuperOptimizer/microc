@@ -6167,6 +6167,13 @@ static int cl_rokind(const struct px_minsn *mi)
         return 0;
     if (plain(mi) || mma)
         return 1;
+    /* (the three-term sums cl_iadd3 makes - IADD3 R, PT, PT, R, R, R, no carry in or out - compute with registers
+       alone: they ended the stretch, as plain() does not take IADD3, and the loads of each element of nwc's fully
+       unrolled mx4 staging (wgq: one such sum in each address) stayed behind the stores of the element before:
+       25 cycles from each load to its use, ptxas 223, the kernel 1.9 times ptxas' time. PX_NOSCHEDI3) */
+    if (!strncmp(p, "IADD3 ", 6) && strstr(p, ", PT, PT, ") && !strchr(p, '%') && !strchr(p, '[') && !strstr(p, "UR") && mi->nop <= 4 &&
+        mi->guard < 0 && !getenv("PX_NOSCHEDI3"))
+        return 1;
     /* (a read of the thread's or block's index is a value like another: mcc reads %tid.x again in each stretch
        of nwc's staging code, and the S2R ended the straight line there, so the loads of one group of a
        fully unrolled staging sequence could not go before the stores of the group before. Only with PX_SCHEDS2R:

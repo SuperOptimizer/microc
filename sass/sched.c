@@ -2115,20 +2115,20 @@ static struct tabst {
     unsigned char *kmax, *kamax, *kmma;
     struct fbe *fbt;
     unsigned long fbcap;
-} tabst[3];
+} tabst[4];
 
-static const int tab_sms[3] = {120, 89, 103};
+static const int tab_sms[4] = {120, 89, 103, 86};
 
 int ss_tab(int sm)
 {
-    int ti = sm == 80 || sm == 86 || sm == 87 || sm == 89 ? 1 : sm >= 100 && sm < 110 ? 2 : 0;
-    int wi = ss_tab_keys == ss89_tab_keys ? 1 : ss_tab_keys == ss103_tab_keys ? 2 : 0, was = tab_sms[wi];
+    int ti = sm == 89 ? 1 : sm == 80 || sm == 86 || sm == 87 ? 3 : sm >= 100 && sm < 110 ? 2 : 0;
+    int wi = ss_tab_keys == ss89_tab_keys ? 1 : ss_tab_keys == ss103_tab_keys ? 2 : ss_tab_keys == ss86_tab_keys ? 3 : 0, was = tab_sms[wi];
     struct tabst *o = &tabst[wi], *n = &tabst[ti];
-    static const struct ss_tkey *const keys[3] = {ss120_tab_keys, ss89_tab_keys, ss103_tab_keys};
-    static const int *const nkeys[3] = {&ss120_tab_nkeys, &ss89_tab_nkeys, &ss103_tab_nkeys};
-    static const struct ss_pair *const pairs[3] = {ss120_tab_pairs, ss89_tab_pairs, ss103_tab_pairs};
-    static const long *const npairs[3] = {&ss120_tab_npairs, &ss89_tab_npairs, &ss103_tab_npairs};
-    static const int *const anti[3] = {&ss120_tab_anti, &ss89_tab_anti, &ss103_tab_anti};
+    static const struct ss_tkey *const keys[4] = {ss120_tab_keys, ss89_tab_keys, ss103_tab_keys, ss86_tab_keys};
+    static const int *const nkeys[4] = {&ss120_tab_nkeys, &ss89_tab_nkeys, &ss103_tab_nkeys, &ss86_tab_nkeys};
+    static const struct ss_pair *const pairs[4] = {ss120_tab_pairs, ss89_tab_pairs, ss103_tab_pairs, ss86_tab_pairs};
+    static const long *const npairs[4] = {&ss120_tab_npairs, &ss89_tab_npairs, &ss103_tab_npairs, &ss86_tab_npairs};
+    static const int *const anti[4] = {&ss120_tab_anti, &ss89_tab_anti, &ss103_tab_anti, &ss86_tab_anti};
     if (ti == 0 && (sm < 120 || sm >= 130)) return was;
     if (ss_tab_nkeys >= 0 && ss_tab_keys == keys[ti]) return was;
     o->th = th, o->thcap = thcap, o->tg = tg, o->ntg = ntg, o->tb = tb, o->ntb = ntb, o->kmax = kmax, o->kamax = kamax;

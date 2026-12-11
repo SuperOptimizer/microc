@@ -126,9 +126,12 @@ int px_isel_ffma(const struct px_func *f)
     v = k == f->nst && (nf >= 512 || (nf >= 64 && f->maxntid[0])) && bar && !getenv("PX_NOFFMALS");
     return v;
 }
+int px_isel_forcesv = -1; /* >= 0: px_isel_schedv says this (px_cc.c's one block more, in the PTX's order) */
 int px_isel_schedv(const struct px_func *f)
 {
     int k;
+    if (px_isel_forcesv >= 0)
+        return px_isel_forcesv;
     if (getenv("PX_SCHEDV"))
         return atoi(getenv("PX_SCHEDV"));
     for (k = 0; k < f->nst; k++)

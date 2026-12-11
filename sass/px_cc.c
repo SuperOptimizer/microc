@@ -53,6 +53,71 @@ static long px_stallsum(const struct px_code *c)
 
 static int px_compile1c(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err);
 
+/* What px_compile1 weighs two orders by: the cycles the code stalls for as sched.c schedules it, each 8 times for
+   every loop around it (to 4 deep: a branch back to an earlier instruction makes the ones between a loop), each
+   load or store of the frame PX_PICKLDL (40) cycles as well, weighed so too; over the blocks that fit on a
+   multiprocessor by the registers (the threads of .maxntid; 1 where it does not say), at most 4. */
+static double px_pickcost(const struct px_func *f, const struct px_code *c)
+{
+    struct sass_insn *in = (struct sass_insn *)malloc(((size_t)c->n + 1) * sizeof *in);
+    int *dd = (int *)calloc((size_t)c->n + 2, sizeof(int)), j, d = 0, q;
+    long ns = 0, thr = 1, b = 1;
+    double s = 0, ldl = getenv("PX_PICKLDL") ? atof(getenv("PX_PICKLDL")) : 40;
+    memcpy(in, c->in, (size_t)c->n * sizeof *in);
+    ss_schedule_insns(in, c->tgt, c->n, &ns);
+    for (j = 0; j < c->n; j++)
+        if (c->tgt && c->tgt[j] >= 0 && c->tgt[j] <= j) {
+            dd[c->tgt[j]]++;
+            dd[j + 1]--;
+        }
+    {
+        /* (PX_PICKSB: the cycles also wait for the scoreboard - each instruction issues when the stall before it
+           has passed and the counters it waits for are free, a counter free some cycles after what set it issued
+           as its kind has them: a load from global memory 300, of shared memory or the frame 30, a product of
+           tensors 30, the rest 20; straight through, a loop's first round waiting for the loads before it) */
+        double t = 0, br[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+        int sb = getenv("PX_PICKSB") != 0;
+        for (j = 0; j < c->n; j++) {
+            double wt = 1, x = (double)in[j].stall, t0 = t;
+            const char *cn = in[j].cls >= 0 ? sass_classes[in[j].cls].name : "";
+            d += dd[j];
+            for (q = 0; q < d && q < 4; q++)
+                wt *= 8;
+            if (sb) {
+                int k;
+                double lat = !strncmp(cn, "LDG", 3) || !strncmp(cn, "LD.", 3) || !strncmp(cn, "LD ", 3) ? 300
+                             : !strncmp(cn, "LDS", 3) || !strncmp(cn, "LDL", 3) || !strncmp(cn, "HMMA", 4) || !strncmp(cn, "QMMA", 4) ? 30 : 20;
+                for (k = 0; k < 6; k++)
+                    if ((in[j].wait >> k) & 1 && br[k] > t)
+                        t = br[k];
+                if (in[j].wbar < 6 && br[in[j].wbar] < t + lat)
+                    br[in[j].wbar] = t + lat;
+                if (in[j].rbar < 6 && br[in[j].rbar] < t + 6)
+                    br[in[j].rbar] = t + 6;
+                t += x;
+                x = t - t0;
+            }
+            if (!strncmp(cn, "LDL", 3) || !strncmp(cn, "STL", 3))
+                x += ldl;
+            s += wt * x;
+        }
+    }
+    for (j = 0; j < 3; j++)
+        if (f->maxntid[j])
+            thr *= (long)f->maxntid[j];
+    if (f->maxntid[0]) {
+        long w = (thr + 63) / 64 * 2;
+        b = 65536 / (w * 32 * (((c->nregs < 2 ? 2 : c->nregs) + 2 + 7) / 8 * 8));
+        if (b < 1)
+            b = 1;
+        if (b > 4)
+            b = 4;
+    }
+    free(in);
+    free(dd);
+    return s / (double)b;
+}
+
 /* The list scheduler's order (PX_SCHEDV=4) and that of PX_SCHEDV=3 are both made, and the first is kept unless its
    stall sum is more than PX_LS_PICK percent (110) of the other's: nwc's bf16 weight gradient at C=64 was 10% slower
    with it, its stall sum 19% higher; where the sums are within some percent, the list order was the faster one in
@@ -80,11 +145,63 @@ static int px_fasttight(void)
     return v;
 }
 
+static int px_cc_forcesv = -1; /* px_compile1's: the order px_isel makes for this whole making (px_isel_forcesv) */
+
+/* the loads and stores of the frame in c */
+static int px_codelocal(const struct px_code *c)
+{
+    int j, n = 0;
+    for (j = 0; j < c->n; j++)
+        n += c->in[j].cls >= 0 && (!strncmp(sass_classes[c->in[j].cls].name, "LDL", 3) || !strncmp(sass_classes[c->in[j].cls].name, "STL", 3));
+    return n;
+}
+
+static int px_compile1p(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err);
+
+/* Where what px_compile1p made reads or writes the frame, the kernel is made in the PTX's order (PX_SCHEDV=0) and
+   in order 1 as well, and the one px_pickcost weighs least is kept: the orders that move loads up (3) or schedule
+   lists (4) keep more alive at once. winding's Winograd bf16 dconv q44b6c1415ef18e5a: order 4 126 registers and
+   131 loads / 71 stores of the frame, order 0 102 and none (ptxas 128, 15 loads); its bf16 dgrad 116 loads in
+   order 4, 3 in order 1. PX_NOSVTRY: not; not under PX_SCHEDV. */
 static int px_compile1(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err)
+{
+    struct px_code c2;
+    const char *e2 = 0;
+    int r, r2, sv, nl, ldl, s2r;
+    double k1, k2, wfr;
+    r = px_compile1p(m, f, out, err);
+    if (!r || getenv("PX_SCHEDV") || getenv("PX_NOSVTRY") || !(nl = px_codelocal(out)))
+        return r;
+    k1 = px_pickcost(f, out);
+    ldl = cc_ldl, s2r = cc_s2r, wfr = cc_wfr; /* (what the callers ask of the one kept) */
+    for (sv = 0; sv <= 1; sv++) {
+        px_cc_forcesv = sv;
+        r2 = px_compile1c(m, f, &c2, &e2);
+        px_cc_forcesv = -1;
+        if (!r2)
+            continue;
+        k2 = px_pickcost(f, &c2);
+        if (getenv("PX_LSLOG"))
+            fprintf(stderr, "px: %s: frame operations %d: weighed %.0f (%d registers); order %d: %.0f (%d registers, %d frame operations)\n",
+                    f->name, nl, k1, out->nregs, sv, k2, c2.nregs, px_codelocal(&c2));
+        if (k2 < k1) {
+            px_code_free(out);
+            *out = c2;
+            k1 = k2;
+            ldl = cc_ldl, s2r = cc_s2r, wfr = cc_wfr;
+        } else
+            px_code_free(&c2);
+    }
+    cc_ldl = ldl, cc_s2r = s2r, cc_wfr = wfr;
+    return r;
+}
+
+static int px_compile1p(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err)
 {
     struct px_code c3;
     const char *err3 = 0;
     long s4, s3;
+    double k4, k3;
     int r, r3, pick = getenv("PX_LS_PICK") ? atoi(getenv("PX_LS_PICK")) : 110;
     if (getenv("PX_SCHEDV") || px_isel_schedv(f) != 4 || pick <= 0 || (px_fast() && getenv("PX_FAST_NOPICK")))
         return px_compile1c(m, f, out, err);
@@ -98,9 +215,12 @@ static int px_compile1(const struct px_module *m, const struct px_func *f, struc
         return r;
     s4 = px_stallsum(out);
     s3 = px_stallsum(&c3);
+    k4 = px_pickcost(f, out);
+    k3 = px_pickcost(f, &c3);
     if (getenv("PX_LSLOG"))
-        fprintf(stderr, "px: %s: stall sums: list order %ld, order 3 %ld\n", f->name, s4, s3);
-    if (s4 * 100 > s3 * pick) {
+        fprintf(stderr, "px: %s: stall sums: list order %ld, order 3 %ld; weighed: %.0f, %.0f (%d registers, %d)\n", f->name, s4, s3, k4, k3,
+                out->nregs, c3.nregs);
+    if (getenv("PX_PICKOLD") ? s4 * 100 > s3 * pick : k4 * 100 > k3 * pick) {
         if (perf_remark_on())
             perf_remark(f->name, "sass-list-order-dropped", -1, 0,
                         "the list scheduler's order would stall more than the PTX's order (stall sums %ld and %ld): the PTX "
@@ -142,7 +262,18 @@ static int px_nlocal(const struct px_mfunc *o)
     return n;
 }
 
+static int px_compile1d(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err);
+
 static int px_compile1b(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err)
+{
+    int r;
+    px_isel_forcesv = px_cc_forcesv;
+    r = px_compile1d(m, f, out, err);
+    px_isel_forcesv = -1; /* (the order the one-block-more loop may have taken: for this making only) */
+    return r;
+}
+
+static int px_compile1d(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err)
 {
     static char errbuf[400];
     int nls3 = -1;
@@ -463,6 +594,34 @@ static int px_compile1b(const struct px_module *m, const struct px_func *f, stru
                 if (tr & 1)
                     noweb = !noweb;
             }
+        }
+        if (!o2 && px_isel_forcesv < 0 && px_isel_schedv(f) != 0 && !getenv("PX_NOTIGHTSV0")) {
+            /* (in the PTX's order, PX_SCHEDV=0, where the scheduler's would not fit: the loads it moves up all
+               alive at once - winding's map kernels, 256 threads, 80 registers in order 3 where ptxas has 40,
+               three blocks for six; 40 in the PTX's order with 4% more instructions. Kept for the rest of the
+               tries. PX_NOTIGHTSV0) */
+            const char *e2 = 0;
+            px_ra_maxreg = (int)lim - 2;
+            px_isel_forcesv = 0;
+            o2 = px_isel(m, f, &e2);
+            if (o2 && !px_ra(o2, &e2)) {
+                px_mfree(o2);
+                o2 = 0;
+            }
+            px_ra_maxreg = 0;
+            if (o2) {
+                l2 = 0;
+                for (j = 0; j < o2->ni; j++)
+                    l2 += !strncmp(o2->i[j].text, "LDL", 3);
+                if (getenv("PX_TIGHTLOG"))
+                    fprintf(stderr, "tight: %s: %ld blocks with limit %ld in the PTX's order: %d registers, %d instructions (%d), loads %d (%d)\n", f->name, b + 1, lim, o2->nregs, o2->ni, n1, l2, l1);
+                if (o2->ni > n1 + n1 / 16 || l2 > l1 + slack) {
+                    px_mfree(o2);
+                    o2 = 0;
+                }
+            }
+            if (!o2)
+                px_isel_forcesv = -1;
         }
         if (!o2)
             break;

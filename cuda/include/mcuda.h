@@ -114,7 +114,7 @@ int mcuda_mem_charge(long delta);
 /* The allocation containing p: its type (0 if none), start and size. */
 int mcuda_mem_find(const void *p, void **base, unsigned long *size);
 void mcuda_mem_info(unsigned long *free_bytes, unsigned long *total_bytes);
-int mcuda_dev_count(void); /* 1, or 0 when CUDA_VISIBLE_DEVICES hides the device */
+int mcuda_dev_count(void); /* 1, or 0 when CUDA_VISIBLE_DEVICES hides every device (empty, or "-1") */
 /* A device attribute by its cudaDeviceAttr / CUdevice_attribute number: 0, or -1 if unknown. */
 int mcuda_dev_attr(int attr, int *value);
 /* The checks of a launch that do not need the stream: 0, 1 or 9 as __mcuda_launch documents. */

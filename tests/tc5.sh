@@ -22,6 +22,13 @@ for k in 0 1 2 3 4; do
         [ -x "$P" ] && { "$P" -arch=sm_103a $T/k$k.ptx -o $T/k$k.cubin > $T/k$k.pas 2>&1 && ok || bad "kind $k: ptxas: $(head -2 $T/k$k.pas)"; }
     else bad "kind $k build: $(tail -2 $T/k$k.log)"; fi
 done
+# CUDA_VISIBLE_DEVICES on the CPU's run time: a job given the second GPU (=1) still has the one device; -1 hides it
+if [ -x $T/k0 ]; then
+    CUDA_VISIBLE_DEVICES=1 MCUDA_BACKEND=cpu timeout ${SECS:-600} $T/k0 128 128 256 0 1 1 > $T/vis1.out 2>&1
+    grep -q '^ok' $T/vis1.out && ok || bad "CUDA_VISIBLE_DEVICES=1 on the CPU: $(head -2 $T/vis1.out)"
+    CUDA_VISIBLE_DEVICES=-1 MCUDA_BACKEND=cpu timeout ${SECS:-600} $T/k0 128 128 256 0 1 1 > $T/vis0.out 2>&1
+    grep -q '^ok' $T/vis0.out && bad "CUDA_VISIBLE_DEVICES=-1 on the CPU: a device" || ok
+fi
 # TMA: box loads / stores (3-D, partly outside, every swizzle, the bytes expected before and after), a 1-D bulk copy;
 # the tcgen05 GEMM fed by TMA (tma.cu, 2 x 2 tiles of 128 x 256, K 512) for each kind
 if $CC $CU --cuda-arch=1030a -c tests/tc5/tmap.cu -o $T/tmap.o --ptx-out=$T/tmap.ptx > $T/tmap.log 2>&1 &&

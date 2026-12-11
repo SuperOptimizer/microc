@@ -21,6 +21,8 @@
 #include "px_cc.h"
 #include "px_elf.h"
 #include "px_super.h"
+#include "pass.h"
+#include "sched.h"
 
 static char *slurp(const char *path, size_t *n)
 {
@@ -734,6 +736,35 @@ int main(int argc, char **argv)
         }
         printf("cost %.0f -> %.0f\n", b, af);
         return 0;
+    }
+    if (argc >= 3 && !strcmp(argv[1], "hazard")) {
+        /* pxtool hazard CUBIN...: hazard.c's check of each code section; "hazard-file FILE N" each, 1 if any */
+        int a2, bad = 0;
+        for (a2 = 2; a2 < argc; a2++) {
+            size_t len;
+            char *img = slurp(argv[a2], &len), why[256];
+            struct cubin cu;
+            int i2, nv = 0;
+            if (!img || cubin_read((const unsigned char *)img, len, &cu, why)) {
+                printf("hazard-file %s unreadable\n", argv[a2]);
+                free(img);
+                bad = 1;
+                continue;
+            }
+            for (i2 = 1; i2 < cu.nsec; i2++) {
+                struct cu_sec *s2 = &cu.sec[i2];
+                struct sp_func f2;
+                if (s2->type != CU_SHT_PROGBITS || !(s2->flags & CU_SHF_EXEC) || (s2->flags & CU_SHF_MERC) || !s2->size) continue;
+                if (sp_lift(&cu, i2, &f2, why)) continue;
+                nv += ss_hazard(&f2, stdout, argv[a2]);
+                sp_free(&f2);
+            }
+            printf("hazard-file %s %d\n", argv[a2], nv);
+            bad |= nv != 0;
+            cubin_free(&cu);
+            free(img);
+        }
+        return bad;
     }
     if (argc == 4 && !strcmp(argv[1], "sass"))
         return sass_main(argv);

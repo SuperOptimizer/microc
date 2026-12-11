@@ -1362,6 +1362,28 @@ int ss_gap_pair(const struct ss_gi *p, const struct ss_gi *r, int *kind)
     return seen ? best : 0;
 }
 
+/* The table's own gap for r reading what p wrote (ptxas's smallest, the accumulator of a product as mma_dep says),
+   the largest over the registers they meet in: -1 if they meet in one the table has no pair for, 0 if in none.
+   For the hazard checker (hazard.c): no guess, no cap, no fallback. */
+int ss_gap_seen(const struct ss_gi *p, const struct ss_gi *r)
+{
+    const struct sass_ru *pu = &p->ru, *ru = &r->ru;
+    int u, k, d, m, g, best = 0, unseen = 0;
+    if (!p->ok || !r->ok) return 0;
+    for (d = 0; d < pu->nd; d++)
+        for (m = 0; m < pu->def[d].w; m++)
+            for (u = 0; u < ru->nu; u++)
+                for (k = 0; k < ru->use[u].w; k++) {
+                    if (slot_of(&pu->def[d], m) != slot_of(&ru->use[u], k)) continue;
+                    g = gap_of(p->key, r->key, pair_type(SS_T_R, &ru->use[u], k, m));
+                    if (mma_dep(p->key, r->key, (int)ru->use[u].pos) >= 0 && (g < 0 || g > mma_dep(p->key, r->key, (int)ru->use[u].pos)))
+                        g = mma_dep(p->key, r->key, (int)ru->use[u].pos);
+                    if (g < 0) unseen = 1;
+                    else if (g > best) best = g;
+                }
+    return best ? best : unseen ? -1 : 0;
+}
+
 int ss_gap_insn(const struct sass_insn *p, const struct sass_insn *r, int *kind)
 {
     struct ss_gi gp, gr;
@@ -2249,6 +2271,14 @@ int ss_schedule(struct sp_func *f, long *nstalled)
     free(nobarld);
     free(rus);
     free(ctls);
+    if (getenv("SASS_HAZARD") && *getenv("SASS_HAZARD") && strcmp(getenv("SASS_HAZARD"), "0")) {
+        /* the static check of what was just set (hazard.c) */
+        int nv = ss_hazard(f, stderr, getenv("SASS_HAZARD_NAME"));
+        if (nv && !strcmp(getenv("SASS_HAZARD"), "fail")) {
+            fprintf(stderr, "hazard: %d violations, SASS_HAZARD=fail\n", nv);
+            abort();
+        }
+    }
     return 0;
 }
 
@@ -2311,3 +2341,6 @@ int ss_tab(int sm)
     ss_tab_anti = *anti[ti];
     return was;
 }
+
+/* the hazard checker is a part of the scheduler: every build of sched.c has it */
+#include "hazard.c"

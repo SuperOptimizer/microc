@@ -3788,8 +3788,10 @@ static void ra_zero(struct px_mfunc *o, int *capv)
             memset(zero, 0, sizeof zero), memset(gz, 0, sizeof gz);
         /* (a matrix product that adds to registers that are all 0 here adds to RZ, as ptxas begins each tile - attention
            zeroed its 16 score accumulators with CS2R each iteration, and the products waited for them: 24665 of the
-           kernel's 893453 stall samples on one CS2R; PX_NOMMARZ2) */
-        if (!getenv("PX_NOMMARZ2") && mi->guard < 0 && mi->nop >= 4 && (!strncmp(mi->text, "HMMA.16816.F32", 14) || !strncmp(mi->text, "HMMA.1688.F32", 13)) &&
+           kernel's 893453 stall samples on one CS2R. Only with PX_MMARZ2=1: timed on qcf1c's attention (gpu1, with sched's
+           RZ twin) forward 11.58 -> 12.47 ms, backward 28.18 -> 27.80, the step 41.0 -> 41.6 ms - why the forward loses
+           is not known) */
+        if (getenv("PX_MMARZ2") && atoi(getenv("PX_MMARZ2")) && mi->guard < 0 && mi->nop >= 4 && (!strncmp(mi->text, "HMMA.16816.F32", 14) || !strncmp(mi->text, "HMMA.1688.F32", 13)) &&
             !mi->op[3].def && !mi->op[3].half && (r = o->phys[mi->op[3].v]) >= 0) {
             size_t tl = strlen(mi->text);
             int q, pk = -1, all = tl > 4 && !strcmp(mi->text + tl - 4, ", \1" "3"), nr = 0;

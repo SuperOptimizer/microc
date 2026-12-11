@@ -719,9 +719,41 @@ static void px_remark_code(const struct px_func *f, const struct px_code *c)
     }
 }
 
+/* Registers that only hand a value on made one (px_isel's cl_coalesce) or not: where that was done and the kernel
+   then reads or writes the frame, it is made again without, and what reads and writes the frame less often as its
+   loops have it (cc_wfr) is kept (the same: the first). Longer lives of the registers made one cost a register
+   here and there: one of nwc's large mma kernels (11576 instructions, 248 registers) had 1031 more loads from
+   the frame by it. Under PX_FAST too: only kernels that spill pay a second making. PX_NOCOALTRY: the first. */
+static int px_compileK(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err)
+{
+    struct px_code o2;
+    const char *e2 = 0;
+    int r, r2;
+    double w1;
+    px_isel_ncoal = 0;
+    r = px_compile0(m, f, out, err);
+    if (!r || !px_isel_ncoal || cc_wfr <= 0 || getenv("PX_NOCOALTRY"))
+        return r;
+    w1 = cc_wfr;
+    px_isel_nocoal = 1;
+    r2 = px_compile0(m, f, &o2, &e2);
+    px_isel_nocoal = 0;
+    if (getenv("PX_TIGHTLOG"))
+        fprintf(stderr, "coalesce: %s: frame operations as the loops run them %.0f with, %.0f without\n", f->name, w1, r2 ? cc_wfr : -1.0);
+    if (r2 && cc_wfr < w1) {
+        px_code_free(out);
+        *out = o2;
+    } else {
+        if (r2)
+            px_code_free(&o2);
+        cc_wfr = w1;
+    }
+    return r;
+}
+
 int px_compile(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err)
 {
-    int r = px_compile0(m, f, out, err);
+    int r = px_compileK(m, f, out, err);
     if (perf_remark_on()) {
         if (r)
             px_remark_code(f, out);

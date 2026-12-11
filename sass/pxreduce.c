@@ -7,8 +7,9 @@
    optional predicate), with any file:<name> inputs beside them. The predicate (case.txt's, -p's, else pxdiff.sh) is run
    as `PREDICATE DIR` (`sh PREDICATE DIR` for a .sh): exit 0 the two sides agree, 1 they differ, 2 the case is invalid;
    on 1 it prints `out <i> idx <n> own <hex> ref <hex> <model>`. A smaller case is kept only when the predicate exits 1
-   with the same out <i> and <model> as the original (idx and the values may move), so the reduction does not drift
-   into another bug; a predicate that prints no signature (a crash-only check) is matched on its exit status alone.
+   with the same out <i> and <model> as the original, and a fault (idx -1) only for a fault (idx and the values may
+   move otherwise), so the reduction does not drift into another bug (a value that differs into a kernel that runs off
+   its end, with ret dropped); a predicate that prints no signature (a crash-only check) is matched on its exit status alone.
 
    The passes, repeated until a round changes nothing:
      1. delete instructions (and labels): halves, then quarters, ... then one at a time (ddmin)
@@ -34,7 +35,8 @@ typedef struct {
 static Lines ptx, cas;           /* the smallest case so far */
 static char *mind, *tryd, *pred; /* CASEDIR.min, CASEDIR.min.try, the predicate */
 static char sig_model[64];
-static int sig_out = -1, has_sig, tmo = 300, verbose;
+static int sig_out = -1, sig_fault, has_sig, tmo = 300, verbose;
+static int pred_fault; /* the last verdict's idx was -1: a side faults, rather than writes another value */
 static long ntry, nkeep;
 
 static void *xmalloc(size_t n)
@@ -181,6 +183,7 @@ static int run_pred(const char *dir, int *out, char *model)
             if (!strncmp(line, "out ", 4)) {
                 char *t, *last = 0;
                 *out = atoi(line + 4);
+                pred_fault = strstr(line, " idx -1 ") != 0;
                 for (t = strtok(line, " \t\n"); t; t = strtok(0, " \t\n"))
                     last = t;
                 if (last && strlen(last) < 64)
@@ -203,7 +206,7 @@ static int try_case(Lines *p, Lines *c, int new_out)
     writelines(tryd, "k.ptx", p);
     writelines(tryd, "case.txt", c);
     r = run_pred(tryd, &out, model);
-    if (r != 1 || (has_sig && (out != new_out || strcmp(model, sig_model))))
+    if (r != 1 || (has_sig && (out != new_out || strcmp(model, sig_model) || pred_fault != sig_fault)))
         return 0;
     nkeep++;
     if (p != &ptx)
@@ -725,6 +728,7 @@ int main(int argc, char **argv)
     }
     has_sig = out >= 0;
     sig_out = out;
+    sig_fault = pred_fault;
     strcpy(sig_model, model);
     n0 = count_ins();
     if (verbose)

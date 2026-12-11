@@ -10944,6 +10944,59 @@ static void cl_ldscse(struct px_mfunc *o)
     free(nd), free(pk);
 }
 
+/* A load from global memory of what a load before it read - the same text, the same address register (written once), no
+   store to global or generic memory, atomic, barrier, fence or call between, in the same straight line - is a copy of
+   the first one's result, as ptxas has it: nwc's GroupNorm + SiLU staging read each channel's mean, scale, weight and
+   bias once for each of the two elements of a word (the weight gradient kernel of winding, 290 loads of which 222 are
+   different). PX_NOLDGCSE; PX_LDGCSELOG: how many */
+#define LG_MAX 256
+static void cl_ldgcse(struct px_mfunc *o)
+{
+    int ni = o->ni, i, j, k, n = 0, nt = 0, ti[LG_MAX];
+    int *nd;
+    if (getenv("PX_NOLDGCSE") || px_isel_safe || ni < 2)
+        return;
+    nd = (int *)calloc((size_t)o->nv + 1, sizeof(int));
+    for (i = 0; i < ni; i++)
+        for (k = 0; k < o->i[i].nop; k++)
+            if (o->i[i].op[k].def)
+                nd[o->i[i].op[k].v] += o->i[i].op[k].half || o->i[i].op[k].def != 1 || o->i[i].guard >= 0 ? 2 : 1;
+    for (i = 0; i < ni; i++) {
+        struct px_minsn *mi = &o->i[i];
+        const char *t = mi->text;
+        int hit = -1, w;
+        if (mi->label >= 0 || (i && (o->i[i - 1].target >= 0 || !strcmp(o->i[i - 1].text, "EXIT"))))
+            nt = 0;
+        if (!strncmp(t, "LDG.E", 5) && (t[5] == ' ' || !strncmp(t + 5, ".64 ", 4) || !strncmp(t + 5, ".CONSTANT ", 10) ||
+                                         !strncmp(t + 5, ".64.CONSTANT ", 13)) &&
+            mi->guard < 0 && mi->nop == 2 && mi->op[0].def == 1 && !mi->op[0].half && !mi->op[1].def && nd[mi->op[0].v] == 1 &&
+            nd[mi->op[1].v] == 1) {
+            w = !strncmp(t + 5, ".64", 3) ? 8 : 4;
+            for (j = 0; j < nt && hit < 0; j++) {
+                const struct px_minsn *f = &o->i[ti[j]];
+                if (f->op[1].v == mi->op[1].v && !strcmp(f->text, t) && o->vkind[f->op[0].v] == o->vkind[mi->op[0].v])
+                    hit = j;
+            }
+            if (hit >= 0) {
+                sprintf(mi->text, w == 8 ? "MOV.64 \1" "0, \1" "1" : "MOV \1" "0, \1" "1");
+                mi->op[1] = o->i[ti[hit]].op[0];
+                mi->op[1].def = 0;
+                n++;
+            } else if (nt < LG_MAX)
+                ti[nt++] = i;
+            continue;
+        }
+        if (mi->target >= 0 || strstr(t, "CALL") || !strncmp(t, "BAR", 3) || !strncmp(t, "MEMBAR", 6) || !strncmp(t, "FENCE", 5) ||
+            !strncmp(t, "SYNCS", 5) || !strncmp(t, "ATOM", 4) || !strncmp(t, "RED", 3) || !strncmp(t, "ERRBAR", 6) || !strncmp(t, "CCTL", 4) ||
+            !strncmp(t, "STG", 3) || !strncmp(t, "ST ", 3) || !strncmp(t, "ST.", 3) || !strncmp(t, "SUST", 4) || strchr(t, '%') ||
+            !strcmp(t, "EXIT"))
+            nt = 0;
+    }
+    if (getenv("PX_LDGCSELOG"))
+        fprintf(stderr, "ldgcse: %d loads from global memory are copies\n", n);
+    free(nd);
+}
+
 #define LC_MAX 256
 #define LC_W (LC_MAX / 32)
 static void cl_ldlcse(struct px_mfunc *o)
@@ -12144,6 +12197,7 @@ static void cleanup(struct px_mfunc *o)
     cl_dse(o);
     cl_ldlcse(o);
     cl_ldscse(o);
+    cl_ldgcse(o);
     ni = o->ni;
     if (ni < 2)
         return;
@@ -12152,6 +12206,7 @@ static void cleanup(struct px_mfunc *o)
     cl_dse(o);
     cl_ldlcse(o);
     cl_ldscse(o);
+    cl_ldgcse(o);
     cl_web(o);
     cl_narrow(o);
     cl_cimm(o);

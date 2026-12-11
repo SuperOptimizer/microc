@@ -10,6 +10,7 @@
    the GPU's lock, then the real run under the lock finds every kernel made (nwc's scripts/gpurun.sh). */
 #include "hw.h"
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -192,6 +193,7 @@ void hw_dry_fill(struct HwDriver *h)
     DRY(GraphLaunch) DRY(GraphExecDestroy) DRY(GraphDestroy)
 #undef DRY
     hw_dry_on = 1;
+    fprintf(stderr, "mcuda: a dry run (MCUDA_DRY): kernels compiled and cached, nothing done on the GPU\n");
 }
 /* the device's memory, for MemGetInfo (asked of the driver while it still answers: after Init, before the table is dry) */
 void hw_dry_total(size_t t) { dev_total = t; }

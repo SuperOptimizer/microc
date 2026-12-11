@@ -263,7 +263,18 @@ static int special_of(u32 sym)
 }
 
 /* (for opt.c: 0 threadIdx, 1 blockIdx, 2 blockDim, 3 gridDim, -1 another object) */
-int ptx_special(u32 sym) { return special_of(sym); }
+int ptx_special(u32 sym)
+{
+    Obj *o = PO ? PO : ptx_obj; /* (ir.c's folds run before a function is written: PO may not be set yet) */
+    Obj *keep = PO;
+    int k;
+    if (!o || sym >= o->nsyms)
+        return -1;
+    PO = o;
+    k = special_of(sym);
+    PO = keep;
+    return k;
+}
 
 static void host_ref(u32 sym)
 {

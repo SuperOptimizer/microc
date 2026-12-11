@@ -1,6 +1,6 @@
 /* pxreduce: shrink a differential PTX case (own SASS against ptxas) to a small one that fails the same way.
 
-   usage: pxreduce [-v] [-t SECONDS] [-p PREDICATE] CASEDIR
+   usage: pxreduce [-v] [-K] [-t SECONDS] [-p PREDICATE] CASEDIR
 
    CASEDIR holds k.ptx (one .entry; .u64 buffer pointers, then scalars) and case.txt (lines: entry, grid x y z,
    block x y z, smem N, seed N, model exact|ulp, buf i bytes seed|zero|file:<name>, scalar i type value, out i, and an
@@ -15,7 +15,11 @@
      1. delete instructions (and labels): halves, then quarters, ... then one at a time (ddmin)
      2. delete basic blocks: a label and what follows it up to the next label
      3. drop @%p guards, then replace source registers with 0 (0f00000000 / 0d0... for %f / %fd)
-     4. shrink the case: each buffer's bytes, the grid and the block halved while the failure stays
+     4. shrink the case: each buffer's bytes, the grid and the block halved while the failure stays (not with -K,
+        which keeps the launch and the buffers: a buffer smaller than the kernel indexes is read and written out of
+        bounds, a divergence of its own; a block's threads stay a multiple of 32 if they were, for full-mask .sync)
+   Barriers are never deleted (a candidate keeps the original's count of bar/barrier lines): without one, a race
+   between warps differs on its own.
      5. drop parameters the body no longer names (case.txt's indices renumbered), shrink .reg %x<N> counts
    The work is on copies: CASEDIR.min/ is the result (updated at every step kept, so an interrupted run leaves the
    smallest case so far), CASEDIR.min.try/ the candidate (removed at the end). */
@@ -36,7 +40,7 @@ typedef struct {
 static Lines ptx, cas;           /* the smallest case so far */
 static char *mind, *tryd, *pred; /* CASEDIR.min, CASEDIR.min.try, the predicate */
 static char sig_model[64];
-static int sig_out = -1, sig_fault, has_sig, tmo = 300, verbose;
+static int sig_out = -1, sig_fault, has_sig, tmo = 300, verbose, keep_launch, nbar0;
 static int pred_fault; /* the last verdict's idx was -1: a side faults, rather than writes another value */
 static long ntry, nkeep;
 
@@ -408,6 +412,22 @@ static int dl_ok(const Lines *L)
     return 1;
 }
 
+/* the barrier instructions (bar.*, barrier.*) of the body */
+static int count_bar(const Lines *L)
+{
+    int b, e, i, n = 0;
+    body_range(L, &b, &e);
+    for (i = b; i < e; i++) {
+        const char *s = skipws(L->l[i]);
+        if (*s == '@')
+            while (*s && *s != ' ' && *s != '\t')
+                s++;
+        s = skipws(s);
+        n += !strncmp(s, "bar.", 4) || !strncmp(s, "barrier.", 8);
+    }
+    return n;
+}
+
 /* does the candidate (p, c) fail the same way? If so it becomes the smallest case. */
 static int try_case(Lines *p, Lines *c, int new_out)
 {
@@ -415,6 +435,8 @@ static int try_case(Lines *p, Lines *c, int new_out)
     char model[64];
     ntry++;
     if (rg_check && !rg_ok(p))
+        return 0;
+    if (count_bar(p) < nbar0)
         return 0;
     if (dl_check && has_sig && sig_fault && !dl_ok(p))
         return 0;
@@ -649,6 +671,8 @@ static int pass_case(void)
 {
     int changed = 0, i, d;
     Lines t = {0, 0, 0};
+    if (keep_launch)
+        return 0;
     for (i = 0; i < cas.n; i++) {
         const char *s = skipws(cas.l[i]);
         if (!strncmp(s, "buf ", 4)) {
@@ -673,6 +697,8 @@ static int pass_case(void)
                     char w[8], ns[128];
                     if (sscanf(skipws(cas.l[i]), "%7s %ld %ld %ld", w, &v[0], &v[1], &v[2]) != 4 || v[d] <= 1)
                         break;
+                    if (!strcmp(w, "block") && (v[0] * v[1] * v[2]) % 32 == 0 && (v[0] * v[1] * v[2] / v[d] * (v[d] / 2)) % 32)
+                        break; /* whole warps stay whole */
                     v[d] /= 2;
                     sprintf(ns, "%s %ld %ld %ld", w, v[0], v[1], v[2]);
                     lcopy(&t, &cas);
@@ -892,6 +918,8 @@ int main(int argc, char **argv)
     for (i = 1; i < argc; i++)
         if (!strcmp(argv[i], "-v"))
             verbose = 1;
+        else if (!strcmp(argv[i], "-K"))
+            keep_launch = 1;
         else if (!strcmp(argv[i], "-t") && i + 1 < argc)
             tmo = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-p") && i + 1 < argc)
@@ -899,11 +927,11 @@ int main(int argc, char **argv)
         else if (argv[i][0] != '-' && !casedir)
             casedir = argv[i];
         else {
-            fprintf(stderr, "usage: pxreduce [-v] [-t SECONDS] [-p PREDICATE] CASEDIR\n");
+            fprintf(stderr, "usage: pxreduce [-v] [-K] [-t SECONDS] [-p PREDICATE] CASEDIR\n");
             return 2;
         }
     if (!casedir) {
-        fprintf(stderr, "usage: pxreduce [-v] [-t SECONDS] [-p PREDICATE] CASEDIR\n");
+        fprintf(stderr, "usage: pxreduce [-v] [-K] [-t SECONDS] [-p PREDICATE] CASEDIR\n");
         return 2;
     }
     n = strlen(casedir);
@@ -932,6 +960,7 @@ int main(int argc, char **argv)
     rg_check = rg_ok(&ptx);
     if (verbose && !rg_check)
         fprintf(stderr, "pxreduce: the case reads a register before writing it: the check of that is off\n");
+    nbar0 = count_bar(&ptx);
     dl_check = dl_ok(&ptx);
     if (verbose && !dl_check)
         fprintf(stderr, "pxreduce: the case has a load nothing uses: the check of that is off\n");

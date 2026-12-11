@@ -2,7 +2,7 @@
 # pxreduce.sh: sass/pxreduce on a hand-written case (tests/pxreduce/case) whose predicate, fakediff.sh, needs no GPU:
 # the "bug" is a mul.lo.s32 with a 16-byte output and 2 CTAs, and a case without ret, with a branch to a missing label,
 # a register past its .reg count or a dangling comma is invalid. The reduction must keep the bug and its signature,
-# drop the rest, shrink the case, renumber case.txt after the dropped parameters, and leave the original alone.
+# drop the rest, shrink the case (whole warps stay whole), renumber case.txt after the dropped parameters, and leave the original alone.
 CC=${CC:-cc}
 T=${TMPDIR:-/tmp}/pxreduce.$$
 pass=0; fail=0
@@ -17,7 +17,7 @@ k=$T/case.min/k.ptx c=$T/case.min/case.txt
 n=$(grep -c '^[[:space:]]*[a-z@]' $k)
 if [ "$n" -le 3 ] && grep -q '^[[:space:]]*mul.lo.s32' $k && grep -q 'ret;' $k; then ok; else bad "instructions left: $n"; fi
 if [ "$(grep -c '\.param' $k)" = 1 ] && ! tr -d ' \t\n' < $k | grep -q ',)'; then ok; else bad "parameters: $(grep '\.param' $k)"; fi
-if grep -q '^buf 0 16 ' $c && grep -q '^grid 2 1 1' $c && grep -q '^block 1 1 1' $c && ! grep -q '^scalar' $c; then ok; else bad "case.txt: $(tr '\n' ' ' < $c)"; fi
+if grep -q '^buf 0 16 ' $c && grep -q '^grid 2 1 1' $c && grep -q '^block 32 1 1' $c && ! grep -q '^scalar' $c; then ok; else bad "case.txt: $(tr '\n' ' ' < $c)"; fi
 if [ "$(sh $T/case.min/fakediff.sh $T/case.min)" = "out 0 idx 3 own 0x00000001 ref 0x00000002 ulp" ]; then ok; else bad "the result's signature"; fi
 if cmp -s tests/pxreduce/case/k.ptx $T/case/k.ptx && [ ! -d $T/case.min.try ]; then ok; else bad "the original or the candidate directory"; fi
 # a case its predicate passes: nothing to reduce (exit 2)
@@ -34,6 +34,14 @@ sed 's/^predicate .*/predicate fakefault.sh/' tests/pxreduce/case/case.txt > $T/
 $T/pxreduce -t 30 $T/fault > $T/out3 2>&1
 k=$T/fault.min/k.ptx
 if grep -q '^[[:space:]]*ld.global' $k && grep -q '^[[:space:]]*st.global' $k; then ok; else bad "a fault's load lost its users: $(grep -c '^[[:space:]]*[a-z@]' $k) instructions"; fi
+# -K keeps the launch and the buffers; a barrier is never deleted
+mkdir -p $T/keep
+sed 's/^\(\tmov.u32 \t%r6, 0;\)$/\1\n\tbar.sync \t0;/' tests/pxreduce/case/k.ptx > $T/keep/k.ptx
+cp tests/pxreduce/case/case.txt tests/pxreduce/case/fakediff.sh $T/keep/
+$T/pxreduce -K -t 30 $T/keep > $T/out4 2>&1
+g() { grep '^\(grid\|block\|buf 0\) ' $1; }
+if [ "$(g tests/pxreduce/case/case.txt)" = "$(g $T/keep.min/case.txt)" ]; then ok; else bad "-K changed the launch: $(tr '\n' ' ' < $T/keep.min/case.txt)"; fi
+if grep -q '^[[:space:]]*bar.sync' $T/keep.min/k.ptx; then ok; else bad "the barrier was deleted"; fi
 rm -rf $T
 echo "pxreduce: $pass passed, $fail failed"
 [ $fail = 0 ]

@@ -6517,6 +6517,8 @@ static int ls_alive(const int *acc, const int *acs, const int *aen, const int *u
     return (placed || pre[u]) && liveo[u];
 }
 
+static int cl_ls_pover; /* the last cl_lsched kept more predicates alive than its limit */
+
 static int cl_lsched(struct px_mfunc *o, const struct cl *c, int a, int b, const unsigned char *kind, const unsigned char *msp,
                       const struct cl_ru *ru, const struct ss_gi *gi, const unsigned char *sok, const unsigned char *liveo,
                       const unsigned char *pre, int rlim, struct px_minsn *out)
@@ -6803,6 +6805,7 @@ static int cl_lsched(struct px_mfunc *o, const struct cl *c, int a, int b, const
 #undef LS_EDGE
 #undef LS_ALIVE
     free(e), free(head), free(lastw), free(rd), free(rdh), free(mem), free(acs), free(acc), free(done), free(isp), free(pst), free(pfr);
+    cl_ls_pover = mxp > plimp;
     return mxr;
 }
 
@@ -7068,7 +7071,12 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                 rlim -= rlim / 4;
             for (k = 0; k < c->nu; k++)
                 liveo[c->nu + 1 + k] = (unsigned char)(fdef[k] < a);
-            if (cl_lsched(o, c, a, b, kind, msp, ru, gi, sok, liveo, liveo + c->nu + 1, rlim, out) <= rlim + lsover || lsover < 0) {
+            /* (nor one that keeps more predicates alive than its limit: they cannot go to the frame, and one such stretch
+               made the allocation of the whole order fail - nwcs bf16 dconv 64x48, a bounds checks 96 instructions
+               with 8 predicates alive at once, its 159 tile loads then each issued 2 matrix products before its use,
+               ptxas 32. PX_LS_POVER=1: kept) */
+            if ((cl_lsched(o, c, a, b, kind, msp, ru, gi, sok, liveo, liveo + c->nu + 1, rlim, out) <= rlim + lsover || lsover < 0) &&
+                (!cl_ls_pover || getenv("PX_LS_POVER"))) {
                 px_isel_lsused = 1;
                 continue;
             }

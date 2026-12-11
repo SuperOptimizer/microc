@@ -957,7 +957,7 @@ static u32 missv; /* the instruction being looked at, for the report */
 static void vec_remark(const char *why);
 #define MISS(why) \
     do { \
-        if (!epi_pass && perf_remark_on()) \
+        if (!epi_pass && perf_remark_all()) \
             vec_remark(why); \
         if (opt_vec_report && !epi_pass) { \
             fprintf(stderr, "%s: loop not vectorised: %s", f->name, why); \

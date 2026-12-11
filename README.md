@@ -109,26 +109,34 @@ string literals (`U"..."`) were placed at any byte, not aligned for their elemen
 
 ## Performance remarks
 
-    mcc -O2 -Rperf -c k.c                    # (or -fperf-remarks) one line per remark on stderr
+    mcc -O2 -Rperf -c k.c                    # tier 1, fallbacks: one line per remark on stderr
+    mcc -O2 -Rperf=all -c k.c                # and tier 3, advisory (MCC_PERF_TIER=all: the same)
     MCC_PERF_REMARKS=1 make                  # the same with no change to the build; =/abs/path appends there
     mcc -fperf-remarks=@ -c k.c -o k.o       # into k.o.remarks
 
-Each line is `mcc-perf<TAB>function<TAB>category<TAB>est<TAB>file:line:col<TAB>text; fix: hint` (no `mcc-perf`
-field in a file; est is a fraction of time lost when it is known, else `-`). Nothing is looked at when it is off, and
-the code is the same either way. Categories:
+Each line is `function<TAB>tier<TAB>category<TAB>est<TAB>file:line:col<TAB>text; fix: hint<TAB>confidence`
+(after `mcc-perf<TAB>` on stderr). function is the symbol as in the PTX (the key tools join measured times on);
+est the fraction of time lost when known, else `-`; confidence `pipeline`, or `standalone` for own SASS made by mcc
+alone (the run time adds the device library and PX_FAST). The CUDA run time writes its own (own SASS, launches)
+to the same MCC_PERF_REMARKS. Nothing is looked at when it is off, and the code is the same either way.
 
-- CPU: `not-vectorized` (the vectoriser's reason: a call, a float sum without -ffast-math, a stride, an index that may
-  wrap, a bound that may change), `not-inlined` (a call in a loop, and why the callee was not kept: noinline,
-  variadic, recursive, alloca, setjmp, size, a vectorised body, another floating-point mode), `div-in-loop`,
-  `fdiv-in-loop`, `local-in-memory` (an address-taken or volatile local read in a loop), `spill` (values in the frame,
-  counted in loops).
-- Device code (PTX): `uncoalesced` (threadIdx.x moves the address by more than an element), `bank-conflict` (shared
-  memory, n-way, from the static stride), `no-vector-width` (consecutive accesses left scalar for want of known
-  alignment), `idx64-in-loop`.
-- Own SASS (at compile time, and in the CUDA runtime when it makes SASS): `sass-refused`, `sass-ra-retry`,
-  `sass-list-order-dropped`, `sass-list-order-spills`, `occupancy-mincta-dropped`, `occupancy-regs`, `local-mem`.
+- Tier 1, fallback (the compiler took a slower path than it would have): `sass-refused`, `sass-ra-retry`,
+  `sass-list-order-dropped`, `sass-list-order-spills`, `sass-stretch-order3`, `occupancy-mincta-dropped`,
+  `local-mem`.
+- Tier 3, advisory, CPU: `not-vectorized` (the vectoriser's reason), `not-inlined` (a call in a loop, and why),
+  `div-in-loop`, `fdiv-in-loop`, `local-in-memory`, `spill`.
+- Tier 3, device code: `uncoalesced`, `bank-conflict` (n-way), `no-vector-width`, `idx64-in-loop` (over 5% of the
+  loops' instructions), `fp64`, `int-div`, `divergent-branch`, `atomic-same-address`, `redundant-load`,
+  `local-array-dynamic`, `no-mma` (float sums of products round a loop), `no-cp-async`, `no-ldmatrix`,
+  `occupancy-smem`, `occupancy-regs`, `sass-libcall`; at launch: `grid-tail`, `occupancy-smem`.
 
-tests/perf.sh checks each one on tests/perf/.
+tests/perf.sh checks them on tests/perf/.
+
+`MCUDA_PROF=1`: the CUDA run time times each launch with events (no synchronisation) and at exit writes a line
+per (kernel, grid, block, dynamic shared memory) to `MCUDA_PROF_OUT` (absolute path, appended; else stderr):
+`mcuda-prof kernel launches total_ms min_us grid block regs smem_static smem_dyn occ_theory occ_achieved bytes sass`
+(tab-separated, after a `#mcuda-prof v1` header; `-` where not known). Launches in a graph's capture are counted, not
+timed (a program replaying graphs: turn replay off to time each kernel, nwc's `NWC_GRAPH=0`).
 
 ## Aliasing
 

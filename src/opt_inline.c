@@ -154,7 +154,7 @@ int inline_saved(u32 sym)
 static void not_kept(u32 sym, const char *fmt, u32 a, u32 b)
 {
     char t[200];
-    if (!perf_remark_on())
+    if (!perf_remark_all())
         return;
     if (sym >= nwhy_not) {
         u32 n = nwhy_not ? nwhy_not : 256;

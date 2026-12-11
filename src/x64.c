@@ -8510,7 +8510,7 @@ void x64_gen(Func *fn, Obj *o)
     f = fn;
     obj = o;
     fn_serial++;
-    if (perf_remark_on())
+    if (perf_remark_all())
         perf_ir_remarks(fn, o);
     if (getenv("MCC_DUMPIR") && strstr(intern_str(o->syms[fn->sym].name), getenv("MCC_DUMPIR")))
         ir_dump(fn); /* (debugging: the IR a function is selected from; --ir shows it before the whole-unit passes) */
@@ -8632,7 +8632,7 @@ void x64_gen(Func *fn, Obj *o)
         }
     }
 
-    if (perf_remark_on())
+    if (perf_remark_all())
         remark_spills();
     /* The frame, from rbp downwards: saved registers, spills, slots; the
        outgoing arguments are at its bottom, where rsp points. */

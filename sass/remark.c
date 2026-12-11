@@ -8,7 +8,52 @@
 #include <unistd.h>
 
 static int rm_mode = -1; /* 0 off, 1 standard error, 2 a file */
+static int rm_tier = -1;  /* the highest tier made: 1 fallbacks (the default), 3 all */
 static char rm_path[1024];
+
+void perf_remark_tier(int tier)
+{
+    rm_tier = tier;
+}
+
+/* tier 1, fallback: the compiler took a slower path than it would have taken; nearly no noise. The rest: tier 3,
+   advisory - a pattern in the code whose cost is not known. (Tier 2 is nwc's: these joined to measured times.) */
+static int rm_tier_of(const char *category)
+{
+    static const char *const fallback[] = {"sass-refused", "sass-ra-retry", "sass-list-order-dropped",
+                                           "sass-list-order-spills", "occupancy-mincta-dropped", "local-mem",
+                                           "sass-stretch-order3", 0};
+    int k;
+    for (k = 0; category && fallback[k]; k++)
+        if (!strcmp(category, fallback[k]))
+            return 1;
+    return 3;
+}
+
+/* the confidence of a remark: "standalone" for own SASS made by mcc alone (without the run time's device library and
+   settings: PX_FAST), "pipeline" for the rest (what the program's own build and run make) */
+static const char *rm_conf(const char *category)
+{
+    static const char *const sass[] = {"sass-", "occupancy-mincta", "occupancy-regs", "local-mem", 0};
+    int k;
+    if (!perf_remark_mcc())
+        return "pipeline";
+    for (k = 0; category && sass[k]; k++)
+        if (!strncmp(category, sass[k], strlen(sass[k])))
+            return "standalone";
+    return "pipeline";
+}
+
+int perf_remark_all(void)
+{
+    if (!perf_remark_on())
+        return 0;
+    if (rm_tier < 0) {
+        const char *t = getenv("MCC_PERF_TIER");
+        rm_tier = t && (!strcmp(t, "all") || atoi(t) >= 3) ? 3 : 1;
+    }
+    return rm_tier >= 3;
+}
 
 void perf_remark_set(const char *dest, const char *output)
 {
@@ -71,7 +116,7 @@ void perf_remark(const char *fn, const char *category, double est, const char *l
     va_list ap;
     int fd;
     size_t n;
-    if (!perf_remark_on())
+    if (!perf_remark_on() || (rm_tier_of(category) > 1 && !perf_remark_all()))
         return;
     va_start(ap, fmt);
     if (strlen(fmt) > 400) {
@@ -87,8 +132,8 @@ void perf_remark(const char *fn, const char *category, double est, const char *l
         sprintf(e, "%.3f", est);
     else
         strcpy(e, "-");
-    sprintf(line, "%s%.300s\t%.60s\t%s\t%.300s\t%.1000s\n", rm_mode == 1 ? "mcc-perf\t" : "", fn ? fn : "-",
-            category ? category : "-", e, loc && *loc ? loc : "-", text);
+    sprintf(line, "%s%.300s\t%d\t%.60s\t%s\t%.300s\t%.1000s\t%s\n", rm_mode == 1 ? "mcc-perf\t" : "", fn ? fn : "-",
+            rm_tier_of(category), category ? category : "-", e, loc && *loc ? loc : "-", text, rm_conf(category));
     if (!rm_first(line))
         return;
     n = strlen(line);

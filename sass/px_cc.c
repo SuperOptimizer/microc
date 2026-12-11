@@ -399,9 +399,9 @@ static int px_compile1b(const struct px_module *m, const struct px_func *f, stru
         long thr = 1, w, b, lim, smem = 0;
         int n1 = o->ni, l1 = 0, tr, l2 = 0, smext = 0, slack;
         struct px_mfunc *o2 = 0;
-        /* (the shared memory a block has, where the module says: all of it is declared with its size) */
+        /* (the shared memory a block has, where the module says: all it uses is declared with its size) */
         for (j = 0; j < m->nvar; j++)
-            if (m->var[j].space && strstr(m->var[j].space, "shared")) {
+            if (m->var[j].space && strstr(m->var[j].space, "shared") && px_shared_used(m, f, &m->var[j])) {
                 const char *t = m->var[j].type ? m->var[j].type : "";
                 if (strstr(m->var[j].space, "extern"))
                     smext = 1;

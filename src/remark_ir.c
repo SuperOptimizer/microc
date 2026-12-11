@@ -117,7 +117,7 @@ void perf_ir_remarks(Func *f, Obj *o)
     u32 b, v;
     char where[256];
     const char *fn = intern_str(o->syms[f->sym].name);
-    if (!perf_remark_on() || f->nblk < 2)
+    if (!perf_remark_all() || f->nblk < 2)
         return;
     in_loop = (u8 *)xmalloc(f->nblk);
     perf_cycles(f->nblk, ir_succ, f, in_loop);

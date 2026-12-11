@@ -116,7 +116,7 @@ static void *big_alloc(size_t n, int zero)
     return (char *)h + HDR;
 }
 
-void *malloc(size_t n)
+void *__mcc_real_malloc(size_t n)
 {
     size_t *h;
     size_t size;
@@ -223,7 +223,7 @@ void __malloc_thread_exit(void)
 }
 #endif
 
-void free(void *p)
+void __mcc_real_free(void *p)
 {
     size_t *h;
     Free *f;
@@ -286,7 +286,7 @@ void free(void *p)
     free_lists[c] = f;
 }
 
-void *calloc(size_t count, size_t size)
+void *__mcc_real_calloc(size_t count, size_t size)
 {
     size_t n = count * size;
     void *p;
@@ -296,18 +296,18 @@ void *calloc(size_t count, size_t size)
     }
     if (n > BIG && n <= (size_t)-1 / 2)
         return big_alloc(n, 1);
-    p = malloc(n);
+    p = __mcc_real_malloc(n);
     if (p)
         memset(p, 0, n);
     return p;
 }
 
-void *realloc(void *p, size_t n)
+void *__mcc_real_realloc(void *p, size_t n)
 {
     size_t *h;
     void *q;
     if (!p)
-        return malloc(n);
+        return __mcc_real_malloc(n);
     h = (size_t *)((char *)p - HDR);
     if (n <= h[0] && (!h[1] || n > h[0] / 2))
         return p;
@@ -321,27 +321,27 @@ void *realloc(void *p, size_t n)
             return (char *)g + HDR;
         }
     }
-    q = malloc(n);
+    q = __mcc_real_malloc(n);
     if (!q)
         return 0;
     memcpy(q, p, n < h[0] ? n : h[0]);
-    free(p);
+    __mcc_real_free(p);
     return q;
 }
 
 /* A block of n bytes at a multiple of align (a power of two). Above the allocator's own 16 it is cut out
    of a larger block, with a header in front that says so: free and realloc go by that. */
-void *__memalign(size_t align, size_t n)
+void *__mcc_real_memalign(size_t align, size_t n)
 {
     char *raw, *p;
     size_t *h;
     if (align <= 16)
-        return malloc(n);
+        return __mcc_real_malloc(n);
     if (n + align + HDR < n) {
         errno = ENOMEM;
         return 0;
     }
-    raw = malloc(n + align + HDR);
+    raw = __mcc_real_malloc(n + align + HDR);
     if (!raw)
         return 0;
     p = (char *)(((size_t)raw + HDR + align - 1) & ~(align - 1));
@@ -723,4 +723,50 @@ void *bsearch(const void *key, const void *base, size_t n, size_t size, int (*cm
             lo = mid + 1;
     }
     return 0;
+}
+
+/* -fsanitize=address: the run time (asan.c) sets these to its allocator, which takes its blocks from the ones above;
+   0 in every other program */
+void *(*__mcc_asan_malloc)(size_t, void *); /* (the last argument: the caller's frame, for the backtrace) */
+void (*__mcc_asan_free)(void *, void *);
+void *(*__mcc_asan_realloc)(void *, size_t, void *);
+void *(*__mcc_asan_memalign)(size_t, size_t, void *);
+
+void *malloc(size_t n)
+{
+    return __mcc_asan_malloc ? __mcc_asan_malloc(n, __builtin_frame_address(0)) : __mcc_real_malloc(n);
+}
+
+void free(void *p)
+{
+    if (__mcc_asan_free)
+        __mcc_asan_free(p, __builtin_frame_address(0));
+    else
+        __mcc_real_free(p);
+}
+
+void *calloc(size_t count, size_t size)
+{
+    size_t n = count * size;
+    void *p;
+    if (!__mcc_asan_malloc)
+        return __mcc_real_calloc(count, size);
+    if (size && n / size != count) {
+        errno = ENOMEM;
+        return 0;
+    }
+    p = __mcc_asan_malloc(n, __builtin_frame_address(0));
+    if (p)
+        memset(p, 0, n);
+    return p;
+}
+
+void *realloc(void *p, size_t n)
+{
+    return __mcc_asan_realloc ? __mcc_asan_realloc(p, n, __builtin_frame_address(0)) : __mcc_real_realloc(p, n);
+}
+
+void *__memalign(size_t align, size_t n)
+{
+    return __mcc_asan_memalign ? __mcc_asan_memalign(align, n, __builtin_frame_address(0)) : __mcc_real_memalign(align, n);
 }

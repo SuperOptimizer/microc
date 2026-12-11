@@ -691,6 +691,8 @@ static int px_compile0(const struct px_module *m, const struct px_func *f, struc
    block run (remark.h) */
 static void px_remark_code(const struct px_func *f, const struct px_code *c)
 {
+    /* (made by mcc, not the run time: the run time's PX_FAST, a CUDA program's usual setting, may give other code) */
+    const char *note = perf_remark_mcc() && !px_fast() ? " [mcc's own SASS with PX_FAST off: the run time's code (PX_FAST=1, as nwc runs) may differ]" : "";
     long thr = (long)f->maxntid[0] * (f->maxntid[1] ? f->maxntid[1] : 1) * (f->maxntid[2] ? f->maxntid[2] : 1);
     if (!thr)
         thr = (long)f->reqntid[0] * (f->reqntid[1] ? f->reqntid[1] : 1) * (f->reqntid[2] ? f->reqntid[2] : 1);
@@ -698,7 +700,7 @@ static void px_remark_code(const struct px_func *f, const struct px_code *c)
         perf_remark(f->name, "local-mem", -1, 0,
                     "%ld bytes of local memory a thread (spilled registers, or an array indexed by a value the compiler "
                     "cannot see as a constant); fix: index local arrays only by constants (unrolled loops), keep fewer "
-                    "values alive at once", c->frame);
+                    "values alive at once%s", c->frame, note);
     if (thr > 0) {
         long t64 = (thr + 63) / 64 * 64, regs = (c->nregs + 2 + 7) / 8 * 8, nb = 65536 / (t64 * regs), need, maxb;
         maxb = 1536 / thr; /* (threads a multiprocessor runs at once: 1536 on sm_8x / sm_120) */
@@ -708,7 +710,7 @@ static void px_remark_code(const struct px_func *f, const struct px_code *c)
                 perf_remark(f->name, "occupancy-regs", 1.0 - (double)nb / (double)(nb + 1), 0,
                             "%d registers a thread: %ld blocks of %ld threads run on a multiprocessor at once; at %ld "
                             "registers %ld would; fix: __launch_bounds__(%ld, %ld) (.minnctapersm), or %d fewer values "
-                            "alive at once", c->nregs, nb, thr, need, nb + 1, thr, nb + 1, (int)(c->nregs - need));
+                            "alive at once%s", c->nregs, nb, thr, need, nb + 1, thr, nb + 1, (int)(c->nregs - need), note);
         }
     }
 }
@@ -719,6 +721,11 @@ int px_compile(const struct px_module *m, const struct px_func *f, struct px_cod
     if (perf_remark_on()) {
         if (r)
             px_remark_code(f, out);
+        else if (perf_remark_mcc() && *err && strstr(*err, "not defined here") && strstr(*err, "__mcuda_"))
+            perf_remark(f->name, "sass-libcall", -1, 0,
+                        "a call of the device library (%.200s): mcc alone does not have it, and the run time appends "
+                        "it to the module, where own SASS takes the kernel; not a refusal at run time; fix: none",
+                        *err);
         else
             perf_remark(f->name, "sass-refused", -1, 0,
                         "our own SASS does not take this kernel (%.200s): the driver's compiler makes its code; fix: "

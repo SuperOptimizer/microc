@@ -802,6 +802,60 @@ static void packs(struct is *s)
 }
 
 /* The members of vector operand k (n of them: 2 or 4) in registers that follow each other; kind 3 on failure. */
+/* Whether operand k of a statement is a vector of n zeros: constants, or registers that every write in the function
+   sets to 0 (mov of 0 and nothing else). A matrix product's accumulator of zeros is then RZ, as ptxas has it: 96
+   accumulators zeroed in front of the products of a winograd kernel (q44b6c1415ef18e5a), each a CS2R the product
+   waited on, in a register that lived only for it. PX_NOMMARZ */
+static const struct px_func *zr_f;
+static unsigned char *zr_tab; /* of each register: 1 only zeros written, 2 something else, 0 not written */
+static int zero_vec(struct is *s, const struct px_stmt *st, int k, int n)
+{
+    const struct px_func *f = s->f;
+    const struct px_opnd *vec = arg(s, st, k);
+    int i, j;
+    if (getenv("PX_NOMMARZ") || !vec || vec->kind != PX_O_VEC || vec->n != n)
+        return 0;
+    if (zr_f != f) {
+        zr_f = f;
+        zr_tab = (unsigned char *)realloc(zr_tab, (size_t)f->nreg + 1);
+        memset(zr_tab, 0, (size_t)f->nreg + 1);
+        for (i = 0; i < f->nst; i++) {
+            const struct px_stmt *q = &f->st[i];
+            int defs = 0, nodef, zero;
+            if (q->kind != PX_S_INSN)
+                continue;
+            nodef = !strncmp(q->name, "st", 2) || !strncmp(q->name, "br", 2) || !strncmp(q->name, "bar", 3) || !strncmp(q->name, "red", 3) ||
+                    !strncmp(q->name, "cp.", 3) || !strncmp(q->name, "prefetch", 8) || !strncmp(q->name, "ret", 3) || !strncmp(q->name, "trap", 4);
+            zero = !q->guard && q->nop == 2 && (!strcmp(q->name, "mov.f32") || !strcmp(q->name, "mov.b32") || !strcmp(q->name, "mov.u32") || !strcmp(q->name, "mov.s32")) &&
+                   (f->op[q->op0 + 1].kind == PX_O_IMM || f->op[q->op0 + 1].kind == PX_O_FIMM) && f->op[q->op0 + 1].v == 0;
+            for (j = q->op0; j < q->op0 + q->nop; j++) {
+                const struct px_opnd *x = &f->op[j];
+                int isdef = !nodef && (j == q->op0 || defs > 0);
+                if (x->kind == PX_O_VEC || x->kind == PX_O_LIST) {
+                    if (j == q->op0 && !nodef)
+                        defs = x->n + 1;
+                } else if (x->kind == PX_O_REG && x->reg >= 0 && x->reg < f->nreg) {
+                    if (isdef)
+                        zr_tab[x->reg] = (unsigned char)(zero && zr_tab[x->reg] != 2 ? 1 : 2);
+                    if (x->reg2 >= 0 && x->reg2 < f->nreg)
+                        zr_tab[x->reg2] = 2;
+                }
+                if (defs > 0)
+                    defs--;
+            }
+        }
+    }
+    for (i = 1; i <= n; i++) {
+        const struct px_opnd *x = &vec[i];
+        if ((x->kind == PX_O_IMM || x->kind == PX_O_FIMM) && x->v == 0)
+            continue;
+        if (x->kind == PX_O_REG && !x->neg && x->reg2 < 0 && x->reg >= 0 && x->reg < f->nreg && zr_tab[x->reg] == 1)
+            continue;
+        return 0;
+    }
+    return 1;
+}
+
 static struct val gather(struct is *s, const struct px_stmt *st, int k, int n)
 {
     static const char *const in4[] = {"MOV ^0, $1", "MOV @0x, $1", "MOV @0y, $1", "MOV @0z, $1"};
@@ -4082,7 +4136,10 @@ static void sel(struct is *s, const struct px_stmt *st)
             }
             a = gather(s, st, 1, mm[k].na);
             b = gather(s, st, 2, mm[k].nb);
-            c = gather(s, st, 3, mm[k].nd);
+            if (!mm[k].scaled && !strncmp(mm[k].fmt, "HMMA", 4) && zero_vec(s, st, 3, mm[k].nd)) {
+                c.kind = 2, c.pack = 0, c.v = -1, c.imm = 0;
+            } else
+                c = gather(s, st, 3, mm[k].nd);
             if (a.kind == 3 || b.kind == 3 || c.kind == 3)
                 return;
             d = R(newv(s, mm[k].nd == 4 ? PX_R_B128 : PX_R_B64));

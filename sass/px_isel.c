@@ -7719,10 +7719,12 @@ static void cl_fold(struct px_mfunc *o)
                 /* (a product that several sums read - one index into several arrays, "IMAD.WIDE t, i, 0x4, RZ; IADD.64 p, b1,
                    t; IADD.64 q, b2, t" - is a product with each of them added, where they all are sums of it: each sum
                    becomes one, the product goes when the last has, as ptxas has it - nwc's winding map kernels had 25
-                   such sums each. PX_NOMULADDN) */
+                   such sums each. Only with PX_MULADDN: the bases are then alive up to each sum, and where the registers
+                   were short already that cost a block: three of the winding model's map kernels 1.2 to 1.3 times slower
+                   with it (qd7733709a9d6ce13 10.9 ms for 8.3, RTX PRO 4000), the rest no faster) */
                 if (nuse[a] > 1) {
                     int q2, z2, ns = 0;
-                    if (getenv("PX_NOMULADDN"))
+                    if (!getenv("PX_MULADDN"))
                         continue;
                     for (q2 = 0; q2 < o->ni; q2++)
                         for (z2 = 0; z2 < o->i[q2].nop; z2++)

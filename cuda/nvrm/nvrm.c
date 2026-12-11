@@ -204,6 +204,7 @@ struct nvrm_dev {
     volatile u32 *note;  /* error notifier */
     int fault;
     int pending;         /* launches not yet submitted */
+    int inv;             /* a module loaded since the last invalidation of the shader caches */
     u32 sms, pci_domain, pci_bus, pci_slot, buswidth, l2;
     char name[128];
     char desc[256], drv[64];
@@ -412,12 +413,43 @@ static int gpu_map_r(struct nvrm_dev *d, u32 h, u64 size, u64 va, int range)
 
 static int gpu_map(struct nvrm_dev *d, u32 h, u64 size, u64 va) { return gpu_map_r(d, h, size, va, 1); }
 
-static u64 va_take(struct nvrm_dev *d, u64 size, u64 align, int low)
+/* A process's GPU addresses, in three regions: low (QMDs, constant banks, the channels, host memory: under 1 TB, where
+   the 32-bit QMD pointers (address >> 8) reach), code (module images) and high (device memory). Each starts at a random
+   2 MB step, per process: with every process at the same layout, two nvrm processes timesliced on one GPU had different
+   code at the same address, and a chain of launches resumed after the other's timeslice ran the other's instructions from
+   the SM's instruction cache (testmodes -j 8: 20-41 tests a mode with the channel stopped, error 0xd, Xid 13 "Illegal
+   Instruction Encoding"; none at -j 1, none beside libcuda). NVRM_VARAND=0: the fixed layout (debugging). */
+enum { VA_LOW, VA_HIGH, VA_CODE };
+static int va_code; /* (set around a module image's nvrm_alloc) */
+static u64 va_rand(void)
 {
-    /* (one address space for the process: the devices' allocations must not meet, each is the CPU's address too) */
-    static u64 lo_next = 0x1000000000ull, hi_next = 0x10000000000ull;
-    u64 *n = low ? &lo_next : &hi_next, v;
+    u64 x = 0;
+    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    struct timespec ts;
+    if (fd >= 0) {
+        if (read(fd, &x, sizeof x) != (ssize_t)sizeof x)
+            x = 0;
+        close(fd);
+    }
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    x ^= (u64)getpid() * 0x9e3779b97f4a7c15ull ^ (u64)ts.tv_nsec;
+    x ^= x >> 31, x *= 0xbf58476d1ce4e5b9ull, x ^= x >> 29; /* (splitmix's finaliser) */
+    return x;
+}
+static u64 va_take(struct nvrm_dev *d, u64 size, u64 align, int region)
+{
+    /* (one address space for the process: the devices' allocations must not meet, each is the CPU's address too; all
+       of them below the shared and local windows, 0x7293.. 0x7294..) */
+    static u64 next[3];
+    u64 *n = &next[region], v;
     (void)d;
+    if (!next[0]) {
+        const char *e = getenv("NVRM_VARAND");
+        u64 r = e && !atoi(e) ? 0 : va_rand();
+        next[VA_LOW] = 0x1000000000ull + ((r & 0x1ffff) << 21);           /* 64 GB + up to 256 GB */
+        next[VA_CODE] = 0x20000000000ull + (((r >> 17) & 0x7fffff) << 21); /* 2 TB + up to 16 TB */
+        next[VA_HIGH] = 0x140000000000ull + ((r >> 40) << 21);             /* 20 TB + up to 32 TB */
+    }
     v = (*n + align - 1) & ~(align - 1);
     *n = v + size;
     return v;
@@ -450,7 +482,7 @@ static void *alloc_h(struct nvrm_dev *d, size_t size, int kind, u64 *va, u32 *h,
     u64 sz = (size + page - 1) & ~(page - 1), v;
     void *cpu = 0;
     *va = 0;
-    v = fixed_va && kind == NVRM_HOST ? fixed_va : va_take(d, sz, page, kind != NVRM_VRAM);
+    v = fixed_va && kind == NVRM_HOST ? fixed_va : va_take(d, sz, page, va_code ? VA_CODE : kind != NVRM_VRAM ? VA_LOW : VA_HIGH);
     if (kind == NVRM_HOST) {
         static u32 next_h = 0xcf000000; /* (the handle of an OS descriptor is the client's choice) */
         NVOS02_FD m;
@@ -755,7 +787,7 @@ static int chan_new(struct nvrm_dev *d, struct chan *c, u32 gpfifo_h, u64 gpfifo
     rc.rmCtrlFd = d->fd_ctl;
     rc.hClient = d->root;
     rc.hChannel = c->h;
-    rc.base = va_take(d, 0x4000000, 4096, 1);
+    rc.base = va_take(d, 0x4000000, 4096, VA_LOW);
     rc.length = 0x4000000;
     if (uvm(d, d->fd_uvm, UVM_REGISTER_CHANNEL, &rc, &rc.rmStatus))
         return -1;
@@ -1191,7 +1223,7 @@ int nvrm_start(struct nvrm_dev *d, char *why)
             return -1;
         if (!(hnote = alloc_obj(d, 1u << 20, 1, 4096, 0)))
             return -1;
-        noteva = va_take(d, 1u << 20, 4096, 1);
+        noteva = va_take(d, 1u << 20, 4096, VA_LOW);
         if (gpu_map(d, hnote, 1u << 20, noteva))
             return -1;
         d->note = cpu_map(d, hnote, 1u << 20, noteva, 0, 1); /* (none: faults are not seen, a wait times out) */
@@ -1230,6 +1262,8 @@ int nvrm_start(struct nvrm_dev *d, char *why)
         struct chan *c = &d->cc;
         mth(c, SUBC_COMPUTE, NVC6C0_SET_OBJECT, 1);
         pb_put(c, d->compute_class);
+        mth(c, SUBC_COMPUTE, NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI, 1); /* (nothing of another context's at our addresses) */
+        pb_put(c, 1 | (1u << 4) | (1u << 12));
         mth(c, SUBC_COMPUTE, NVC6C0_SET_SHADER_LOCAL_MEMORY_WINDOW_A, 2);
         pb_put(c, (u32)(LOCAL_WINDOW >> 32));
         pb_put(c, (u32)LOCAL_WINDOW);
@@ -1313,8 +1347,12 @@ struct nvrm_module *nvrm_module_load(struct nvrm_dev *d, const void *img, size_t
         size += sc->size;
     }
     size = ((size + 4095) & ~4095ull) + 4096; /* (prefetch past the end must not fault) */
-    if (!(m->cpu = nvrm_alloc(d, size, NVRM_VRAM_MAPPED, &m->va)))
+    va_code = 1;
+    m->cpu = nvrm_alloc(d, size, NVRM_VRAM_MAPPED, &m->va);
+    va_code = 0;
+    if (!m->cpu)
         return 0;
+    d->inv = 1; /* (the next launch heads a submission: the shader caches invalidated before it) */
     m->size = size;
     {
         /* (built in CPU memory and copied: the mapping is write-combined) */
@@ -1648,6 +1686,8 @@ int nvrm_launch_dyn(struct nvrm_dev *d, struct nvrm_kernel *k, const unsigned gr
         return fail("parameters of %u bytes (bank 0 of %u)", psize, k->cb0size);
     u8 *slot;
     struct chan *pc = c; /* where the commands go: the channel's buffer, or a graph's being captured */
+    if (d->inv && d->prev_qmd && !d->cap) /* (a module loaded since: this launch heads a submission, which invalidates) */
+        nvrm_submit(d);
     q = d->build;
     if (d->cap) {
         struct nvrm_graph *g = d->cap;
@@ -1814,7 +1854,8 @@ chain:;
         if (pc == c)
             pb_room(d, c, 64);
         mth(pc, SUBC_COMPUTE, NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI, 1);
-        pb_put(pc, 1 | (1u << 4) | (1u << 12));
+        pb_put(pc, 1 | (1u << 4) | (1u << 12)); /* (instruction, global data, constant) */
+        d->inv = 0;
         mth(pc, SUBC_COMPUTE, NVC6C0_SEND_PCAS_A, 1);
         pb_put(pc, (u32)(qva >> 8));
         mth(pc, SUBC_COMPUTE, NVC6C0_SEND_SIGNALING_PCAS2_B, 1);

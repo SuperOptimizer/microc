@@ -8372,7 +8372,7 @@ static void cl_cp64(struct px_mfunc *o)
                     inl[j] = 1;
         free(lab);
     }
-#define CP64_ONCE(u_) (!d[u_].g && (o->vkind[u_] == PX_R_B64 ? d[u_].n == 2 && d[u_].lo >= 0 && d[u_].hi >= 0 && d[u_].lo != d[u_].hi : d[u_].n == 1) && !inpk[u_])
+#define CP64_ONCE(u_) (!d[u_].g && (o->vkind[u_] == PX_R_B64 ? (d[u_].n == 1 && d[u_].hi < 0) || (d[u_].n == 2 && d[u_].lo >= 0 && d[u_].hi >= 0 && d[u_].lo != d[u_].hi) : d[u_].n == 1) && !inpk[u_])
 /* (u's value is v's wherever v is read: u written where no loop is, so never again; or u and v written in one block, v not
    read between) */
 #define CP64_SAME(u_, v_, last_) (!(inl[d[u_].lo] || (d[u_].hi >= 0 && inl[d[u_].hi])) || cp64_blk(o, blk, d[u_].lo < d[u_].hi || d[u_].hi < 0 ? d[u_].lo : d[u_].hi, (last_), (v_)))
@@ -8385,7 +8385,8 @@ static void cl_cp64(struct px_mfunc *o)
         if (v == u || inpk[v] || inpk[u] || !nuse[v] || d[v].g)
             continue;
         /* 32 bits from a half of 64 */
-        if (o->vkind[v] != PX_R_B64 && o->vkind[v] != PX_R_PRED && o->vkind[u] == PX_R_B64 && d[v].n == 1 && CP64_ONCE(u) && CP64_SAME(u, v, i) &&
+        /* (v of 64 bits too, where only its lower half is written - by this - and read: shr.u64 of a product by 32) */
+        if (o->vkind[v] != PX_R_PRED && o->vkind[u] == PX_R_B64 && d[v].n == 1 && CP64_ONCE(u) && CP64_SAME(u, v, i) &&
             (cp64_mov(a, 0, a->op[1].half) || (!strcmp(a->text, "SHF.R.U32.HI \1" "0, RZ, 0x0, \1" "1") && a->op[1].half == 1))) {
             uh = a->op[1].half;
             for (j = 0; j < ni; j++) {

@@ -6831,7 +6831,10 @@ static int cl_lsched(struct px_mfunc *o, const struct cl *c, int a, int b, const
     int *rd = 0, nrd = 0, caprd = 0, *rdh = (int *)malloc((size_t)(nu + 1) * sizeof(int)), *mem = (int *)malloc((size_t)(n + 1) * sizeof(int)), nmem = 0;
     int *acc, *acs, *ust, nacc = 0, *pst, *pls, *cone, *pfr, nld = 0, ild = 0, tgt = -1, *stk, rsoft, lsk = getenv("PX_LS_K") ? atoi(getenv("PX_LS_K")) : 8, lsrc = !getenv("PX_LS_HGT");
     unsigned char *done = (unsigned char *)calloc((size_t)n + 1, 1), *isp = (unsigned char *)calloc((size_t)nu + 1, 1);
-    int v;
+    int v, tgap = getenv("PX_LSTP") ? atoi(getenv("PX_LSTP")) : 0, tbusy = 0;
+    unsigned char *mma = (unsigned char *)calloc((size_t)n + 1, 1);
+    for (i = 0; i < n && tgap > 0; i++)
+        mma[i] = !strncmp(o->i[a + i].text, "HMMA", 4);
     for (v = 0; v < o->nv; v++)
         if (o->vkind[v] == PX_R_PRED)
             for (k = 0; k < cl_width(o->vkind[v]); k++)
@@ -6930,8 +6933,9 @@ static int cl_lsched(struct px_mfunc *o, const struct cl *c, int a, int b, const
     for (i = 0; i <= n; i++)
         pls[i] = 0;
     for (i = 0, nld = 0; i < n; i++)
-        if (msp[a + i] == 3 || (msp[a + i] == 1 && !getenv("PX_LS_NOSHCONE")))
-            pls[nld++] = i;
+        if (msp[a + i] == 3 || (msp[a + i] == 1 && !getenv("PX_LS_NOSHCONE")) || (mma[i] && !getenv("PX_LSTP_NOCONE")))
+            pls[nld++] = i; /* (and with PX_LSTP a matrix product: what it waits for - the packs of the exponentials
+                               for P.V - goes ahead of the rest, so that it can begin while later ones are made) */
     for (k = 0; k < nu; k++)
         if (LS_ALIVE(k, -1)) {
             if (isp[k])
@@ -7035,7 +7039,7 @@ static int cl_lsched(struct px_mfunc *o, const struct cl *c, int a, int b, const
                     dr += d1 - d0;
             }
             over = (dr > 0 && pr + dr > rlim) || (dp > 0 && pp + dp > plimp);
-            now = est[i] <= clk;
+            now = est[i] <= clk && (!mma[i] || tbusy <= clk);
             /* (at the limit: what opens least, then the order selected - which closes what it opened before it
                opens more; by the longest way, every chain of address arithmetic was begun at once) */
             /* 2: in the cone and can issue now; 1: closes as much as it opens and can issue now (fills the wait);
@@ -7062,14 +7066,21 @@ static int cl_lsched(struct px_mfunc *o, const struct cl *c, int a, int b, const
                 better = hgt[i] > hgt[best];
             else if (lsrc) {
                 /* (otherwise the order selected, of what can issue now; else what can soonest) */
+                /* (PX_LSTP=gap: the tensor pipe takes one matrix product each gap cycles - an HMMA can issue now
+                   only when it is free, and then goes first, the rest filling the gap: in attention's loop
+                   the products went out in two runs of 22 back to back, each waiting on the pipe, and the softmax
+                   after them, where ptxas has a product each 11 cycles with the exponentials between) */
+                int ei = mma[i] && tbusy > est[i] ? tbusy : est[i], eb = mma[best] && tbusy > est[best] ? tbusy : est[best];
                 if (over != bover)
                     better = !over;
                 else if (now != bnow)
                     better = now;
+                else if (now && mma[i] != mma[best])
+                    better = mma[i];
                 else if (now)
                     better = i < best;
                 else
-                    better = est[i] < est[best] || (est[i] == est[best] && i < best);
+                    better = ei < eb || (ei == eb && i < best);
             } else if (tgt >= 0 && !over && !bover && (cone[i] != 0) != (cone[best] != 0) && pr <= rsoft)
                 better = cone[i] && est[i] <= est[best] + 2;
             else if (over != bover)
@@ -7101,6 +7112,11 @@ static int cl_lsched(struct px_mfunc *o, const struct cl *c, int a, int b, const
         }
         if (est[best] > clk)
             clk = est[best];
+        if (mma[best]) {
+            if (tbusy > clk)
+                clk = tbusy;
+            tbusy = clk + tgap;
+        }
         for (x = head[best]; x >= 0; x = e[x].nx) {
             npred[e[x].to]--;
             if (clk + e[x].lat > est[e[x].to])
@@ -7115,7 +7131,7 @@ static int cl_lsched(struct px_mfunc *o, const struct cl *c, int a, int b, const
         fprintf(stderr, "lsched: stretch %d (%d): %d cycles, %d edges, limit %d, %d registers alive at the end, most %d, predicates most %d; at the limit %d, of predicates %d\n", a, n, clk, ne, rlim, pr, mxr, mxp, ncr, ncp);
 #undef LS_EDGE
 #undef LS_ALIVE
-    free(e), free(head), free(lastw), free(rd), free(rdh), free(mem), free(acs), free(acc), free(done), free(isp), free(pst), free(pfr);
+    free(e), free(head), free(lastw), free(rd), free(rdh), free(mem), free(acs), free(acc), free(done), free(isp), free(pst), free(pfr), free(mma);
     cl_ls_pover = mxp > plimp;
     return mxr;
 }

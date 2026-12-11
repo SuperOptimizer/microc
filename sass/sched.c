@@ -1403,7 +1403,7 @@ static void miss_add(const char *name, int bar, int ptx, double w)
             miss_t = (struct missent *)realloc(miss_t, (size_t)miss_cap * sizeof *miss_t);
         }
         memset(&miss_t[i], 0, sizeof miss_t[i]);
-        snprintf(miss_t[i].name, sizeof miss_t[i].name, "%s", name);
+        strncpy(miss_t[i].name, name, sizeof miss_t[i].name - 1); /* (C89: no snprintf; memset put the 0 at the end) */
         miss_t[i].kind = (char)bar;
         miss_t[i].ptx = (char)ptx;
         miss_n++;

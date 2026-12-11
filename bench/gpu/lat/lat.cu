@@ -42,7 +42,11 @@
         __syncthreads();                                                                                               \
         asm volatile("mov.u64 %0, %%clock64;" : "=l"(c1) :: "memory");                                               \
         o[blockIdx.x * blockDim.x + threadIdx.x] = v0 ^ v1 ^ v2 ^ v3 ^ v4 ^ v5 ^ v6 ^ v7;                             \
-        if (threadIdx.x == 0) t[blockIdx.x] = c1 - c0;                                                                 \
+        if (threadIdx.x == 0) {                                                                                        \
+            unsigned sm;                                                                                               \
+            asm volatile("mov.u32 %0, %%smid;" : "=r"(sm));                                                            \
+            t[3 * blockIdx.x] = c0, t[3 * blockIdx.x + 1] = c1, t[3 * blockIdx.x + 2] = sm;                            \
+        }                                                                                                              \
     }
 
 LAT32(iadd, "add.u32 %0, %0, %1;")
@@ -129,9 +133,9 @@ int main(int argc, char **argv)
     int sms = 0;
     cudaDeviceGetAttribute(&sms, (enum cudaDeviceAttr)16, 0);
     unsigned *o, *h = (unsigned *)malloc(65536 * 4 + 1024 * 4);
-    unsigned long long *t, ht[1024];
+    unsigned long long *t, ht[4096];
     cudaMalloc((void **)&o, 65536 * 4 + 1024 * 4);
-    cudaMalloc((void **)&t, 1024 * 8);
+    cudaMalloc((void **)&t, 4096 * 8);
     for (int i = 0; i < 1024; i++) h[65536 + i] = (unsigned)(i + 1) & 1023;
     cudaMemcpy(o, h, 65536 * 4 + 1024 * 4, cudaMemcpyHostToDevice);
     printf("%-6s %9s %9s %10s (SMs %d)\n", "op", "lat clk", "thr/clk/SM", "check", sms);
@@ -154,11 +158,28 @@ int main(int argc, char **argv)
                 launch(q, 1, (unsigned)blocks, th, o, t);
                 cudaDeviceSynchronize();
             }
-            cudaMemcpy(ht, t, (size_t)blocks * 8, cudaMemcpyDeviceToHost);
-            unsigned long long mx = 0;
-            for (int b = 0; b < blocks; b++) mx = ht[b] > mx ? ht[b] : mx;
-            /* warp-instructions per clock per SM: each thread IT x 8 rounds x 8 chains, 4 blocks of th threads per SM */
-            thr = (double)(4 * th / 32) * IT * 8 * IND / (double)mx;
+            cudaMemcpy(ht, t, (size_t)blocks * 3 * 8, cudaMemcpyDeviceToHost);
+            /* warp-instructions per clock per SM: each thread IT x 8 rounds x 8 chains. Per SM the span from its first
+               block's start to its last one's end on its own clock (a block's own c1 - c0 alone counted only the time
+               it ran: where the blocks of an SM did not all run at once, that was shorter than the SM's and the rate
+               above the 4 an SM can issue - ptxas's FADD at 6.0, sm_89's FFMA at 10.2); the work of the blocks it ran
+               over the longest such span */
+            double best = 0;
+            for (int m = 0; m < 1024; m++) {
+                unsigned long long lo = ~0ull, hi = 0;
+                int nb = 0;
+                for (int b = 0; b < blocks; b++)
+                    if (ht[3 * b + 2] == (unsigned long long)m) {
+                        lo = ht[3 * b] < lo ? ht[3 * b] : lo;
+                        hi = ht[3 * b + 1] > hi ? ht[3 * b + 1] : hi;
+                        nb++;
+                    }
+                if (nb && hi > lo) {
+                    double r = (double)(nb * th / 32) * IT * 8 * IND / (double)(hi - lo);
+                    if (best == 0 || r < best) best = r;
+                }
+            }
+            thr = best;
         }
         printf("%-6s %9.2f %9.2f %10x\n", names[q], lat, thr, chk);
     }

@@ -70,14 +70,37 @@ static double px_pickcost(const struct px_func *f, const struct px_code *c)
             dd[c->tgt[j]]++;
             dd[j + 1]--;
         }
-    for (j = 0; j < c->n; j++) {
-        double wt = 1, x = (double)in[j].stall;
-        d += dd[j];
-        for (q = 0; q < d && q < 4; q++)
-            wt *= 8;
-        if (in[j].cls >= 0 && (!strncmp(sass_classes[in[j].cls].name, "LDL", 3) || !strncmp(sass_classes[in[j].cls].name, "STL", 3)))
-            x += ldl;
-        s += wt * x;
+    {
+        /* (PX_PICKSB: the cycles also wait for the scoreboard - each instruction issues when the stall before it
+           has passed and the counters it waits for are free, a counter free some cycles after what set it issued
+           as its kind has them: a load from global memory 300, of shared memory or the frame 30, a product of
+           tensors 30, the rest 20; straight through, a loop's first round waiting for the loads before it) */
+        double t = 0, br[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+        int sb = getenv("PX_PICKSB") != 0;
+        for (j = 0; j < c->n; j++) {
+            double wt = 1, x = (double)in[j].stall, t0 = t;
+            const char *cn = in[j].cls >= 0 ? sass_classes[in[j].cls].name : "";
+            d += dd[j];
+            for (q = 0; q < d && q < 4; q++)
+                wt *= 8;
+            if (sb) {
+                int k;
+                double lat = !strncmp(cn, "LDG", 3) || !strncmp(cn, "LD.", 3) || !strncmp(cn, "LD ", 3) ? 300
+                             : !strncmp(cn, "LDS", 3) || !strncmp(cn, "LDL", 3) || !strncmp(cn, "HMMA", 4) || !strncmp(cn, "QMMA", 4) ? 30 : 20;
+                for (k = 0; k < 6; k++)
+                    if ((in[j].wait >> k) & 1 && br[k] > t)
+                        t = br[k];
+                if (in[j].wbar < 6 && br[in[j].wbar] < t + lat)
+                    br[in[j].wbar] = t + lat;
+                if (in[j].rbar < 6 && br[in[j].rbar] < t + 6)
+                    br[in[j].rbar] = t + 6;
+                t += x;
+                x = t - t0;
+            }
+            if (!strncmp(cn, "LDL", 3) || !strncmp(cn, "STL", 3))
+                x += ldl;
+            s += wt * x;
+        }
     }
     for (j = 0; j < 3; j++)
         if (f->maxntid[j])

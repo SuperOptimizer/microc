@@ -190,6 +190,78 @@ struct var {
     int sym;
 };
 
+/* Operand reuse flags, as ptxas sets them: an instruction that reads register R in operand slot k (a, b, c: the
+   template's {rk?.reuse}) followed by one that reads R in the same slot keeps R in the slot's reuse cache, and the
+   second takes it from there, not from the register file (no bank conflict, less register-file energy). Set where
+   the next instruction issues right after (it is no branch target, this one no branch and does not yield: the flags
+   are the batch code otherwise), this one is not predicated, and writes no register R could be part of. PX_NOREUSE:
+   none. */
+static int reuse_slots(int cls, int *fld)
+{
+    const char *t = sass_classes[cls].fmt, *p;
+    int k, n = 0;
+    for (k = 0; k < 3; k++)
+        fld[k] = -1;
+    for (p = t; (p = strstr(p, "{r")) != 0; p++) {
+        const char *q = p - 1;
+        if (p[2] < '0' || p[2] > '2' || p[3] != '?')
+            continue;
+        if (q < t || *q != '}')
+            continue;
+        while (q > t && *q != '{')
+            q--;
+        if (*q == '{' && q[1] >= '0' && q[1] <= '9') {
+            int f = atoi(q + 1);
+            if (f < sass_classes[cls].nf && sass_classes[cls].f[f].kind == SASS_K_REG) {
+                fld[p[2] - '0'] = f;
+                n++;
+            }
+        }
+    }
+    return n;
+}
+
+static long px_reuse(struct sass_insn *in, const int *tgt, int n)
+{
+    char *target;
+    int i, k, j;
+    long set = 0;
+    if (getenv("PX_NOREUSE") || n < 2)
+        return 0;
+    target = (char *)calloc((size_t)n, 1);
+    for (i = 0; i < n; i++)
+        if (tgt[i] >= 0 && tgt[i] < n)
+            target[tgt[i]] = 1;
+    for (i = 0; i + 1 < n; i++) {
+        struct sass_insn *a = &in[i], *b = &in[i + 1];
+        int fa[3], fb[3];
+        if (a->cls < 0 || b->cls < 0 || target[i + 1] || tgt[i] >= 0 || !a->noyield || a->ex || a->pg != 7 || a->pg_not)
+            continue;
+        if (!reuse_slots(a->cls, fa) || !reuse_slots(b->cls, fb))
+            continue;
+        for (k = 0; k < 3; k++) {
+            unsigned long r;
+            int ok = 1;
+            if (fa[k] < 0 || fb[k] < 0)
+                continue;
+            r = a->f[fa[k]];
+            if (r >= 255 || b->f[fb[k]] != r)
+                continue;
+            /* (a register this one writes: any register field that is no reused source, and the three after it) */
+            for (j = 0; j < sass_classes[a->cls].nf && ok; j++)
+                if (sass_classes[a->cls].f[j].kind == SASS_K_REG && j != fa[0] && j != fa[1] && j != fa[2] &&
+                    a->f[j] < 255 && r >= a->f[j] && r <= a->f[j] + 3)
+                    ok = 0;
+            if (ok) {
+                a->ex |= 1u << k;
+                set++;
+            }
+        }
+    }
+    free(target);
+    return set;
+}
+
 static int starts(const char *line, const char *w)
 {
     if (line[0] == '@') {
@@ -557,6 +629,8 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
             }
             if (!own)
                 ss_schedule_insns(k[i].code.in, k[i].code.tgt, k[i].code.n, &ns);
+            if (!own)
+                px_reuse(k[i].code.in, k[i].code.tgt, k[i].code.n);
             /* (the call of the driver's function: nothing is in flight when it goes, and it and the return
                address in front of it stall as ptxas has them, 5 and 7) */
             for (j = 0; j < k[i].code.n; j++)

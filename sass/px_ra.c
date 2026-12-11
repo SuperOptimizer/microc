@@ -3572,6 +3572,80 @@ static void ra_framedse(struct px_mfunc *o)
         fprintf(stderr, "framedse: %s: %d stores to the frame went\n", o->f->name, gone);
 }
 
+/* A load from the frame into the machine registers that hold the same place already - loaded there before in the
+   same straight line, nothing written to them since, nor stored to that place - goes. A value that went to the frame
+   is loaded in front of each read, and two reads near each other loaded it twice into the same register: "LDL.64 R2,
+   [R1]; LDG [R2.64+0x7800]; LDL.64 R2, [R1]", 57 such reloads of one pointer in winding's dgrad kernel
+   (q2a78bac7414fecd2). PX_NORELOAD; PX_RELOADLOG. */
+static void ra_reload(struct px_mfunc *o)
+{
+    enum { NH = 64 };
+    long hoff[NH], hsz[NH];
+    int hr[NH], nh = 0, i, k, n = 0, gone = 0;
+    if (getenv("PX_NORELOAD"))
+        return;
+    for (i = 0; i < o->ni; i++) {
+        struct px_minsn *mi = &o->i[i];
+        long off, sz;
+        int r0 = -1, r1 = -1, isld, j;
+        const char *q;
+        if (mi->label >= 0)
+            nh = 0;
+        if (!mi->text[0])
+            continue;
+        isld = ho_ldl(mi, "LDL", &off, &sz) && mi->nop == 1 && mi->guard < 0 && o->phys[mi->op[0].v] >= 0;
+        if (isld) {
+            r0 = o->phys[mi->op[0].v] + mi->op[0].half;
+            r1 = r0 + (int)(sz / 4) - 1;
+            for (k = 0; k < nh && !(hoff[k] == off && hsz[k] == sz && hr[k] == r0); k++)
+                ;
+            if (k < nh) {
+                mi->text[0] = 0; /* (there already) */
+                gone++;
+                continue;
+            }
+        }
+        /* what this writes: its registers no longer hold their places */
+        for (j = 0; j < mi->nop; j++) {
+            int v = mi->op[j].v, a, b;
+            if (!mi->op[j].def || v < 0 || v >= o->nv || o->vkind[v] == PX_R_PRED || o->phys[v] < 0)
+                continue;
+            a = o->phys[v], b = a + width(o->vkind[v]) - 1;
+            for (k = 0; k < nh; k++)
+                if (hr[k] <= b && hr[k] + (int)(hsz[k] / 4) - 1 >= a)
+                    hr[k] = hr[--nh], hoff[k] = hoff[nh], hsz[k] = hsz[nh], k--;
+        }
+        /* (a register written as such in the text: as if written) */
+        for (q = mi->text; *q; q++)
+            if (*q == 'R' && q[1] >= '0' && q[1] <= '9' && (q == mi->text || !(q[-1] >= 'A' && q[-1] <= 'Z'))) {
+                int r = atoi(q + 1);
+                for (k = 0; k < nh; k++)
+                    if (r >= hr[k] && r <= hr[k] + (int)(hsz[k] / 4) - 1 && !(r == 1 && strstr(q, "1]") == q + 1))
+                        hr[k] = hr[--nh], hoff[k] = hoff[nh], hsz[k] = hsz[nh], k--;
+            }
+        if (!strncmp(mi->text, "STL", 3) || !strncmp(mi->text, "ST.", 3) || strstr(mi->text, "CALL")) {
+            long o2, s2;
+            if (!strncmp(mi->text, "STL", 3) && ho_ldl(mi, "STL", &o2, &s2)) {
+                for (k = 0; k < nh; k++)
+                    if (hoff[k] < o2 + s2 && o2 < hoff[k] + hsz[k])
+                        hr[k] = hr[--nh], hoff[k] = hoff[nh], hsz[k] = hsz[nh], k--;
+            } else
+                nh = 0; /* (a store elsewhere, maybe to the frame) */
+        }
+        if (isld && nh < NH)
+            hoff[nh] = off, hsz[nh] = sz, hr[nh++] = r0;
+        (void)r1;
+        if (ends_block(mi))
+            nh = 0;
+    }
+    for (i = 0; i < o->ni; i++)
+        if (o->i[i].text[0] || o->i[i].label >= 0)
+            o->i[n++] = o->i[i];
+    o->ni = n;
+    if (getenv("PX_RELOADLOG"))
+        fprintf(stderr, "reload: %s: %d loads from the frame went\n", o->f->name, gone);
+}
+
 /* Region spilling, first form: a register that goes to the frame and is alive at places where more registers
    are alive than the machine has (ra_try's ra_over) only within one straight stretch [a, b] - no label after a,
    no branch, none at b + 1 - that does not name it, is stored once in front of a and loaded once behind b, and
@@ -4008,6 +4082,7 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
             ra_urfold(o);
             ra_ldlup(o);
             ra_framedse(o);
+            ra_reload(o);
             ra_zero(o, &capv);
             ra_pipe(o);
             ra_xcall(o, &top);

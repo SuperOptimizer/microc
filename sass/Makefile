@@ -3,6 +3,7 @@
 #
 #   make            build ./sasstool from the checked-in tables
 #   make pxreduce   build ./pxreduce (a PTX case reducer, see pxreduce.c)
+#   make pxdiff     build ./pxdiff (runs a case's kernel from two cubins on the GPU; pxdiff.sh: ours against ptxas)
 #   make tables     regenerate sasstab.c from sm120.def
 #   make check WORK=dir PTX="dirs or files"
 #                   compile the PTX with ptxas, then run the round-trip and
@@ -28,7 +29,11 @@ check: sasstool
 pxreduce: pxreduce.c
 	$(CC) $(CFLAGS) -o $@ pxreduce.c
 
+# pxdiff: the GPU half of pxdiff.sh, the own-SASS-against-ptxas predicate (libcuda.so.1 opened at run time)
+pxdiff: pxdiff.c
+	$(CC) $(CFLAGS) -o $@ pxdiff.c -ldl
+
 clean:
-	rm -f sasstool pxreduce
+	rm -f sasstool pxreduce pxdiff
 
 .PHONY: tables check clean

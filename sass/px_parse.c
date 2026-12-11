@@ -563,6 +563,23 @@ static void body(struct ps *s)
         }
         if (c == '}') {
             s->p++;
+            if (depth == 1) {
+                /* a body that can run on into its '}' returns there, as ptxas has it (EXIT): without that ret, the
+                   kernel ran past its last instruction (pxgen.py's cases, reduced by pxreduce, faulted with 715) */
+                int k = s->nst - 1;
+                const struct px_stmt *l;
+                while (k >= 0 && s->st[k].kind == PX_S_DECL)
+                    k--;
+                l = k >= 0 ? &s->st[k] : 0;
+                if (!l || l->kind != PX_S_INSN || l->guard ||
+                    (strncmp(l->name, "ret", 3) && strncmp(l->name, "exit", 4) && strncmp(l->name, "trap", 4) &&
+                     strncmp(l->name, "bra", 3))) {
+                    struct px_stmt *r = newst(s, PX_S_INSN);
+                    r->name = "ret";
+                    r->op0 = s->nop;
+                    r->nop = 0;
+                }
+            }
             newst(s, PX_S_CLOSE);
             depth--;
             continue;

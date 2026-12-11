@@ -181,10 +181,15 @@ static void init(void)
 #endif
 }
 
+/* (in libc.so, which every dynamically linked program loads, the run time starts at its first call: an instrumented
+   program's first check. A constructor there mapped the 16 TB shadow in every program, and NVIDIA's driver then found
+   no room for its own reservation: cuInit gave 2, out of memory. Blocks made before the start are freed as foreign.) */
+#ifndef __MCC_LIBC_SO__
 __attribute__((constructor)) static void asan_ctor(void)
 {
     init();
 }
+#endif
 
 /* ---- reports ---- */
 static const char *kind_of(unsigned long a, signed char *shv)
@@ -394,6 +399,8 @@ void __asan_stack_rz(unsigned long p, unsigned long usz, unsigned long tot)
 
 void __asan_stack_clear(unsigned long p, unsigned long tot)
 {
+    if (!inited)
+        init();
     memset(SH(p), 0, tot >> 3);
 }
 

@@ -176,6 +176,12 @@ $D/mcc elf interp $T/away/i_tree /usr/lib/ld-mcc-x86_64.so.1; $D/mcc elf interp 
 is "mcc elf interp gives the bytes of a link with that name" "$(cmp -s $T/away/i_tree $T/away/i_fixed && cmp -s $T/away/i_long $T/away/i_fixed && echo same)" same
 is "mcc elf interp on a static program" "$($D/mcc elf interp $T/away/hello_s; echo $?)" 1
 is "a dynamic executable is the smaller" "$([ $(wc -c < $T/away/hello_d) -lt $(($(wc -c < $T/away/hello_s) / 4)) ] && echo yes)" yes
+# ASan's run time is in libc.so: it maps its 16 TB shadow only for a program built with -fsanitize=address (a constructor
+# that mapped it in every program left NVIDIA's driver no room for its own reservation: cuInit gave 2, out of memory)
+$MCC -dynamic -o $T/away/sh_d $S/shadow.c; $MCC -fPIC -pie -o $T/away/sh_p $S/shadow.c
+$MCC -dynamic -fsanitize=address -o $T/away/sh_a $S/shadow.c
+is "no ASan shadow in a dynamic or -pie program" "$($T/away/sh_d) $($T/away/sh_p)" "none none"
+is "a dynamic program built with -fsanitize=address finds a heap overflow" "$($T/away/sh_a x 2>&1 | grep -q 'heap-buffer-overflow' && echo found)" found
 
 # NVIDIA's driver library from all three kinds of program
 if [ -f /usr/lib/x86_64-linux-gnu/libcuda.so.1 ] || [ -f /usr/lib64/libcuda.so.1 ] || [ -n "$GPU" ]; then

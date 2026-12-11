@@ -7692,7 +7692,7 @@ static void cl_fold(struct px_mfunc *o)
             int neg = mi->text[strlen(mi->text) - 3] == '-', p;
             for (p = neg ? 2 : 1; p <= 2; p++) {
                 int a = mi->op[p].v, x;
-                long c = 0;
+                long c = 0, lsh = 0;
                 const struct px_minsn *d;
                 if (mi->op[p].half || mi->op[3 - p].v == a || nuse[a] < 1 || ndef[a] != 1 || stamp[a] != blkid || o->vkind[a] != PX_R_B32)
                     continue;
@@ -7703,11 +7703,16 @@ static void cl_fold(struct px_mfunc *o)
                 if (!strncmp(d->text, "SHF.L.U32 \1" "0, \1" "1, ", 18) && (k = cl_imm(d->text + 18, &c)) != 0 && !strcmp(d->text + 18 + k, ", RZ") && c >= 1 && c <= 30) {
                     if (nuse[a] == 1 && !neg)
                         continue; /* (LEA, below) */
+                    lsh = c;
                     c = 1L << c;
                 }
                 else if ((!strncmp(d->text, "IMAD \1" "0, \1" "1, ", 13) && (k = cl_imm(d->text + 13, &c)) != 0 && !strcmp(d->text + 13 + k, ", RZ")) ||
-                         (!strncmp(d->text, "IMAD.SHL.U32 \1" "0, \1" "1, ", 21) && (k = cl_imm(d->text + 21, &c)) != 0 && !strcmp(d->text + 21 + k, ", RZ")))
+                         (!strncmp(d->text, "IMAD.SHL.U32 \1" "0, \1" "1, ", 21) && (k = cl_imm(d->text + 21, &c)) != 0 && !strcmp(d->text + 21 + k, ", RZ"))) {
                     c &= 0xffffffffL;
+                    if (c >= 2 && c <= (1L << 30) && !(c & (c - 1)))
+                        for (lsh = 0; (1L << lsh) < c; lsh++)
+                            ;
+                }
                 else
                     continue;
                 x = d->op[1].v;
@@ -7718,7 +7723,13 @@ static void cl_fold(struct px_mfunc *o)
                     unsigned long cc = (unsigned long)(neg ? (0 - (unsigned long)c) : (unsigned long)c) & 0xfffffffful;
                     mi->op[1] = d->op[1];
                     mi->op[2] = other;
-                    sprintf(mi->text, "IMAD \1" "0, \1" "1, 0x%lx, \1" "2", cc);
+                    /* (a shift: LEA, which the integer pipe does, where IMAD takes the FMA pipe from an attention
+                       kernel's exponentials and products - nwc's attention forward, its int64 index arithmetic in 32
+                       bits, had 12 "IMAD r, x, 0x2, y" in its loop. PX_NOLEAMU) */
+                    if (lsh && !neg && !getenv("PX_NOLEAMU"))
+                        sprintf(mi->text, "LEA \1" "0, \1" "1, \1" "2, 0x%lx", (unsigned long)lsh);
+                    else
+                        sprintf(mi->text, "IMAD \1" "0, \1" "1, 0x%lx, \1" "2", cc);
                     nuse[a]--;
                     nuse[x]++;
                     nf++;
@@ -9126,6 +9137,8 @@ static void cl_gvn(struct px_mfunc *o)
                 break;
             }
             if (j >= 0) {
+                if (getenv("PX_GVNLOG") && atoi(getenv("PX_GVNLOG")) > 1)
+                    fprintf(stderr, "gvn: %d V%d (%s) is %d V%d\n", i, v, mi->text, j, o->i[j].op[0].v);
                 ren[v] = o->i[j].op[0].v;
                 mi->text[0] = 0;
                 mi->nop = 0;
@@ -12249,17 +12262,26 @@ static void cleanup(struct px_mfunc *o)
         int pl = plain(mi), u0, n, use, def, u, dead = (pl || cl_cmp64(mi)) && mi->nop > 0, any = 0; \
         if ((del) == 2) { \
             /* (a write of one half of a register of two, the other half not read after as it is: the \
-               register's value begins here, nothing of the old one is kept) */ \
+               register's value begins here, nothing of the old one is kept. And the other way: where the \
+               other half is read after all, a mark made before is taken back - cl_unroll copies the marks \
+               with the body, and "a repeat of an earlier instruction of the block" then makes the copy's \
+               "MOV Vh, RZ" the "MOV Vh, Vh" that keeps the first copy's half: the low half's write kept \
+               its mark, px_ra began V there and gave the upper half's register away between the two \
+               (nwc's winding bf16 1x1x1 conv qf4511c96a4266b4a, CUDA error 700 on an address's upper \
+               word; ra_lo32 is the same for a write marked 1) */ \
             if (pl && mi->guard < 0) \
                 for (k = 0; k < mi->nop; k++) \
-                    if (mi->op[k].def == 1 && cl_width(o->vkind[mi->op[k].v]) == 2 && mi->op[k].half < 2) { \
-                        int r_ = 0, q_; \
+                    if ((mi->op[k].def == 1 || mi->op[k].def == 2) && cl_width(o->vkind[mi->op[k].v]) == 2 && mi->op[k].half < 2) { \
+                        int r_ = 0, q_, l_; \
                         u = c.ub[mi->op[k].v] + !mi->op[k].half; \
+                        l_ = (int)(live[u >> 5] >> (u & 31) & 1); \
                         for (q_ = 0; q_ < mi->nop; q_++) \
                             if (mi->op[q_].v == mi->op[k].v && q_ != k) \
                                 r_ = 1; \
-                        if (!r_ && !(live[u >> 5] >> (u & 31) & 1)) \
+                        if (!r_ && !l_) \
                             mi->op[k].def = 2; \
+                        else if (l_ && mi->op[k].def == 2 && !strstr(mi->text, "64") && !strstr(mi->text, "WIDE")) \
+                            mi->op[k].def = 1; /* (a write of 32 bits: a wider one has both halves) */ \
                     } \
         } else if (del) { \
             for (k = 0; k < mi->nop && dead; k++) \

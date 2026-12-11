@@ -1,6 +1,7 @@
 /* mcudahw: MCUDA_PROF=FILE samples where the program's processor time goes (the instruction interrupted
    by a timer, 1000 times a second of processor time, all threads) and writes the addresses to FILE at
-   exit, for `nm -n` to name. For finding out why a program built here is slower than another build. */
+   exit, for `nm -n` to name. For finding out why a program built here is slower than another build. (MCUDA_PROF=1 or cta:
+   the kernel profiler of mod.c, not this.) */
 #define _GNU_SOURCE
 #include <signal.h>
 #include <stdio.h>
@@ -104,7 +105,7 @@ void hw_prof_start(void)
         sigaction(SIGFPE, &sa, 0);
     }
     prof_path = getenv("MCUDA_PROF");
-    if (!prof_path || !prof_path[0])
+    if (!prof_path || !prof_path[0] || !strcmp(prof_path, "1") || !strcmp(prof_path, "cta") || !strcmp(prof_path, "0"))
         return;
     prof_pc = (unsigned long *)calloc((size_t)PROF_MAX, 2 * sizeof *prof_pc);
     if (!prof_pc)

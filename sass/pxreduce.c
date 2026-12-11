@@ -1,24 +1,30 @@
 /* pxreduce: shrink a differential PTX case (own SASS against ptxas) to a small one that fails the same way.
 
-   usage: pxreduce [-v] [-t SECONDS] [-p PREDICATE] CASEDIR
+   usage: pxreduce [-v] [-K] [-t SECONDS] [-p PREDICATE] CASEDIR
 
    CASEDIR holds k.ptx (one .entry; .u64 buffer pointers, then scalars) and case.txt (lines: entry, grid x y z,
    block x y z, smem N, seed N, model exact|ulp, buf i bytes seed|zero|file:<name>, scalar i type value, out i, and an
    optional predicate), with any file:<name> inputs beside them. The predicate (case.txt's, -p's, else pxdiff.sh) is run
    as `PREDICATE DIR` (`sh PREDICATE DIR` for a .sh): exit 0 the two sides agree, 1 they differ, 2 the case is invalid;
    on 1 it prints `out <i> idx <n> own <hex> ref <hex> <model>`. A smaller case is kept only when the predicate exits 1
-   with the same out <i> and <model> as the original (idx and the values may move), so the reduction does not drift
-   into another bug; a predicate that prints no signature (a crash-only check) is matched on its exit status alone.
+   with the same out <i> and <model> as the original, and a fault (idx -1) only for a fault (idx and the values may
+   move otherwise), so the reduction does not drift into another bug (a value that differs into a kernel that runs off
+   its end, with ret dropped); a predicate that prints no signature (a crash-only check) is matched on its exit status alone.
 
    The passes, repeated until a round changes nothing:
      1. delete instructions (and labels): halves, then quarters, ... then one at a time (ddmin)
      2. delete basic blocks: a label and what follows it up to the next label
      3. drop @%p guards, then replace source registers with 0 (0f00000000 / 0d0... for %f / %fd)
-     4. shrink the case: each buffer's bytes, the grid and the block halved while the failure stays
+     4. shrink the case: each buffer's bytes, the grid and the block halved while the failure stays (not with -K,
+        which keeps the launch and the buffers: a buffer smaller than the kernel indexes is read and written out of
+        bounds, a divergence of its own; a block's threads stay a multiple of 32 if they were, for full-mask .sync)
+   Barriers are never deleted (a candidate keeps the original's count of bar/barrier lines): without one, a race
+   between warps differs on its own.
      5. drop parameters the body no longer names (case.txt's indices renumbered), shrink .reg %x<N> counts
    The work is on copies: CASEDIR.min/ is the result (updated at every step kept, so an interrupted run leaves the
    smallest case so far), CASEDIR.min.try/ the candidate (removed at the end). */
 #include <dirent.h>
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -34,7 +40,8 @@ typedef struct {
 static Lines ptx, cas;           /* the smallest case so far */
 static char *mind, *tryd, *pred; /* CASEDIR.min, CASEDIR.min.try, the predicate */
 static char sig_model[64];
-static int sig_out = -1, has_sig, tmo = 300, verbose;
+static int sig_out = -1, sig_fault, has_sig, tmo = 300, verbose, keep_launch, nbar0;
+static int pred_fault; /* the last verdict's idx was -1: a side faults, rather than writes another value */
 static long ntry, nkeep;
 
 static void *xmalloc(size_t n)
@@ -181,6 +188,7 @@ static int run_pred(const char *dir, int *out, char *model)
             if (!strncmp(line, "out ", 4)) {
                 char *t, *last = 0;
                 *out = atoi(line + 4);
+                pred_fault = strstr(line, " idx -1 ") != 0;
                 for (t = strtok(line, " \t\n"); t; t = strtok(0, " \t\n"))
                     last = t;
                 if (last && strlen(last) < 64)
@@ -194,16 +202,248 @@ static int run_pred(const char *dir, int *out, char *model)
     return r;
 }
 
+
+/* ---- registers read before any write (the reduction must not make the case read garbage) ----
+   A candidate in which an instruction reads a register (one the .reg lines declare) that no instruction at an
+   earlier line writes is not a case: both sides compute with whatever the register holds, and a fault on one side
+   is no bug (the 700 of a conv kernel reduced to stores through undefined addresses). The original's own uses are
+   the limit: if the original has such a read, the check is off. */
+#define RG_MAX 4096
+static void body_range(const Lines *L, int *b, int *e);
+static int is_label(const char *s);
+static int is_ins(const char *s);
+static char rg_vec[64][16], rg_one[256][32]; /* the declared %name<N> prefixes, the declared single names */
+static int rg_nvec, rg_none, rg_check = 1;
+
+static int rg_declared(const char *n, size_t len)
+{
+    size_t k = len;
+    int i;
+    while (k > 0 && n[k - 1] >= '0' && n[k - 1] <= '9')
+        k--;
+    if (k < len)
+        for (i = 0; i < rg_nvec; i++)
+            if (strlen(rg_vec[i]) == k && !strncmp(rg_vec[i], n, k))
+                return 1;
+    for (i = 0; i < rg_none; i++)
+        if (strlen(rg_one[i]) == len && !strncmp(rg_one[i], n, len))
+            return 1;
+    return 0;
+}
+
+static void rg_decls(const Lines *L)
+{
+    int i;
+    rg_nvec = rg_none = 0;
+    for (i = 0; i < L->n; i++) {
+        const char *s = skipws(L->l[i]), *q;
+        if (strncmp(s, ".reg", 4))
+            continue;
+        for (q = s; (q = strchr(q, '%')) != 0;) {
+            const char *a = ++q;
+            while (*q && (isalnum((unsigned char)*q) || *q == '_' || *q == '$'))
+                q++;
+            if (*q == '<' && rg_nvec < 64 && q - a < 16) {
+                memcpy(rg_vec[rg_nvec], a, (size_t)(q - a));
+                rg_vec[rg_nvec++][q - a] = 0;
+            } else if (rg_none < 256 && q - a < 32 && q > a) {
+                memcpy(rg_one[rg_none], a, (size_t)(q - a));
+                rg_one[rg_none++][q - a] = 0;
+            }
+        }
+    }
+}
+
+/* the registers of instruction s (one the .reg lines declare): each with whether the instruction writes it (the
+   destination, outside [..]) or reads it (the guard, every other operand, an address). The op's name goes to op.
+   Returns the count (at most max). */
+typedef struct {
+    const char *a;
+    int len, def;
+} Rg;
+static int ins_regs(const char *s, char *op, size_t opsz, Rg *r, int max)
+{
+    const char *q, *ops, *end;
+    int nodef, depth = 0, indest = 0, inbr = 0, seen_op = 0, n = 0;
+    size_t k;
+    end = strchr(s, ';');
+    if (!end)
+        end = s + strlen(s);
+    q = s;
+    if (*q == '@') /* the guard: read */
+        while (*q && *q != ' ' && *q != '\t')
+            q++;
+    q = skipws(q);
+    for (k = 0; q[k] && q[k] != ' ' && q[k] != '\t' && q[k] != ';' && k < opsz - 1; k++)
+        op[k] = q[k];
+    op[k] = 0;
+    ops = q + k;
+    nodef = !strncmp(op, "st", 2) || !strncmp(op, "red", 3) || !strncmp(op, "bar", 3) || !strncmp(op, "bra", 3) ||
+            !strncmp(op, "ret", 3) || !strncmp(op, "exit", 4) || !strncmp(op, "trap", 4) || !strncmp(op, "cp.", 3) ||
+            !strncmp(op, "prefetch", 8) || !strncmp(op, "fence", 5) || !strncmp(op, "membar", 6) ||
+            !strncmp(op, "mbarrier.init", 13) || !strncmp(op, "mbarrier.arrive", 15) || !strncmp(op, "griddep", 7) ||
+            !strncmp(op, "setmaxnreg", 10) || !strncmp(op, "call", 4);
+    for (q = s; q < end; q++) {
+        if (q == ops) {
+            seen_op = 1;
+            indest = !nodef;
+        }
+        if (*q == '{')
+            depth++;
+        else if (*q == '}')
+            depth--;
+        else if (*q == '[')
+            inbr++;
+        else if (*q == ']')
+            inbr--;
+        else if (*q == ',' && !depth && !inbr && seen_op)
+            indest = 0;
+        if (*q == '%') {
+            const char *a = q + 1, *z = a;
+            while (z < end && (isalnum((unsigned char)*z) || *z == '_' || *z == '$'))
+                z++;
+            q = z - 1;
+            if (!rg_declared(a, (size_t)(z - a)) || n >= max)
+                continue;
+            r[n].a = a;
+            r[n].len = (int)(z - a);
+            r[n++].def = seen_op && indest && !inbr;
+        }
+    }
+    return n;
+}
+
+static int rg_same(const char *a, int n, const char *b)
+{
+    return strlen(b) == (size_t)n && !strncmp(a, b, (size_t)n);
+}
+
+/* 1: every read register was written at an earlier line */
+static int rg_ok(const Lines *L)
+{
+    static char def[RG_MAX][32];
+    int nd = 0, b, e, i;
+    body_range(L, &b, &e);
+    for (i = b; i < e; i++) {
+        const char *s = skipws(L->l[i]);
+        char op[64];
+        Rg r[64];
+        int n, j, d;
+        if (!is_ins(s) || is_label(s))
+            continue;
+        n = ins_regs(s, op, sizeof op, r, 64);
+        for (j = 0; j < n; j++) {
+            int found = 0;
+            if (r[j].def)
+                continue;
+            for (d = 0; d < nd && !found; d++)
+                found = rg_same(r[j].a, r[j].len, def[d]);
+            if (!found)
+                return 0;
+        }
+        for (j = 0; j < n; j++)
+            if (r[j].def && nd < RG_MAX && r[j].len < 32) {
+                memcpy(def[nd], r[j].a, (size_t)r[j].len);
+                def[nd++][r[j].len] = 0;
+            }
+    }
+    return 1;
+}
+
+/* ---- no dead loads (a fault the reference's dead-code elimination hides is no case) ----
+   ptxas deletes a load whose value nothing uses, even at -O0; ours may keep it. A reduction of a fault that drops
+   the load's users ends at a load from a garbage address that only our side executes (the 700 of a conv kernel
+   reduced to an unused ld.global from 0). So in the reduction of a fault, every ld* but ld.param must be live: its destination read, transitively, by
+   something with an effect (a store, a branch, a barrier, ...), by register name, ignoring the order of lines.
+   The original's own dead loads are the limit: if it has one, the check is off. */
+static int dl_check = 1;
+static int dl_ok(const Lines *L)
+{
+    static char live[RG_MAX][32];
+    static unsigned char ilive[1 << 16];
+    int nl = 0, b, e, i, j, changed = 1;
+    body_range(L, &b, &e);
+    if (e - b > (int)sizeof ilive)
+        return 1;
+    memset(ilive, 0, sizeof ilive);
+    while (changed) {
+        changed = 0;
+        for (i = b; i < e; i++) {
+            const char *s = skipws(L->l[i]);
+            char op[64];
+            Rg r[64];
+            int n, root, ndef = 0, use = 0, d;
+            if (ilive[i - b] || !is_ins(s) || is_label(s))
+                continue;
+            n = ins_regs(s, op, sizeof op, r, 64);
+            for (j = 0; j < n; j++)
+                if (r[j].def) {
+                    ndef++;
+                    for (d = 0; d < nl && !use; d++)
+                        use = rg_same(r[j].a, r[j].len, live[d]);
+                }
+            root = !ndef && strncmp(op, "ld", 2) && strncmp(op, "mov", 3);
+            if (!root && !use)
+                continue;
+            ilive[i - b] = 1;
+            changed = 1;
+            for (j = 0; j < n; j++) {
+                int found = 0;
+                if (r[j].def || r[j].len >= 32)
+                    continue;
+                for (d = 0; d < nl && !found; d++)
+                    found = rg_same(r[j].a, r[j].len, live[d]);
+                if (!found && nl < RG_MAX) {
+                    memcpy(live[nl], r[j].a, (size_t)r[j].len);
+                    live[nl++][r[j].len] = 0;
+                }
+            }
+        }
+    }
+    for (i = b; i < e; i++) {
+        const char *s = skipws(L->l[i]);
+        if (*s == '@')
+            while (*s && *s != ' ' && *s != '\t')
+                s++;
+        s = skipws(s);
+        if (!ilive[i - b] && !strncmp(s, "ld", 2) && strncmp(s, "ld.param", 8) && is_ins(L->l[i]))
+            return 0;
+    }
+    return 1;
+}
+
+/* the barrier instructions (bar.*, barrier.*) of the body */
+static int count_bar(const Lines *L)
+{
+    int b, e, i, n = 0;
+    body_range(L, &b, &e);
+    for (i = b; i < e; i++) {
+        const char *s = skipws(L->l[i]);
+        if (*s == '@')
+            while (*s && *s != ' ' && *s != '\t')
+                s++;
+        s = skipws(s);
+        n += !strncmp(s, "bar.", 4) || !strncmp(s, "barrier.", 8);
+    }
+    return n;
+}
+
 /* does the candidate (p, c) fail the same way? If so it becomes the smallest case. */
 static int try_case(Lines *p, Lines *c, int new_out)
 {
     int out, r;
     char model[64];
     ntry++;
+    if (rg_check && !rg_ok(p))
+        return 0;
+    if (count_bar(p) < nbar0)
+        return 0;
+    if (dl_check && has_sig && sig_fault && !dl_ok(p))
+        return 0;
     writelines(tryd, "k.ptx", p);
     writelines(tryd, "case.txt", c);
     r = run_pred(tryd, &out, model);
-    if (r != 1 || (has_sig && (out != new_out || strcmp(model, sig_model))))
+    if (r != 1 || (has_sig && (out != new_out || strcmp(model, sig_model) || pred_fault != sig_fault)))
         return 0;
     nkeep++;
     if (p != &ptx)
@@ -431,6 +671,8 @@ static int pass_case(void)
 {
     int changed = 0, i, d;
     Lines t = {0, 0, 0};
+    if (keep_launch)
+        return 0;
     for (i = 0; i < cas.n; i++) {
         const char *s = skipws(cas.l[i]);
         if (!strncmp(s, "buf ", 4)) {
@@ -455,6 +697,8 @@ static int pass_case(void)
                     char w[8], ns[128];
                     if (sscanf(skipws(cas.l[i]), "%7s %ld %ld %ld", w, &v[0], &v[1], &v[2]) != 4 || v[d] <= 1)
                         break;
+                    if (!strcmp(w, "block") && (v[0] * v[1] * v[2]) % 32 == 0 && (v[0] * v[1] * v[2] / v[d] * (v[d] / 2)) % 32)
+                        break; /* whole warps stay whole */
                     v[d] /= 2;
                     sprintf(ns, "%s %ld %ld %ld", w, v[0], v[1], v[2]);
                     lcopy(&t, &cas);
@@ -674,6 +918,8 @@ int main(int argc, char **argv)
     for (i = 1; i < argc; i++)
         if (!strcmp(argv[i], "-v"))
             verbose = 1;
+        else if (!strcmp(argv[i], "-K"))
+            keep_launch = 1;
         else if (!strcmp(argv[i], "-t") && i + 1 < argc)
             tmo = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-p") && i + 1 < argc)
@@ -681,11 +927,11 @@ int main(int argc, char **argv)
         else if (argv[i][0] != '-' && !casedir)
             casedir = argv[i];
         else {
-            fprintf(stderr, "usage: pxreduce [-v] [-t SECONDS] [-p PREDICATE] CASEDIR\n");
+            fprintf(stderr, "usage: pxreduce [-v] [-K] [-t SECONDS] [-p PREDICATE] CASEDIR\n");
             return 2;
         }
     if (!casedir) {
-        fprintf(stderr, "usage: pxreduce [-v] [-t SECONDS] [-p PREDICATE] CASEDIR\n");
+        fprintf(stderr, "usage: pxreduce [-v] [-K] [-t SECONDS] [-p PREDICATE] CASEDIR\n");
         return 2;
     }
     n = strlen(casedir);
@@ -710,6 +956,14 @@ int main(int argc, char **argv)
         free(c);
     }
     find_pred(casedir, argv[0], opt);
+    rg_decls(&ptx);
+    rg_check = rg_ok(&ptx);
+    if (verbose && !rg_check)
+        fprintf(stderr, "pxreduce: the case reads a register before writing it: the check of that is off\n");
+    nbar0 = count_bar(&ptx);
+    dl_check = dl_ok(&ptx);
+    if (verbose && !dl_check)
+        fprintf(stderr, "pxreduce: the case has a load nothing uses: the check of that is off\n");
     if (strchr(pred, '\'')) {
         fprintf(stderr, "pxreduce: a quote in the predicate's path\n");
         return 2;
@@ -725,6 +979,7 @@ int main(int argc, char **argv)
     }
     has_sig = out >= 0;
     sig_out = out;
+    sig_fault = pred_fault;
     strcpy(sig_model, model);
     n0 = count_ins();
     if (verbose)

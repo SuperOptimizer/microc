@@ -75,10 +75,12 @@ $CC $LINK -o $R/usr/mbox $objs
 [ -n "$STATIC" ] || $CC -static -o $R/usr/bin/mbox.static $objs
 # dlcheck: what a driver's libraries import that the C library's dlopen has not (libc/linux/dlcheck.c)
 $CC $LINK -Ilibc/linux -o $R/usr/bin/dlcheck libc/linux/dlcheck.c
-# gpuinfo: what nvidia-smi says (the GPUs by the CUDA driver API, NVML's view), from a static program: nvidia-smi is a glibc
+# gpuinfo: the GPUs by the CUDA driver API, from a static program: nvidia-smi is a glibc
 # program and does not run here (libc/linux/gpuinfo.c)
 # (with this tree's revision in it: each image's gpuinfo is a different file, tests/hostfs/gpukill.md)
 $CC $LINK -DGPUINFO_REV="\"$REV\"" -o $R/usr/bin/gpuinfo libc/linux/gpuinfo.c
+# mcuda-smi: memory, utilisation and processes per GPU on the driver's RM API (cuda/nvrm/smi.c): no NVML, no nvidia-smi
+$CC $LINK -o $R/usr/bin/mcuda-smi cuda/nvrm/smi.c
 
 # every tool by name. The applet list is the host mbox's: the same source.
 for a in $($D/mbox --list); do

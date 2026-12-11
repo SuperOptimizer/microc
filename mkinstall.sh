@@ -66,4 +66,7 @@ if [ "$(uname -sm)" = "Linux x86_64" ]; then
     fi
 fi
 rm -f "$T/t.c" "$T/s" "$T/d"; rmdir "$T"
+# mcuda-smi: the GPUs' memory, utilisation and processes on the driver's RM API, no NVML or nvidia-smi (cuda/nvrm/smi.c;
+# nwc's scripts look for it beside mcc)
+"$DEST/mcc" -static -O2 -o "$DEST/mcuda-smi" "$(dirname "$0")/cuda/nvrm/smi.c" || { echo "mkinstall: mcuda-smi does not build" >&2; exit 1; }
 echo "mkinstall: $DEST (mcc $REV; $(wc -c < "$DEST/mcc") bytes)"

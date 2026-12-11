@@ -176,6 +176,9 @@ test-cuda: cuda
 # the same run time and tests for x86-64 Linux, on the x86-64 machine (X64_SSH, X64_DIR)
 test-x64-cuda: x64 cuda
 	@GPU=$(GPU) sh tests/x64cuda.sh build/stage$(STAGE)
+# mcuda-smi (cuda/nvrm/smi.c) against this machine's GPUs, and nvidia-smi where it runs (tests/smi.sh)
+test-smi: $(MCC)
+	@sh tests/smi.sh build/stage$(STAGE)/mcc
 # a driver older than the PTX: one message naming the CUDA it needs (an sm_120 GPU, x86-64 Linux)
 test-ptxcap: x64 cuda
 	@sh tests/ptxcap.sh build/stage$(STAGE)
@@ -263,4 +266,4 @@ STAGE = 0
 clean:
 	rm -rf build
 
-.PHONY: bootstrap-linux test-pxdiff test-pxhost test-dyn desk-install dlcheck hostfs test-hostfs test-x64-cuda all libc test tools test-tools test-threads ulibs test-ulibs cuda test-cuda test-mangle test-lto test-cuerr bootstrap clean
+.PHONY: test-smi bootstrap-linux test-pxdiff test-pxhost test-dyn desk-install dlcheck hostfs test-hostfs test-x64-cuda all libc test tools test-tools test-threads ulibs test-ulibs cuda test-cuda test-mangle test-lto test-cuerr bootstrap clean

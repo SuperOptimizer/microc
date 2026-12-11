@@ -3756,18 +3756,53 @@ static int ra_region(struct px_mfunc *o, const int *vict, int nvict, long *slot)
    the same straight line is "MOV r, RZ" (nothing to wait for), and two such next to each other that make the
    two halves of an even pair 0 are one "CS2R r, SRZ", as ptxas zeroes - ultra's weight-gradient kernel set its
    128 accumulators with one MOV of 0 and 127 copies of it, where ptxas has 64 CS2R. PX_NOZERO; PX_ZEROLOG. */
+/* (whether an instruction reads or writes machine register r) */
+static int ra_touches(const struct px_mfunc *o, const struct px_minsn *mi, int r)
+{
+    int k;
+    for (k = 0; k < mi->nop; k++) {
+        int p = o->phys[mi->op[k].v], w = width(o->vkind[mi->op[k].v]);
+        if (p < 0 || o->vkind[mi->op[k].v] == PX_R_PRED)
+            continue;
+        if (mi->op[k].half)
+            p += mi->op[k].half, w = 1;
+        if (r >= p && r < p + w)
+            return 1;
+    }
+    return 0;
+}
+
 static void ra_zero(struct px_mfunc *o, int *capv)
 {
     unsigned char zero[260];
-    int i, n = 0, nmov = 0, npair = 0;
+    int gz[260]; /* (made 0 under a guard: 1 + 2 * the predicate + its sense; PX_NOZEROG: not) */
+    int i, n = 0, nmov = 0, npair = 0, ngz = 0, nfar = 0, zg = !getenv("PX_NOZEROG"), far = getenv("PX_ZEROFAR") ? atoi(getenv("PX_ZEROFAR")) : 64;
     if (getenv("PX_NOZERO"))
         return;
     memset(zero, 0, sizeof zero);
+    memset(gz, 0, sizeof gz);
     for (i = 0; i < o->ni; i++) {
         struct px_minsn *mi = &o->i[i];
         int k, r;
         if (mi->label >= 0 || mi->target >= 0 || strstr(mi->text, "CALL") || !mi->text[0])
-            memset(zero, 0, sizeof zero);
+            memset(zero, 0, sizeof zero), memset(gz, 0, sizeof gz);
+        /* (under a guard: "@P MOV r, 0x0", or a copy of what is 0 always or under the same guard, is "@P MOV r, RZ") */
+        if (zg && mi->guard >= 0 && mi->label >= -1 && mi->nop >= 1 && (mi->op[0].def == 1 || mi->op[0].def == 4) && o->vkind[mi->op[0].v] != PX_R_PRED &&
+            width(o->vkind[mi->op[0].v]) == 1 && !mi->op[0].half && (r = o->phys[mi->op[0].v]) >= 0 && r < 255) {
+            int key = 1 + 2 * mi->guard + (mi->gneg != 0), s;
+            int z = (mi->nop == 1 && (!strcmp(mi->text, "MOV \1" "0, 0x0") || !strcmp(mi->text, "MOV \1" "0, RZ"))) ||
+                    (mi->nop == 2 && !strcmp(mi->text, "MOV \1" "0, \1" "1") && !mi->op[1].def && o->vkind[mi->op[1].v] != PX_R_PRED &&
+                     (s = o->phys[mi->op[1].v]) >= 0 && s + mi->op[1].half < 255 && (zero[s + mi->op[1].half] || gz[s + mi->op[1].half] == key));
+            if (z) {
+                if (strcmp(mi->text, "MOV \1" "0, RZ"))
+                    ngz++;
+                strcpy(mi->text, "MOV \1" "0, RZ");
+                mi->nop = 1;
+                zero[r] = 0;
+                gz[r] = key;
+                continue;
+            }
+        }
         if (mi->guard < 0 && mi->label >= -1 && mi->nop >= 1 && mi->op[0].def && o->vkind[mi->op[0].v] != PX_R_PRED &&
             width(o->vkind[mi->op[0].v]) == 1 && !mi->op[0].half && (r = o->phys[mi->op[0].v]) >= 0 && r < 255) {
             int z = (mi->nop == 1 && (!strcmp(mi->text, "MOV \1" "0, 0x0") || !strcmp(mi->text, "MOV \1" "0, RZ"))) ||
@@ -3783,18 +3818,51 @@ static void ra_zero(struct px_mfunc *o, int *capv)
             }
         }
         for (k = 0; k < mi->nop; k++)
-            if (mi->op[k].def && o->vkind[mi->op[k].v] != PX_R_PRED && (r = o->phys[mi->op[k].v]) >= 0) {
+            if (mi->op[k].def && o->vkind[mi->op[k].v] == PX_R_PRED) {
+                int q;
+                for (q = 0; q < 260; q++)
+                    if (gz[q] && (gz[q] - 1) / 2 == mi->op[k].v)
+                        gz[q] = 0;
+            } else if (mi->op[k].def && (r = o->phys[mi->op[k].v]) >= 0) {
                 int w = width(o->vkind[mi->op[k].v]), q;
                 for (q = 0; q < w && r + q < 260; q++)
-                    zero[r + q] = 0;
+                    zero[r + q] = 0, gz[r + q] = 0;
             }
     }
-    /* (pairs) */
+    /* (pairs: the next or, PX_ZEROFAR (64) on in the same straight line, one that zeroes the other half under the
+       same guard, when nothing between reads or writes that half - the attention kernels zero their 20
+       accumulators between other work, never two in a row) */
     for (i = 0; i < o->ni; i++) {
-        struct px_minsn *a = &o->i[i], *b = i + 1 < o->ni ? &o->i[i + 1] : 0;
-        if (b && b->label < 0 && a->guard < 0 && b->guard < 0 && !strcmp(a->text, "MOV \1" "0, RZ") && !strcmp(b->text, "MOV \1" "0, RZ")) {
-            int ra = o->phys[a->op[0].v], rb = o->phys[b->op[0].v], lo = ra < rb ? ra : rb;
-            if ((ra == rb + 1 || rb == ra + 1) && !(lo & 1)) {
+        struct px_minsn *a = &o->i[i], *b = 0;
+        int j, ra, rb = -1, lo;
+        if (strcmp(a->text, "MOV \1" "0, RZ") || a->nop != 1 || (a->guard >= 0 && !zg))
+            continue;
+        ra = o->phys[a->op[0].v];
+        for (j = i + 1; j < o->ni && j <= i + far; j++) {
+            struct px_minsn *y = &o->i[j];
+            int k, stop = 0;
+            if (y->label >= 0 || y->target >= 0 || !y->text[0] || strstr(y->text, "CALL"))
+                break;
+            if (!strcmp(y->text, "MOV \1" "0, RZ") && y->nop == 1 && y->guard == a->guard && (a->guard < 0 || y->gneg == a->gneg) &&
+                (o->phys[y->op[0].v] == (ra ^ 1)) && rb < 0) {
+                b = y, rb = ra ^ 1;
+                break;
+            }
+            if (ra_touches(o, y, ra ^ 1))
+                break;
+            if (a->guard >= 0)
+                for (k = 0; k < y->nop; k++)
+                    stop |= y->op[k].def && y->op[k].v == a->guard;
+            if (stop)
+                break;
+            if (j == i + 1 && getenv("PX_NOZEROFAR"))
+                break;
+        }
+        lo = ra < rb ? ra : rb;
+        if (b) {
+            if (b != a + 1)
+                nfar++;
+            {
                 int v = o->nv;
                 if (o->nv >= *capv) {
                     *capv = o->nv * 2 + 256;
@@ -3810,8 +3878,8 @@ static void ra_zero(struct px_mfunc *o, int *capv)
                 a->op[0].half = 0;
                 b->text[0] = 0;
                 b->nop = 0;
+                b->label = -1;
                 npair++;
-                i++;
             }
         }
     }
@@ -3820,7 +3888,7 @@ static void ra_zero(struct px_mfunc *o, int *capv)
             o->i[n++] = o->i[i];
     o->ni = n;
     if (getenv("PX_ZEROLOG"))
-        fprintf(stderr, "zero: %s: %d zeroings by RZ, %d pairs as CS2R\n", o->f->name, nmov, npair);
+        fprintf(stderr, "zero: %s: %d zeroings by RZ (%d under a guard), %d pairs as CS2R (%d not next to each other)\n", o->f->name, nmov, ngz, npair, nfar);
 }
 
 /* Pipes: a shift left by a number, "SHF.L.U32 d, a, k, RZ", is "IMAD.SHL.U32 d, a, 2^k, RZ" - the same result

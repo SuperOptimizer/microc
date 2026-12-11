@@ -1330,6 +1330,61 @@ static int mma_dep(int pk, int rk, int pos)
     return md;
 }
 
+/* SASS_SCHED_MISSLOG=1 (stderr) or =FILE (appended, one process after another): the audit of what the table
+   lacks, summed. Each instruction with a register result that is not counted (it holds a barrier or drains, as
+   SASS_SCHED_UNTAB names them one by one), by its key (or class, with no key), weighted 16 for each loop it is
+   in (the back branches around it). "ptx" marks a key ptxas gives a write barrier (a load: no miss); the rest
+   are the misses, the forms the table has no times for (HMMA.16816.F32.BF16 R, R, R, RZ was one: each drained
+   and serialised the products). At exit: "schedmiss KIND PTX WEIGHT COUNT NAME" per key, most weight first,
+   and "schedmiss-total WEIGHT COUNT" of the misses. */
+struct missent { char name[120]; char kind; char ptx; long n; double w; };
+static struct missent *miss_t;
+static int miss_n, miss_cap;
+static const char *miss_env;
+
+static int miss_cmp(const void *a, const void *b)
+{
+    double d = ((const struct missent *)b)->w - ((const struct missent *)a)->w;
+    return d > 0 ? 1 : d < 0 ? -1 : 0;
+}
+
+static void miss_dump(void)
+{
+    FILE *o = !strcmp(miss_env, "1") ? stderr : fopen(miss_env, "a");
+    double tw = 0;
+    long tn = 0;
+    int i;
+    if (!o) return;
+    qsort(miss_t, (size_t)miss_n, sizeof *miss_t, miss_cmp);
+    for (i = 0; i < miss_n; i++) {
+        fprintf(o, "schedmiss %s %s %.0f %ld %s\n", miss_t[i].kind ? "bar" : "drain", miss_t[i].ptx ? "ptx" : "-", miss_t[i].w, miss_t[i].n, miss_t[i].name);
+        if (!miss_t[i].ptx) tw += miss_t[i].w, tn += miss_t[i].n;
+    }
+    fprintf(o, "schedmiss-total %.0f %ld\n", tw, tn);
+    if (o != stderr) fclose(o);
+}
+
+static void miss_add(const char *name, int bar, int ptx, double w)
+{
+    int i;
+    for (i = 0; i < miss_n; i++)
+        if (miss_t[i].kind == bar && !strcmp(miss_t[i].name, name)) break;
+    if (i == miss_n) {
+        if (miss_n == miss_cap) {
+            miss_cap = miss_cap ? miss_cap * 2 : 256;
+            miss_t = (struct missent *)realloc(miss_t, (size_t)miss_cap * sizeof *miss_t);
+        }
+        if (!miss_n) atexit(miss_dump);
+        memset(&miss_t[i], 0, sizeof miss_t[i]);
+        snprintf(miss_t[i].name, sizeof miss_t[i].name, "%s", name);
+        miss_t[i].kind = (char)bar;
+        miss_t[i].ptx = (char)ptx;
+        miss_n++;
+    }
+    miss_t[i].n++;
+    miss_t[i].w += w;
+}
+
 int ss_sched_bar = -1;
 
 void ss_gap_prep(const struct sass_insn *in, struct ss_gi *g)
@@ -1572,6 +1627,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
        BSYNC, a branch backwards, WARPSYNC, ENDCOLLECTIVE: there everything is closed as before. */
     int nocarry = getenv("SASS_SCHED_NOCARRY") != 0, nobssy = getenv("SASS_SCHED_NOBSSY") != 0;
     int *ixof;
+    double *missw = 0;
     struct imp **imps;
     long bssy_t = 0;
     int ymax = 11;
@@ -1647,6 +1703,16 @@ int ss_schedule(struct sp_func *f, long *nstalled)
     for (j = 0; j < f->n; j++)
         if (f->v[j].id >= 0 && f->v[j].id < f->nextid) ixof[f->v[j].id] = j;
     lw_ixof = ixof;
+    if (!miss_env) miss_env = getenv("SASS_SCHED_MISSLOG") ? getenv("SASS_SCHED_MISSLOG") : "";
+    missw = 0;
+    if (*miss_env) {
+        int t;
+        missw = (double *)malloc(((size_t)f->n + 1) * sizeof *missw);
+        for (j = 0; j < f->n; j++) missw[j] = 1;
+        for (j = 0; j < f->n; j++)
+            if (f->v[j].tgt >= 0 && f->v[j].tgt <= f->nextid && (t = ixof[f->v[j].tgt]) >= 0 && t <= j)
+                for (; t <= j; t++) missw[t] *= 16;
+    }
     /* Loads from shared memory (LDS, LDSM) bring their results in the order they were issued: what waits for one
        has all those before it too. A load needs no barrier of its own when the first instruction that reads its
        result also reads a later load's, and waits for that (ptxas: of ultra's conv kernels' 840 LDSM 430 have a
@@ -1794,6 +1860,8 @@ int ss_schedule(struct sp_func *f, long *nstalled)
             /* SASS_SCHED_UNTAB: each instruction with a register result that is not counted (no fixed latency
                from the table: it holds a barrier or drains), one line on stderr, "untab bar|drain CLASS TEXT"
                (the audit of what the table lacks) */
+            if (missw && ru.nd && !isp && !ctl && !nop && !ismma && j >= rlo && j < rhi)
+                miss_add(key >= 0 ? ss_tab_keys[key].name : sass_classes[in->cls].name, isb, key >= 0 && (ss_tab_keys[key].bar & 1), missw[j]);
             if (ru.nd && !isp && !ctl && !nop && !ismma && j >= rlo && j < rhi && getenv("SASS_SCHED_UNTAB")) {
                 char tx[256];
                 sass_print(in, 0, tx);
@@ -2260,6 +2328,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
     for (j = 0; j <= f->n; j++) free(imps[j]);
     free(imps);
     free(ixof);
+    free(missw);
     free(c.grp);
     if (getenv("SASS_SCHED_LOG")) fprintf(stderr, "unseen read pairs taken from: reader's shapes %ld, producer's shapes %ld, both %ld, the mnemonics %ld; nothing %ld\n", fb_n[1], fb_n[2], fb_n[3], fb_n[4], fb_n[5]);
     free(c.pd);

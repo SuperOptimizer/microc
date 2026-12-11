@@ -2976,6 +2976,67 @@ static void ra_urfold(struct px_mfunc *o)
             else
                 uses[o->i[i].op[k].v] += 1 << 16; /* (written how often: above) */
     }
+    /* (a uniform register written once in the whole kernel - an R2UR behind the value's only write - has that value
+       wherever it is read after: its copy goes into every reader, past labels and however many there are. A loop's
+       uniform values (ur_pro) have their copy in front of the loop, where ra_hoist put it. PX_NOURFOLDG) */
+    if (!getenv("PX_NOURFOLDG")) {
+        int urw[64];
+        memset(urw, 0, sizeof urw);
+        for (i = 0; i < ni; i++) {
+            const char *q = strchr(o->i[i].text, ' ');
+            int m;
+            if (!q || strncmp(q + 1, "UR", 2) || q[3] < '0' || q[3] > '9')
+                continue;
+            m = atoi(q + 3);
+            if (m < 0 || m > 62)
+                continue;
+            urw[m]++;
+            if (strstr(o->i[i].text, ".64 ") && strstr(o->i[i].text, ".64 ") < q + 1 && m < 62)
+                urw[m + 1]++;
+            if (strncmp(o->i[i].text, "R2UR ", 5))
+                urw[m] += 2; /* (written by something else: a call's restore, instruction selection's) */
+        }
+        for (i = 0; i < ni; i++) {
+            struct px_minsn *mi = &o->i[i];
+            int t, ur, n = 0, ok = 1;
+            if (strncmp(mi->text, "MOV \1" "0, UR", 10) || mi->nop != 1 || mi->guard >= 0 || !mi->op[0].def || mi->op[0].half ||
+                width(o->vkind[mi->op[0].v]) != 1 || mi->text[10] < '0' || mi->text[10] > '9')
+                continue;
+            t = mi->op[0].v;
+            ur = atoi(mi->text + 10);
+            if (ur < UR_FIRST || ur > UR_LAST || urw[ur] != 1 || uses[t] >> 16 != 1 || !(uses[t] & 0xffff))
+                continue;
+            for (j = 0; j < ni && ok; j++) {
+                struct px_minsn c;
+                int has = 0;
+                if (j == i) continue;
+                if (o->i[j].guard == t)
+                    ok = 0;
+                for (k = 0; k < o->i[j].nop; k++)
+                    has += o->i[j].op[k].v == t;
+                if (!has)
+                    continue;
+                if (j < i) ok = 0; /* (read above its copy: through a loop's back edge, another value) */
+                c = o->i[j];
+                if (!uf_try(o, &c, t, ur))
+                    ok = 0;
+                n++;
+            }
+            if (!ok || n != (uses[t] & 0xffff))
+                continue;
+            for (j = i + 1; j < ni; j++)
+                for (k = 0; k < o->i[j].nop; k++)
+                    if (o->i[j].op[k].v == t) {
+                        if (uf_try(o, &o->i[j], t, ur))
+                            nr++;
+                        break;
+                    }
+            mi->text[0] = 0;
+            mi->nop = 0;
+            nf++;
+            nm++;
+        }
+    }
     for (i = 0; i < ni; i++) {
         struct px_minsn *mi = &o->i[i];
         int t, ur, n = 0, ok = 1, part = getenv("PX_URFOLDX") != 0;
@@ -3796,10 +3857,94 @@ static void ra_pipe(struct px_mfunc *o)
         fprintf(stderr, "pipe: %s: %d shifts on the multiply-add pipe\n", o->f->name, nconv);
 }
 
+/* Uniform values that loops read, put in uniform registers before any register is short (PX_URPRO): a value written
+   once, outside a loop, by what computes from uniform values only (uniform()), and read at least twice inside it,
+   each time by an instruction that may take a uniform register there in place of a register (uf_try's: the second
+   source of FFMA, FADD, FMUL, IADD, IMAD, ISETP, SEL, LOP3, LEA, VIMNMX), once. ptxas computes such values on the
+   uniform datapath and reads them as "FADD R6, R6, UR5": a register-file read fewer for each, which an SM issuing
+   independent arithmetic every cycle has as its limit (bench/gpu/lat thr_fadd, sm_120: 2.8 per clock per SM with
+   the register, 6.0 ptxas's). Goes as a spilled value does - R2UR behind the write, a copy in front of each reader -
+   and ra_urfold takes the copies into the readers. At most PX_URPRO's number of them (default 16), the most read
+   first. Returns how many, in *out. */
+static int ur_foldable(const char *t)
+{
+    static const char *const ok[] = {"FFMA ", "FFMA.FTZ ", "FADD ", "FADD.FTZ ", "FMUL ", "FMUL.FTZ ", "IADD ", "IMAD ", "IMAD.WIDE ", "IMAD.WIDE.U32 ",
+                                     "IMAD.HI ", "IMAD.HI.U32 ", "ISETP.", "SEL ", "LOP3.LUT ", "LEA ", "VIMNMX.S32 ", "VIMNMX.U32 ", 0};
+    int k;
+    for (k = 0; ok[k]; k++)
+        if (!strncmp(t, ok[k], strlen(ok[k])))
+            return 1;
+    return 0;
+}
+
+static int ur_pro(const struct px_mfunc *o, const unsigned char *unif, int nunif, const unsigned char *nospill, int nns, int **out)
+{
+    int nv = o->nv, ni = o->ni, i, k, n = 0, lim = getenv("PX_URPRO") ? atoi(getenv("PX_URPRO")) : 0;
+    int *lab, *def, *nin, *bad, *c;
+    unsigned char *inl;
+    *out = 0;
+    if (lim <= 0) return 0;
+    if (lim == 1) lim = 16;
+    lab = (int *)malloc(((size_t)o->nlab + 1) * sizeof(int));
+    for (i = 0; i < o->nlab; i++) lab[i] = -1;
+    for (i = 0; i < ni; i++)
+        if (o->i[i].label >= 0 && o->i[i].label < o->nlab) lab[o->i[i].label] = i;
+    /* (the innermost loop around each place: the latest label a branch further down goes back to) */
+    inl = (unsigned char *)calloc((size_t)ni + 1, 1);
+    def = (int *)malloc(((size_t)nv + 1) * sizeof(int));
+    nin = (int *)calloc((size_t)nv + 1, sizeof(int));
+    bad = (int *)calloc((size_t)nv + 1, sizeof(int));
+    for (i = 0; i < nv; i++) def[i] = -1;
+    {
+        int *head = (int *)malloc(((size_t)ni + 1) * sizeof(int));
+        for (i = 0; i < ni; i++) head[i] = -1;
+        for (i = 0; i < ni; i++)
+            if (o->i[i].target >= 0 && o->i[i].target < o->nlab && lab[o->i[i].target] >= 0 && lab[o->i[i].target] <= i)
+                for (k = lab[o->i[i].target]; k <= i; k++)
+                    if (head[k] < lab[o->i[i].target]) head[k] = lab[o->i[i].target], inl[k] = 1;
+        for (i = 0; i < ni; i++)
+            for (k = 0; k < o->i[i].nop; k++) {
+                int v = o->i[i].op[k].v;
+                if (v < 0 || v >= nv) continue;
+                if (o->i[i].op[k].def) {
+                    if (def[v] >= 0 || o->i[i].guard >= 0) bad[v] = 1;
+                    def[v] = i;
+                }
+            }
+        for (i = 0; i < ni; i++)
+            for (k = 0; k < o->i[i].nop; k++) {
+                int v = o->i[i].op[k].v, q, cnt = 0;
+                if (v < 0 || v >= nv || o->i[i].op[k].def) continue;
+                for (q = 0; q < o->i[i].nop; q++) cnt += o->i[i].op[q].v == v;
+                if (!ur_foldable(o->i[i].text) || cnt != 1 || o->i[i].op[k].half || k == 0) bad[v] = 1;
+                else if (inl[i] && def[v] >= 0 && def[v] < head[i]) nin[v]++;
+            }
+        free(head);
+    }
+    c = (int *)malloc(((size_t)nv + 1) * sizeof(int));
+    for (i = 0; i < nv && i < nunif; i++)
+        if (unif[i] == 1 && !bad[i] && nin[i] >= 2 && def[i] >= 0 && width(o->vkind[i]) == 1 && o->vkind[i] != PX_R_PRED && !(i < nns && nospill[i]))
+            c[n++] = i;
+    for (i = 1; i < n; i++)
+        for (k = i; k > 0 && nin[c[k]] > nin[c[k - 1]]; k--) {
+            int t = c[k];
+            c[k] = c[k - 1], c[k - 1] = t;
+        }
+    if (n > lim) n = lim;
+    if (getenv("PX_URLOG")) fprintf(stderr, "urpro: %d uniform values read in loops go to uniform registers\n", n);
+    free(lab), free(inl), free(def), free(nin), free(bad);
+    if (!n) {
+        free(c);
+        return 0;
+    }
+    *out = c;
+    return n;
+}
+
 static int ra_run(struct px_mfunc *o, const char **err, int ncache)
 {
     unsigned char *nospill = 0;
-    int nns = 0, *vict = 0, nvict, round, capv = 0;
+    int nns = 0, *vict = 0, nvict, round, capv = 0, pro = 0;
     long *slot = 0; /* of a register in memory: its place from R1, else -1 */
     long top = o->frame;
     unsigned char *unif, *cheap;
@@ -3837,7 +3982,9 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
         free(vict);
         if (round == 0)
             ra_gap0 = 0;
-        if (round == 0 && !getenv("PX_RAGAP") && !getenv("PX_NOGAP0") && !ra_try(o, err, nospill, nns, &vict, &nvict) && nvict > 0) {
+        pro = round == 0 ? ur_pro(o, unif, nunif, nospill, nns, &vict) : 0;
+        if (pro) nvict = pro;
+        if (!pro && round == 0 && !getenv("PX_RAGAP") && !getenv("PX_NOGAP0") && !ra_try(o, err, nospill, nns, &vict, &nvict) && nvict > 0) {
             /* (a gap after each register's last reader spreads the registers out, and where they are short what
                is wanted four in a row (a vector load's) finds no place: nwc's f32 weight gradient put 148 words
                in the frame with it and 4 without, 1.3 times faster. The registers lowest first, where that puts
@@ -3854,7 +4001,7 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
             if (v1)
                 free(v1);
         }
-        if (ra_try(o, err, nospill, nns, &vict, &nvict)) {
+        if (!pro && ra_try(o, err, nospill, nns, &vict, &nvict)) {
             /* copies of a register to itself go */
             int j, n2 = 0;
             ra_hoist(o, &capv, &top);
@@ -4420,6 +4567,96 @@ static int px_ra1(struct px_mfunc *o, const char **err)
    all 55 uniform registers taken), the registers are given once more with those counted as any other.
    ufsm's fp4 wgrad kernel is 114.5 ms so for 123.8 (132 with uniform registers for what is written once
    alone; ptxas 60.3). PX_UMDCHEAP=1: always so, 0: never; PX_UMDLOG. */
+/* A loop's back branch on a predicate the instruction just in front of it writes ("ISETP.LT.AND P0, PT, R12, 0x40,
+   PT; @P0 BRA") waits the comparison's whole time: stall 15 and a yield, 20 cycles of an 8 by 8 FADD loop's 84 (lat's
+   thr_fadd: 3.7 FADDs a cycle of an SM, ptxas's 5.9 with its comparison 20 places up). The comparison goes up past the
+   instructions of its block that neither read nor write what it does, PX_BRH places (13); where what it compares is
+   written just above (the counter's IADD), that goes up first. Only arithmetic of registers moves. PX_NOBRH */
+static int bh_alu(const struct px_minsn *m)
+{
+    static const char *const ok[] = {"ISETP.", "IADD ", "IADD3 ", "LOP3.LUT ", "PLOP3.LUT ", "IMAD ", "SEL ", "VIMNMX", 0};
+    int k;
+    if (m->label >= 0 || m->target >= 0 || m->guard >= 0 || !m->text[0] || strchr(m->text, '['))
+        return 0;
+    for (k = 0; ok[k]; k++)
+        if (!strncmp(m->text, ok[k], strlen(ok[k])))
+            return 1;
+    return 0;
+}
+
+static int bh_conf(const struct px_minsn *x, const struct px_minsn *y)
+{
+    int k, q;
+    for (k = 0; k < x->nop; k++)
+        for (q = 0; q < y->nop; q++)
+            if (x->op[k].v == y->op[q].v && (x->op[k].def || y->op[q].def))
+                return 1;
+    for (k = 0; k < x->nop; k++)
+        if (x->op[k].def && x->op[k].v == y->guard)
+            return 1;
+    return 0;
+}
+
+/* o->i[j] up by at most want places within its block; where it is now */
+static int bh_up(struct px_mfunc *o, int j, int want)
+{
+    while (want > 0 && j > 0) {
+        struct px_minsn t;
+        const struct px_minsn *y = &o->i[j - 1];
+        if (!y->text[0] || y->label >= 0 || ends_block(y) || !strncmp(y->text, "BSSY", 4) || !strncmp(y->text, "BSYNC", 5) ||
+            !strncmp(y->text, "WARPSYNC", 8) || !strncmp(y->text, "BAR", 3) || bh_conf(&o->i[j], y))
+            break;
+        /* (nor in front of the copy of a uniform register its value comes from, nor of what a call returns) */
+        if (!strncmp(y->text, "CALL", 4) || !strncmp(y->text, "R2UR", 4) || !strncmp(y->text, "S2R", 3) || !strncmp(y->text, "CS2R", 4))
+            break;
+        t = o->i[j], o->i[j] = o->i[j - 1], o->i[j - 1] = t;
+        j--, want--;
+    }
+    return j;
+}
+
+static void ra_brhoist(struct px_mfunc *o)
+{
+    int i, want = getenv("PX_BRH") ? atoi(getenv("PX_BRH")) : 13, n = 0, *lab;
+    if (getenv("PX_NOBRH") || want <= 0)
+        return;
+    lab = (int *)malloc(((size_t)o->nlab + 1) * sizeof(int));
+    for (i = 0; i < o->nlab; i++)
+        lab[i] = -1;
+    for (i = 0; i < o->ni; i++)
+        if (o->i[i].label >= 0 && o->i[i].label < o->nlab)
+            lab[o->i[i].label] = i;
+    for (i = 1; i < o->ni; i++) {
+        const struct px_minsn *br = &o->i[i];
+        int x = i - 1, k, w = 0, j, p;
+        if (br->guard < 0 || br->target < 0 || br->target >= o->nlab || lab[br->target] < 0 || lab[br->target] > i || br->label >= 0)
+            continue;
+        if (!bh_alu(&o->i[x]))
+            continue;
+        for (k = 0; k < o->i[x].nop; k++)
+            w |= o->i[x].op[k].def && o->i[x].op[k].v == br->guard;
+        if (!w)
+            continue;
+        j = bh_up(o, x, want);
+        /* (stopped by what writes what it compares: that first, then it again) */
+        p = j - 1;
+        if (j > 0 && i - j < want && bh_alu(&o->i[p]) && bh_conf(&o->i[j], &o->i[p])) {
+            int q, ok = 1;
+            for (q = 0; q < o->i[j].nop; q++) /* (only what it reads: not a register it writes) */
+                if (o->i[j].op[q].def)
+                    for (k = 0; k < o->i[p].nop; k++)
+                        if (o->i[p].op[k].v == o->i[j].op[q].v)
+                            ok = 0;
+            if (ok && bh_up(o, p, want) < p)
+                j = bh_up(o, j, want - (i - j));
+        }
+        n += j < x;
+    }
+    if (getenv("PX_URLOG") && n)
+        fprintf(stderr, "brhoist: %d comparisons up\n", n);
+    free(lab);
+}
+
 int px_ra(struct px_mfunc *o, const char **err)
 {
     int ni0 = o->ni, nv0 = o->nv, r;
@@ -4427,6 +4664,7 @@ int px_ra(struct px_mfunc *o, const char **err)
     struct px_minsn *i0;
     unsigned char *k0;
     const char *e = getenv("PX_UMDCHEAP");
+    ra_brhoist(o);
     if (getenv("PX_DUMPVIR")) { /* (the instructions as px_ra gets them, with the packs) */
         static int once;
         int q, k2;

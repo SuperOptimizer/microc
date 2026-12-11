@@ -6918,6 +6918,20 @@ static int cl_lsched(struct px_mfunc *o, const struct cl *c, int a, int b, const
             else
                 pr++;
         }
+    /* (PX_LS_THRU=n: the registers alive through the stretch that nothing in it reads or writes - a matrix product's
+       accumulators across the staging of its next tile - count up to n less: the allocator's region spilling stores
+       such a register once in front of the stretch and loads it once behind, and the room goes to loads from global
+       memory issued further ahead of their use. nwc's bf16 dconv 64x48 had its staging loads 2-40 instructions ahead
+       of the FADD of each pair, 32% of its stalls, where ptxas has them 100-290 ahead and spills) */
+    if (getenv("PX_LS_THRU")) {
+        int thru = 0, mx_ = atoi(getenv("PX_LS_THRU"));
+        for (k = 0; k < nu; k++)
+            thru += !isp[k] && liveo[k] && ucnt[k] == acs[k] && LS_ALIVE(k, -1);
+        rlim += thru < mx_ ? thru : mx_;
+        rsoft = rlim - (getenv("PX_LS_SOFT") ? atoi(getenv("PX_LS_SOFT")) : 16);
+        if (getenv("PX_LSLOG"))
+            fprintf(stderr, "lsched: stretch %d (%d): %d alive through it untouched, limit %d\n", a, n, thru, rlim);
+    }
     {
         /* (the most alive in the order selected: cl_ls_sel) */
         int p0 = pr, m0 = pr, q0;

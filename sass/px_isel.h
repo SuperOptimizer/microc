@@ -67,7 +67,7 @@ extern int px_isel_nopack;
 extern int px_isel_safe;
 extern int px_isel_nopweb;
 extern int px_isel_noldhoist; /* 1: cl_reorder does not hoist global loads (px_compile's try where the registers did not suffice) */ /* 1: one predicate register for all conditions, as PTX has it (see cl_pweb) */
-extern int px_isel_nols, px_isel_lsused, px_isel_lsrmax;
+extern int px_isel_nols, px_isel_lsused, px_isel_lsrmax, px_isel_loopm0;
 extern int px_isel_forcesv; /* >= 0: the scheduling order px_isel_schedv gives, whatever the kernel */
 extern int px_isel_nocoal, px_isel_ncoal; /* cl_coalesce: not done; registers it made one (summed) */
 int px_isel_schedv(const struct px_func *f); /* the order cl_reorder makes (PX_SCHEDV) */

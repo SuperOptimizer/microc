@@ -300,6 +300,7 @@ static int px_compile1d(const struct px_module *m, const struct px_func *f, stru
     px_isel_noldhoist = 0;
     px_isel_nols = px_cc_force3;
     px_isel_lsrmax = 0;
+    px_isel_loopm0 = 1;
     if (px_isel_schedv(f) == 4 && !px_cc_force3 && f->maxntid[0] && !getenv("PX_LS_NOOCC")) {
         /* (the list scheduler keeps more alive than the order of PX_SCHEDV=3, up to the limit: fp8 dconv mxf8 at
            128 threads went from 140 registers to 252, three blocks at once to two. That order is made first and
@@ -323,6 +324,25 @@ static int px_compile1d(const struct px_module *m, const struct px_func *f, stru
     if (!(o = px_isel(m, f, err)))
         return 0;
     raok = px_ra(o, err);
+    if (raok && px_isel_lsused && px_nlocal(o) > 8 && !getenv("PX_LS_LOOPM") && !getenv("PX_LS_MARGIN") && !getenv("PX_LOOPMGUARD_OFF")) {
+        /* (the list order without its margin in loops (2e525cf) spills where the registers were already short: in
+           nwc's corpus 55 modules gained local accesses, from 7 to 131 in two 864-product kernels. Where this
+           order has more than 8, it is made again with the margin, and that one is taken if it has more than 8
+           fewer. PX_LOOPMGUARD_OFF) */
+        struct px_mfunc *o2;
+        const char *e2 = 0;
+        int n0 = px_nlocal(o);
+        px_isel_loopm0 = 0;
+        o2 = px_isel(m, f, &e2);
+        if (o2 && px_ra(o2, &e2) && px_nlocal(o2) + 8 < n0) {
+            if (getenv("PX_LSLOG")) fprintf(stderr, "px: %s: no loop margin spills (%d local accesses, with it %d): the margin\n", f->name, n0, px_nlocal(o2));
+            px_mfree(o);
+            o = o2;
+        } else {
+            if (o2) px_mfree(o2);
+            px_isel_loopm0 = 1;
+        }
+    }
     if (!raok && getenv("PX_RETRYLOG"))
         fprintf(stderr, "px: %s: first try: %s\n", f->name, *err ? *err : "?");
     if (!raok && perf_remark_on())

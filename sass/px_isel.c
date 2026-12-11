@@ -162,6 +162,7 @@ static int ls_margin(const struct px_func *f)
     return getenv("PX_LS_MARGIN") ? atoi(getenv("PX_LS_MARGIN")) : !getenv("PX_NOLSFP8") && px_isel_fp8mma(f) && f->minnctapersm > 1 ? 0 : 16;
 }
 int px_isel_nols;   /* the list scheduler (PX_SCHEDV=4) is not used: its order did not fit the registers */
+int px_isel_loopm0 = 1; /* 1: no list order margin in loops (2e525cf); 0: as elsewhere (px_compile, where that spilled) */
 int px_isel_lsrmax; /* >0: the list scheduler keeps at most this many alive (px_compile: occupancy) */
 int px_isel_lsused; /* it was used for a stretch of the last function selected */
 int px_isel_noweb;
@@ -7424,7 +7425,7 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                trades spills for distance. Not in straight code: the unrolled 32x32 dconvs went from 126 to 80
                registers and spilled 3-8% slower. PX_LS_LOOPM=n: the margin in loops, -1: as elsewhere) */
             lm = ls_margin(o->f);
-            if (inlp[a] && !getenv("PX_LS_MARGIN") && (!getenv("PX_LS_LOOPM") || atoi(getenv("PX_LS_LOOPM")) >= 0))
+            if (inlp[a] && px_isel_loopm0 && !getenv("PX_LS_MARGIN") && (!getenv("PX_LS_LOOPM") || atoi(getenv("PX_LS_LOOPM")) >= 0))
                 lm = getenv("PX_LS_LOOPM") ? atoi(getenv("PX_LS_LOOPM")) : 0;
             rlim = px_ra_limit(o->f) - lm;
             if (px_isel_lsrmax > 0 && rlim > px_isel_lsrmax - lm)

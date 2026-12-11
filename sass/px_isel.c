@@ -8868,6 +8868,84 @@ static void cl_minmax(struct px_mfunc *o)
     free(dpos);
 }
 
+/* A load or store of shared memory by an address that is another register times four - "SHF.L.U32 a, x, 0x2"
+   (through a copy, as an "add of the window's base" of 0 leaves) - addresses by x scaled: [x.X4], as ptxas has it
+   (sm_8x; a pointer chase on the A4000 waited 43 clocks a step for ptxas's 23). x, the shift and the copy written
+   once; the shift and the copy go when nothing else reads them (PX_NOLDSX4; PX_LDSX4LOG). */
+static void cl_ldsx4(struct px_mfunc *o)
+{
+    int ni = o->ni, nv = o->nv, i, k, n = 0, ngone = 0, *nd, *di, *nrd;
+    if (getenv("PX_NOLDSX4") || !SASS_SM8X || ni < 2)
+        return;
+    nd = (int *)calloc(((size_t)nv + 1) * 3, sizeof(int));
+    di = nd + nv + 1, nrd = di + nv + 1;
+    for (i = 0; i < ni; i++)
+        for (k = 0; k < o->i[i].nop; k++)
+            if (o->i[i].op[k].def)
+                nd[o->i[i].op[k].v] += o->i[i].guard >= 0 || o->i[i].op[k].half || o->i[i].op[k].def != 1 ? 2 : 1, di[o->i[i].op[k].v] = i;
+    for (i = 0; i < ni; i++) {
+        struct px_minsn *mi = &o->i[i];
+        char *b = !strncmp(mi->text, "LDS", 3) || !strncmp(mi->text, "STS", 3) ? strstr(mi->text, "[\1") : 0;
+        int q, a, x;
+        const struct px_minsn *d;
+        if (!b || b[2] < '0' || b[2] >= '0' + mi->nop || (b[3] != ']' && b[3] != '+') || strncmp(mi->text + 3, ".U8", 3) == 0)
+            continue;
+        q = b[2] - '0';
+        a = mi->op[q].v;
+        if (mi->op[q].def || mi->op[q].half || nd[a] != 1)
+            continue;
+        d = &o->i[di[a]];
+        if (d->nop == 2 && d->guard < 0 && !d->op[1].half && (!strcmp(d->text, "IADD \1" "0, \1" "1, RZ") || !strcmp(d->text, "MOV \1" "0, \1" "1")) && nd[d->op[1].v] == 1)
+            d = &o->i[di[d->op[1].v]];
+        if (d->nop != 2 || d->guard >= 0 || d->op[1].half || (strcmp(d->text, "SHF.L.U32 \1" "0, \1" "1, 0x2, RZ") && strcmp(d->text, "IMAD.SHL.U32 \1" "0, \1" "1, 0x4, RZ")))
+            continue;
+        x = d->op[1].v;
+        if (nd[x] != 1 || o->vkind[x] == PX_R_PRED)
+            continue;
+        {
+            char tail[PX_MTEXT];
+            if (strlen(mi->text) + 4 >= PX_MTEXT)
+                continue;
+            strcpy(tail, b + 3);
+            memcpy(b + 3, ".X4", 3);
+            memcpy(b + 6, tail, strlen(tail) + 1);
+        }
+        mi->op[q].v = x;
+        n++;
+    }
+    /* the shifts and copies nothing reads now: gone */
+    if (n) {
+        for (i = 0; i < ni; i++) {
+            if (o->i[i].guard >= 0)
+                nrd[o->i[i].guard]++;
+            for (k = 0; k < o->i[i].nop; k++)
+                if (!o->i[i].op[k].def)
+                    nrd[o->i[i].op[k].v]++;
+        }
+        for (k = 0; k < 2; k++) /* (the copies first: then the shifts they read) */
+            for (i = ni; i-- > 0;) {
+                struct px_minsn *mi = &o->i[i];
+                if (mi->nop == 2 && mi->guard < 0 && mi->label < 0 && mi->op[0].def == 1 && nd[mi->op[0].v] == 1 && !nrd[mi->op[0].v] &&
+                    (!strcmp(mi->text, "IADD \1" "0, \1" "1, RZ") || !strcmp(mi->text, "MOV \1" "0, \1" "1") || !strcmp(mi->text, "SHF.L.U32 \1" "0, \1" "1, 0x2, RZ") ||
+                     !strcmp(mi->text, "IMAD.SHL.U32 \1" "0, \1" "1, 0x4, RZ"))) {
+                    nrd[mi->op[1].v]--;
+                    mi->text[0] = 0;
+                    mi->nop = 0;
+                    ngone++;
+                }
+            }
+        if (ngone) {
+            for (i = 0, k = 0; i < ni; i++)
+                if (o->i[i].text[0] || o->i[i].label >= 0)
+                    o->i[k++] = o->i[i];
+            o->ni = k;
+        }
+    }
+    if (getenv("PX_LDSX4LOG"))
+        fprintf(stderr, "ldsx4: %d accesses of shared memory by a register scaled (%d instructions gone)\n", n, ngone);
+    free(nd);
+}
+
 static void cl_selfold(struct px_mfunc *o)
 {
     int ni = o->ni, nv = o->nv, i, j, k, q, n = 0, nb_ = 0, round, wayb = getenv("PX_SELFOLDB") ? atoi(getenv("PX_SELFOLDB")) : 1;
@@ -11902,6 +11980,7 @@ static void cleanup(struct px_mfunc *o)
         cl_gvn(o); /* (again: the arms if-conversion took in are one block with what was around them now) */
     cl_selfold(o);
     cl_minmax(o);
+    cl_ldsx4(o);
     cl_lop3(o); /* (after cl_fold: an OR of a shifted value is LEA there, one instruction too) */
     cl_fabs(o);
     cl_rzprop(o);

@@ -8743,6 +8743,41 @@ static void cl_gvn(struct px_mfunc *o)
     free(pk);
 }
 
+/* Is half h of register v read after instruction i - by name, or whole by a 64-bit instruction - before an
+   instruction of the block writes it (unguarded, not by parts)? The block's end: what cleanup's liveness says
+   (the caller's). For the low half's write that takes back its mark: cleanup's units count a write of a half by
+   an instruction that is not plain() as no write ("MUFU.RCP64H Vh" after "MOV V, x" in a double's division), and
+   the mark would go for nothing there (11% of cached kernels' cubins changed, none for a read). */
+static int cl_op64(const struct px_minsn *mi)
+{
+    char m[40];
+    int n = 0;
+    const char *p = mi->text;
+    while (*p && *p != ' ' && n < 39)
+        m[n++] = *p++;
+    m[n] = 0;
+    return strstr(m, "64") || strstr(m, "WIDE") || strstr(m, "128") || strstr(m, "MMA") || strstr(m, "LDSM") || m[0] == 'D' ||
+           !strncmp(m, "CS2R", 4);
+}
+
+static int cl_halfread(const struct px_mfunc *o, const int *blk, int i, int ni, int v, int h)
+{
+    int j, q;
+    for (j = i + 1; j < ni && blk[j] == blk[i]; j++) {
+        const struct px_minsn *m = &o->i[j];
+        int w64 = cl_op64(m), wr = 0;
+        for (q = 0; q < m->nop; q++)
+            if (m->op[q].v == v && !m->op[q].def && (m->op[q].half == h || w64))
+                return 1;
+        for (q = 0; q < m->nop; q++)
+            if (m->op[q].v == v && m->op[q].def && m->op[q].def != 3 && m->guard < 0 && (m->op[q].half == h || (w64 && !m->op[q].half)))
+                wr = 1;
+        if (wr)
+            return 0;
+    }
+    return 1;
+}
+
 #define CL_NAV 1024
 /* "t = a + b; d = SEL(t, a, P)" is "@P a = a + b" with a for d everywhere after, as ptxas has the two
    corrections of a division and its sign: one instruction for two and one register for three. For any
@@ -11843,8 +11878,15 @@ static void cleanup(struct px_mfunc *o)
                                 r_ = 1; \
                         if (!r_ && !l_) \
                             mi->op[k].def = 2; \
-                        else if (l_ && mi->op[k].def == 2 && !strstr(mi->text, "64") && !strstr(mi->text, "WIDE")) \
+                        else if (l_ && mi->op[k].def == 2 && !strstr(mi->text, "64") && !strstr(mi->text, "WIDE") && \
+                                 cl_halfread(o, blk, i, ni, mi->op[k].v, !mi->op[k].half)) { \
                             mi->op[k].def = 1; /* (a write of 32 bits: a wider one has both halves) */ \
+                            if (getenv("PX_HALFLOG")) { \
+                                char b_[PX_MTEXT + 80]; \
+                                px_mprint(o, mi, b_); \
+                                fprintf(stderr, "half: %d: the mark is taken back: %s\n", i, b_); \
+                            } \
+                        } \
                     } \
         } else if (del) { \
             for (k = 0; k < mi->nop && dead; k++) \

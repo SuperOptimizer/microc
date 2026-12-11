@@ -11653,6 +11653,94 @@ static void cl_fabs(struct px_mfunc *o)
     free(ndef), free(dix), free(nuse), free(fake);
 }
 
+/* The same computation again in a straight line is not made again (PX_NOLVN: is): an instruction that only computes
+   (plain()), without a guard, into one register of 32 bits that nothing else writes (not a predicate, nor a member
+   of a pack), is the same as an earlier one up to PX_LVNMAX (200) before it in its block with the same text and the
+   same registers when nothing between writes those - cl_gvn asks that each be written once in the whole function, so
+   a loop's running offset keeps attention's bounds as two IADD3 of the same each (the row + 64 + the tile's offset)
+   and two ISETP of those. PX_LVNLOG: how many. */
+static void cl_lvn(struct px_mfunc *o)
+{
+    int ni = o->ni, nv = o->nv, i, j, k, n = 0, far = getenv("PX_LVNMAX") ? atoi(getenv("PX_LVNMAX")) : 200;
+    int pfar = getenv("PX_LVNP") ? atoi(getenv("PX_LVNP")) : 0; /* (a predicate: only this near) */
+    int *ndef, *rep;
+    unsigned char *pk;
+    if (getenv("PX_NOLVN") || px_isel_safe || ni < 2)
+        return;
+    ndef = (int *)calloc((size_t)(nv + 1) * 2, sizeof(int));
+    rep = ndef + nv + 1;
+    pk = (unsigned char *)calloc((size_t)nv + 1, 1);
+    for (i = 0; i < o->npack; i++) {
+        pk[o->pack[i].g] = 1;
+        for (k = 0; k < o->pack[i].n; k++)
+            pk[o->pack[i].v[k]] = 1;
+    }
+    for (i = 0; i <= nv; i++)
+        rep[i] = i;
+    for (i = 0; i < ni; i++)
+        for (k = 0; k < o->i[i].nop; k++)
+            if (o->i[i].op[k].def) {
+                ndef[o->i[i].op[k].v]++;
+                if (o->i[i].op[k].half || o->i[i].op[k].def != 1 || o->i[i].guard >= 0)
+                    ndef[o->i[i].op[k].v] += 2;
+            }
+#define LV_ONE(m_) ((m_)->guard < 0 && (m_)->label < 0 && (m_)->nop >= 1 && (m_)->op[0].def == 1 && !(m_)->op[0].half && \
+                    ndef[(m_)->op[0].v] == 1 && !pk[(m_)->op[0].v] && (o->vkind[(m_)->op[0].v] != PX_R_PRED || pfar > 0) && strncmp((m_)->text, "MOV", 3) && plain(m_))
+    for (i = 1; i < ni; i++) {
+        struct px_minsn *mi = &o->i[i];
+        int ok = LV_ONE(mi);
+        for (k = 1; ok && k < mi->nop; k++)
+            ok = !mi->op[k].def;
+        if (!ok)
+            continue;
+        for (k = 1; k < mi->nop; k++)
+            mi->op[k].v = rep[mi->op[k].v];
+        for (j = i - 1; j >= 0 && j >= i - (o->vkind[mi->op[0].v] == PX_R_PRED ? pfar : far); j--) {
+            struct px_minsn *mj = &o->i[j];
+            int same, q, w = 0;
+            if (o->i[j + 1].label >= 0 || mj->target >= 0 || !strcmp(mj->text, "EXIT"))
+                break;
+            if (!mj->text[0])
+                continue;
+            same = LV_ONE(mj) && mj->nop == mi->nop && !strcmp(mj->text, mi->text);
+            for (k = 1; same && k < mi->nop; k++)
+                same = !mj->op[k].def && rep[mj->op[k].v] == mi->op[k].v && mj->op[k].half == mi->op[k].half;
+            if (same) {
+                rep[mi->op[0].v] = mj->op[0].v;
+                mi->text[0] = 0;
+                mi->nop = 0;
+                n++;
+                break;
+            }
+            for (q = 0; q < mj->nop && !w; q++)
+                if (mj->op[q].def)
+                    for (k = 1; k < mi->nop && !w; k++)
+                        w = mj->op[q].v == mi->op[k].v;
+            if (w)
+                break;
+        }
+    }
+#undef LV_ONE
+    if (n) {
+        for (i = 0; i < ni; i++) {
+            struct px_minsn *mi = &o->i[i];
+            for (k = 0; k < mi->nop; k++)
+                if (!mi->op[k].def)
+                    mi->op[k].v = rep[mi->op[k].v];
+            if (mi->guard >= 0)
+                mi->guard = rep[mi->guard];
+        }
+        for (i = 0, k = 0; i < ni; i++)
+            if (o->i[i].text[0] || o->i[i].label >= 0 || o->i[i].target >= 0)
+                o->i[k++] = o->i[i];
+        o->ni = k;
+    }
+    if (getenv("PX_LVNLOG"))
+        fprintf(stderr, "lvn: %d computations made again in a straight line are not\n", n);
+    free(ndef);
+    free(pk);
+}
+
 static void cl_rzprop(struct px_mfunc *o);
 static void cl_widen(struct px_mfunc *o);
 /* Loop invariants made again where they are read (ptxas's way): a value computed from constants alone - the kernel's
@@ -12889,6 +12977,7 @@ static void cleanup(struct px_mfunc *o)
     o->ni = ni = j;
     if (!getenv("PX_NOGVN2"))
         cl_gvn(o); /* (again: the arms if-conversion took in are one block with what was around them now) */
+    cl_lvn(o);
     cl_selfold(o);
     cl_minmax(o);
     cl_ldsx4(o);
@@ -12904,6 +12993,7 @@ static void cleanup(struct px_mfunc *o)
         int nv0 = o->nv;
         cl_sinkinv(o);
         cl_iadd3(o);
+        cl_lvn(o); /* (again: IADD3 that were two IADD each are the same now) */
         if (o->nv != nv0) {
             c.ub = (int *)realloc(c.ub, (size_t)(o->nv + 1) * sizeof(int));
             c.nu = 0;

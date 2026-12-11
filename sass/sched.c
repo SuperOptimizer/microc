@@ -1411,12 +1411,24 @@ static int reuse_field(const struct sass_class *c, int slot)
     const char *p;
     sprintf(pat, "{r%d?", slot);
     p = strstr(c->fmt, pat);
-    if (!p || p == c->fmt || p[-1] != '}') return -1;
-    for (p -= 2; p > c->fmt && *p >= '0' && *p <= '9'; p--) {}
-    if (*p != '{') return -1;
+    if (!p) return -1;
     {
-        int k = atoi(p + 1);
-        return k < c->nf && c->f[k].kind == SASS_K_REG ? k : -1;
+        /* (the operand's plain "{N}" field: the last one between the operand's start - a ',' or ' ' outside braces -
+           and the flag, past conditional groups such as "{7?|}") */
+        const char *q, *st = c->fmt;
+        int depth = 0, k = -1;
+        for (q = c->fmt; q < p; q++) {
+            if (*q == '{') depth++;
+            else if (*q == '}') depth--;
+            else if (!depth && (*q == ',' || *q == ' ')) st = q + 1;
+        }
+        for (q = st; q < p; q++)
+            if (q[0] == '{' && q[1] >= '0' && q[1] <= '9') {
+                const char *e = q + 1;
+                while (*e >= '0' && *e <= '9') e++;
+                if (*e == '}') k = atoi(q + 1);
+            }
+        return k >= 0 && k < c->nf && c->f[k].kind == SASS_K_REG ? k : -1;
     }
 }
 

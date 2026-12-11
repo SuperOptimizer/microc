@@ -580,9 +580,29 @@ static long param_off(struct is *s, const char *name, long *size)
     return -1;
 }
 
-/* Where a .shared variable stands in the block's shared memory, or -1: the variables in the order they are
-   declared, each at a multiple of its alignment, from 0x400 on (what ptxas reserves below: the value of its
-   symbol .nv.reservedSmem.cap; confirmed on one module of two variables only). */
+/* Whether kernel k has the module's shared variable v: k names it, or a function that is not a kernel does
+   (what calls what is not followed: such a function's variables are every kernel's). As ptxas: a kernel's shared
+   memory is what it uses, not the whole module's - nwc's GEMM modules hold two kernels of 30 KB each, and each
+   was given 61 KB, one block on an SM where ptxas has three. PX_SHALL: every kernel all of them (as before). */
+int px_shared_used(const struct px_module *m, const struct px_func *k, const struct px_var *v)
+{
+    int i, j;
+    if (getenv("PX_SHALL") || strstr(v->space, ".extern"))
+        return 1;
+    for (i = 0; i < m->nfn; i++) {
+        const struct px_func *g = &m->fn[i];
+        if (g->entry && strcmp(g->name, k->name))
+            continue;
+        for (j = 0; j < g->nop; j++)
+            if ((g->op[j].kind == PX_O_SYM || g->op[j].kind == PX_O_MEM) && g->op[j].sym && !strcmp(g->op[j].sym, v->name))
+                return 1;
+    }
+    return 0;
+}
+
+/* Where a .shared variable stands in the block's shared memory, or -1: the variables the kernel uses
+   (px_shared_used) in the order they are declared, each at a multiple of its alignment, from 0x400 on (what ptxas
+   reserves below: the value of its symbol .nv.reservedSmem.cap; confirmed on one module of two variables only). */
 static long shared_off(struct is *s, const char *name)
 {
     long off = 0, found = -1, fal = 1;
@@ -591,7 +611,7 @@ static long shared_off(struct is *s, const char *name)
         const struct px_var *v = &s->m->var[i];
         long esz = strstr(v->type, "64") ? 8 : strstr(v->type, "32") ? 4 : strstr(v->type, "16") ? 2 : 1;
         long sz = esz * (v->count ? (long)v->count : 1), al = v->align ? (long)v->align : esz;
-        if (!strstr(v->space, ".shared"))
+        if (!strstr(v->space, ".shared") || !px_shared_used(s->m, s->stack[0], v))
             continue;
         if (strstr(v->space, ".extern")) {
             /* (an array whose size the launch gives: all of them begin after the ones of known size) */
@@ -8653,11 +8673,16 @@ static void cl_cp64(struct px_mfunc *o)
 /* Registers that only hand a value on to each other by MOV become one register, and those MOVs go, when
    neither is written while the other is still to be read (a write that is the MOV between the two does not
    count: both hold the same then). That is what the front end's copies at the ends of loops and branches
-   are: the sum a loop carries in one register through all of them. Only with PX_COAL set: the fp4 wgrad
-   kernel has half the frame operations by it (728 to 376) and 5% fewer instructions, the stem kernel more of
-   both (a register made of several cannot give way in part), and neither is faster or slower. Only
-   registers of 32 bits, read and written whole; one of a vector's four may take single ones in, not another
-   of a vector. */
+   are: the sum a loop carries in one register through all of them; and a guarded vector load's registers, which
+   PTX moves into others after the branch: without this every such load of a GEMM's bf16 operand went into the
+   same two registers, and the MOV out of them waited for it before the next load could be issued - nwc's GEMMs
+   on a bf16 operand (winding's MLP at 13829x6912x480) ran at twice ptxas's time (5.27 ms against 2.44; with it
+   2.78). The fp4 wgrad kernel has half the frame operations by it (728 to 376) and 5% fewer instructions, the
+   stem kernel more of both (a register made of several cannot give way in part), and neither is faster or
+   slower. PX_NOCOAL: not done. Only registers of 32 bits, read and written whole; one of a vector's four may
+   take single ones in, not another of a vector. */
+int px_isel_nocoal, px_isel_ncoal; /* (px_cc.c's: none made one; how many were) */
+
 static void cl_coalesce(struct px_mfunc *o)
 {
     int ni = o->ni, nv = o->nv, nb = 0, nc = 0, i, k, b, ch, nm = 0;
@@ -8665,7 +8690,7 @@ static void cl_coalesce(struct px_mfunc *o)
     unsigned char *bad, *pk;
     unsigned long *in, *out, *live, *row, *mem;
     size_t W;
-    if (!getenv("PX_COAL") || ni < 3)
+    if (getenv("PX_NOCOAL") || px_isel_nocoal || ni < 3)
         return;
     cid = (int *)malloc((size_t)(nv + 1) * sizeof(int));
     bad = (unsigned char *)calloc((size_t)2 * nv + 2, 1);
@@ -8886,6 +8911,7 @@ static void cl_coalesce(struct px_mfunc *o)
                 o->i[k++] = o->i[i];
         o->ni = k;
     }
+    px_isel_ncoal += nm;
     if (getenv("PX_COALLOG"))
         fprintf(stderr, "coalesce: %d registers in copies, %d made one with another\n", nc, nm);
 #undef CO_COPY

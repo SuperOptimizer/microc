@@ -335,9 +335,9 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
                 for (j = 0; j < mod[t]->nvar; j++) {
                     const struct px_var *v = &mod[t]->var[j];
                     long sz = type_size(v->type) * (v->count ? (long)v->count : 1), al = v->align ? (long)v->align : type_size(v->type);
-                    anysh = 1;
-                    if (!strstr(v->space, ".shared"))
+                    if (!strstr(v->space, ".shared") || !px_shared_used(mod[t], f, v))
                         continue;
+                    anysh = 1;
                     if (al > k[nk].shal)
                         k[nk].shal = al;
                     if (strstr(v->space, ".extern")) {

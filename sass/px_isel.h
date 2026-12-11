@@ -68,6 +68,7 @@ extern int px_isel_safe;
 extern int px_isel_nopweb;
 extern int px_isel_noldhoist; /* 1: cl_reorder does not hoist global loads (px_compile's try where the registers did not suffice) */ /* 1: one predicate register for all conditions, as PTX has it (see cl_pweb) */
 extern int px_isel_nols, px_isel_lsused, px_isel_lsrmax;
+extern int px_isel_nocoal, px_isel_ncoal; /* cl_coalesce: not done; registers it made one (summed) */
 int px_isel_schedv(const struct px_func *f); /* the order cl_reorder makes (PX_SCHEDV) */
 int px_isel_ffma(const struct px_func *f);   /* an f32 multiply-add product from shared memory (list order, stretches over the limit in order 3) */
 /* whether conditions get registers of their own (cl_pweb): by default since 2026-12-07 (nwc's weight gradient kernel:
@@ -87,6 +88,8 @@ extern void (*px_isel_survey)(const struct px_func *f, const struct px_stmt *st,
 
 /* 0 and *err (a static buffer naming the statement) when something is not selected yet. */
 struct px_mfunc *px_isel(const struct px_module *m, const struct px_func *f, const char **err);
+/* whether kernel k uses the module's shared variable v (its shared memory holds only those) */
+int px_shared_used(const struct px_module *m, const struct px_func *k, const struct px_var *v);
 void px_mfree(struct px_mfunc *o);
 /* An instruction as text with virtual register names (V12, V12h, VP3) and "L<statement>" for a branch target;
    b must hold PX_MTEXT + 80 bytes. */

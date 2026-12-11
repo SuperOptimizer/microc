@@ -11676,7 +11676,8 @@ static void cl_fabs(struct px_mfunc *o)
     free(ndef), free(dix), free(nuse), free(fake);
 }
 
-/* The same computation again in a straight line is not made again (PX_NOLVN: is): an instruction that only computes
+/* The same computation again in a straight line is not made again (only with PX_LVN=1: in the corpus it
+   took small kernels from 8 to 43 loads from the stack - a8cd9d44b3b91595 - even within 8 instructions): an instruction that only computes
    (plain()), without a guard, into one register of 32 bits that nothing else writes (not a predicate, nor a member
    of a pack), is the same as an earlier one up to PX_LVNMAX (200) before it in its block with the same text and the
    same registers when nothing between writes those - cl_gvn asks that each be written once in the whole function, so
@@ -11688,7 +11689,7 @@ static void cl_lvn(struct px_mfunc *o)
     int pfar = getenv("PX_LVNP") ? atoi(getenv("PX_LVNP")) : 0; /* (a predicate: only this near) */
     int *ndef, *rep;
     unsigned char *pk;
-    if (getenv("PX_NOLVN") || px_isel_safe || ni < 2)
+    if (!getenv("PX_LVN") || px_isel_safe || ni < 2)
         return;
     ndef = (int *)calloc((size_t)(nv + 1) * 2, sizeof(int));
     rep = ndef + nv + 1;

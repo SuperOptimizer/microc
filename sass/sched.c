@@ -535,6 +535,7 @@ static void grp_init(void)
 /* of each key: the largest gap the table has from it to a reader or second writer, and to a writer of
    what it reads; whether it is a matrix product */
 static unsigned char *kmax, *kamax, *kmma;
+static int *ktwin; /* a product that adds to RZ: the key of the same product adding to a register, else itself */
 
 static void kmax_init(void)
 {
@@ -548,6 +549,25 @@ static void kmax_init(void)
         const struct ss_pair *p = &ss_tab_pairs[q];
         unsigned char *m = (p->type & 3) == SS_T_A ? kamax : kmax;
         if (p->gap > m[p->p]) m[p->p] = p->gap;
+    }
+    /* A matrix product that adds to RZ takes as long as the one that adds to a register, but ptxas's code
+       the table was read from has no reader of one seen (it starts a chain that only the products after it
+       read): without its twin's times it was not counted and drained, a read barrier each and the next one
+       waiting for it (qcf1c's attention, own SASS: forward 11.5 -> 12.9 ms when its first products of a
+       tile added to RZ). */
+    ktwin = (int *)malloc(((size_t)ss_tab_nkeys + 1) * sizeof *ktwin);
+    for (i = 0; i <= ss_tab_nkeys; i++) ktwin[i] = i;
+    for (i = 0; i < ss_tab_nkeys && !getenv("SASS_SCHED_NOMMATWIN"); i++) {
+        const char *n = ss_tab_keys[i].name;
+        size_t l = strlen(n);
+        int k;
+        if (!kmma[i] || l < 4 || strcmp(n + l - 4, ", RZ")) continue;
+        for (k = 0; k < ss_tab_nkeys; k++)
+            if (kmma[k] && strlen(ss_tab_keys[k].name) == l - 1 && !strncmp(ss_tab_keys[k].name, n, l - 1) && ss_tab_keys[k].name[l - 2] == 'R') break;
+        if (k == ss_tab_nkeys) continue;
+        ktwin[i] = k;
+        if (!kmax[i]) kmax[i] = kmax[k];
+        if (kamax[i] < kamax[k]) kamax[i] = kamax[k];
     }
 }
 
@@ -1306,7 +1326,7 @@ static int mma_dep(int pk, int rk, int pos)
 {
     static int md = -1;
     if (md < 0) md = getenv("SASS_SCHED_MMADEP") ? atoi(getenv("SASS_SCHED_MMADEP")) : 29;
-    if (!md || pk < 0 || pk != rk || pos != 64 || !strstr(ss_tab_keys[pk].name, "HMMA.16816.F32")) return -1;
+    if (!md || pk < 0 || rk < 0 || !ktwin || ktwin[pk] != ktwin[rk] || pos != 64 || !strstr(ss_tab_keys[pk].name, "HMMA.16816.F32")) return -1;
     return md;
 }
 

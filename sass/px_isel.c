@@ -9703,7 +9703,7 @@ static void cl_selfold(struct px_mfunc *o)
    the address go with cleanup's dead ones. PX_NOCADDR; PX_CADDRLOG. */
 static void cl_addr(struct px_mfunc *o)
 {
-    int ni = o->ni, nv = o->nv, i, k, n = 0, epoch = 1;
+    int ni = o->ni, nv = o->nv, i, k, n = 0, epoch = 1, nocsm = getenv("PX_NOCADDRSM") != 0;
     int *se, *sroot, *sver, *ver, *fake, *keep = o->phys;
     unsigned long *soff;
     unsigned char *g64;
@@ -9731,8 +9731,10 @@ static void cl_addr(struct px_mfunc *o)
            end writes "add.s64 %rd116, %rd115, 55296" for each of the four weight fragments of nwc's conv
            forward kernel and its 27 taps, 192 IADD.64 where ptxas has [R+0xd800]. PX_NOCADDRG) */
         glb = br && (!strncmp(mi->text, "LDG.", 4) || !strncmp(mi->text, "STG.", 4)) && !strncmp(br + 3, ".64", 3) && !getenv("PX_NOCADDRG");
+        /* (and LDSM's: nwc's attention backward kernel added 0x7000, 0x7700, ... to one base for each matrix load,
+           179 million IADD more than ptxas's [R+0x7000] in a winding train step's 36 launches. PX_NOCADDRSM) */
         if (br && (ldc || glb || !strncmp(mi->text, "LDS", 3) || !strncmp(mi->text, "STS", 3) || (!strncmp(mi->text, "LDGSTS", 6) && !getenv("PX_NOCADDRGS"))) &&
-            strncmp(mi->text, "LDSM", 4)) {
+            (strncmp(mi->text, "LDSM", 4) || !nocsm)) {
             char *end = br + 3 + (glb ? 3 : 0), line[PX_MTEXT + 80], tail[PX_MTEXT], nt[2 * PX_MTEXT + 64];
             const char *er;
             struct sass_insn si;

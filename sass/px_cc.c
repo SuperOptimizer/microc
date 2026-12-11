@@ -122,7 +122,58 @@ static int px_fasttight(void)
     return v;
 }
 
+static int px_cc_forcesv = -1; /* px_compile1's: the order px_isel makes for this whole making (px_isel_forcesv) */
+
+/* the loads and stores of the frame in c */
+static int px_codelocal(const struct px_code *c)
+{
+    int j, n = 0;
+    for (j = 0; j < c->n; j++)
+        n += c->in[j].cls >= 0 && (!strncmp(sass_classes[c->in[j].cls].name, "LDL", 3) || !strncmp(sass_classes[c->in[j].cls].name, "STL", 3));
+    return n;
+}
+
+static int px_compile1p(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err);
+
+/* Where what px_compile1p made reads or writes the frame, the kernel is made in the PTX's order (PX_SCHEDV=0) and
+   in order 1 as well, and the one px_pickcost weighs least is kept: the orders that move loads up (3) or schedule
+   lists (4) keep more alive at once. winding's Winograd bf16 dconv q44b6c1415ef18e5a: order 4 126 registers and
+   131 loads / 71 stores of the frame, order 0 102 and none (ptxas 128, 15 loads); its bf16 dgrad 116 loads in
+   order 4, 3 in order 1. PX_NOSVTRY: not; not under PX_SCHEDV. */
 static int px_compile1(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err)
+{
+    struct px_code c2;
+    const char *e2 = 0;
+    int r, r2, sv, nl, ldl, s2r;
+    double k1, k2, wfr;
+    r = px_compile1p(m, f, out, err);
+    if (!r || getenv("PX_SCHEDV") || getenv("PX_NOSVTRY") || !(nl = px_codelocal(out)))
+        return r;
+    k1 = px_pickcost(f, out);
+    ldl = cc_ldl, s2r = cc_s2r, wfr = cc_wfr; /* (what the callers ask of the one kept) */
+    for (sv = 0; sv <= 1; sv++) {
+        px_cc_forcesv = sv;
+        r2 = px_compile1c(m, f, &c2, &e2);
+        px_cc_forcesv = -1;
+        if (!r2)
+            continue;
+        k2 = px_pickcost(f, &c2);
+        if (getenv("PX_LSLOG"))
+            fprintf(stderr, "px: %s: frame operations %d: weighed %.0f (%d registers); order %d: %.0f (%d registers, %d frame operations)\n",
+                    f->name, nl, k1, out->nregs, sv, k2, c2.nregs, px_codelocal(&c2));
+        if (k2 < k1) {
+            px_code_free(out);
+            *out = c2;
+            k1 = k2;
+            ldl = cc_ldl, s2r = cc_s2r, wfr = cc_wfr;
+        } else
+            px_code_free(&c2);
+    }
+    cc_ldl = ldl, cc_s2r = s2r, cc_wfr = wfr;
+    return r;
+}
+
+static int px_compile1p(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err)
 {
     struct px_code c3;
     const char *err3 = 0;
@@ -193,7 +244,7 @@ static int px_compile1d(const struct px_module *m, const struct px_func *f, stru
 static int px_compile1b(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err)
 {
     int r;
-    px_isel_forcesv = -1;
+    px_isel_forcesv = px_cc_forcesv;
     r = px_compile1d(m, f, out, err);
     px_isel_forcesv = -1; /* (the order the one-block-more loop may have taken: for this making only) */
     return r;

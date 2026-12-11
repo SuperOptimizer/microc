@@ -1213,6 +1213,20 @@ static const struct px_stmt *line_def(const struct px_func *f, const struct px_s
     }
     return 0;
 }
+/* operand k of st is the f32 1.0: written out, or a register a "mov.f32 r, 0f3F800000" wrote, unguarded */
+static int f32_one(struct is *s, const struct px_stmt *st, int k)
+{
+    const struct px_opnd *a = arg(s, st, k), *q0;
+    const struct px_stmt *d;
+    if (!a)
+        return 0;
+    if (a->kind == PX_O_FIMM)
+        return a->w == 4 && (unsigned)a->v == 0x3f800000u;
+    if (a->kind != PX_O_REG || a->reg2 >= 0 || !(d = line_def(s->f, st, a->reg)) || d->guard || strcmp(d->name, "mov.f32") || d->nop != 2)
+        return 0;
+    q0 = &s->f->op[d->op0];
+    return q0[1].kind == PX_O_FIMM && q0[1].w == 4 && (unsigned)q0[1].v == 0x3f800000u;
+}
 
 /* How often a register stands in the function's statements, written or read or as a guard. */
 static const struct px_func *ru_f;
@@ -2437,6 +2451,19 @@ static void sel(struct is *s, const struct px_stmt *st)
             if (op[0] == 's')
                 b.imm ^= 0x80000000UL;
             sprintf(fmt, "%s%s%s @0, $1, $2", op[0] == 'm' ? "FMUL" : "FADD", ftz ? ".FTZ" : "", rnd);
+            /* (a product of a negation and a constant: of what was negated and the constant with the other sign -
+               "neg.f32 t, y; mul.f32 r, t, c", the SiLU's exp(-y) of nwc's GN+SiLU staging; the negation was an
+               FADD of its own, 76 in the loop of the bf16 dconv 48x48. PX_NONEGMUL) */
+            if (op[0] == 'm' && !getenv("PX_NONEGMUL") && arg(s, st, ka) && arg(s, st, ka)->kind == PX_O_REG && arg(s, st, ka)->reg2 < 0) {
+                const struct px_stmt *d = line_def(s->f, st, arg(s, st, ka)->reg);
+                const struct px_opnd *q0 = d ? &s->f->op[d->op0] : 0;
+                if (d && !d->guard && !strcmp(d->name, "neg.f32") && d->nop == 2 && q0[1].kind == PX_O_REG && q0[1].reg2 < 0 &&
+                    line_def(s->f, st, q0[1].reg) == line_def(s->f, d, q0[1].reg)) {
+                    b.imm ^= 0x80000000UL;
+                    E(s, fmt, 3, V(s, st, 0), VR(s, d, 1, PX_R_F32), b);
+                    return;
+                }
+            }
         } else {
             b = VR(s, st, kb, PX_R_F32);
             sprintf(fmt, "%s%s%s @0, $1, %s$2", op[0] == 'm' ? "FMUL" : "FADD", ftz ? ".FTZ" : "", rnd, op[0] == 's' ? "-" : "");
@@ -2510,6 +2537,10 @@ static void sel(struct is *s, const struct px_stmt *st)
             c.f = 1.0f / c.f;
             k = I((px_u64)c.u);
             E(s, "FMUL.FTZ @0, $1, $2", 3, V(s, st, 0), VR(s, st, 1, PX_R_B32), k);
+        } else if (f32_one(s, st, 1) && !getenv("PX_NORCP1")) {
+            /* (1 / b: the reciprocal alone, as ptxas has it - it was multiplied by 1 after, an FMUL for each
+               SiLU of the GN+SiLU staging of nwc's bf16 dconv, 76 in the loop of the 48x48 one. PX_NORCP1) */
+            E(s, "MUFU.RCP @0, $1", 2, V(s, st, 0), VR(s, st, 2, PX_R_B32));
         } else {
             struct val tt = R(newv(s, PX_R_B32));
             E(s, "MUFU.RCP @0, $1", 2, tt, VR(s, st, 2, PX_R_B32));

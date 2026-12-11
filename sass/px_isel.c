@@ -75,6 +75,8 @@ struct is {
     int selmax; /* scale selectors that get a uniform register of their own; the next one is set in front of each product */
     int *fuse; /* of each statement of f: -1 a product that goes into the sums that use it, n + 1 a sum that
                   takes the product of statement n, 0 neither (fusion) */
+    int *mshl; /* of each statement: -1 a 64-bit product by a number that the shift after it takes, n + 1 that shift,
+                  the product of statement n (mshl_plan) */
 };
 
 static void body(struct is *s);
@@ -1206,6 +1208,82 @@ static int fuse_srcok(const struct px_func *f, int m, int a, const int *ndef)
     return 1;
 }
 
+/* "mul.lo.s64 t, x, C; shl.b64 d, t, k" where t is read by the shift alone is "mul.lo.s64 d, x, C << k": a product by a
+   number is two instructions (IMAD.WIDE.U32 and IMAD for the upper half) and a 64-bit shift two more (SHF.L.U32,
+   SHF.L.U64.HI) - mcc's row * width * sizeof of nwc's conv tiles, 23 of them in a winograd kernel (q44b6c1415ef18e5a),
+   where ptxas has none. The product's statement selects nothing, the shift's the product. Where t is written once and
+   read once, the product in the same straight line before the shift, x not written between, C << k below 2^31.
+   PX_NOMSHL */
+static int *mshl_plan(const struct px_func *f)
+{
+    int *pl, *ndef, *nuse, *defst, i, j, n = 0;
+    if (getenv("PX_NOMSHL") || !f->nreg)
+        return 0;
+    pl = (int *)calloc((size_t)f->nst + 1, sizeof(int));
+    ndef = (int *)calloc((size_t)f->nreg * 3 + 3, sizeof(int));
+    nuse = ndef + f->nreg + 1, defst = nuse + f->nreg + 1;
+    for (i = 0; i < f->nst; i++) {
+        const struct px_stmt *st = &f->st[i];
+        int defs = 0, nodef;
+        if (st->kind != PX_S_INSN)
+            continue;
+        nodef = !strncmp(st->name, "st", 2) || !strncmp(st->name, "br", 2) || !strncmp(st->name, "bar", 3) || !strncmp(st->name, "red", 3) ||
+                !strncmp(st->name, "cp.", 3) || !strncmp(st->name, "prefetch", 8) || !strncmp(st->name, "ret", 3) || !strncmp(st->name, "trap", 4);
+        if (st->guard && st->greg >= 0 && st->greg < f->nreg)
+            nuse[st->greg]++;
+        for (j = st->op0; j < st->op0 + st->nop; j++) {
+            const struct px_opnd *q = &f->op[j];
+            int isdef = !nodef && (j == st->op0 || defs > 0);
+            if (q->kind == PX_O_VEC || q->kind == PX_O_LIST) {
+                if (j == st->op0 && !nodef)
+                    defs = q->n + 1;
+            } else if (q->kind == PX_O_REG && q->reg >= 0 && q->reg < f->nreg) {
+                if (isdef)
+                    ndef[q->reg]++, defst[q->reg] = i;
+                else
+                    nuse[q->reg]++;
+                if (q->reg2 >= 0 && q->reg2 < f->nreg)
+                    ndef[q->reg2] += 2;
+            } else if (q->kind == PX_O_MEM && q->reg >= 0 && q->reg < f->nreg)
+                nuse[q->reg]++;
+            if (defs > 0)
+                defs--;
+        }
+    }
+    for (i = 0; i < f->nst; i++) {
+        const struct px_stmt *st = &f->st[i], *m;
+        const struct px_opnd *q = &f->op[st->op0], *mq;
+        int t, x, k, ok = 1;
+        if (st->kind != PX_S_INSN || st->guard || st->nop != 3 || strcmp(st->name, "shl.b64") || q[0].kind != PX_O_REG || q[0].reg2 >= 0 ||
+            q[1].kind != PX_O_REG || q[2].kind != PX_O_IMM || q[2].v > 31)
+            continue;
+        t = q[1].reg;
+        if (t < 0 || t >= f->nreg || ndef[t] != 1 || nuse[t] != 1 || defst[t] >= i)
+            continue;
+        m = &f->st[defst[t]], mq = &f->op[m->op0];
+        if (m->kind != PX_S_INSN || m->guard || m->nop != 3 || (strcmp(m->name, "mul.lo.s64") && strcmp(m->name, "mul.lo.u64")) || mq[0].reg2 >= 0 ||
+            mq[1].kind != PX_O_REG || mq[2].kind != PX_O_IMM || mq[2].v >= 0x7fffffffUL || (mq[2].v << q[2].v) >= 0x7fffffffUL)
+            continue;
+        x = mq[1].reg;
+        if (x == t || x == q[0].reg)
+            continue;
+        for (k = defst[t] + 1; k < i && ok; k++)
+            if (fuse_edge(&f->st[k]) || (st_occ(f, &f->st[k], x) & 1))
+                ok = 0;
+        if (!ok)
+            continue;
+        pl[defst[t]] = -1;
+        pl[i] = defst[t] + 1;
+        n++;
+    }
+    free(ndef);
+    if (!n) {
+        free(pl);
+        return 0;
+    }
+    return pl;
+}
+
 static int *fusion(const struct px_func *f)
 {
     int *fz, *ndef, *nuse, *defst, *valid, *need, *nf, i, j, again;
@@ -1671,6 +1749,21 @@ static void sel(struct is *s, const struct px_stmt *st)
     op = o.w[0];
     t = last(&o);
     ftz = has(&o, "ftz");
+    if (s->mshl && s->mshl[st - s->f->st]) {
+        /* (mshl_plan: the product goes into the shift after it) */
+        int n = s->mshl[st - s->f->st];
+        if (n > 0) {
+            const struct px_stmt *m = &s->f->st[n - 1];
+            unsigned long k = (unsigned long)V(s, m, 2).imm << V(s, st, 2).imm;
+            struct val a = VR(s, m, 1, PX_R_B64), tmp = R(newv(s, PX_R_B64));
+            sprintf(fmt, "IMAD.WIDE.U32 @0, $1, 0x%lx, RZ", k);
+            E(s, fmt, 2, tmp, a);
+            sprintf(fmt, "IMAD @0h, $1h, 0x%lx, $0h", k);
+            E(s, fmt, 2, tmp, a);
+            E(s, "MOV.64 @0, $1", 2, V(s, st, 0), tmp);
+        }
+        return;
+    }
     if (s->fuse && s->fuse[st - s->f->st]) {
         int n = s->fuse[st - s->f->st], sub, d64 = !strcmp(t, "f64"), kind = d64 ? PX_R_B64 : PX_R_F32, own;
         const struct px_stmt *m;
@@ -4499,8 +4592,9 @@ static void sel(struct is *s, const struct px_stmt *st)
 static void body(struct is *s)
 {
     const struct px_func *f = s->f;
-    int i, *fuse0 = s->fuse, *pkof0 = s->pkof, nb_body = s->nbind;
+    int i, *fuse0 = s->fuse, *pkof0 = s->pkof, *mshl0 = s->mshl, nb_body = s->nbind;
     s->fuse = fusion(f);
+    s->mshl = mshl_plan(f);
     packs(s);
     for (i = 0; i < f->nst && !s->bad; i++) {
         const struct px_stmt *st = &f->st[i];
@@ -4619,6 +4713,8 @@ static void body(struct is *s)
     }
     free(s->fuse);
     s->fuse = fuse0;
+    free(s->mshl);
+    s->mshl = mshl0;
     free(s->pkof);
     s->pkof = pkof0;
 }

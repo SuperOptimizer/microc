@@ -2,6 +2,8 @@
    Each small function's optimised IR is kept; a call to it is replaced by a
    copy of that IR, spliced into the caller's control-flow graph. */
 #include "ir.h"
+#include "../sass/remark.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -62,6 +64,10 @@ static void body_free(Body *y)
 
 static void stash_reset(void);
 
+/* -Rperf: why a function of the unit was not kept for inlining (remark_ir.c names it at the calls in loops) */
+static char **why_not;
+static u32 nwhy_not;
+
 void inline_reset(void)
 {
     u32 k;
@@ -71,6 +77,11 @@ void inline_reset(void)
     free(bodies);
     bodies = 0;
     nbodies = 0;
+    for (k = 0; k < nwhy_not; k++)
+        free(why_not[k]);
+    free(why_not);
+    why_not = 0;
+    nwhy_not = 0;
     stash_reset();
 }
 
@@ -139,13 +150,46 @@ int inline_saved(u32 sym)
 }
 
 /* Remembers f's body if it is small and simple enough to inline. */
+
+static void not_kept(u32 sym, const char *fmt, u32 a, u32 b)
+{
+    char t[200];
+    if (!perf_remark_on())
+        return;
+    if (sym >= nwhy_not) {
+        u32 n = nwhy_not ? nwhy_not : 256;
+        while (n <= sym)
+            n *= 2;
+        why_not = (char **)xrealloc(why_not, n * sizeof(char *));
+        memset(why_not + nwhy_not, 0, (n - nwhy_not) * sizeof(char *));
+        nwhy_not = n;
+    }
+    sprintf(t, fmt, (unsigned long)a, (unsigned long)b);
+    free(why_not[sym]);
+    why_not[sym] = (char *)xmalloc(strlen(t) + 1);
+    strcpy(why_not[sym], t);
+}
+
+void inline_note(u32 sym, const char *why)
+{
+    not_kept(sym, why, 0, 0);
+}
+
+const char *inline_why_not(u32 sym)
+{
+    return sym < nwhy_not ? why_not[sym] : 0;
+}
+
 void inline_save(Func *f)
 {
     u32 b, v, count = 0, live = 0;
     Body *y;
 
-    if (f->variadic || f->blk[1].npreds || opt_inline_mode == 2)
+    if (f->variadic || f->blk[1].npreds || opt_inline_mode == 2) {
+        not_kept(f->sym, f->variadic ? "it is variadic" : opt_inline_mode == 2 ? "it is declared noinline" :
+                 "its first block is a loop's head", 0, 0);
         return;
+    }
     for (b = 1; b < f->nblk; b++) {
         Block *bb = &f->blk[b];
         if (bb->term == TERM_NONE)
@@ -156,16 +200,22 @@ void inline_save(Func *f)
         for (v = bb->first; v; v = f->ins[v].next) {
             Ins *i = &f->ins[v];
             count++;
-            if (i->op == OP_VASTART)
+            if (i->op == OP_VASTART) {
+                not_kept(f->sym, "it is variadic", 0, 0);
                 return;
-            if (i->op == OP_CALL && f->ins[i->c].op == OP_ADDR && f->ins[i->c].a == f->sym)
+            }
+            if (i->op == OP_CALL && f->ins[i->c].op == OP_ADDR && f->ins[i->c].a == f->sym) {
+                not_kept(f->sym, "it calls itself", 0, 0);
                 return; /* recursive */
+            }
             /* stack taken by alloca or a variable length array is given back when the function returns: in a
                caller's loop it would pile up (llvm 2004-08-12-InlinerAndAllocas.c ran out of stack). A function
                declared always_inline is taken at its word, as by gcc */
             if (i->op == OP_CALL && (i->flags & IF_ALLOCA) && f->ins[i->c].op == OP_CONST && f->ins[i->c].a == 0 &&
-                opt_inline_mode != 1)
+                opt_inline_mode != 1) {
+                not_kept(f->sym, "it uses alloca or a variable length array", 0, 0);
                 return;
+            }
             /* setjmp returns a second time, into a frame that must still be this function's: what the caller holds in
                registers was saved by the call of this function, and is as it was then (llvm 2008-07-13-InlineSetjmp.c:
                main's own variable, written through a pointer before the longjmp, read back as before) */
@@ -177,8 +227,10 @@ void inline_save(Func *f)
                 if (cn[0] == '_')
                     cn++;
                 if (strcmp(cn, "setjmp") == 0 || strcmp(cn, "sigsetjmp") == 0 || strcmp(cn, "vfork") == 0 ||
-                    strcmp(cn, "getcontext") == 0)
+                    strcmp(cn, "getcontext") == 0) {
+                    not_kept(f->sym, "it calls setjmp, vfork or getcontext", 0, 0);
                     return;
+                }
             }
         }
     }
@@ -191,8 +243,18 @@ void inline_save(Func *f)
             lim = (u32)opt_inline_dev;
         if (!opt_dev_fn && !opt_size && (u32)opt_inline_slotarg > lim)
             lim = (u32)opt_inline_slotarg; /* (kept for the call sites that pass a local's address) */
-        if (count > lim + f->nparams || live > (opt_dev_fn ? (u32)opt_inline_devblk : MAX_INLINE_BLOCKS))
+        if (count > lim + f->nparams || live > (opt_dev_fn ? (u32)opt_inline_devblk : MAX_INLINE_BLOCKS)) {
+            if (count > lim + f->nparams)
+                not_kept(f->sym, "it is %lu instructions after optimisation, over the limit of %lu", count, lim + f->nparams);
+            else
+                not_kept(f->sym, "it has %lu blocks, over the limit of %lu", live,
+                         opt_dev_fn ? (u32)opt_inline_devblk : MAX_INLINE_BLOCKS);
             return;
+        }
+    }
+    if (f->sym < nwhy_not && why_not[f->sym]) {
+        free(why_not[f->sym]);
+        why_not[f->sym] = 0;
     }
     y = body_copy(f);
     y->size = count;
@@ -708,14 +770,19 @@ int inline_calls(Func *fn)
             if (c->op != OP_ADDR || c->b != 0 || c->a >= nbodies || !bodies[c->a] || c->a == f->sym)
                 continue;
             y = bodies[c->a];
-            if (((y->fp ^ f->fp) & ~FP_OWN) && !(opt_dev_fn && opt_fastmath && (!(y->fp & FP_OWN) || !(f->fp & ~y->fp & ~FP_OWN))))
-                continue; /* a strict function's arithmetic stays strict, a fast one's fast: each keeps its own body.
+            if (((y->fp ^ f->fp) & ~FP_OWN) && !(opt_dev_fn && opt_fastmath && (!(y->fp & FP_OWN) || !(f->fp & ~y->fp & ~FP_OWN)))) {
+                not_kept(c->a, "its floating-point mode (fast-math, contraction, rounding) is not the caller's", 0, 0);
+                continue;
+            } /* a strict function's arithmetic stays strict, a fast one's fast: each keeps its own body.
                              Device code under --cuda-fast-math is fast as a whole: what a kernel calls from a header,
                              host code as well and so with the host's bits, goes into it and takes its rule - but not
                              a function that asked for its mode itself (FP_OWN: a pragma, an attribute): that one
                              keeps its body unless the caller takes no liberty it does not take */
-            if (i->ty != y->ret_ty || (f->nins > MAX_CALLER_INS && !y->always && !(opt_dev_fn && y->size <= 16 + y->nparams)))
+            if (i->ty != y->ret_ty || (f->nins > MAX_CALLER_INS && !y->always && !(opt_dev_fn && y->size <= 16 + y->nparams))) {
+                if (i->ty == y->ret_ty)
+                    not_kept(c->a, "the caller is already over %lu instructions", MAX_CALLER_INS, 0);
                 continue;
+            }
             {
                 u32 pk, ak = 0;
                 for (pk = 0; pk < y->nparams && ok; pk++) {
@@ -760,8 +827,10 @@ int inline_calls(Func *fn)
                             break;
                         }
                 }
-                if (y->size > lim + y->nparams)
+                if (y->size > lim + y->nparams) {
+                    not_kept(c->a, "it is %lu instructions, over the limit of %lu at this call", y->size, lim + y->nparams);
                     continue;
+                }
             }
             cur = inline_one(cur, v);
             nx = f->blk[cur].first;

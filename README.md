@@ -107,6 +107,29 @@ Cost, mcc compiling its own source: built with all of `undefined` it runs 2.1 ti
 as long to build. `tests/ubsan.sh` (in `make test`). Compiling tests/c with it found one fault of mcc's own: wide
 string literals (`U"..."`) were placed at any byte, not aligned for their elements.
 
+## Performance remarks
+
+    mcc -O2 -Rperf -c k.c                    # (or -fperf-remarks) one line per remark on stderr
+    MCC_PERF_REMARKS=1 make                  # the same with no change to the build; =/abs/path appends there
+    mcc -fperf-remarks=@ -c k.c -o k.o       # into k.o.remarks
+
+Each line is `mcc-perf<TAB>function<TAB>category<TAB>est<TAB>file:line:col<TAB>text; fix: hint` (no `mcc-perf`
+field in a file; est is a fraction of time lost when it is known, else `-`). Nothing is looked at when it is off, and
+the code is the same either way. Categories:
+
+- CPU: `not-vectorized` (the vectoriser's reason: a call, a float sum without -ffast-math, a stride, an index that may
+  wrap, a bound that may change), `not-inlined` (a call in a loop, and why the callee was not kept: noinline,
+  variadic, recursive, alloca, setjmp, size, a vectorised body, another floating-point mode), `div-in-loop`,
+  `fdiv-in-loop`, `local-in-memory` (an address-taken or volatile local read in a loop), `spill` (values in the frame,
+  counted in loops).
+- Device code (PTX): `uncoalesced` (threadIdx.x moves the address by more than an element), `bank-conflict` (shared
+  memory, n-way, from the static stride), `no-vector-width` (consecutive accesses left scalar for want of known
+  alignment), `idx64-in-loop`.
+- Own SASS (at compile time, and in the CUDA runtime when it makes SASS): `sass-refused`, `sass-ra-retry`,
+  `sass-list-order-dropped`, `sass-list-order-spills`, `occupancy-mincta-dropped`, `occupancy-regs`, `local-mem`.
+
+tests/perf.sh checks each one on tests/perf/.
+
 ## Aliasing
 
 The optimiser assumes the C rule that an object is accessed through its own

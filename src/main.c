@@ -1,5 +1,6 @@
 /* mcc driver. One binary: mcc (compiler), mas (assembler), mld (linker). */
 #include "cc.h"
+#include "../sass/remark.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -255,10 +256,18 @@ static int san_mask(const char *list, int all)
     return mask;
 }
 
+static const char *perf_dest; /* -Rperf, -fperf-remarks[=DEST]: where the performance remarks go (sass/remark.h) */
+
 /* 1 if a is one of the -fsanitize options (and is taken) */
 static int san_option(const char *a)
 {
-    if (strncmp(a, "-fsanitize=", 11) == 0)
+    if (strcmp(a, "-Rperf") == 0 || strcmp(a, "-fperf-remarks") == 0)
+        perf_dest = "1";
+    else if (strncmp(a, "-fperf-remarks=", 15) == 0)
+        perf_dest = a + 15;
+    else if (strcmp(a, "-fno-perf-remarks") == 0)
+        perf_dest = "0";
+    else if (strncmp(a, "-fsanitize=", 11) == 0)
         opt_san |= san_mask(a + 11, 0);
     else if (strncmp(a, "-fno-sanitize=", 14) == 0)
         opt_san &= ~san_mask(a + 14, 1);
@@ -1459,6 +1468,7 @@ static int cc_main(const char *argv0, int argc, char **argv)
         opt_wrapv = 1;
     if (opt_san & SAN_ADDRESS)
         die("-fsanitize=address is not done yet");
+    perf_remark_set(perf_dest, out_path); /* (with no option: MCC_PERF_REMARKS) */
     if (jobs == 0)
         jobs = os_ncpu();
     if (nsources < 2 || preprocess_only || dump_ir || opt_target == TARGET_LINUX)

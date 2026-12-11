@@ -8542,6 +8542,7 @@ static void run_passes(Func *fn)
     }
     if (opt_level >= 3 && !opt_size && !opt_novec && (opt_dce(f), opt_vectorise(f))) { /* dead code would only be in the way */
         opt_dce(f);
+        inline_note(f->sym, "it holds a vectorised loop, and vector code is not put in line");
         return; /* vector code stays out of the inliner: the scalar passes do not know it */
     }
     opt_dce(f);

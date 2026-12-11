@@ -9545,9 +9545,11 @@ static int fw_reg(int kind)
 
 static void cl_stlfwd(struct px_mfunc *o)
 {
-    int ni = o->ni, i, k, q, n = 0, np = 0;
-    int pi[64], pb[64], pw[64], pv[64];
+    int ni = o->ni, i, k, k2, q, n = 0, nsel = 0, np = 0;
+    int pi[64], pb[64], pw[64], pv[64], pg[64], ps[64];
     long po[64];
+#define FW_DROP(k_) (pi[k_] = pi[np - 1], pb[k_] = pb[np - 1], po[k_] = po[np - 1], pw[k_] = pw[np - 1], pv[k_] = pv[np - 1], \
+                     pg[k_] = pg[np - 1], ps[k_] = ps[np - 1], np--)
     if (getenv("PX_NOSTLFWD") || px_isel_safe)
         return;
     for (i = 0; i < ni; i++) {
@@ -9558,51 +9560,80 @@ static void cl_stlfwd(struct px_mfunc *o)
         if (mi->label >= 0)
             np = 0;
         if (ldl && mi->guard < 0 && mi->nop >= 1 && mi->nop <= 2 && mi->op[0].def == 1 && !mi->op[0].half && dse_place(mi, &lb, &lo, &lw)) {
-            for (k = np; k-- > 0;)
-                if (pb[k] == lb && po[k] == lo && pw[k] == lw)
-                    break;
-            if (k >= 0 && fw_reg(o->vkind[mi->op[0].v]) == lw && fw_reg(o->vkind[pv[k]]) == lw) {
-                struct px_mop d = mi->op[0], v = o->i[pi[k]].op[0];
-                for (q = 0; q < o->i[pi[k]].nop; q++)
-                    if (o->i[pi[k]].op[q].v == pv[k])
-                        v = o->i[pi[k]].op[q];
-                v.def = 0;
-                v.half = 0;
-                sprintf(mi->text, lw == 8 ? "MOV.64 \1" "0, \1" "1" : "MOV \1" "0, \1" "1");
-                mi->nop = 2;
+            /* the latest store of the place; if it is under a guard, the one before it of the place, unguarded or
+               under the other sense of that guard: the load is the one or the other */
+            for (k = -1, q = 0; q < np; q++)
+                if (pb[q] == lb && po[q] == lo && pw[q] == lw && (k < 0 || pi[q] > pi[k]))
+                    k = q;
+            k2 = -1;
+            if (k >= 0 && pg[k] >= 0 && !getenv("PX_NOSTLFWDSEL"))
+                for (q = 0; q < np; q++)
+                    if (q != k && pb[q] == lb && po[q] == lo && pw[q] == lw && (pg[q] < 0 || (pg[q] == pg[k] && ps[q] != ps[k])))
+                        k2 = q;
+            if (k >= 0 && (pg[k] < 0 || k2 >= 0) && fw_reg(o->vkind[mi->op[0].v]) == lw && fw_reg(o->vkind[pv[k]]) == lw &&
+                (k2 < 0 || fw_reg(o->vkind[pv[k2]]) == lw)) {
+                struct px_mop d = mi->op[0], v = {0}, v2 = {0}, g = {0};
+                v.v = pv[k];
+                v2.v = k2 >= 0 ? pv[k2] : -1;
+                if (k2 < 0) {
+                    sprintf(mi->text, lw == 8 ? "MOV.64 \1" "0, \1" "1" : "MOV \1" "0, \1" "1");
+                    mi->nop = 2;
+                } else {
+                    /* (SEL d, a, b, p: p ? a : b; the latest store is under p, or under !p) */
+                    sprintf(mi->text, lw == 8 ? "SEL.64 \1" "0, \1" "1, \1" "2, \1" "3" : "SEL \1" "0, \1" "1, \1" "2, \1" "3");
+                    g.v = pg[k];
+                    mi->nop = 4;
+                    if (ps[k])
+                        v = v2, v2.v = pv[k];
+                    nsel++;
+                }
                 mi->op[0] = d;
                 mi->op[1] = v;
+                if (k2 >= 0)
+                    mi->op[2] = v2, mi->op[3] = g;
                 n++;
             }
         } else if (stl) {
             const char *c = strstr(t, "], \1");
-            int sv = c && c[4] >= '0' && c[4] < '0' + mi->nop ? mi->op[c[4] - '0'].v : -1, half = sv >= 0 && mi->op[c[4] - '0'].half;
+            int sv = c && c[4] >= '0' && c[4] < '0' + mi->nop ? mi->op[c[4] - '0'].v : -1, half = sv >= 0 && mi->op[c[4] - '0'].half, keep = -1;
             if (!dse_place(mi, &lb, &lo, &lw))
                 np = 0;
-            else
+            else {
+                /* (under a guard: the latest store of this very place stays, if it is unguarded or under the other
+                   sense of the same guard - the place is the one or the other after) */
+                if (mi->guard >= 0)
+                    for (k = 0; k < np; k++)
+                        if (pb[k] == lb && po[k] == lo && pw[k] == lw && (keep < 0 || pi[k] > pi[keep]))
+                            keep = k;
+                if (keep >= 0 && !(pg[keep] < 0 || (pg[keep] == mi->guard && ps[keep] != mi->gneg)))
+                    keep = -1;
+                if (keep >= 0)
+                    keep = pi[keep];
                 for (k = 0; k < np; k++)
-                    if (pb[k] != lb || (po[k] < lo + lw && lo < po[k] + pw[k])) {
-                        pi[k] = pi[np - 1], pb[k] = pb[np - 1], po[k] = po[np - 1], pw[k] = pw[np - 1], pv[k] = pv[np - 1];
-                        np--, k--;
-                    }
-            if (sv >= 0 && !half && mi->guard < 0 && (lw == 4 || lw == 8) && np < 64 && dse_place(mi, &lb, &lo, &lw))
-                pi[np] = i, pb[np] = lb, po[np] = lo, pw[np] = lw, pv[np] = sv, np++;
+                    if ((pb[k] != lb || (po[k] < lo + lw && lo < po[k] + pw[k])) && pi[k] != keep)
+                        FW_DROP(k), k--;
+            }
+            if (sv >= 0 && !half && (lw == 4 || lw == 8) && np < 64 && dse_place(mi, &lb, &lo, &lw) && (mi->guard < 0 || keep >= 0))
+                pi[np] = i, pb[np] = lb, po[np] = lo, pw[np] = lw, pv[np] = sv, pg[np] = mi->guard, ps[np] = mi->gneg, np++;
+            else if (mi->guard >= 0 && dse_place(mi, &lb, &lo, &lw))
+                for (k = 0; k < np; k++) /* (one under a guard that is not kept: what was there may or may not be) */
+                    if (pb[k] == lb && po[k] < lo + lw && lo < po[k] + pw[k])
+                        FW_DROP(k), k--;
             continue;
         } else if (mi->target >= 0 || !strncmp(t, "BRA", 3) || strstr(t, "CALL") || !strncmp(t, "RET", 3) || !strncmp(t, "EXIT", 4) ||
                    (strchr(t, '[') && !ldl && strncmp(t, "LDS", 3) && strncmp(t, "STS", 3) && strncmp(t, "LDG", 3) && strncmp(t, "STG", 3) &&
                     strncmp(t, "LDC", 3)))
             np = 0;
-        /* (a register written: what it stored, or the address it named, is not that any more) */
+        /* (a register written: what it stored, the address it named or the guard it was under is not that any more) */
         for (q = 0; q < mi->nop; q++)
             if (mi->op[q].def)
                 for (k = 0; k < np; k++)
-                    if (pv[k] == mi->op[q].v || pb[k] == mi->op[q].v) {
-                        pi[k] = pi[np - 1], pb[k] = pb[np - 1], po[k] = po[np - 1], pw[k] = pw[np - 1], pv[k] = pv[np - 1];
-                        np--, k--;
-                    }
+                    if (pv[k] == mi->op[q].v || pb[k] == mi->op[q].v || pg[k] == mi->op[q].v)
+                        FW_DROP(k), k--;
     }
+#undef FW_DROP
     if (getenv("PX_STLFWDLOG"))
-        fprintf(stderr, "stlfwd: %d loads from the frame are copies of what was stored\n", n);
+        fprintf(stderr, "stlfwd: %d loads from the frame are copies of what was stored (%d of them a choice of two)\n", n, nsel);
 }
 
 /* A load from the frame that the same load - the same place by the same register, the same width - stands in

@@ -13,3 +13,4 @@ __pycache__/
 # sass/ tools built in place
 /sass/sasstool
 /sass/pxreduce
+/sass/pxdiff

@@ -8255,27 +8255,61 @@ static void cl_layout(struct px_mfunc *o)
     free(placed);
 }
 
-/* A 64-bit register that is only a copy of another - "MOV.64 v, u", or its halves "MOV v, u; MOV v.h, u.h" (what
-   cl_gvn leaves of a cvt.s64.s32 of a value converted before) - and is read only further down the same block, before
-   u is written again, is u: the readers read u and the copies go. cl_coalesce takes only registers of 32 bits read
-   whole: nwc's winding map kernels kept 36 such copies each (qfcb47c28a0daba76: 41 MOVs, ptxas 5). PX_NOCP64;
-   PX_CP64LOG */
-static int cp64_mov(const struct px_minsn *m, int half)
+/* A register that is only a copy of another is that other: its readers read the source and the copy goes (PX_NOCP64;
+   PX_CP64LOG). cl_coalesce takes registers of 32 bits read whole; these are the ones it leaves, nwc's winding map
+   kernels 20 to 36 each (qfcb47c28a0daba76: 41 MOVs, ptxas 5):
+   - 64 bits, "MOV.64 v, u" or its halves "MOV v, u; MOV v.h, u.h" (cl_gvn's copy of a value converted before);
+   - a sign extension of what u's own is - "MOV v, u; SHF.R.S32.HI v.h, RZ, 0x1f, u" where u.h is "SHF.R.S32.HI u.h,
+     RZ, 0x1f, u" (a cvt.s64.s32 of the same register again);
+   - 32 bits from a half of 64: "MOV v, u" (cvt.u32.u64), "SHF.R.U32.HI v, RZ, 0x0, u.h" (a shift right by 0 of the
+     upper half): the readers read that half.
+   Where u is written once (by parts: once each half), and v only by the copy, every reader of v anywhere reads u -
+   the copy reads u, so u's write comes before each of them. Else (u written more than once) only a 64-bit copy, and
+   only where every reader of v is further down its block and u is not written before the last. */
+struct cp64_d {
+    int lo, hi, n, g; /* where the lower half (or the whole) and the upper half are written; how many writes; any under a guard */
+};
+
+static int cp64_mov(const struct px_minsn *m, int h0, int h1)
 {
-    return m->guard < 0 && m->nop == 2 && m->op[0].def && !m->op[1].def && m->op[0].half == half && m->op[1].half == half &&
+    return m->guard < 0 && m->nop == 2 && m->op[0].def && !m->op[1].def && m->op[0].half == h0 && m->op[1].half == h1 &&
            !strcmp(m->text, "MOV \1" "0, \1" "1");
+}
+
+static int cp64_sx(const struct px_minsn *m, int vd, int src)
+{
+    /* "SHF.R.S32.HI vd.h, RZ, 0x1f, src" */
+    return m->guard < 0 && m->nop == 2 && m->op[0].def && m->op[0].v == vd && m->op[0].half == 1 && !m->op[1].def && m->op[1].v == src &&
+           m->op[1].half == 0 && !strcmp(m->text, "SHF.R.S32.HI \1" "0, RZ, 0x1f, \1" "1");
+}
+
+/* the places a .. b in one block, v not read in it */
+static int cp64_blk(const struct px_mfunc *o, const int *blk, int a, int b, int v)
+{
+    int j, k;
+    if (a < 0 || b < a || blk[a] != blk[b])
+        return 0;
+    for (j = a; j <= b; j++)
+        for (k = 0; k < o->i[j].nop; k++)
+            if (o->i[j].op[k].v == v && !o->i[j].op[k].def)
+                return 0;
+    return 1;
 }
 
 static void cl_cp64(struct px_mfunc *o)
 {
-    int ni = o->ni, nv = o->nv, i, j, k, n = 0, n2;
-    int *nuse, *ndef;
+    int ni = o->ni, nv = o->nv, i, j, k, n = 0, n32 = 0, n2;
+    int *nuse, *blk = 0;
+    unsigned char *inl = 0;
+    struct cp64_d *d;
     unsigned char *inpk;
     if (getenv("PX_NOCP64"))
         return;
     nuse = (int *)calloc((size_t)nv + 1, sizeof(int));
-    ndef = (int *)calloc((size_t)nv + 1, sizeof(int));
+    d = (struct cp64_d *)calloc((size_t)nv + 1, sizeof *d);
     inpk = (unsigned char *)calloc((size_t)nv + 1, 1);
+    for (i = 0; i < nv; i++)
+        d[i].lo = d[i].hi = -1;
     for (i = 0; i < o->npack; i++) {
         inpk[o->pack[i].g] = 1;
         for (k = 0; k < o->pack[i].n; k++)
@@ -8284,29 +8318,91 @@ static void cl_cp64(struct px_mfunc *o)
     for (i = 0; i < ni; i++) {
         if (o->i[i].guard >= 0 && o->i[i].guard < nv)
             nuse[o->i[i].guard]++;
-        for (k = 0; k < o->i[i].nop; k++)
-            if (o->i[i].op[k].v >= 0 && o->i[i].op[k].v < nv)
-                (o->i[i].op[k].def ? ndef : nuse)[o->i[i].op[k].v]++;
+        for (k = 0; k < o->i[i].nop; k++) {
+            int v = o->i[i].op[k].v;
+            if (v < 0 || v >= nv)
+                continue;
+            if (!o->i[i].op[k].def) {
+                nuse[v]++;
+                continue;
+            }
+            d[v].n++;
+            d[v].g |= o->i[i].guard >= 0;
+            if (o->i[i].op[k].half == 1)
+                d[v].hi = i;
+            else
+                d[v].lo = i;
+        }
     }
+    /* (each place's block, and whether it is in a loop: between a label and a branch further down back to it) */
+    {
+        int *lab = (int *)malloc(((size_t)o->nlab + 1) * sizeof(int)), bk = 0;
+        blk = (int *)malloc(((size_t)ni + 1) * sizeof(int));
+        inl = (unsigned char *)calloc((size_t)ni + 1, 1);
+        for (i = 0; i < o->nlab; i++)
+            lab[i] = -1;
+        for (i = 0; i < ni; i++) {
+            if (o->i[i].label >= 0 && o->i[i].label < o->nlab)
+                lab[o->i[i].label] = i, bk++;
+            blk[i] = bk;
+            if (o->i[i].target >= 0 || !strcmp(o->i[i].text, "EXIT"))
+                bk++;
+        }
+        for (i = 0; i < ni; i++)
+            if (o->i[i].target >= 0 && o->i[i].target < o->nlab && lab[o->i[i].target] >= 0 && lab[o->i[i].target] <= i)
+                for (j = lab[o->i[i].target]; j <= i; j++)
+                    inl[j] = 1;
+        free(lab);
+    }
+#define CP64_ONCE(u_) (!d[u_].g && (o->vkind[u_] == PX_R_B64 ? d[u_].n == 2 && d[u_].lo >= 0 && d[u_].hi >= 0 && d[u_].lo != d[u_].hi : d[u_].n == 1) && !inpk[u_])
+/* (u's value is v's wherever v is read: u written where no loop is, so never again; or u and v written in one block, v not
+   read between) */
+#define CP64_SAME(u_, v_, last_) (!(inl[d[u_].lo] || (d[u_].hi >= 0 && inl[d[u_].hi])) || cp64_blk(o, blk, d[u_].lo < d[u_].hi || d[u_].hi < 0 ? d[u_].lo : d[u_].hi, (last_), (v_)))
     for (i = 0; i < ni; i++) {
         struct px_minsn *a = &o->i[i];
-        int v, u, c2 = -1, last, found = 0, ok = 1, w64 = 0;
-        if (a->guard >= 0 || a->nop != 2 || !a->op[0].def || a->op[1].def || a->op[0].half || a->op[1].half)
+        int v, u, uh = 0, c2 = -1, last, found = 0, ok = 1, w64 = 0, glob;
+        if (a->guard >= 0 || a->nop != 2 || !a->op[0].def || a->op[1].def || a->op[0].half)
+            continue;
+        v = a->op[0].v, u = a->op[1].v;
+        if (v == u || inpk[v] || inpk[u] || !nuse[v] || d[v].g)
+            continue;
+        /* 32 bits from a half of 64 */
+        if (o->vkind[v] != PX_R_B64 && o->vkind[v] != PX_R_PRED && o->vkind[u] == PX_R_B64 && d[v].n == 1 && CP64_ONCE(u) && CP64_SAME(u, v, i) &&
+            (cp64_mov(a, 0, a->op[1].half) || (!strcmp(a->text, "SHF.R.U32.HI \1" "0, RZ, 0x0, \1" "1") && a->op[1].half == 1))) {
+            uh = a->op[1].half;
+            for (j = 0; j < ni; j++) {
+                if (o->i[j].guard == v)
+                    ok = 0;
+                for (k = 0; k < o->i[j].nop; k++)
+                    if (o->i[j].op[k].v == v && !o->i[j].op[k].def && o->i[j].op[k].half)
+                        ok = 0;
+            }
+            if (!ok)
+                continue;
+            for (j = 0; j < ni; j++)
+                for (k = 0; k < o->i[j].nop; k++)
+                    if (o->i[j].op[k].v == v && !o->i[j].op[k].def)
+                        o->i[j].op[k].v = u, o->i[j].op[k].half = (unsigned char)uh, nuse[u]++;
+            a->text[0] = 0, a->nop = 0;
+            nuse[v] = 0, d[v].n = 0;
+            n32++;
+            continue;
+        }
+        if (a->op[1].half || o->vkind[v] != PX_R_B64 || o->vkind[u] != PX_R_B64)
             continue;
         if (!strcmp(a->text, "MOV.64 \1" "0, \1" "1"))
             w64 = 1;
-        else if (!cp64_mov(a, 0))
-            continue;
-        v = a->op[0].v, u = a->op[1].v;
-        if (v == u || o->vkind[v] != PX_R_B64 || o->vkind[u] != PX_R_B64 || inpk[v] || inpk[u] || !nuse[v])
+        else if (!cp64_mov(a, 0, 0))
             continue;
         last = i;
         if (!w64) {
-            /* (the upper half's copy further down the block, with nothing between that names v or writes u) */
+            /* (the upper half's copy, or the sign extension, further down the block, with nothing between that names v or
+               writes u) */
             for (j = i + 1; j < ni && o->i[j].label < 0; j++) {
                 const struct px_minsn *b = &o->i[j];
                 int hit = 0;
-                if (cp64_mov(b, 1) && b->op[0].v == v && b->op[1].v == u) {
+                if ((cp64_mov(b, 1, 1) && b->op[0].v == v && b->op[1].v == u) ||
+                    (cp64_sx(b, v, u) && d[u].hi >= 0 && cp64_sx(&o->i[d[u].hi], u, u))) {
                     c2 = j;
                     break;
                 }
@@ -8319,45 +8415,54 @@ static void cl_cp64(struct px_mfunc *o)
                 continue;
             last = c2;
         }
-        if (ndef[v] != (w64 ? 1 : 2))
+        if (d[v].n != (w64 ? 1 : 2))
             continue;
-        /* (every reader of v after the copies in the block, u not written before the last) */
-        for (j = last + 1; j < ni && ok && found < nuse[v]; j++) {
-            const struct px_minsn *b = &o->i[j];
-            int r = 0, wu = 0;
-            if (b->label >= 0)
-                break;
-            for (k = 0; k < b->nop; k++) {
-                r += b->op[k].v == v && !b->op[k].def;
-                wu |= b->op[k].v == u && b->op[k].def;
+        glob = CP64_ONCE(u) && CP64_SAME(u, v, last);
+        if (glob) {
+            for (j = 0; j < ni; j++)
+                if (o->i[j].guard == v)
+                    ok = 0;
+            found = nuse[v];
+        } else
+            /* (every reader of v after the copies in the block, u not written before the last) */
+            for (j = last + 1; j < ni && ok && found < nuse[v]; j++) {
+                const struct px_minsn *b = &o->i[j];
+                int r = 0, wu = 0;
+                if (b->label >= 0)
+                    break;
+                for (k = 0; k < b->nop; k++) {
+                    r += b->op[k].v == v && !b->op[k].def;
+                    wu |= b->op[k].v == u && b->op[k].def;
+                }
+                if (b->guard == v)
+                    ok = 0;
+                found += r;
+                if (wu && found < nuse[v])
+                    ok = 0; /* (u written while v is still to be read; one that reads v and writes u reads first) */
+                if (b->target >= 0 || !strcmp(b->text, "EXIT"))
+                    break;
             }
-            if (b->guard == v)
-                ok = 0;
-            found += r;
-            if (wu && found < nuse[v])
-                ok = 0; /* (u written while v is still to be read; one that reads v and writes u reads first) */
-            if (b->target >= 0 || !strcmp(b->text, "EXIT"))
-                break;
-        }
         if (!ok || found != nuse[v])
             continue;
-        for (j = last + 1; j < ni && found > 0; j++)
+        for (j = glob ? 0 : last + 1; j < ni && found > 0; j++)
             for (k = 0; k < o->i[j].nop; k++)
                 if (o->i[j].op[k].v == v && !o->i[j].op[k].def)
                     o->i[j].op[k].v = u, found--, nuse[u]++;
         a->text[0] = 0, a->nop = 0;
         if (c2 >= 0)
             o->i[c2].text[0] = 0, o->i[c2].nop = 0;
-        nuse[u]--, nuse[v] = 0, ndef[v] = 0;
+        nuse[v] = 0, d[v].n = 0;
         n++;
     }
+#undef CP64_ONCE
+#undef CP64_SAME
     for (i = n2 = 0; i < ni; i++)
         if (o->i[i].text[0] || o->i[i].label >= 0 || o->i[i].nop)
             o->i[n2++] = o->i[i];
     o->ni = n2;
-    if (getenv("PX_CP64LOG") && n)
-        fprintf(stderr, "cp64: %s: %d copies of 64 bits go\n", o->f->name, n);
-    free(nuse), free(ndef), free(inpk);
+    if (getenv("PX_CP64LOG") && (n || n32))
+        fprintf(stderr, "cp64: %s: %d copies of 64 bits go, %d of 32 from a half\n", o->f->name, n, n32);
+    free(nuse), free(d), free(inpk), free(blk), free(inl);
 }
 
 /* Registers that only hand a value on to each other by MOV become one register, and those MOVs go, when

@@ -6,7 +6,7 @@
                                        and in VRAM filled by the copy engine), then launch and sync costs
    Build (Linux, no NVIDIA headers or libraries):
      cc -O2 -o nvrmtool cuda/nvrm/nvrmtool.c cuda/nvrm/nvrm.c sass/{sass,sasstab,sasstab89,cubin,pass,roles,flow,sched,
-        schedtab,schedtab89,pxpass,px_parse,px_isel,px_ra,px_asm,px_cc,px_elf,px_sm8x,px_super}.c */
+        schedtab,schedtab89,schedtab86,pxpass,px_parse,px_isel,px_ra,px_asm,px_cc,px_elf,px_sm8x,px_super}.c */
 #define _GNU_SOURCE
 #include "nvrm.h"
 #include "../../sass/px_elf.h"

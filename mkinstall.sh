@@ -4,7 +4,8 @@
 # cuda` (and mkulibs.sh) left it:
 #   DEST/mcc                   the compiler, built here by MCC from src/, statically linked: it runs wherever it is copied
 #   DEST/linux-x64             the C library: include, lib/crt1.o, lib/libc.a, lib/libc.so and lib/ld-mcc-x86_64.so.1
-#                              (a link to libc.so: the loader), ext/{include,lib} when the third-party libraries are built
+#                              (a link to libc.so: the loader), ext/{include,lib}: the third-party libraries, built (from
+#                              build/ext) or copied from EXTFROM=an earlier install; missing: an error (NOEXT=1: allowed)
 #   DEST/cuda                  include and lib64 (libcudart.a, libcublasLt.a, libstdc++.a) when the CUDA run time is built
 #   DEST/VERSION               the revision of this tree ("+": with changes)
 # What DEST/mcc links when nothing is said is static there (the machine has no /usr/lib/ld-mcc-x86_64.so.1); -dynamic
@@ -18,6 +19,15 @@ case $DEST in /*) ;; *) DEST=$PWD/$DEST;; esac
 D=${MCC%/*}
 [ ! -e "$DEST" ] || { echo "mkinstall: $DEST is there already (give a new directory)" >&2; exit 1; }
 [ -f $D/linux-x64/lib/libc.a ] && [ -f $D/linux-x64/lib/libc.so ] || { echo "mkinstall: no x86-64 Linux C library in $D/linux-x64 (make x64)" >&2; exit 1; }
+# (the third-party libraries, ext: what nwc links (zstd, blosc, lz4, ...). Built here only from sources in build/ext
+# (mkulibs.sh); without them an install had none and nwc's frozen programs failed to build, twice a gate. EXTFROM=an
+# earlier install: its ext is copied; NOEXT=1: an install without it, said)
+if [ ! -d $D/linux-x64/ext/lib ] && [ -z "$NOEXT" ] && ! { [ -n "$EXTFROM" ] && [ -d "$EXTFROM/linux-x64/ext/lib" ]; }; then
+    echo "mkinstall: no third-party libraries (linux-x64/ext) in $D: nwc needs them. Put their sources in build/ext" >&2
+    echo "  (make desk-install builds them), or copy them from an earlier install: make desk-install DEST=... EXTFROM=~/.local/mcc-<rev>" >&2
+    echo "  (NOEXT=1: install without them)" >&2
+    exit 1
+fi
 REV=$(git rev-parse --short=7 HEAD 2>/dev/null || echo unknown)
 [ "$REV" = unknown ] || git diff --quiet HEAD 2>/dev/null || REV="$REV+"
 LC_ALL=C; export LC_ALL
@@ -30,6 +40,11 @@ if [ -d $D/linux-x64/ext/lib ]; then
     mkdir -p "$DEST/linux-x64/ext/lib"
     cp -R $D/linux-x64/ext/include "$DEST/linux-x64/ext/include"
     cp $D/linux-x64/ext/lib/*.a "$DEST/linux-x64/ext/lib/"
+elif [ -z "$NOEXT" ]; then
+    mkdir -p "$DEST/linux-x64/ext/lib"
+    cp -R "$EXTFROM/linux-x64/ext/include" "$DEST/linux-x64/ext/include"
+    cp "$EXTFROM"/linux-x64/ext/lib/*.a "$DEST/linux-x64/ext/lib/"
+    echo "mkinstall: linux-x64/ext copied from $EXTFROM"
 fi
 if [ -d $D/cuda/include ]; then
     mkdir -p "$DEST/cuda"

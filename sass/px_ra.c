@@ -1285,6 +1285,23 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
                     if (!sg_any(OCC(nreg + j), g2, sct[v]))
                         r = j;
                 if (r < 0) {
+                    if (getenv("PX_PREDLOG")) { /* (the predicates alive where this one starts: their writers and stretches) */
+                        int at_ = ord[i].s, q_, k_, w_;
+                        fprintf(stderr, "predlog: %s: v%d at %d: %.60s\n", o->f->name, v, at_ / 2, o->i[at_ / 2].text);
+                        for (w_ = 0; w_ < nsg; w_++)
+                            if (o->vkind[sg[w_].v] == PX_R_PRED && sg[w_].s <= at_ && sg[w_].e >= at_) {
+                                int vv = sg[w_].v, fd_ = -1, nu_ = 0;
+                                for (q_ = 0; q_ < ni; q_++)
+                                    for (k_ = 0; k_ < o->i[q_].nop; k_++)
+                                        if (map[o->i[q_].op[k_].v] == vv) {
+                                            if (o->i[q_].op[k_].def && fd_ < 0) fd_ = q_;
+                                            if (!o->i[q_].op[k_].def) nu_++;
+                                        }
+                                for (q_ = 0; q_ < ni; q_++)
+                                    if (o->i[q_].guard >= 0 && map[o->i[q_].guard] == vv) nu_++;
+                                fprintf(stderr, "predlog:   v%d %d-%d uses %d def %d: %.60s\n", vv, sg[w_].s / 2, sg[w_].e / 2, nu_, fd_, fd_ >= 0 ? o->i[fd_].text : "");
+                            }
+                    }
                     sprintf(errbuf, "%s: more predicates alive at once than the machine has (at instruction %d of %d)", o->f->name, ord[i].s / 2, ni);
                     *err = errbuf;
                     fail = 2;

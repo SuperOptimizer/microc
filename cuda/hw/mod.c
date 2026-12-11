@@ -2310,9 +2310,19 @@ static int job_compile(Job *J, CUhandle *link, void **cubin, size_t *size)
             if (J->texts[i].p)
                 tx[n++] = J->texts[i].p;
         why[0] = 0;
-        jit_enter();
-        r = hw_sass_cubin(tx, n, &out, size, why);
-        jit_leave();
+        {
+            /* MCUDA_SASS_REFUSE=TEXT (checking the fallback's path): a kernel whose name has TEXT in it refused as if
+               our code had no instruction for it */
+            const char *rf = getenv("MCUDA_SASS_REFUSE");
+            if (rf && *rf && strstr(J->kname, rf)) {
+                snprintf(why, sizeof why, "MCUDA_SASS_REFUSE=%s", rf);
+                r = -1;
+            } else {
+                jit_enter();
+                r = hw_sass_cubin(tx, n, &out, size, why);
+                jit_leave();
+            }
+        }
         free(tx);
         if (r >= 0) {
             free(J->own);

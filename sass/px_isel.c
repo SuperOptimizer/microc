@@ -136,9 +136,30 @@ int px_isel_schedv(const struct px_func *f)
     if (getenv("PX_SCHEDV"))
         return atoi(getenv("PX_SCHEDV"));
     for (k = 0; k < f->nst; k++)
-        if (f->st[k].kind == PX_S_INSN && f->st[k].name && !strncmp(f->st[k].name, "mma.", 4) && (strstr(f->st[k].name, ".bf16") || strstr(f->st[k].name, ".f16")))
+        if (f->st[k].kind == PX_S_INSN && f->st[k].name && !strncmp(f->st[k].name, "mma.", 4) &&
+            (strstr(f->st[k].name, ".bf16") || strstr(f->st[k].name, ".f16") || (px_isel_fp8mma(f) && !getenv("PX_NOLSFP8"))))
             return 4;
     return px_isel_ffma(f) ? 4 : 3;
+}
+/* a function with an fp8 (e4m3 / e5m2, plain or block-scaled) matrix product: it goes in the list order and px_compile
+   makes it with the registers its directives allow, without the tries with fewer for one block more, as ptxas does.
+   Order 3 and one block more had its loads 5 to 18 instructions ahead of the products, ptxas ~110. Winding infer, fp8
+   decoder and head (RTX 5060 Ti): the mxf8q 48x48 conv 19.9 ms -> 16.3, mxf8 65x32 10.2 -> 9.4, 64x48 10.05 -> 9.9
+   (ptxas 13.2, 8.2, 8.5). PX_NOLSFP8: not */
+int px_isel_fp8mma(const struct px_func *f)
+{
+    int k;
+    for (k = 0; k < f->nst; k++)
+        if (f->st[k].kind == PX_S_INSN && f->st[k].name && !strncmp(f->st[k].name, "mma.", 4) && (strstr(f->st[k].name, ".e4m3") || strstr(f->st[k].name, ".e5m2")))
+            return 1;
+    return 0;
+}
+/* the registers the list order leaves below the limit (PX_LS_MARGIN) */
+static int ls_margin(const struct px_func *f)
+{
+    /* (only where .minnctapersm holds the registers: the mxf8 65x32 conv, one block of 128 threads, with none at 253
+       did not fit and went back to order 3 - 210 registers, its LDSMs 6 ahead for 86, 10.2 ms for 9.4) */
+    return getenv("PX_LS_MARGIN") ? atoi(getenv("PX_LS_MARGIN")) : !getenv("PX_NOLSFP8") && px_isel_fp8mma(f) && f->minnctapersm > 1 ? 0 : 16;
 }
 int px_isel_nols;   /* the list scheduler (PX_SCHEDV=4) is not used: its order did not fit the registers */
 int px_isel_lsrmax; /* >0: the list scheduler keeps at most this many alive (px_compile: occupancy) */
@@ -7355,9 +7376,11 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
             for (u = 0; u < c->nu; u++)
                 liveo[u] = (unsigned char)(lv[u >> 5] >> (u & 31) & 1);
             free(lv);
-            rlim = px_ra_limit(o->f) - (getenv("PX_LS_MARGIN") ? atoi(getenv("PX_LS_MARGIN")) : 16);
-            if (px_isel_lsrmax > 0 && rlim > px_isel_lsrmax - (getenv("PX_LS_MARGIN") ? atoi(getenv("PX_LS_MARGIN")) : 16))
-                rlim = px_isel_lsrmax - (getenv("PX_LS_MARGIN") ? atoi(getenv("PX_LS_MARGIN")) : 16);
+            /* (an fp8 kernel held by .minnctapersm has no margin: the mxf8q 48x48 conv, .minnctapersm 2, 128 registers as
+               ptxas has it, gave up the list order at 110 - loads 4 instructions ahead of their products for ptxas's 14) */
+            rlim = px_ra_limit(o->f) - ls_margin(o->f);
+            if (px_isel_lsrmax > 0 && rlim > px_isel_lsrmax - ls_margin(o->f))
+                rlim = px_isel_lsrmax - ls_margin(o->f);
             if (px_isel_noldhoist)
                 rlim -= rlim / 4;
             for (k = 0; k < c->nu; k++)

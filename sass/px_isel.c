@@ -6786,6 +6786,7 @@ static int ls_alive(const int *acc, const int *acs, const int *aen, const int *u
 }
 
 static int cl_ls_pover; /* the last cl_lsched kept more predicates alive than its limit */
+static int cl_ls_sel;   /* the most registers the last cl_lsched's stretch keeps alive in the order selected */
 
 static int cl_lsched(struct px_mfunc *o, const struct cl *c, int a, int b, const unsigned char *kind, const unsigned char *msp,
                       const struct cl_ru *ru, const struct ss_gi *gi, const unsigned char *sok, const unsigned char *liveo,
@@ -6906,8 +6907,8 @@ static int cl_lsched(struct px_mfunc *o, const struct cl *c, int a, int b, const
             else
                 pr++;
         }
-    if (getenv("PX_LSLOG")) {
-        /* (the most alive in the order selected) */
+    {
+        /* (the most alive in the order selected: cl_ls_sel) */
         int p0 = pr, m0 = pr, q0;
         for (q0 = 0; q0 < n; q0++) {
             for (x = 0; x < ru[a + q0].n; x++) {
@@ -6929,7 +6930,9 @@ static int cl_lsched(struct px_mfunc *o, const struct cl *c, int a, int b, const
         memset(done, 0, (size_t)n);
         for (k = 0; k < nu; k++)
             ust[k] = acs[k];
-        fprintf(stderr, "lsched: stretch %d (%d): as selected most %d\n", a, n, m0);
+        cl_ls_sel = m0;
+        if (getenv("PX_LSLOG"))
+            fprintf(stderr, "lsched: stretch %d (%d): as selected most %d\n", a, n, m0);
     }
     if (getenv("PX_LSLOG")) {
         int lo_ = 0;
@@ -7306,7 +7309,8 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
         lo = a;
         if (mode == 4 && n > 1) {
             /* (what is alive after the stretch: from the block's end backwards) */
-            int e2 = b, rlim, uw = (c->nu + 31) / 32 + 1, u, lsover = getenv("PX_LS_OVER") ? atoi(getenv("PX_LS_OVER")) : px_isel_ffma(o->f) ? 0 : 1 << 20;
+            int e2 = b, rlim, uw = (c->nu + 31) / 32 + 1, u, lsover = getenv("PX_LS_OVER") ? atoi(getenv("PX_LS_OVER")) : px_isel_ffma(o->f) ? 0 : 1 << 20, lr,
+                lsm = getenv("PX_LS_SELM") ? atoi(getenv("PX_LS_SELM")) : 32;
             unsigned *lv = (unsigned *)malloc((size_t)uw * sizeof(unsigned));
             while (e2 < ni && lblk[e2] == lblk[a])
                 e2++;
@@ -7343,7 +7347,13 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                made the allocation of the whole order fail - nwcs bf16 dconv 64x48, a bounds checks 96 instructions
                with 8 predicates alive at once, its 159 tile loads then each issued 2 matrix products before its use,
                ptxas 32. PX_LS_POVER=1: kept) */
-            if ((cl_lsched(o, c, a, b, kind, msp, ru, gi, sok, liveo, liveo + c->nu + 1, rlim, out) <= rlim + lsover || lsover < 0) &&
+            /* (nor one it keeps more alive in than the order selected does, by more than PX_LS_SELM=n (32; -1: any):
+               at its limit the list order places what opens least first, and where the stretch began at the limit -
+               nwc's bf16 dconv 56x56, 105 of 110 alive from before it, 8 predicates its bounds checks wanted - it
+               put the coordinates of every staging load out ahead of the checks that read them: 390 alive where the
+               order selected has 122, 307 loads from the frame each pass of the loop, 2.1 times ptxas' time) */
+            if ((((lr = cl_lsched(o, c, a, b, kind, msp, ru, gi, sok, liveo, liveo + c->nu + 1, rlim, out)) <= rlim + lsover || lsover < 0) &&
+                 (lsm < 0 || lr <= rlim || lr <= cl_ls_sel + lsm)) &&
                 (!cl_ls_pover || getenv("PX_LS_POVER"))) {
                 px_isel_lsused = 1;
                 continue;

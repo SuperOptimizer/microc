@@ -1498,6 +1498,29 @@ int nvrm_launch(struct nvrm_dev *d, struct nvrm_kernel *k, const unsigned grid[3
     return nvrm_launch_dyn(d, k, grid, block, 0, params, psize);
 }
 
+/* the shared-memory configuration (in the QMD's units: KiB / 4 + 1) a launch needs: MIN for one block, TARGET for as many
+   blocks as the SM holds by its threads and registers (as libcuda chooses it). TARGET was MIN: a direct conv of 48000
+   bytes a block, two to an SM, got the 64 KiB configuration and ran one block an SM - nwc's convs and GEMMs 1.5x slower
+   than on libcuda (winding train 192^3: 2.70 against 2.13 s a step) */
+static unsigned smem_kib(u64 b) { return (b <= 32768 ? 32 : b <= 65536 ? 64 : 100) * 1024 / 4096 + 1; }
+static void smem_cfgs(struct nvrm_dev *d, struct nvrm_kernel *k, const unsigned block[3], u32 shmem, unsigned *min, unsigned *target)
+{
+    u64 threads = (u64)block[0] * block[1] * block[2], warps = (threads + 31) / 32, nb, rw, nr;
+    *min = smem_kib(shmem);
+    *target = *min;
+    if (!shmem || !warps)
+        return;
+    nb = (d->warps_per_sm ? d->warps_per_sm : 48) / warps;
+    rw = ((u64)(k->regs ? k->regs : 1) * 32 + 255) & ~255ull; /* (registers a warp, allocated 256 at a time) */
+    nr = 65536 / (rw * warps);
+    if (nr < nb)
+        nb = nr;
+    if (nb > 32)
+        nb = 32;
+    if (nb > 1)
+        *target = smem_kib(nb * ((u64)shmem + 1024)); /* (1 KiB a block the hardware keeps) */
+}
+
 /* QMD V03_00 (Ampere, Ada: compute C6C0..C9C0) and its bank 0 (sm_8x: ntid at 0x0, nctaid 0xc, the shared and local
    windows at 0x18 and 0x20, the stack pointer at 0x28, dynamic shared bytes at 0x2c, bank 3's base at 0x50, the
    parameters from 0x160): the bank's size */
@@ -1505,8 +1528,9 @@ static u64 build_v03(struct nvrm_dev *d, struct nvrm_kernel *k, u8 *q, u32 *cb, 
                      const unsigned block[3], unsigned dyn, u32 shmem, const void *params, unsigned psize)
 {
     u64 cbsize;
-    unsigned smem_cfg = (shmem <= 32768 ? 32 : shmem <= 65536 ? 64 : 100) * 1024 / 4096 + 1;
+    unsigned smem_cfg, smem_tgt;
     int i;
+    smem_cfgs(d, k, block, shmem, &smem_cfg, &smem_tgt);
     memcpy(cb, k->cb0init, k->cb0size > 0x160 && k->cb0size <= QMD_SLOT - 512 ? k->cb0size : 0x160);
     cb[0] = block[0], cb[1] = block[1], cb[2] = block[2];
     cb[3] = grid[0], cb[4] = grid[1], cb[5] = grid[2];
@@ -1535,7 +1559,7 @@ static u64 build_v03(struct nvrm_dev *d, struct nvrm_kernel *k, u8 *q, u32 *cb, 
     qf(q, 561, 544, shmem);          /* SHARED_MEMORY_SIZE */
     qf(q, 567, 562, smem_cfg);       /* MIN_SM_CONFIG_SHARED_MEM_SIZE */
     qf(q, 574, 569, 0x1a);           /* MAX_.. */
-    qf(q, 662, 657, smem_cfg);       /* TARGET_.. */
+    qf(q, 662, 657, smem_tgt);       /* TARGET_.. */
     qf(q, 607, 592, block[0]);       /* CTA_THREAD_DIMENSION0 */
     qf(q, 623, 608, block[1]);
     qf(q, 639, 624, block[2]);
@@ -1573,7 +1597,7 @@ int nvrm_launch_dyn(struct nvrm_dev *d, struct nvrm_kernel *k, const unsigned gr
     u8 *q;
     u32 *cb;
     u64 qva, cbva, prog = k->image_va + k->prog_off, cbsize;
-    unsigned smem_cfg;
+    unsigned smem_cfg, smem_tgt;
     int i;
     if (0x380 + psize > QMD_SLOT - 512 || k->cb0size > QMD_SLOT - 512)
         return fail("parameters of %u bytes (bank 0 of %u)", psize, k->cb0size);
@@ -1632,7 +1656,7 @@ int nvrm_launch_dyn(struct nvrm_dev *d, struct nvrm_kernel *k, const unsigned gr
     cbsize = (0x380 + psize + 15) & ~15u; /* (as libcuda: the bank as long as it is, in 16-byte units) */
     if (cbsize < k->cb0size)
         cbsize = (k->cb0size + 15) & ~15u;
-    smem_cfg = (shmem <= 32768 ? 32 : shmem <= 65536 ? 64 : 100) * 1024 / 4096 + 1;
+    smem_cfgs(d, k, block, shmem, &smem_cfg, &smem_tgt);
     qf(q, 471, 468, 5);            /* QMD_MAJOR_VERSION */
     qf(q, 153, 151, 2);            /* QMD_TYPE GRID_CTA */
     qf(q, 149, 144, 0x3f);         /* QMD_GROUP_ID */
@@ -1655,7 +1679,7 @@ int nvrm_launch_dyn(struct nvrm_dev *d, struct nvrm_kernel *k, const unsigned gr
     qf(q, 456, 456, 1);            /* API_VISIBLE_CALL_LIMIT NO_CHECK */
     qf(q, 457, 457, 1);            /* SAMPLER_INDEX VIA_HEADER_INDEX */
     qf(q, 1168, 1163, smem_cfg);   /* MIN_SM_CONFIG_SHARED_MEM_SIZE */
-    qf(q, 1180, 1175, smem_cfg);   /* TARGET_.. */
+    qf(q, 1180, 1175, smem_tgt);   /* TARGET_.. */
     qf(q, 1174, 1169, 0x1a);       /* MAX_.. */
     qf(q, 1085, 1077, k->prog_size >> 8 < 0x1ff ? k->prog_size >> 8 : 0x1ff); /* PROGRAM_PREFETCH_SIZE */
     qf(q, 455, 448, ((d->sm_version & 0xf00) >> 4) | (d->sm_version & 0xf)); /* SASS_VERSION */

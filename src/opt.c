@@ -313,9 +313,20 @@ static void root_escapes(u32 v)
 }
 
 /* Before a pass that asks may_alias: the roots, and which of them escape. */
+static int opt_nosharedapart = -1;
+static int opt_noasmmem = -1;
+static int opt_nomemlru = -1;
+static int asm_arith(u32 v);
+
 static void alias_prepare(void)
 {
     u32 b, v, k, n;
+    if (opt_nosharedapart < 0)
+        opt_nosharedapart = getenv("MCC_NOSHAREDAPART") != 0;
+    if (opt_noasmmem < 0)
+        opt_noasmmem = getenv("MCC_NOASMMEM") != 0;
+    if (opt_nomemlru < 0)
+        opt_nomemlru = getenv("MCC_NOMEMLRU") != 0;
     al_on = 0;
     al_n = 0;
     if (!opt_alias_roots() || (opt_cuda && !opt_dev_fn) || opt_level < 2)
@@ -435,6 +446,11 @@ static int roots_apart(u32 a, u32 b)
     ib = &f->ins[rb];
     if (ia->op == ib->op && (ia->op == OP_SLOT || ia->op == OP_ADDR))
         return ia->a != ib->a; /* (the same local or global at another offset is another value) */
+    /* a kernel's parameter points to global memory, never into a __shared__ object (nwc's dconv staging reloaded its
+       group-norm parameters after every shared store: 2x nvcc's global loads). MCC_NOSHAREDAPART: not concluded. */
+    if (opt_dev_fn && opt_kernel && !opt_nosharedapart &&
+        ((ia->op == OP_PARAM && ib->op == OP_ADDR && ptx_is_shared(ib->a)) || (ib->op == OP_PARAM && ia->op == OP_ADDR && ptx_is_shared(ia->a))))
+        return 1;
     if ((ia->op == OP_PARAM && (ib->op == OP_PARAM || ib->op == OP_ADDR)) || (ib->op == OP_PARAM && ia->op == OP_ADDR))
         return root_private(ra) || root_private(rb) || root_static(ra) || root_static(rb); /* (root_private of a global is 0) */
     return 1; /* a local, a global, what a parameter points to, an allocation: no two of different kinds share
@@ -1188,6 +1204,15 @@ static void gvn(void)
                     if ((!e->from_store || i->mem >= M_32) && f->ins[e->val].ty == i->ty) {
                         ir_replace(f, v, e->val);
                         v = 0;
+                        /* (used again: the last the table lets go when it is full - nwc's dconv staging loads one
+                           channel's group-norm parameters for 32 elements, each also loading and storing its own) */
+                        if (opt_nomemlru < 0)
+                            opt_nomemlru = getenv("MCC_NOMEMLRU") != 0;
+                        if (j + 1 < nmem && !opt_nomemlru) {
+                            MemEntry t = *e;
+                            memmove(mem_tab + j, mem_tab + j + 1, (nmem - j - 1) * sizeof(MemEntry));
+                            mem_tab[nmem - 1] = t;
+                        }
                     }
                     break;
                 }
@@ -1221,6 +1246,12 @@ static void gvn(void)
                 }
                 if (opt_dev_fn && ptx_nowrite_call(f, v) && !getenv("MCC_NODEVPURE"))
                     continue; /* (device code: an instruction of arithmetic, ex2.approx or fma: memory is as it was) */
+                /* (device code: inline PTX of arithmetic alone, no memory operand - nwc's cvt.rn.bf16x2 packing between its
+                   staging elements, after which their group-norm parameters were loaded again. MCC_NOASMMEM: not) */
+                if (opt_noasmmem < 0)
+                    opt_noasmmem = getenv("MCC_NOASMMEM") != 0;
+                if (opt_dev_fn && (i->flags & IF_ASM) && !opt_noasmmem && asm_arith(v))
+                    continue;
                 if (call_nowrite(i))
                     mem_kill_nowrite();
                 else

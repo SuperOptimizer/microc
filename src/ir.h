@@ -418,6 +418,8 @@ void ptx_constant(u32 sym); /* CUDA: sym is a __constant__ object (constant memo
 void ptx_gen(Func *f, Obj *o, int entry);
 extern u32 ptx_fact_sym, ptx_fact[7]; /* ptx.c: what every launch of that kernel has in common (see there) */
 extern u8 ptx_fact_mask;
+extern int opt_kernel;    /* ir.c: the function being optimised is a kernel (__global__), whose parameters point to global memory */
+int ptx_is_shared(u32 sym); /* ptx.c: sym is a __shared__ object */
 extern u32 opt_ntid;     /* ir.c: the threads of the block at most of the kernel being optimised (launch_bounds), 0: unknown */
 extern u32 ptx_maxntid; /* of the kernel ptx_gen is about to write: the threads of a block at most, 0: not stated */
 extern u32 ptx_maxnreg; /* and its register budget a thread (.maxnreg), 0: none */

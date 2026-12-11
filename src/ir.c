@@ -692,6 +692,42 @@ static u32 div_const(Func *f, int sgn, int ty, u32 a, u64 c)
 /* v is the low 16 bits of a 32-bit x, or (high) its high 16, as a whole number: x, or 0. */
 /* A bound of the 32-bit value v read as an unsigned number: v <= the result. */
 int opt_divnow = -1; /* MCC_DIVNOW (fold) */
+static u64 umax_of(Func *f, u32 v, int depth);
+
+/* A number that i32 value v is at least, as umax_of bounds it from above (0 when nothing is known): a sum with a
+   constant, a product or a shift of something known at least that much. */
+static u64 umin_of(Func *f, u32 v, int depth)
+{
+    Ins *i = &f->ins[v];
+    u64 c, m, n;
+    if (i->ty != IT_I32)
+        return 0;
+    if (ir_is_const(f, v, &c))
+        return c & 0xffffffffUL;
+    if (!depth)
+        return 0;
+    switch (i->op) {
+    case OP_ADD:
+        m = umin_of(f, i->a, depth - 1) + umin_of(f, i->b, depth - 1);
+        return m < 0xffffffffUL ? m : 0;
+    case OP_MUL:
+        m = umin_of(f, i->a, depth - 1);
+        n = umin_of(f, i->b, depth - 1);
+        return m < 0x10000 && n < 0x10000 ? m * n : 0;
+    case OP_SHL:
+        return ir_is_const(f, i->b, &c) && c < 16 && (m = umin_of(f, i->a, depth - 1)) < 0x10000 ? m << c : 0;
+    case OP_SHR:
+        return ir_is_const(f, i->b, &c) && c < 32 ? umin_of(f, i->a, depth - 1) >> c : 0;
+    case OP_UDIV:
+        return ir_is_const(f, i->b, &c) && (c & 0xffffffffUL) ? umin_of(f, i->a, depth - 1) / (c & 0xffffffffUL) : 0;
+    case OP_SELECT:
+        m = umin_of(f, i->b, depth - 1);
+        n = umin_of(f, i->c, depth - 1);
+        return m < n ? m : n;
+    }
+    return 0;
+}
+int opt_kernel;
 u32 opt_ntid; /* the kernel being optimised: its launch_bounds threads (0: not stated, or not a kernel) */
 
 static u64 umax_of(Func *f, u32 v, int depth)
@@ -1090,6 +1126,15 @@ static u32 fold(Func *f, int op, int ty, u32 a, u32 b)
             if ((op == OP_SDIV || op == OP_UDIV || op == OP_SREM || op == OP_UREM) && ty == IT_I32 && !opt_noumax &&
                 y > 0 && y < 0x80000000UL && umax_of(f, a, 4) < y)
                 return op == OP_SDIV || op == OP_UDIV ? ir_const(f, ty, 0) : a;
+            /* x between two multiples of c: x / c is their quotient, x % c is x less it times c (e / 4800 of the elements
+               e = tid + 256 j that are all past 4800) */
+            if ((op == OP_SDIV || op == OP_UDIV || op == OP_SREM || op == OP_UREM) && ty == IT_I32 && !opt_noumax &&
+                y > 1 && y < 0x80000000UL) {
+                u64 hi = umax_of(f, a, 4), lo;
+                if (hi < 0x80000000UL && (lo = umin_of(f, a, 4)) / y == hi / y)
+                    return op == OP_SDIV || op == OP_UDIV ? ir_const(f, ty, hi / y)
+                                                          : ir_ins(f, OP_ADD, ty, a, ir_const(f, ty, (u32)(0 - (hi / y) * y)));
+            }
             /* device code being read: a local's value is a load of its slot until mem2reg, which hides what umax_of would
                see (the thread's number, its sum with a constant); the division waits for GVN's fold, which expands it
                the same way if nothing better is known. MCC_DIVNOW: expanded at once, as before. */

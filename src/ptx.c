@@ -163,6 +163,9 @@ static int is_shared(u32 sym)
     return 0;
 }
 
+/* (for opt.c: a __shared__ object, which no pointer a kernel is given can reach) */
+int ptx_is_shared(u32 sym) { return is_shared(sym); }
+
 void ptx_constant(u32 sym)
 {
     u32 k;

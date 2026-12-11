@@ -87,6 +87,8 @@ extern void (*px_isel_survey)(const struct px_func *f, const struct px_stmt *st,
 
 /* 0 and *err (a static buffer naming the statement) when something is not selected yet. */
 struct px_mfunc *px_isel(const struct px_module *m, const struct px_func *f, const char **err);
+/* whether kernel k uses the module's shared variable v (its shared memory holds only those) */
+int px_shared_used(const struct px_module *m, const struct px_func *k, const struct px_var *v);
 void px_mfree(struct px_mfunc *o);
 /* An instruction as text with virtual register names (V12, V12h, VP3) and "L<statement>" for a branch target;
    b must hold PX_MTEXT + 80 bytes. */

@@ -578,9 +578,29 @@ static long param_off(struct is *s, const char *name, long *size)
     return -1;
 }
 
-/* Where a .shared variable stands in the block's shared memory, or -1: the variables in the order they are
-   declared, each at a multiple of its alignment, from 0x400 on (what ptxas reserves below: the value of its
-   symbol .nv.reservedSmem.cap; confirmed on one module of two variables only). */
+/* Whether kernel k has the module's shared variable v: k names it, or a function that is not a kernel does
+   (what calls what is not followed: such a function's variables are every kernel's). As ptxas: a kernel's shared
+   memory is what it uses, not the whole module's - nwc's GEMM modules hold two kernels of 30 KB each, and each
+   was given 61 KB, one block on an SM where ptxas has three. PX_SHALL: every kernel all of them (as before). */
+int px_shared_used(const struct px_module *m, const struct px_func *k, const struct px_var *v)
+{
+    int i, j;
+    if (getenv("PX_SHALL") || strstr(v->space, ".extern"))
+        return 1;
+    for (i = 0; i < m->nfn; i++) {
+        const struct px_func *g = &m->fn[i];
+        if (g->entry && strcmp(g->name, k->name))
+            continue;
+        for (j = 0; j < g->nop; j++)
+            if ((g->op[j].kind == PX_O_SYM || g->op[j].kind == PX_O_MEM) && g->op[j].sym && !strcmp(g->op[j].sym, v->name))
+                return 1;
+    }
+    return 0;
+}
+
+/* Where a .shared variable stands in the block's shared memory, or -1: the variables the kernel uses
+   (px_shared_used) in the order they are declared, each at a multiple of its alignment, from 0x400 on (what ptxas
+   reserves below: the value of its symbol .nv.reservedSmem.cap; confirmed on one module of two variables only). */
 static long shared_off(struct is *s, const char *name)
 {
     long off = 0, found = -1, fal = 1;
@@ -589,7 +609,7 @@ static long shared_off(struct is *s, const char *name)
         const struct px_var *v = &s->m->var[i];
         long esz = strstr(v->type, "64") ? 8 : strstr(v->type, "32") ? 4 : strstr(v->type, "16") ? 2 : 1;
         long sz = esz * (v->count ? (long)v->count : 1), al = v->align ? (long)v->align : esz;
-        if (!strstr(v->space, ".shared"))
+        if (!strstr(v->space, ".shared") || !px_shared_used(s->m, s->stack[0], v))
             continue;
         if (strstr(v->space, ".extern")) {
             /* (an array whose size the launch gives: all of them begin after the ones of known size) */

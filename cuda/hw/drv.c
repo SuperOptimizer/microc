@@ -174,6 +174,18 @@ counted:
     hw_ndev = n > HW_MAXDEV ? HW_MAXDEV : n;
     for (i = 0; !r && i < hw_ndev; i++)
         r = hw.DeviceGet(&hw_devs[i], i);
+    {
+        /* MCUDA_DRY=1: a dry run (dry.c) - the devices as the driver tells them, nothing done on them */
+        const char *dry = getenv("MCUDA_DRY");
+        if (!r && dry && dry[0] && dry[0] != '0') {
+            void hw_dry_fill(struct HwDriver *);
+            void hw_dry_total(size_t);
+            size_t t = 0;
+            hw.DeviceTotalMem(&t, hw_devs[0]);
+            hw_dry_total(t);
+            hw_dry_fill(&hw);
+        }
+    }
     /* (no context here: hw_ctx_of makes the device's when it is first entered. Retaining device 0's primary context
        here made one in every process that only opened the driver - nwc's own-SASS precompile workers, which need
        none: 80 ms of system time, 150 MB and GPU memory each, and with 30 of them the driver's locks made it 50 s) */

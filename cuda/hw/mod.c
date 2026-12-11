@@ -2336,6 +2336,8 @@ static int job_compile(Job *J, CUhandle *link, void **cubin, size_t *size)
         if ((r = hw_enter())) /* (a precompile worker of our code has no context until it needs the driver's compiler) */
             return r;
     }
+    if (hw_dry_on) /* (the driver compiles nothing in a dry run) */
+        return HW_DRY_SKIP;
     jit_enter();
     job_check_version(J);
     r = hw.LinkCreate((unsigned)nopt, opt, val, link);
@@ -3043,9 +3045,11 @@ static void kload_x(Kern *K, int mod, int item, const SpecKey *sk, const Kern *g
     if (!r && !image && !whole) {
         t0 = now();
         r = job_compile(&J, &link, &cubin, &size);
-        if (r && r != 2)
+        if (r == HW_DRY_SKIP) /* (a dry run: a handle, nothing cached) */
+            r = hw.ModuleLoadData(&K->module, "");
+        else if (r && r != 2)
             built = r;
-        if (!r) {
+        else if (!r) {
             r = hw.ModuleLoadData(&K->module, cubin);
             if (r)
                 fprintf(stderr, "mcuda: %s: the driver does not load what it compiled (error %d)\n", J.kname, r);
@@ -3168,6 +3172,8 @@ static int pre_whole(Job *J)
     void *val[2];
     CUhandle mod = 0;
     double t0 = now();
+    if (hw_dry_on) /* (the driver compiles nothing in a dry run, and the mark would say it had) */
+        return 0;
     if (J->have_path) {
         sprintf(mark, "%.1100s.whole", J->path);
         if (access(mark, R_OK) == 0)
@@ -3218,6 +3224,8 @@ static int pre_link(Job *J)
     if (!r)
         cache_write(J->path, cubin, size);
     cache_unlock(J->path, lockfd);
+    if (r == HW_DRY_SKIP)
+        return 0;
     if (link)
         hw.LinkDestroy(link);
     hw_lock();

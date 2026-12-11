@@ -4567,6 +4567,96 @@ static int px_ra1(struct px_mfunc *o, const char **err)
    all 55 uniform registers taken), the registers are given once more with those counted as any other.
    ufsm's fp4 wgrad kernel is 114.5 ms so for 123.8 (132 with uniform registers for what is written once
    alone; ptxas 60.3). PX_UMDCHEAP=1: always so, 0: never; PX_UMDLOG. */
+/* A loop's back branch on a predicate the instruction just in front of it writes ("ISETP.LT.AND P0, PT, R12, 0x40,
+   PT; @P0 BRA") waits the comparison's whole time: stall 15 and a yield, 20 cycles of an 8 by 8 FADD loop's 84 (lat's
+   thr_fadd: 3.7 FADDs a cycle of an SM, ptxas's 5.9 with its comparison 20 places up). The comparison goes up past the
+   instructions of its block that neither read nor write what it does, PX_BRH places (13); where what it compares is
+   written just above (the counter's IADD), that goes up first. Only arithmetic of registers moves. PX_NOBRH */
+static int bh_alu(const struct px_minsn *m)
+{
+    static const char *const ok[] = {"ISETP.", "IADD ", "IADD3 ", "LOP3.LUT ", "PLOP3.LUT ", "IMAD ", "SEL ", "VIMNMX", 0};
+    int k;
+    if (m->label >= 0 || m->target >= 0 || m->guard >= 0 || !m->text[0] || strchr(m->text, '['))
+        return 0;
+    for (k = 0; ok[k]; k++)
+        if (!strncmp(m->text, ok[k], strlen(ok[k])))
+            return 1;
+    return 0;
+}
+
+static int bh_conf(const struct px_minsn *x, const struct px_minsn *y)
+{
+    int k, q;
+    for (k = 0; k < x->nop; k++)
+        for (q = 0; q < y->nop; q++)
+            if (x->op[k].v == y->op[q].v && (x->op[k].def || y->op[q].def))
+                return 1;
+    for (k = 0; k < x->nop; k++)
+        if (x->op[k].def && x->op[k].v == y->guard)
+            return 1;
+    return 0;
+}
+
+/* o->i[j] up by at most want places within its block; where it is now */
+static int bh_up(struct px_mfunc *o, int j, int want)
+{
+    while (want > 0 && j > 0) {
+        struct px_minsn t;
+        const struct px_minsn *y = &o->i[j - 1];
+        if (!y->text[0] || y->label >= 0 || ends_block(y) || !strncmp(y->text, "BSSY", 4) || !strncmp(y->text, "BSYNC", 5) ||
+            !strncmp(y->text, "WARPSYNC", 8) || !strncmp(y->text, "BAR", 3) || bh_conf(&o->i[j], y))
+            break;
+        /* (nor in front of the copy of a uniform register its value comes from, nor of what a call returns) */
+        if (!strncmp(y->text, "CALL", 4) || !strncmp(y->text, "R2UR", 4) || !strncmp(y->text, "S2R", 3) || !strncmp(y->text, "CS2R", 4))
+            break;
+        t = o->i[j], o->i[j] = o->i[j - 1], o->i[j - 1] = t;
+        j--, want--;
+    }
+    return j;
+}
+
+static void ra_brhoist(struct px_mfunc *o)
+{
+    int i, want = getenv("PX_BRH") ? atoi(getenv("PX_BRH")) : 13, n = 0, *lab;
+    if (getenv("PX_NOBRH") || want <= 0)
+        return;
+    lab = (int *)malloc(((size_t)o->nlab + 1) * sizeof(int));
+    for (i = 0; i < o->nlab; i++)
+        lab[i] = -1;
+    for (i = 0; i < o->ni; i++)
+        if (o->i[i].label >= 0 && o->i[i].label < o->nlab)
+            lab[o->i[i].label] = i;
+    for (i = 1; i < o->ni; i++) {
+        const struct px_minsn *br = &o->i[i];
+        int x = i - 1, k, w = 0, j, p;
+        if (br->guard < 0 || br->target < 0 || br->target >= o->nlab || lab[br->target] < 0 || lab[br->target] > i || br->label >= 0)
+            continue;
+        if (!bh_alu(&o->i[x]))
+            continue;
+        for (k = 0; k < o->i[x].nop; k++)
+            w |= o->i[x].op[k].def && o->i[x].op[k].v == br->guard;
+        if (!w)
+            continue;
+        j = bh_up(o, x, want);
+        /* (stopped by what writes what it compares: that first, then it again) */
+        p = j - 1;
+        if (j > 0 && i - j < want && bh_alu(&o->i[p]) && bh_conf(&o->i[j], &o->i[p])) {
+            int q, ok = 1;
+            for (q = 0; q < o->i[j].nop; q++) /* (only what it reads: not a register it writes) */
+                if (o->i[j].op[q].def)
+                    for (k = 0; k < o->i[p].nop; k++)
+                        if (o->i[p].op[k].v == o->i[j].op[q].v)
+                            ok = 0;
+            if (ok && bh_up(o, p, want) < p)
+                j = bh_up(o, j, want - (i - j));
+        }
+        n += j < x;
+    }
+    if (getenv("PX_URLOG") && n)
+        fprintf(stderr, "brhoist: %d comparisons up\n", n);
+    free(lab);
+}
+
 int px_ra(struct px_mfunc *o, const char **err)
 {
     int ni0 = o->ni, nv0 = o->nv, r;
@@ -4574,6 +4664,7 @@ int px_ra(struct px_mfunc *o, const char **err)
     struct px_minsn *i0;
     unsigned char *k0;
     const char *e = getenv("PX_UMDCHEAP");
+    ra_brhoist(o);
     if (getenv("PX_DUMPVIR")) { /* (the instructions as px_ra gets them, with the packs) */
         static int once;
         int q, k2;

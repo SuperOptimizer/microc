@@ -4003,6 +4003,11 @@ static int has_frame;
    __builtin_frame_address (rsp moves, or rbp is asked for), nor around inline assembly. MCC_NOFPO: always rbp. */
 static int fpo;
 static int opt_nofpo = -1;
+/* A slot aligned above 16 (an __m256 local, _Alignas(64)): the prologue aligns rsp to realign (push rbp / mov rbp, rsp /
+   sub rsp, frame_size / and rsp, -realign) and the spills and slots are addressed from rsp, frame_size below an aligned
+   top that is at or below rbp; the saved registers and the incoming arguments stay at rbp. 0: no realignment. Not with
+   alloca / VLAs (rsp moves): their slots stay 16-aligned. */
+static u32 realign;
 /* -g: line table rows (offsets in the section, locations) and frame events of the function being encoded */
 static u32 *row_off, *row_loc, nrow, caprow;
 static DwCfi *cfi;
@@ -4497,9 +4502,18 @@ static u32 *spill_off; /* per spill slot: its distance below rbp */
 /* [rbp + disp] of the frame, or the same place from rsp */
 static void ea_frame(EA *ea, i64 disp);
 
+/* a spill or a slot: [rbp + disp], or with realign the same distance below the aligned top, rsp + frame_size */
+static void ea_local(EA *ea, i64 disp)
+{
+    if (realign)
+        ea_base(ea, RSP, disp + (i64)frame_size);
+    else
+        ea_frame(ea, disp);
+}
+
 static void ea_spill(EA *ea, u32 loc)
 {
-    ea_frame(ea, -(i64)spill_off[loc - SPILL0]);
+    ea_local(ea, -(i64)spill_off[loc - SPILL0]);
 }
 
 /* the width of the vector in register r, 16 or 32 bytes; 0 for anything else */
@@ -4783,6 +4797,8 @@ static void prologue(void)
         cfi_event(CFI_SETFP, 0, 0);
         if (frame_size)
             alu_ri(5, 1, RSP, frame_size);
+        if (realign)
+            alu_ri(4, 1, RSP, -(i64)realign); /* and rsp, -realign */
     }
     for (k = 0; k < 16; k++)
         if (saved_regs >> k & 1) {
@@ -4821,8 +4837,8 @@ static void mem_ea(const MIns *i, u32 b, u32 x, i64 disp, EA *ea)
     ea->idx = x;
     ea->scale = XF_SCALE(i->flags);
     if (i->flags & XF_SLOT) {
-        ea->base = fpo ? RSP : RBP;
-        if (fpo)
+        ea->base = fpo || (realign && i->sym != ARGSLOT) ? RSP : RBP;
+        if (ea->base == RSP)
             ea->disp += frame_size;
         if (i->sym == ARGSLOT)
             ea->disp += 16;
@@ -5680,7 +5696,10 @@ static void encode(MIns *i)
         return;
     case X_SLOTADDR:
         dr = dst(i->d, SCR0);
-        ea_frame(&ea, i->sym == ARGSLOT ? 16 + i->imm : f->slots[i->sym].off + i->imm);
+        if (i->sym == ARGSLOT)
+            ea_frame(&ea, 16 + i->imm);
+        else
+            ea_local(&ea, f->slots[i->sym].off + i->imm);
         op_mem(0x8d, 1, dr, &ea, 0);
         fin(i->d, dr);
         return;
@@ -6360,13 +6379,13 @@ static void encode(MIns *i)
     case X_VASAVE: {
         i64 base = f->slots[i->sym].off;
         for (n = 0; n < 6; n++) {
-            ea_frame(&ea, base + 8 * (i64)n);
+            ea_local(&ea, base + 8 * (i64)n);
             store_reg(arg_gr[n], &ea);
         }
         op_rr(O_B8R | O_B8M | 0x84, 0, RAX, RAX); /* test al, al: were any xmm registers used? */
         jf(0x70 | CC_E);
         for (n = 0; n < 8; n++) {
-            ea_frame(&ea, base + 48 + 16 * (i64)n);
+            ea_local(&ea, base + 48 + 16 * (i64)n);
             op_mem(O_0F | 0x29, 0, XMM0 + n, &ea, 0); /* movaps */
         }
         jf_here();
@@ -7201,7 +7220,7 @@ static u32 place_expr(u8 *e, u32 l, int byref)
 /* -g: where the function's variables are. Those still in a stack slot are there throughout; for the others,
    each value that was the variable's (opt_promote marked them) is where the allocator put it, wherever it is
    live. Positions of the allocator are turned into code offsets through the instructions' offsets. */
-static void var_places(u32 start)
+static void var_places(u32 start, u32 body_at)
 {
     u32 k, v, b, i, j, sl, nslot = mf.n + mf.nblk + 1, *ss, *se, *byslot, cap = 64, *rs, *re, *one, *seen, nseen;
     if (!dwarf_vars(f->sym))
@@ -7213,7 +7232,23 @@ static void var_places(u32 start)
         if (sl >= f->nslots)
             continue;
         byslot[sl] = k;
-        if (f->slots[sl].size && has_frame)
+        if (f->slots[sl].size && has_frame && realign) {
+            /* below the aligned top: DW_OP_breg7 (rsp) frame_size + off, from the end of the prologue */
+            u8 e[12];
+            u32 len = 0;
+            i64 x = (i64)frame_size + f->slots[sl].off;
+            e[len++] = 0x77;
+            do {
+                u32 byte = (u32)(x & 0x7f);
+                x >>= 7;
+                if ((x == 0 && !(byte & 0x40)) || (x == -1 && (byte & 0x40))) {
+                    e[len++] = (u8)byte;
+                    break;
+                }
+                e[len++] = (u8)(byte | 0x80);
+            } while (1);
+            dwarf_var_place(k, body_at - start, moff[mf.n] - start, e, len, 0);
+        } else if (f->slots[sl].size && has_frame)
             dwarf_var_frame(k, f->slots[sl].off - 16);
     }
     ss = (u32 *)xmalloc(nslot * sizeof(u32));
@@ -8526,6 +8561,15 @@ void x64_gen(Func *fn, Obj *o)
     for (k = 0; k < mf.n && fpo; k++)
         if (mf.ins[k].op == X_ASM || mf.ins[k].op == X_FRAMEADDR || mf.ins[k].op == X_ALLOCA)
             fpo = 0;
+    realign = 0;
+    for (k = 0; k < f->nslots && !uses_alloca && !getenv("MCC_NOREALIGN"); k++)
+        if (f->slots[k].size && f->slots[k].align > 16 && f->slots[k].align > realign)
+            realign = f->slots[k].align > 4096 ? 4096 : f->slots[k].align;
+    for (k = 0; k < mf.n && realign; k++)
+        if (mf.ins[k].op == X_ALLOCA)
+            realign = 0;
+    if (realign)
+        fpo = 0;
     {
         MTarget t = target;
         int x16 = !opt_x64_xmm16 ? 0 : getenv("MCC_XMM16") ? atoi(getenv("MCC_XMM16")) : 1;
@@ -8667,13 +8711,13 @@ void x64_gen(Func *fn, Obj *o)
         u32 al = s->align ? s->align : 1;
         if (!s->size)
             continue;
-        if (al > 16)
-            al = 16;
+        if (al > (realign ? realign : 16))
+            al = realign ? realign : 16;
         off = (u32)align_up(off + s->size, al);
         s->off = -(i32)off;
     }
     has_frame = off || outargs || has_calls || uses_args || uses_fp || uses_alloca;
-    frame_size = (u32)align_up(off + outargs, 16);
+    frame_size = (u32)align_up(off + outargs, realign ? realign : 16);
 
     text = &o->sec[arm64_text_sec];
     while (text->len & 15)
@@ -8783,7 +8827,7 @@ void x64_gen(Func *fn, Obj *o)
     jt_tables(blk_off);
     o->syms[f->sym].size = text->len - start;
     if (opt_debug)
-        var_places(start);
+        var_places(start, body_at);
     if (opt_debug) {
         for (k = 0; k < nrow; k++)
             row_off[k] -= start;

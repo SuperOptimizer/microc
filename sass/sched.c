@@ -1406,6 +1406,8 @@ int ss_schedule(struct sp_func *f, long *nstalled)
        way has had its time and every barrier has been waited for.  Others (BREAK, BAR, MEMBAR ...) were not
        looked into; BSSY and the forward BRA are below. */
     const char *ctlstall = getenv("SASS_SCHED_CTL") ? getenv("SASS_SCHED_CTL") : "BRA,BSYNC,WARPSYNC,ENDCOLLECTIVE";
+    int wawlat = getenv("SASS_SCHED_WAWLAT") && atoi(getenv("SASS_SCHED_WAWLAT")) > 0;
+    int npany = getenv("SASS_SCHED_NPANY") && atoi(getenv("SASS_SCHED_NPANY")) > 0;
     int mmaanti = getenv("SASS_SCHED_MMAANTI") ? atoi(getenv("SASS_SCHED_MMAANTI")) : 8;
     int mmaldanti = getenv("SASS_SCHED_MMALDANTI") ? atoi(getenv("SASS_SCHED_MMALDANTI")) : 1;
     int sjoin = getenv("SASS_SCHED_NOJOIN") ? 0 : getenv("SASS_SCHED_JOIN") ? atoi(getenv("SASS_SCHED_JOIN")) : 2; /* (see below) */
@@ -1694,7 +1696,10 @@ int ss_schedule(struct sp_func *f, long *nstalled)
                         g = 6; /* (a comparison that ANDs in the predicate another one made: ptxas has ISETP read SEL's
                                   predicate at 5; any_gap is the branch's 13 and 2, and a chain of four bounds checks of
                                   nwc's weight gradient kernel had 15 cycles between each two) */
-                    g = g >= 0 ? g : (isp && !ismma) || nobar || kmma[q->key[i] < 0 ? ss_tab_nkeys : q->key[i]] ? any_gap(q->key[i]) : GAP_ANY;
+                    /* (SASS_SCHED_NPANY=1, an experiment: a reader that is not counted (SHFL, a store, a double)
+                       of a counted producer's result waits the producer's full latency, not 15) */
+                    g = g >= 0 ? g : (isp && !ismma) || nobar || kmma[q->key[i] < 0 ? ss_tab_nkeys : q->key[i]] ||
+                                     (npany && q->key[i] >= 0 && ss_tab_keys[q->key[i]].pure) ? any_gap(q->key[i]) : GAP_ANY;
                     want(&c, q->t[i], q->key[i] >= 0 && kmma[q->key[i]] ? g : cap(g), q->ix[i]);
                 }
             }
@@ -1718,6 +1723,12 @@ int ss_schedule(struct sp_func *f, long *nstalled)
                 for (i = 0; i < q->n && !skipw; i++) {
                     int g = gap_of(q->key[i], key, pair_type(SS_T_W, &ru.def[u], k, q->pk[i]));
                     g = g < 0 ? any_gap(q->key[i]) : g;
+                    /* (SASS_SCHED_WAWLAT=1, an experiment: two writers of fixed latency, the second's result no sooner
+                       than the first's - the table's gaps of a second write are distances ptxas left, not needs) */
+                    if (wawlat && q->key[i] >= 0 && key >= 0 && ss_tab_keys[q->key[i]].pure && ss_tab_keys[key].pure && !kmma[q->key[i]] && isp) {
+                        int w = (int)ss_tab_keys[q->key[i]].full - (int)ss_tab_keys[key].full + 1;
+                        g = w < 1 ? 1 : w;
+                    }
                     /* (the product that adds to the accumulator in place writes it again: no sooner than it may read it) */
                     if (alsoread && mma_dep(q->key[i], key, 64) >= 0 && g > mma_dep(q->key[i], key, 64)) g = mma_dep(q->key[i], key, 64);
                     want(&c, q->t[i], q->key[i] >= 0 && kmma[q->key[i]] ? g : cap(g), q->ix[i]);

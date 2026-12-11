@@ -24,6 +24,14 @@ static cudaError_t ret(int e)
         if (e_) \
             return ret(e_); \
     } while (0)
+/* (what asks the driver about its devices: opened, no context - cuDeviceGet* need none, and nwc's precompile workers,
+   which count the devices, made one each: 80 ms of system time and 150 MB) */
+#define OPEN() \
+    do { \
+        int e_ = hw_open(); \
+        if (e_) \
+            return ret(e_); \
+    } while (0)
 #define DP(p) ((CUdeviceptr)(size_t)(p))
 
 cudaError_t cudaGetLastError(void) { return (cudaError_t)hw_err_get(1); }
@@ -39,7 +47,7 @@ cudaError_t cudaGetDeviceCount(int *count)
     if (!count)
         return ret(cudaErrorInvalidValue);
     *count = 0;
-    e = hw_enter();
+    e = hw_open();
     if (e)
         return ret(e == 100 ? cudaErrorNoDevice : e);
     *count = hw_ndev;
@@ -121,7 +129,7 @@ cudaError_t cudaGetDeviceProperties(struct cudaDeviceProp *p, int device)
     size_t total = 0;
     if (!p)
         return ret(cudaErrorInvalidValue);
-    ENTER();
+    OPEN();
     if (!dev_ok(device))
         return ret(cudaErrorInvalidDevice);
     memset(p, 0, sizeof *p);
@@ -195,7 +203,7 @@ cudaError_t cudaDeviceGetAttribute(int *value, enum cudaDeviceAttr a, int device
 {
     if (!value)
         return ret(cudaErrorInvalidValue);
-    ENTER();
+    OPEN();
     if (!dev_ok(device))
         return ret(cudaErrorInvalidDevice);
     return ret(hw.DeviceGetAttribute(value, (int)a, hw_devs[device]));

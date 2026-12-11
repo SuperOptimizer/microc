@@ -3292,6 +3292,23 @@ static void coalesce(const u8 *live)
    instruction written where it stands that writes its result last. MCC_NOJOINCO: off. */
 static int opt_nojoinco = -1;
 
+/* the values that hold each register, by class: a list per register (cj_head[class][register], cj_next[value]), so that
+   "who else holds the register" looks at those and not at every instruction of the function for every phi's operand
+   (a quarter of the time mcc took for one of nwc's attention kernels) */
+static u32 *cj_next, *cj_head[4], cj_cap[4];
+static void cj_add(u32 u)
+{
+    u32 c = cls_of(PF->ins[u].ty), r = regno[u];
+    if (r >= cj_cap[c]) {
+        u32 n = r * 2 + 64;
+        cj_head[c] = (u32 *)xrealloc(cj_head[c], n * sizeof(u32));
+        memset(cj_head[c] + cj_cap[c], 0, (n - cj_cap[c]) * sizeof(u32));
+        cj_cap[c] = n;
+    }
+    cj_next[u] = cj_head[c][r];
+    cj_head[c][r] = u;
+}
+
 static void coalesce_join(const u8 *live)
 {
     Func *f = PF;
@@ -3308,6 +3325,12 @@ static void coalesce_join(const u8 *live)
     memset(reach, 0, (nb + 1) * sizeof(u32));
     memset(cnt, 0, (f->nins + 1) * sizeof(u32));
     memset(mine, 0, (f->nins + 1) * sizeof(u32));
+    cj_next = (u32 *)xmalloc((f->nins + 1) * sizeof(u32));
+    for (u = 0; u < 4; u++)
+        cj_cap[u] = 0, cj_head[u] = 0;
+    for (u = 1; u < f->nins; u++)
+        if (regno[u] && f->ins[u].blk)
+            cj_add(u);
     /* every read, phis' included */
     for (b = 1; b < nb; b++) {
         Block *bb = &f->blk[b];
@@ -3378,10 +3401,25 @@ static void coalesce_join(const u8 *live)
                 }
                 if (!ok)
                     continue;
-                (void)reg(v);
-                r = regno[v];
+                {
+                    /* (reg() may name other values' registers on the way, a value worked out again where it is read:
+                       then the lists are made again) */
+                    u32 n0 = nreg[0] + nreg[1] + nreg[2] + nreg[3];
+                    j = regno[v];
+                    (void)reg(v);
+                    r = regno[v];
+                    if (nreg[0] + nreg[1] + nreg[2] + nreg[3] != n0 + (j ? 0 : 1)) {
+                        for (u = 0; u < 4; u++)
+                            if (cj_head[u])
+                                memset(cj_head[u], 0, cj_cap[u] * sizeof(u32));
+                        for (u = 1; u < f->nins; u++)
+                            if (regno[u] && f->ins[u].blk)
+                                cj_add(u);
+                    } else if (!j && r && pi->blk)
+                        cj_add(v);
+                }
                 /* who else holds the register */
-                for (u = 1; u < f->nins && ok; u++) {
+                for (u = r < cj_cap[cls_of(pi->ty)] ? cj_head[cls_of(pi->ty)][r] : 0; u && ok; u = cj_next[u]) {
                     Ins *ui = &f->ins[u];
                     if (u == v || regno[u] != r || !ui->blk || cls_of(ui->ty) != cls_of(pi->ty))
                         continue;
@@ -3395,6 +3433,8 @@ static void coalesce_join(const u8 *live)
                     continue;
                 regno[x] = r;
                 mine[x] = b;
+                if (xi->blk)
+                    cj_add(x);
             }
         }
     }
@@ -3402,6 +3442,9 @@ static void coalesce_join(const u8 *live)
     free(stack);
     free(cnt);
     free(mine);
+    free(cj_next);
+    for (u = 0; u < 4; u++)
+        free(cj_head[u]);
 }
 
 /* y + (an object's address + k), k not 0 (an unrolled loop's a[k][tx]: bs + 64 * k + ...): (y + the address) + k, the

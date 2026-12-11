@@ -53,6 +53,48 @@ static long px_stallsum(const struct px_code *c)
 
 static int px_compile1c(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err);
 
+/* What px_compile1 weighs two orders by: the cycles the code stalls for as sched.c schedules it, each 8 times for
+   every loop around it (to 4 deep: a branch back to an earlier instruction makes the ones between a loop), each
+   load or store of the frame PX_PICKLDL (40) cycles as well, weighed so too; over the blocks that fit on a
+   multiprocessor by the registers (the threads of .maxntid; 1 where it does not say), at most 4. */
+static double px_pickcost(const struct px_func *f, const struct px_code *c)
+{
+    struct sass_insn *in = (struct sass_insn *)malloc(((size_t)c->n + 1) * sizeof *in);
+    int *dd = (int *)calloc((size_t)c->n + 2, sizeof(int)), j, d = 0, q;
+    long ns = 0, thr = 1, b = 1;
+    double s = 0, ldl = getenv("PX_PICKLDL") ? atof(getenv("PX_PICKLDL")) : 40;
+    memcpy(in, c->in, (size_t)c->n * sizeof *in);
+    ss_schedule_insns(in, c->tgt, c->n, &ns);
+    for (j = 0; j < c->n; j++)
+        if (c->tgt && c->tgt[j] >= 0 && c->tgt[j] <= j) {
+            dd[c->tgt[j]]++;
+            dd[j + 1]--;
+        }
+    for (j = 0; j < c->n; j++) {
+        double wt = 1, x = (double)in[j].stall;
+        d += dd[j];
+        for (q = 0; q < d && q < 4; q++)
+            wt *= 8;
+        if (in[j].cls >= 0 && (!strncmp(sass_classes[in[j].cls].name, "LDL", 3) || !strncmp(sass_classes[in[j].cls].name, "STL", 3)))
+            x += ldl;
+        s += wt * x;
+    }
+    for (j = 0; j < 3; j++)
+        if (f->maxntid[j])
+            thr *= (long)f->maxntid[j];
+    if (f->maxntid[0]) {
+        long w = (thr + 63) / 64 * 2;
+        b = 65536 / (w * 32 * (((c->nregs < 2 ? 2 : c->nregs) + 2 + 7) / 8 * 8));
+        if (b < 1)
+            b = 1;
+        if (b > 4)
+            b = 4;
+    }
+    free(in);
+    free(dd);
+    return s / (double)b;
+}
+
 /* The list scheduler's order (PX_SCHEDV=4) and that of PX_SCHEDV=3 are both made, and the first is kept unless its
    stall sum is more than PX_LS_PICK percent (110) of the other's: nwc's bf16 weight gradient at C=64 was 10% slower
    with it, its stall sum 19% higher; where the sums are within some percent, the list order was the faster one in
@@ -85,6 +127,7 @@ static int px_compile1(const struct px_module *m, const struct px_func *f, struc
     struct px_code c3;
     const char *err3 = 0;
     long s4, s3;
+    double k4, k3;
     int r, r3, pick = getenv("PX_LS_PICK") ? atoi(getenv("PX_LS_PICK")) : 110;
     if (getenv("PX_SCHEDV") || px_isel_schedv(f) != 4 || pick <= 0 || (px_fast() && getenv("PX_FAST_NOPICK")))
         return px_compile1c(m, f, out, err);
@@ -98,9 +141,12 @@ static int px_compile1(const struct px_module *m, const struct px_func *f, struc
         return r;
     s4 = px_stallsum(out);
     s3 = px_stallsum(&c3);
+    k4 = px_pickcost(f, out);
+    k3 = px_pickcost(f, &c3);
     if (getenv("PX_LSLOG"))
-        fprintf(stderr, "px: %s: stall sums: list order %ld, order 3 %ld\n", f->name, s4, s3);
-    if (s4 * 100 > s3 * pick) {
+        fprintf(stderr, "px: %s: stall sums: list order %ld, order 3 %ld; weighed: %.0f, %.0f (%d registers, %d)\n", f->name, s4, s3, k4, k3,
+                out->nregs, c3.nregs);
+    if (getenv("PX_PICKOLD") ? s4 * 100 > s3 * pick : k4 * 100 > k3 * pick) {
         if (perf_remark_on())
             perf_remark(f->name, "sass-list-order-dropped", -1, 0,
                         "the list scheduler's order would stall more than the PTX's order (stall sums %ld and %ld): the PTX "

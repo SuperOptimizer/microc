@@ -39,6 +39,7 @@ test: $(MCC) $(LIBC)
 	@sh tests/pxreduce.sh
 	@sh tests/cuarch.sh build/stage$(STAGE)
 	@sh tests/tc5.sh build/stage$(STAGE)
+	@if [ "$(GPU)" = 1 ]; then sh tests/hwpre.sh build/stage$(STAGE); fi
 	@if command -v python3 > /dev/null 2>&1; then python3 tests/evalorder.py sass/*.c; fi
 
 # The rest of the toolchain, all built by mcc: the C libraries for Linux programs and for programs of this
@@ -212,7 +213,8 @@ test-hwflags: cuda
 test-hwgraph: cuda
 	@sh tests/hwgraph.sh build/stage$(STAGE)
 
-# __mcuda_precompile of a module made at run time, on a card (tests/hwpre.sh; opt-in like test-hwflags)
+# __mcuda_precompile and __mcuda_load of a module made at run time, on a card (tests/hwpre.sh; in `make test GPU=1`, on the
+# GPU machine under its GPU lock: not on the laptop)
 test-hwpre: cuda
 	@sh tests/hwpre.sh build/stage$(STAGE)
 

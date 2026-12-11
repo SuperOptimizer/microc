@@ -9613,7 +9613,7 @@ static void cl_stlfwd(struct px_mfunc *o)
                     if ((pb[k] != lb || (po[k] < lo + lw && lo < po[k] + pw[k])) && pi[k] != keep)
                         FW_DROP(k), k--;
             }
-            if (sv >= 0 && !half && (lw == 4 || lw == 8) && np < 64 && dse_place(mi, &lb, &lo, &lw) && (mi->guard < 0 || keep >= 0))
+            if (sv >= 0 && !half && (lw == 4 || lw == 8) && np < 64 && dse_place(mi, &lb, &lo, &lw))
                 pi[np] = i, pb[np] = lb, po[np] = lo, pw[np] = lw, pv[np] = sv, pg[np] = mi->guard, ps[np] = mi->gneg, np++;
             else if (mi->guard >= 0 && dse_place(mi, &lb, &lo, &lw))
                 for (k = 0; k < np; k++) /* (one under a guard that is not kept: what was there may or may not be) */

@@ -102,6 +102,10 @@ struct ss_gi {
     int ok, key, what, ctl, grp, mma, how;
 };
 void ss_gap_prep(const struct sass_insn *in, struct ss_gi *g);
+int ss_gap_seen(const struct ss_gi *p, const struct ss_gi *r); /* the table's gap for the pair, -1 none, 0 not a pair */
+/* hazard.c: the static check of a scheduled function's scoreboard and stall counts; the violations found, each on
+   log (if not 0) as "hazard NAME ..." */
+int ss_hazard(const struct sp_func *f, FILE *log, const char *name);
 int ss_gap_pair(const struct ss_gi *p, const struct ss_gi *r, int *kind);
 
 /* The scoreboard: -1 (as set here) it is used unless SASS_SCHED_NOBAR is in the environment,

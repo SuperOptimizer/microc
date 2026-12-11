@@ -1735,6 +1735,102 @@ static int glob_dev(int j)
     return r;
 }
 
+/* ---- MCUDA_PROF=cta: each block's start and end, by %globaltimer ----
+   The kernel's .entry gets a global __mcuda_pt_<kernel> (the address of a table the run time fills in, 0: not
+   recorded); its thread (0,0,0) writes the block's start to entry [block] of the table, and every warp leaving it
+   (each ret / exit becomes a branch to one end) raises the block's end with atom.max. The launch (prof_launch) zeroes
+   the table, waits for the kernel and reads it: the sum of the blocks' times over the kernel's span is the blocks
+   resident on average, the achieved occupancy with no counters. Blocks past PT_MAX are not recorded. */
+#define PT_MAX (1u << 20)
+static const char *pt_kname; /* the kernel the pass is for (job_prep) */
+
+static int pt_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *v = getenv("MCUDA_PROF");
+        on = v && !strcmp(v, "cta");
+    }
+    return on;
+}
+
+/* the block's entry of the table in %__pt1, or a branch to skip when there is none */
+static void pt_addr(Str *o, const char *skip)
+{
+    char b[600];
+    sprintf(b, "\tld.global.u64 %%__pt1, [__mcuda_pt_%.300s];\n\tsetp.eq.u64 %%__pp0, %%__pt1, 0;\n\t@%%__pp0 bra %s;\n"
+               "\tmov.u32 %%__pu1, %%ctaid.x;\n\tmov.u32 %%__pu2, %%ctaid.y;\n\tmov.u32 %%__pu3, %%ctaid.z;\n"
+               "\tmov.u32 %%__pu4, %%nctaid.x;\n\tmov.u32 %%__pu5, %%nctaid.y;\n\tmad.lo.u32 %%__pu3, %%__pu3, %%__pu5, %%__pu2;\n"
+               "\tmad.lo.u32 %%__pu3, %%__pu3, %%__pu4, %%__pu1;\n\tsetp.ge.u32 %%__pp0, %%__pu3, %u;\n\t@%%__pp0 bra %s;\n"
+               "\tmul.wide.u32 %%__pt2, %%__pu3, 16;\n\tadd.s64 %%__pt1, %%__pt1, %%__pt2;\n",
+            pt_kname, skip, PT_MAX, skip);
+    puts_(o, b);
+}
+
+static char *cta_time(const char *t)
+{
+    const char *p, *ent = 0, *ls, *ob, *ce, *q;
+    size_t kn = pt_kname ? strlen(pt_kname) : 0;
+    Str o = {0, 0, 0};
+    char b[400];
+    if (!pt_kname || !pt_on())
+        return 0;
+    for (p = strstr(t, ".entry"); p && !ent; p = strstr(p + 6, ".entry")) {
+        q = p + 6;
+        while (*q == ' ' || *q == '\t' || *q == '\n')
+            q++;
+        if (!strncmp(q, pt_kname, kn) && !isid(q[kn]))
+            ent = p;
+    }
+    if (!ent || !(ob = strchr(ent, '{')) || !(ce = body_end(ob)))
+        return 0;
+    for (ls = ent; ls > t && ls[-1] != '\n'; ls--)
+        ;
+    put(&o, t, (size_t)(ls - t));
+    sprintf(b, ".global .align 8 .u64 __mcuda_pt_%.300s;\n", pt_kname);
+    puts_(&o, b);
+    put(&o, ls, (size_t)(ob + 1 - ls));
+    puts_(&o, "\n\t.reg .b64 %__pt<4>;\n\t.reg .b32 %__pu<6>;\n\t.reg .pred %__pp<2>;\n"
+              "\tmov.u32 %__pu0, %tid.x;\n\tmov.u32 %__pu1, %tid.y;\n\tor.b32 %__pu0, %__pu0, %__pu1;\n"
+              "\tmov.u32 %__pu1, %tid.z;\n\tor.b32 %__pu0, %__pu0, %__pu1;\n\tsetp.ne.u32 %__pp1, %__pu0, 0;\n"
+              "\t@%__pp1 bra $__mcuda_pt_go;\n");
+    pt_addr(&o, "$__mcuda_pt_go");
+    puts_(&o, "\tmov.u64 %__pt0, %globaltimer;\n\tst.global.u64 [%__pt1], %__pt0;\n$__mcuda_pt_go:\n");
+    /* the body, each ret / exit a branch to the end */
+    for (p = ob + 1; p < ce;) {
+        if (p[0] == '/' && p[1] == '/') {
+            q = p;
+            while (q < ce && *q != '\n')
+                q++;
+            put(&o, p, (size_t)(q - p));
+            p = q;
+            continue;
+        }
+        if (!isid(p[-1]) && p[-1] != '.' && p[-1] != '%' && p[-1] != '$') {
+            size_t w = !strncmp(p, "ret", 3) && !isid(p[3]) ? 3 : !strncmp(p, "exit", 4) && !isid(p[4]) ? 4 : 0;
+            if (w) {
+                q = p + w;
+                if (!strncmp(q, ".uni", 4))
+                    q += 4;
+                while (*q == ' ' || *q == '\t')
+                    q++;
+                if (*q == ';') {
+                    puts_(&o, "bra $__mcuda_pt_end;");
+                    p = q + 1;
+                    continue;
+                }
+            }
+        }
+        put(&o, p, 1);
+        p++;
+    }
+    puts_(&o, "$__mcuda_pt_end:\n\tmov.u32 %__pu0, %laneid;\n\tsetp.ne.u32 %__pp1, %__pu0, 0;\n\t@%__pp1 bra $__mcuda_pt_ret;\n");
+    pt_addr(&o, "$__mcuda_pt_ret");
+    puts_(&o, "\tmov.u64 %__pt0, %globaltimer;\n\tatom.global.max.u64 %__pt3, [%__pt1+8], %__pt0;\n$__mcuda_pt_ret:\n\tret;\n");
+    puts_(&o, ce);
+    return o.p;
+}
+
 static char *pass(char *text, char *(*f)(const char *), const char *keep)
 {
     char *in = f(text);
@@ -1989,6 +2085,8 @@ static void job_prep(Job *J, int mod, int item)
         s.p = pass(s.p, inline_calls, 0);
         s.p = pass(s.p, locals, 0);
         s.p = pass(s.p, printf_calls, 0);
+        pt_kname = J->kname;
+        s.p = pass(s.p, cta_time, 0); /* (MCUDA_PROF=cta) */
         J->texts[J->ntext].p = s.p;
         J->texts[J->ntext].len = strlen(s.p);
         J->texts[J->ntext].cap = 1; /* to be freed */
@@ -4017,7 +4115,8 @@ static void profile_print(void)
    pairs are read when the GPU is past them, or at exit), and counted by (kernel, grid, block, dynamic shared
    memory). At exit one line a record goes to MCUDA_PROF_OUT (an absolute path, appended; standard error without
    it): the kernel's symbol as in the PTX (the key -Rperf's remarks carry), its launches and time, the sizes, the
-   registers and shared memory, the occupancy the sizes allow (achieved occupancy needs the GPU's counters: "-"),
+   registers and shared memory, the occupancy the sizes allow, the occupancy achieved (MCUDA_PROF=cta: each block timed
+   by %globaltimer, see cta_time; each launch waited for. Else "-": no counters are read),
    and the SASS (MCUDA_SASS). A launch inside a capture is counted, not timed: a program that replays CUDA graphs
    (nwc: NWC_GRAPH=0 to time each kernel) shows only its first, captured launches here. */
 typedef struct PRec {
@@ -4027,6 +4126,7 @@ typedef struct PRec {
     double ms, minus;
     int regs, sstat, nb;
     double occ;
+    double cta_ns, span_ns, thrfrac; /* MCUDA_PROF=cta: the blocks' times and the kernels' spans summed, threads a block / a processor's */
     struct PRec *next;
 } PRec;
 #define PR_HASH 1024
@@ -4076,14 +4176,13 @@ static void prof_print(void)
 {
     const char *out = getenv("MCUDA_PROF_OUT");
     FILE *o = out && out[0] == '/' ? fopen(out, "a") : 0;
-    int k;
+    int k, nsm = 0;
     hw_lock();
     prof_drain(1);
     if (!o)
         o = stderr;
     {
         char name[256] = "?";
-        int nsm = 0;
         hw.DeviceGetName(name, (int)sizeof name, hw_dev);
         hw.DeviceGetAttribute(&nsm, 16, hw_dev);
         fprintf(o, "# device %s, %d multiprocessors\n", name, nsm);
@@ -4093,14 +4192,16 @@ static void prof_print(void)
     for (k = 0; k < PR_HASH; k++) {
         PRec *r;
         for (r = pr_tab[k]; r; r = r->next) {
-            char ms[32], mn[32];
+            char ms[32], mn[32], oa[32] = "-";
             if (r->timed)
                 sprintf(ms, "%.4f", r->ms * (double)r->launches / (double)r->timed), sprintf(mn, "%.2f", r->minus);
             else
                 strcpy(ms, "-"), strcpy(mn, "-");
-            fprintf(o, "mcuda-prof\t%s\t%lu\t%s\t%s\t%ux%ux%u\t%ux%ux%u\t%d\t%d\t%u\t%.3f\t-\t-\t%s\n", r->kernel,
+            if (r->span_ns > 0 && nsm > 0) /* MCUDA_PROF=cta: blocks resident on average, a processor's share */
+                sprintf(oa, "%.3f", r->cta_ns / r->span_ns / nsm * r->thrfrac);
+            fprintf(o, "mcuda-prof\t%s\t%lu\t%s\t%s\t%ux%ux%u\t%ux%ux%u\t%d\t%d\t%u\t%.3f\t%s\t-\t%s\n", r->kernel,
                     r->launches, ms, mn, r->grid[0], r->grid[1], r->grid[2], r->block[0], r->block[1], r->block[2],
-                    r->regs, r->sstat, r->dyn, r->occ, getenv("MCUDA_SASS") ? getenv("MCUDA_SASS") : "-");
+                    r->regs, r->sstat, r->dyn, r->occ, oa, getenv("MCUDA_SASS") ? getenv("MCUDA_SASS") : "-");
         }
     }
     if (o != stderr)
@@ -4133,6 +4234,7 @@ static PRec *prof_rec(CUhandle fh, const char *kernel, const unsigned grid[3], c
     hw.Occupancy(&r->nb, fh, (int)(block[0] * block[1] * block[2]), dyn, 0);
     hw.DeviceGetAttribute(&maxthr, 39, hw_dev); /* threads a multiprocessor */
     r->occ = maxthr > 0 ? (double)r->nb * block[0] * block[1] * block[2] / maxthr : 0;
+    r->thrfrac = maxthr > 0 ? (double)block[0] * block[1] * block[2] / maxthr : 0;
     r->next = pr_tab[h % PR_HASH];
     pr_tab[h % PR_HASH] = r;
     if (!registered) {
@@ -4143,12 +4245,48 @@ static PRec *prof_rec(CUhandle fh, const char *kernel, const unsigned grid[3], c
 }
 
 /* a launch with the profiler on: timed unless the stream is being captured */
-static int prof_launch(CUhandle fh, const char *kernel, const unsigned grid[3], const unsigned block[3], unsigned dyn,
-                       CUhandle stream, void **args)
+/* MCUDA_PROF=cta: the table on each device, a copy on the host, and the modules whose __mcuda_pt_<kernel> was set */
+static pthread_mutex_t pt_mu = PTHREAD_MUTEX_INITIALIZER;
+static CUdeviceptr pt_buf[16];
+static unsigned long long *pt_host;
+#define PT_MODS 8192
+static struct {
+    CUhandle m;
+    int ok;
+} pt_mods[PT_MODS];
+
+/* whether the kernel's blocks will be recorded (its global pointing at this device's table); pt_mu held */
+static int pt_ready(CUhandle module, const char *kernel)
 {
-    int cap = 0, r;
+    unsigned long h = (unsigned long)(size_t)module * 2654435761UL;
+    int d = hw_cur(), k, n;
+    CUdeviceptr gp = 0;
+    size_t sz = 0;
+    char name[400];
+    if (!module || d < 0 || d >= 16)
+        return 0;
+    if (!pt_host && !(pt_host = (unsigned long long *)malloc((size_t)PT_MAX * 16)))
+        return 0;
+    if (!pt_buf[d] && hw.MemAlloc(&pt_buf[d], (size_t)PT_MAX * 16))
+        return pt_buf[d] = 0, 0;
+    for (k = (int)(h % PT_MODS), n = 0; n < PT_MODS && pt_mods[k].m; k = (k + 1) % PT_MODS, n++)
+        if (pt_mods[k].m == module)
+            return pt_mods[k].ok;
+    if (n == PT_MODS)
+        return 0;
+    snprintf(name, sizeof name, "__mcuda_pt_%s", kernel);
+    pt_mods[k].m = module;
+    pt_mods[k].ok = !hw.ModuleGetGlobal(&gp, &sz, module, name) && sz == 8 && !hw.MemcpyHtoD(gp, &pt_buf[d], 8);
+    return pt_mods[k].ok;
+}
+
+static int prof_launch(CUhandle fh, CUhandle module, const char *kernel, const unsigned grid[3], const unsigned block[3],
+                       unsigned dyn, CUhandle stream, void **args)
+{
+    int cap = 0, r, cta = 0;
     CUhandle e0 = 0, e1 = 0;
     PRec *rec;
+    unsigned long nb = (unsigned long)grid[0] * grid[1] * grid[2];
     hw_lock();
     rec = prof_rec(fh, kernel, grid, block, dyn);
     if (rec)
@@ -4160,9 +4298,40 @@ static int prof_launch(CUhandle fh, const char *kernel, const unsigned grid[3], 
         e0 = 0;
     }
     hw_unlock();
+    if (nb > PT_MAX)
+        nb = PT_MAX;
+    if (e0 && pt_on()) { /* (one launch at a time: the table is the device's) */
+        pthread_mutex_lock(&pt_mu);
+        cta = pt_ready(module, kernel) && !hw.MemsetD8Async(pt_buf[hw_cur()], 0, nb * 16, stream);
+        if (!cta)
+            pthread_mutex_unlock(&pt_mu);
+    }
     if (e0)
         hw.EventRecordWithFlags(e0, stream, 0);
     r = hw.LaunchKernel(fh, grid[0], grid[1], grid[2], block[0], block[1], block[2], dyn, stream, args, 0);
+    if (cta) {
+        unsigned long long lo = ~0ULL, hi = 0;
+        double sum = 0;
+        unsigned long k;
+        if (!r && !hw.StreamSynchronize(stream) && !hw.MemcpyDtoH(pt_host, pt_buf[hw_cur()], nb * 16))
+            for (k = 0; k < nb; k++) {
+                unsigned long long t0 = pt_host[2 * k], t1 = pt_host[2 * k + 1];
+                if (t0 && t1 >= t0) {
+                    sum += (double)(t1 - t0);
+                    if (t0 < lo)
+                        lo = t0;
+                    if (t1 > hi)
+                        hi = t1;
+                }
+            }
+        pthread_mutex_unlock(&pt_mu);
+        if (hi > lo) {
+            hw_lock();
+            rec->cta_ns += sum;
+            rec->span_ns += (double)(hi - lo);
+            hw_unlock();
+        }
+    }
     if (e0) {
         hw.EventRecordWithFlags(e1, stream, 0);
         hw_lock();
@@ -4337,7 +4506,8 @@ int __mcuda_launch(struct __mcuda_module *m, const char *kernel, const unsigned 
             blocking = v && v[0] && v[0] != '0';
         }
         if (prof_on() && kernel)
-            r = prof_launch(fh, kernel, grid, block, (unsigned)shared_bytes, (CUhandle)stream, args);
+            r = prof_launch(fh, SK ? SK->module : f && f->K ? f->K->module : 0, kernel, grid, block, (unsigned)shared_bytes,
+                            (CUhandle)stream, args);
         else
             r = hw.LaunchKernel(fh, grid[0], grid[1], grid[2], block[0], block[1], block[2], (unsigned)shared_bytes, stream, args, 0);
         /* (as NVIDIA's run time: the launch returns when the kernel has run, with its error. Its stream's work only:

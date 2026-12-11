@@ -1398,6 +1398,68 @@ static void settle(struct sched *c, int start, int sb, const struct sass_ru *rus
     }
 }
 
+/* ---- operand reuse flags ----
+ * An instruction that reads a register in operand slot A, B or C (the class's "{rN?.reuse}" after the field) may keep
+ * it in the slot's reuse cache for the warp's next instruction, which then does not read the register file for it:
+ * ptxas sets the flag wherever the next instruction reads the same register in the same slot ("FFMA R7, R2.reuse, R7,
+ * R2.reuse"), and an SM issuing independent arithmetic every cycle has the register file's ports as its limit. Set
+ * when: the instruction does not yield (the flags are another field else), neither has a guard, the next one is not a
+ * branch target (it may be reached from elsewhere), and the first does not write the register. */
+static int reuse_field(const struct sass_class *c, int slot)
+{
+    char pat[8];
+    const char *p;
+    sprintf(pat, "{r%d?", slot);
+    p = strstr(c->fmt, pat);
+    if (!p || p == c->fmt || p[-1] != '}') return -1;
+    for (p -= 2; p > c->fmt && *p >= '0' && *p <= '9'; p--) {}
+    if (*p != '{') return -1;
+    {
+        int k = atoi(p + 1);
+        return k < c->nf && c->f[k].kind == SASS_K_REG ? k : -1;
+    }
+}
+
+static long set_reuse(struct sp_func *f)
+{
+    unsigned char *tg;
+    long n = 0;
+    int j, k, s;
+    if (!getenv("SASS_REUSE")) return 0;
+    {
+        int mx = 0;
+        unsigned char *tid;
+        for (j = 0; j < f->n; j++) mx = f->v[j].id > mx ? f->v[j].id : mx;
+        tid = (unsigned char *)calloc((size_t)mx + 1, 1);
+        tg = (unsigned char *)calloc((size_t)f->n + 1, 1);
+        for (j = 0; j < f->n; j++)
+            if (f->v[j].tgt >= 0 && f->v[j].tgt <= mx) tid[f->v[j].tgt] = 1;
+        for (k = 0; k < f->n; k++) tg[k] = f->v[k].id >= 0 && tid[f->v[k].id];
+        free(tid);
+    }
+    for (j = 0; j + 1 < f->n; j++) {
+        struct sass_insn *a = &f->v[j].in;
+        const struct sass_insn *b = &f->v[j + 1].in;
+        struct sass_ru ru;
+        if (a->cls < 0 || b->cls < 0 || !a->noyield || tg[j + 1] || a->pg != 7 || b->pg != 7) continue;
+        sass_roles(a, &ru);
+        if (ru.flags & SASS_RU_UNSURE) continue;
+        for (s = 0; s < 3; s++) {
+            int fa = reuse_field(&sass_classes[a->cls], s), fb = reuse_field(&sass_classes[b->cls], s), r, d, w = 0;
+            if (fa < 0 || fb < 0) continue;
+            r = (int)a->f[fa];
+            if (r == 255 || (int)b->f[fb] != r) continue;
+            for (d = 0; d < ru.nd; d++)
+                if (ru.def[d].kind == SASS_RK_R && r >= ru.def[d].n && r < ru.def[d].n + (ru.def[d].w ? ru.def[d].w : 1)) w = 1;
+            if (w) continue;
+            a->ex |= 1u << s;
+            n++;
+        }
+    }
+    free(tg);
+    return n;
+}
+
 int ss_schedule(struct sp_func *f, long *nstalled)
 {
     struct sched c;
@@ -2099,6 +2161,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
         if (in->cls >= 0 && oy && f->v[j].id >= 0 && f->v[j].id < oyn && (oy[f->v[j].id] & 2) && in->stall >= 1 && in->stall <= 11) in->noyield = oy[f->v[j].id] & 1;
     }
     free(oy);
+    set_reuse(f);
     if (nstalled) *nstalled += ns;
     for (j = 0; j <= f->n; j++) free(imps[j]);
     free(imps);

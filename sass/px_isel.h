@@ -99,6 +99,7 @@ int px_mprint(const struct px_mfunc *o, const struct px_minsn *mi, char *b);
 
 /* px_ra.c: machine registers for the virtual ones. 0 and *err when there are not enough. */
 int px_ra(struct px_mfunc *o, const char **err);
+void px_ra_forget(void); /* (ra_over forgotten: a new function is begun) */
 int px_ra_limit(const struct px_func *f); /* (how many registers px_ra may name) */
 /* (not 0: no more registers than this, R0 ... R<n-1>; px_compile's, to try with fewer) */
 extern int px_ra_maxreg;

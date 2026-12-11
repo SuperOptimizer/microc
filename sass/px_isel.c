@@ -1198,6 +1198,7 @@ void px_isel_forget(void)
     sx_f = 0;
     ru_f = 0;
     ff_f = 0;
+    px_ra_forget();
 }
 static int reg_occ(const struct px_func *f, int reg)
 {

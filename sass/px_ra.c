@@ -751,6 +751,13 @@ static int ra_nover;
 static struct sg *ra_sg;
 static int ra_nsg;
 
+/* (ra_over is the last ra_try's, known only by its count of instructions: forgotten at each function's start, so
+   that a function of the next text with as many never reads it - px_isel_forget) */
+void px_ra_forget(void)
+{
+    ra_nover = -1;
+}
+
 static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nospill, int nns, int **vict, int *nvict)
 {
     static char errbuf[200];
@@ -4054,6 +4061,7 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
            registers they are in: read again from there (cv the value, ct its register; the oldest goes). */
         int cv[16], ct[16], nc = 0;
         free(vict);
+        px_ra_forget(); /* (ra_region reads only this round's ra_try: ur_pro's round has none) */
         if (round == 0)
             ra_gap0 = 0;
         pro = round == 0 ? ur_pro(o, unif, nunif, nospill, nns, &vict) : 0;

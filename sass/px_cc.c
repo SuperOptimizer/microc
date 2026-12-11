@@ -207,11 +207,14 @@ static int px_compile1b(const struct px_module *m, const struct px_func *f, stru
         perf_remark(f->name, "sass-list-order-spills", -1, 0,
                     "the list scheduler's order fits only with %d loads and stores of local memory (the PTX order: %d)%s; "
                     "fix: fewer values alive at once per thread", px_nlocal(o), nls3,
-                    getenv("PX_LS_NOSPILL") ? ": the PTX order is used (PX_LS_NOSPILL)" : "");
-    if (raok && px_isel_lsused && nls3 >= 0 && px_nlocal(o) > nls3 && getenv("PX_LS_NOSPILL")) {
-        /* (PX_LS_NOSPILL: the scheduler's order is given up where it fits only with spills and order 3 had none.
-           Not by default: the C=32 bf16 conv spills 36 times in it and is 9% faster than in order 3; px_compile1
-           weighs the two by their stall sums) */
+                    !getenv("PX_LS_SPILLOK") ? ": the PTX order is used (PX_LS_SPILLOK: not)" : "");
+    if (raok && px_isel_lsused && nls3 >= 0 && px_nlocal(o) > nls3 && !getenv("PX_LS_SPILLOK")) {
+        /* (the scheduler's order is given up where it fits only with more frame accesses than order 3 had. The
+           winding model's attention backward kernel: 18 spills at 252 registers in it, none at 196 in order 3,
+           whose higher stall sum lost px_compile1's pick - 119.9 ms for 115.6 (ptxas 98.7); on an RTX PRO 4500,
+           ms in kernels: winding train 2976 -> 2938, infer 1073 -> 1058, dinovol train 915 -> 907, ultra train,
+           dinovol and lasagna infer the same. It was off by default for the C=32 bf16 conv, 36 spills there and
+           9% faster than in order 3. PX_LS_SPILLOK: keep the scheduler's order) */
         if (getenv("PX_LSLOG"))
             fprintf(stderr, "px: %s: the list order spills (%d local accesses, order 3 %d): order 3\n", f->name, px_nlocal(o), nls3);
         raok = 0;

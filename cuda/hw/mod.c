@@ -2795,8 +2795,28 @@ static double now(void);
 #include "../../sass/sass.h"
 #include "sxrun.h"
 
+/* MCUDA_KLOAD_TIMES=1: where the kernels' loads went (at exit): making the text, reading the cache, the driver's load, the rest */
+static double kt_prep, kt_read, kt_load, kt_rest, kt_facts;
+static unsigned long kt_n;
+static void kt_print(void)
+{
+    fprintf(stderr, "mcuda: %lu kernels loaded: text %.3f s, cache read %.3f s, driver load %.3f s, rest %.3f s, facts %.3f s\n", kt_n,
+            kt_prep, kt_read, kt_load, kt_rest, kt_facts);
+}
+static int kt_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("MCUDA_KLOAD_TIMES");
+        on = e && e[0] && e[0] != '0';
+        if (on)
+            atexit(kt_print);
+    }
+    return on;
+}
 static void kload_x(Kern *K, int mod, int item, const SpecKey *sk, const Kern *gen, int cap, int drop)
 {
+    double kt0 = kt_on() ? now() : 0, kt1 = 0;
     Job J;
     int j, r;
     void *image = 0, *cubin = 0;
@@ -2816,6 +2836,8 @@ static void kload_x(Kern *K, int mod, int item, const SpecKey *sk, const Kern *g
         spec_apply(&J, sk, gen, cap);
     else if (!r && spec_after())
         spec_params(K, &J);
+    if (kt0)
+        kt1 = now(), kt_prep += kt1 - kt0, kt_n++;
     built = r; /* (the kernel's text cannot be made: a device function nothing defines, 218) */
     job_dump(&J);
     if (!r && getenv("MCUDA_SUBST")) { /* MCUDA_SUBST=DIR: DIR/KERNEL.N.ptx, where there is one, in place of text N */
@@ -2875,8 +2897,16 @@ static void kload_x(Kern *K, int mod, int item, const SpecKey *sk, const Kern *g
         if (!image && (lockfd = cache_lock(J.path)) >= 0)
             image = cache_read(J.path, &size); /* (made while this waited) */
     }
+    if (kt0 && image) {
+        double t = now();
+        kt_read += t - kt1, kt1 = t;
+    }
     if (image) {
         r = hw.ModuleLoadData(&K->module, image);
+        if (kt0) {
+            double t = now();
+            kt_load += t - kt1, kt1 = t;
+        }
         if (r) { /* a file that is not what it should be */
             free(image);
             image = 0;
@@ -2967,6 +2997,8 @@ static void kload_x(Kern *K, int mod, int item, const SpecKey *sk, const Kern *g
         fprintf(stderr, "mcuda: super: %s: not searched (%s%s%s%s)\n", J.kname, sk ? "a copy " : "", whole ? "whole " : "", J.nkg ? "globals " : "",
                 J.nkc ? "constants" : "");
     job_free(&J);
+    if (kt0 && kt1)
+        kt_rest += now() - kt1;
     K->err = r;
     if (built && !sk)
         load_fatal(J.kname, built);
@@ -3501,8 +3533,11 @@ static Fn *fn_get(struct __mcuda_module *m, const char *kernel, int *err)
     {
         /* (the unit that defines it: not always the launching one), read from where its definition starts: from the start of
            the unit's text, a JIT's module of 4850 kernels (57 MB) spent 70 s in this search over a program's first launches */
+        const double ft = kt_on() ? now() : 0;
         const int len = (int)strlen(kernel), k = lookup(&mods[g->mod], kernel, len);
         f->fmask = mcuda_facts(k > 0 && mods[g->mod].items[k - 1].b ? mods[g->mod].items[k - 1].b : mods[g->mod].m->ptx, kernel, f->fact);
+        if (ft)
+            kt_facts += now() - ft;
     }
     nfns++;
     return f;

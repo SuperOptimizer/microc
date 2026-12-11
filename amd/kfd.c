@@ -507,7 +507,12 @@ static struct amd_queue *queue_try(struct amd_dev *d)
     q->nslot = 1024;
     ringbytes = q->nslot * sizeof(struct aql_dispatch);
     q->aq = (struct amd_queue_t *)amd_alloc(d, 4096, AMD_MEM_HOST | AMD_MEM_UNCACHED);
-    q->ring = (struct aql_dispatch *)amd_alloc(d, ringbytes, AMD_MEM_CODE);
+    /* (the ring in coherent host memory the command processor may execute from: in AMD_MEM_CODE, GTT the CPU caches and the
+       device does not snoop, a busy command processor polling the write index read packets whose lines had not all left the
+       CPU's cache - a dispatch with another's grid or kernel arguments, a page fault far from any allocation, only with
+       dispatches queued (MCUDA_AMD_SYNC=1 hid it): ink_v8in faulted in 5 of 6 runs, none of 6 since; uncached did as well,
+       fences around the header did not help) */
+    q->ring = (struct aql_dispatch *)amd_alloc(d, ringbytes, AMD_MEM_HOST | AMD_MEM_EXEC);
     q->sig = (struct amd_signal_t *)amd_alloc(d, 4096, AMD_MEM_HOST | AMD_MEM_UNCACHED);
     /* (the command processor faults on an end-of-pipe buffer it may not execute from) */
     q->eop = amd_alloc(d, d->eop_size, AMD_MEM_DEVICE | AMD_MEM_VRAM | AMD_MEM_EXEC);

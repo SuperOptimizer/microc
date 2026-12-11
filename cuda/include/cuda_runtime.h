@@ -629,7 +629,7 @@ const char *cudaGetErrorName(cudaError_t error);
 const char *cudaGetErrorString(cudaError_t error);
 
 /* ---- the device ---- */
-cudaError_t cudaGetDeviceCount(int *count); /* 1; 0 when CUDA_VISIBLE_DEVICES is set but names no device 0 */
+cudaError_t cudaGetDeviceCount(int *count); /* 1; 0 when CUDA_VISIBLE_DEVICES names no device (empty, or "-1") */
 cudaError_t cudaGetDevice(int *device);
 cudaError_t cudaSetDevice(int device);
 cudaError_t cudaInitDevice(int device, unsigned int deviceFlags, unsigned int flags);

@@ -1,0 +1,73 @@
+// unrollhi: a 2-trip loop (cl_unroll) with a zero-extension into a 64-bit product; the copy's "MOV Vh, RZ" becomes
+// "MOV Vh, Vh" (a repeat of the first copy's), and the low half's write must not keep its "upper half dead" mark from
+// the first copy, or px_ra gives the upper half's register away across the barrier (CUDA error 700, nwc's winding conv)
+.version 8.7
+.target sm_120a
+.address_size 64
+
+.visible .entry k(
+	.param .u64 k_param_0,
+	.param .u64 k_param_1,
+	.param .u32 k_param_2,
+	.param .u32 k_param_3
+)
+{
+	.reg .pred %p<4>;
+	.reg .b32 %r<16>;
+	.reg .f32 %f<80>;
+	.reg .b64 %rd<40>;
+	ld.param.u64 %rd1, [k_param_0];
+	ld.param.u64 %rd2, [k_param_1];
+	ld.param.u32 %r1, [k_param_2];
+	ld.param.u32 %r2, [k_param_3];
+	mov.u32 %r3, %tid.x;
+	mov.f32 %f0, 0f00000000;
+	mov.b32 %r0, 0;
+L1:
+	bar.sync 0;
+	cvt.u64.u32 %rd3, %r1;
+	cvt.s64.s32 %rd4, %r2;
+	mul.lo.s64 %rd5, %rd3, %rd4;
+	add.s32 %r4, %r3, %r0;
+	cvt.u64.u32 %rd6, %r4;
+	add.s64 %rd7, %rd5, %rd6;
+	shl.b64 %rd8, %rd7, 4;
+	add.s64 %rd9, %rd2, %rd8;
+	ld.global.nc.v4.f32 {%f1,%f2,%f3,%f4}, [%rd9+0];
+	ld.global.nc.v4.f32 {%f5,%f6,%f7,%f8}, [%rd9+512];
+	ld.global.nc.v4.f32 {%f9,%f10,%f11,%f12}, [%rd9+1024];
+	ld.global.nc.v4.f32 {%f13,%f14,%f15,%f16}, [%rd9+1536];
+	ld.global.nc.v4.f32 {%f17,%f18,%f19,%f20}, [%rd9+2048];
+	ld.global.nc.v4.f32 {%f21,%f22,%f23,%f24}, [%rd9+2560];
+	fma.rn.f32 %f0, %f1, %f1, %f0;
+	fma.rn.f32 %f0, %f2, %f2, %f0;
+	fma.rn.f32 %f0, %f3, %f3, %f0;
+	fma.rn.f32 %f0, %f4, %f4, %f0;
+	fma.rn.f32 %f0, %f5, %f5, %f0;
+	fma.rn.f32 %f0, %f6, %f6, %f0;
+	fma.rn.f32 %f0, %f7, %f7, %f0;
+	fma.rn.f32 %f0, %f8, %f8, %f0;
+	fma.rn.f32 %f0, %f9, %f9, %f0;
+	fma.rn.f32 %f0, %f10, %f10, %f0;
+	fma.rn.f32 %f0, %f11, %f11, %f0;
+	fma.rn.f32 %f0, %f12, %f12, %f0;
+	fma.rn.f32 %f0, %f13, %f13, %f0;
+	fma.rn.f32 %f0, %f14, %f14, %f0;
+	fma.rn.f32 %f0, %f15, %f15, %f0;
+	fma.rn.f32 %f0, %f16, %f16, %f0;
+	fma.rn.f32 %f0, %f17, %f17, %f0;
+	fma.rn.f32 %f0, %f18, %f18, %f0;
+	fma.rn.f32 %f0, %f19, %f19, %f0;
+	fma.rn.f32 %f0, %f20, %f20, %f0;
+	fma.rn.f32 %f0, %f21, %f21, %f0;
+	fma.rn.f32 %f0, %f22, %f22, %f0;
+	fma.rn.f32 %f0, %f23, %f23, %f0;
+	fma.rn.f32 %f0, %f24, %f24, %f0;
+	add.s32 %r0, %r0, 1;
+	setp.lt.s32 %p0, %r0, 2;
+	@%p0 bra L1;
+	mul.wide.u32 %rd10, %r3, 4;
+	add.s64 %rd11, %rd1, %rd10;
+	st.global.f32 [%rd11], %f0;
+	ret;
+}

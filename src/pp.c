@@ -676,6 +676,26 @@ static void skip_line(void)
         ;
 }
 
+static int macro_same(const Macro *a, const Macro *b)
+{
+    u32 k;
+    if (a->nparams != b->nparams || a->variadic != b->variadic || a->nbody != b->nbody)
+        return 0;
+    for (k = 0; k < a->nbody; k++) {
+        const Token *x = &a->body[k], *y = &b->body[k];
+        if (x->kind != y->kind || (k && (x->flags & TF_SPACE) != (y->flags & TF_SPACE)) ||
+            ((x->flags ^ y->flags) & TF_STRINGIFY))
+            return 0;
+        if (x->kind == T_IDENT || x->kind == T_PARAM) {
+            if (x->v != y->v)
+                return 0;
+        } else if (x->p && y->p && (x->v != y->v || memcmp(x->p, y->p, x->v))) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 static void do_define(u32 loc)
 {
     Token t, name;
@@ -735,6 +755,8 @@ static void do_define(u32 loc)
         }
         if (t.kind == T_HASHHASH)
             m->simple = 0;
+        if (t.kind == T_IDENT && t.v == id_va_args && !variadic)
+            warn_at(t.loc, "__VA_ARGS__ outside the replacement list of a variadic macro");
         ts_push(&t);
         have = dir_tok(&t);
     }
@@ -762,6 +784,13 @@ static void do_define(u32 loc)
     m->body = (Token *)arena_alloc_raw(&perm_arena, (n + 1) * sizeof(Token));
     memcpy(m->body, ts + mark, n * sizeof(Token));
     ts_n = mark;
+    {
+        /* C (6.10.5.1): a macro is defined again only as it was (the same parameters, the same replacement list and
+           the same white-space separation in it): gcc and clang warn */
+        Macro *o = macro_get(name.v);
+        if (o && !o->builtin && !macro_same(o, m))
+            warn_at(name.loc, "'%s' redefined", intern_str(name.v));
+    }
     macro_set(name.v, m);
 }
 

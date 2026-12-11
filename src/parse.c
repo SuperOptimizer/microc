@@ -925,6 +925,7 @@ typedef struct Attr {
 static Attr ds_attr;  /* attributes among the last declaration specifiers */
 static Attr dcl_attr; /* attributes met inside declarators since it was last cleared */
 static int ds_inline; /* and whether they had "inline" */
+static int ds_noret;  /* and the keyword _Noreturn */
 static int ds_tls;    /* or _Thread_local */
 
 static void skip_parens(void)
@@ -2232,6 +2233,21 @@ static int ptr_target_ok(Type *a, Type *b)
     return 1;
 }
 
+/* C (6.5.6, 6.5.8, 6.5.9, 6.5.15): two pointers subtracted, compared or chosen between by ?: point to compatible types
+   (or one to void, for ==, != and ?:): what: "subtraction", "comparison", "conditional expression" */
+static void ptr_pair(Type *a, Type *b, int void_ok, u32 loc, const char *what)
+{
+    if (opt_cxx || !a || !b || a->kind != TY_PTR || b->kind != TY_PTR || (opt_permissive & PERM_PTR_CONV_QUIET))
+        return;
+    if (void_ok && (a->base->kind == TY_VOID || b->base->kind == TY_VOID))
+        return;
+    if (ptr_target_ok(a->base, b->base) && ptr_target_ok(b->base, a->base))
+        return;
+    if (opt_werror_ptr)
+        error_at(loc, "%s of pointers to different types", what);
+    warn_at(loc, "%s of pointers to different types", what);
+}
+
 static void ptr_conv(const Expr *e, Type *to, u32 loc, const char *what)
 {
     Type *fb;
@@ -2471,6 +2487,7 @@ static void binop(int op, Expr *l, Expr *r, u32 loc)
             if (r->ty->kind == TY_PTR) {
                 if (op != T_MINUS)
                     error_at(loc, "invalid operands to binary +");
+                ptr_pair(l->ty, r->ty, 0, loc, "subtraction");
                 l->v = ir_ins(F, OP_SUB, IT_I64, l->v, r->v);
                 if (vsize)
                     l->v = ir_ins(F, OP_SDIV, IT_I64, l->v, vsize);
@@ -2511,6 +2528,14 @@ static void binop(int op, Expr *l, Expr *r, u32 loc)
         return;
     }
     if (op >= T_LT && op <= T_NE && (l->ty->kind == TY_PTR || r->ty->kind == TY_PTR)) {
+        if (!opt_cxx) {
+            /* C: a pointer is compared with a pointer, or (==, !=) with a null pointer constant */
+            if (l->ty->kind == TY_PTR && r->ty->kind == TY_PTR)
+                ptr_pair(l->ty, r->ty, op == T_EQ || op == T_NE, loc, "comparison");
+            else if (type_is_int(l->ty->kind == TY_PTR ? r->ty : l->ty) && !is_null_const(l->ty->kind == TY_PTR ? r : l) &&
+                     !(opt_permissive & PERM_INT_CONV_QUIET))
+                warn_at(loc, "comparison between a pointer and an integer");
+        }
         if (l->ty->kind != TY_PTR)
             convert(l, r->ty);
         if (r->ty->kind != TY_PTR)
@@ -9076,6 +9101,8 @@ static void unary(Expr *e)
         F->cur = saved;
         /* (sizeof of a function is 1 as in GNU C, without a word: gcc and clang say nothing either unless -Wpedantic,
            and curl's typecheck-gcc.h takes it in every curl_easy_setopt, git's and ultra's under -std=c23) */
+        if (al && t->kind == TY_FUNC && !opt_cxx)
+            error_at(loc, "_Alignof applied to a function type"); /* (6.5.4.5: a complete object type) */
         if (t->kind == TY_FUNC || t->kind == TY_VOID) {
             set_int(e, ty_ulong, 1); /* GNU */
             return;
@@ -9398,6 +9425,7 @@ static void cond_expr(Expr *e)
         /* a pointer to the type both point to (void if one does: a null pointer constant was dealt with above),
            with the qualifiers of both: "c ? (volatile long *)p : (const long *)q" is a const volatile long * */
         int qa = a.ty->base->quals & (Q_CONST | Q_VOLATILE), qb = b.ty->base->quals & (Q_CONST | Q_VOLATILE);
+        ptr_pair(a.ty, b.ty, 1, loc, "conditional expression");
         t = a.ty->base->kind == TY_VOID ? a.ty : b.ty->base->kind == TY_VOID ? b.ty : a.ty;
         if (!opt_cxx && (t->base->quals & (Q_CONST | Q_VOLATILE)) != (qa | qb))
             t = type_ptr(type_qual(t->base, t->base->quals | qa | qb));
@@ -10102,8 +10130,9 @@ static Type *declspec(int *storage)
     Type *ty = 0;
     int quals = 0, seen = 0;
     int n_void = 0, n_char = 0, n_short = 0, n_int = 0, n_long = 0, n_float = 0, n_double = 0, n_signed = 0,
-        n_unsigned = 0, n_bool = 0, n_128 = 0, is_inline = 0, is_auto = 0, is_complex = 0, is_cx = 0, tls = 0;
-    u32 loc = tok.loc;
+        n_unsigned = 0, n_bool = 0, n_128 = 0, is_inline = 0, is_auto = 0, is_complex = 0, is_cx = 0, tls = 0, restr = 0,
+        noret = 0;
+    u32 loc = tok.loc, alignas_min = 0;
     Attr at;
 
     memset(&at, 0, sizeof at);
@@ -10111,9 +10140,10 @@ static Type *declspec(int *storage)
         *storage = 0;
     for (;;) {
         switch (tok.kind) {
-        case KW(KW_EXTENSION): case KW(KW_RESTRICT): next(); continue;
+        case KW(KW_EXTENSION): next(); continue;
+        case KW(KW_RESTRICT): restr = 1; next(); continue;
         case KW(KW_INLINE): is_inline = 1; next(); continue;
-        case KW(KW_NORETURN): at.flags |= AT_NORETURN; next(); continue;
+        case KW(KW_NORETURN): at.flags |= AT_NORETURN; noret = 1; next(); continue;
         case KW(KW_ATTRIBUTE): attributes(&at); continue;
         case KW(KW_BOOL): n_bool++; break;
         case KW(KW_INT128): n_128++; break;
@@ -10200,6 +10230,8 @@ static Type *declspec(int *storage)
                 expect(T_RPAREN);
                 if (al > at.align)
                     at.align = al;
+                if (al && (!alignas_min || al < alignas_min))
+                    alignas_min = al;
                 continue;
             }
             if ((opt_c23 || opt_cxx) && !s && tok.v == id_constexpr) {
@@ -10268,6 +10300,7 @@ done:
     }
     if (!ty) {
         if (n_void + n_char + n_short + n_float + n_double + n_bool > 1 || n_long > 2 || n_int > 1 ||
+            (n_int && (n_void || n_char || n_float || n_double || n_bool)) || (n_128 && (n_void + n_char + n_short + n_long + n_float + n_double + n_bool)) ||
             (n_signed && n_unsigned) || ((n_void || n_float || n_double || n_bool) && (n_signed || n_unsigned)) ||
             ((n_void || n_float || n_char || n_bool) && (n_long || n_short)) || (n_short && n_long) ||
             (n_double && (n_short || n_long > 1)))
@@ -10298,11 +10331,20 @@ done:
             error_at(loc, "invalid complex type");
         ty = type_vector(ty, 2, 2);
     }
+    /* (6.7.6: alignas does not make an object less strictly aligned than its type) */
+    if (!opt_cxx && alignas_min && at.align < type_align(ty) && ty->kind != TY_VOID && type_complete(ty))
+        error_at(loc, "_Alignas(%u) is less strict than the alignment of the type (%u)", at.align, type_align(ty));
     if (at.mode || at.align || at.vecsize)
         ty = attr_type(ty, &at);
     if (at.flags & AT_MAY_ALIAS)
         ty = type_pun(ty);
+    /* C (6.7.4.1): restrict qualifies a pointer; (6.7.3.5) _Atomic is not of an array or a function */
+    if (restr && !opt_cxx && ty->kind != TY_PTR)
+        error_at(loc, "restrict qualifies a type that is not a pointer");
+    if (!opt_cxx && (ty->quals & Q_ATOMIC) && (ty->kind == TY_ARRAY || ty->kind == TY_FUNC))
+        error_at(loc, "_Atomic of an array or function type");
     ds_attr = at;
+    ds_noret = noret;
     ds_inline = is_inline;
     ds_tls = tls;
     ds_constexpr = is_cx;
@@ -10394,6 +10436,8 @@ static void param_list(DOp *op)
                 error_at(tok.loc, "too many parameters");
             plocs[n] = tok.loc;
             t = declspec(&storage);
+            if (!opt_cxx && storage && storage != KW(KW_REGISTER))
+                error_at(plocs[n], "a parameter has a storage class other than register"); /* (6.7.7.4) */
             t = declarator(t, &name);
             {
                 Attr pa;
@@ -12303,7 +12347,7 @@ static void sym_attrs(Sym *s, const Attr *a, int is_inline, int storage)
 static int declaration(int file_scope)
 {
     int ms_here = 0;
-    int storage, is_inline, is_auto, is_cx = 0, targs_here, tls;
+    int storage, is_inline, is_auto, is_cx = 0, targs_here, tls, noret_here;
     Sym *mem_here;
     Type *base;
     u32 loc = tok.loc;
@@ -12318,6 +12362,7 @@ static int declaration(int file_scope)
     base = declspec(&storage);
     at0 = ds_attr;
     is_inline = ds_inline;
+    noret_here = ds_noret;
     is_auto = ds_auto;
     is_cx = ds_constexpr;
     tls = ds_tls;
@@ -12389,6 +12434,16 @@ static int declaration(int file_scope)
         loc = tok.loc;
         if (!name)
             error_at(loc, "expected identifier");
+        if (!opt_cxx && storage != KW(KW_TYPEDEF) && ty->kind != TY_FUNC) {
+            /* C23 6.7.5, 6.7.1: function specifiers are of functions; a file-scope object has no auto or register (but GNU's
+               global register variable, named by asm); a block's extern object has no initializer (6.7.10) */
+            if (is_inline || noret_here)
+                error_at(loc, "'%s' on '%s', which is not a function", is_inline ? "inline" : "_Noreturn", intern_str(name));
+            if (file_scope && (storage == KW(KW_AUTO) || (storage == KW(KW_REGISTER) && !at.asmname)))
+                error_at(loc, "'%s' at file scope", storage == KW(KW_AUTO) ? "auto" : "register");
+            if (!file_scope && storage == KW(KW_EXTERN) && tok.kind == T_ASSIGN)
+                error_at(loc, "the block-scope extern declaration of '%s' has an initializer", intern_str(name));
+        }
         if (opt_cxx && storage != KW(KW_TYPEDEF) && ty->kind != TY_FUNC && !(at.flags & AT_SHARED)) {
             if (ty->kind == TY_REF) {
                 local_ref(name, ty->base, loc);

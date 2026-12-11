@@ -7182,6 +7182,7 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
     int *lblk = 0;
     unsigned char *liveo = 0;
     int *fdef = 0;
+    unsigned char *inlp = 0; /* (mode 4: the instruction is within a loop - from a label to a branch back to it) */
     unsigned char *far_ = 0, *msp = 0;
     int *cdnp = 0, *cdsh = 0, *cdsl = 0;
     /* (PX_LDREGS=n: a load from global memory, and what makes its address, goes ahead of its turn only while the
@@ -7225,6 +7226,14 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                     for (x = 0; x < cl_width(o->vkind[v]); x++)
                         fdef[c->ub[v] + x] = i;
                 }
+        inlp = (unsigned char *)calloc((size_t)ni + 1, 1);
+        for (j = 0; j < ni; j++)
+            if (o->i[j].target >= 0)
+                for (i = j; i >= 0; i--)
+                    if (o->i[i].label == o->i[j].target) {
+                        memset(inlp + i, 1, (size_t)(j - i + 1));
+                        break;
+                    }
     }
     if (mode >= 3) {
         int nv = o->nv, *fake = (int *)malloc((size_t)(nv + 1) * sizeof(int)), *keep = o->phys;
@@ -7381,7 +7390,7 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
         if (mode == 4 && n > 1) {
             /* (what is alive after the stretch: from the block's end backwards) */
             int e2 = b, rlim, uw = (c->nu + 31) / 32 + 1, u, lsover = getenv("PX_LS_OVER") ? atoi(getenv("PX_LS_OVER")) : px_isel_ffma(o->f) ? 0 : 1 << 20, lr,
-                lsm = getenv("PX_LS_SELM") ? atoi(getenv("PX_LS_SELM")) : 32;
+                lsm = getenv("PX_LS_SELM") ? atoi(getenv("PX_LS_SELM")) : 32, lm;
             unsigned *lv = (unsigned *)malloc((size_t)uw * sizeof(unsigned));
             while (e2 < ni && lblk[e2] == lblk[a])
                 e2++;
@@ -7409,9 +7418,17 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
             free(lv);
             /* (an fp8 kernel held by .minnctapersm has no margin: the mxf8q 48x48 conv, .minnctapersm 2, 128 registers as
                ptxas has it, gave up the list order at 110 - loads 4 instructions ahead of their products for ptxas's 14) */
-            rlim = px_ra_limit(o->f) - ls_margin(o->f);
-            if (px_isel_lsrmax > 0 && rlim > px_isel_lsrmax - ls_margin(o->f))
-                rlim = px_isel_lsrmax - ls_margin(o->f);
+            /* (nor one in a loop: the products' tile loads of a conv's main loop then stand further ahead of their
+               uses - nwc winding's bf16 dconv 48x48, .minnctapersm 2, 124 registers and its staging FADDs 46
+               instructions after their LDGs, 25.2 ms; with none 126, a few spills more, 61 after, 24.3 ms, as ptxas
+               trades spills for distance. Not in straight code: the unrolled 32x32 dconvs went from 126 to 80
+               registers and spilled 3-8% slower. PX_LS_LOOPM=n: the margin in loops, -1: as elsewhere) */
+            lm = ls_margin(o->f);
+            if (inlp[a] && !getenv("PX_LS_MARGIN") && (!getenv("PX_LS_LOOPM") || atoi(getenv("PX_LS_LOOPM")) >= 0))
+                lm = getenv("PX_LS_LOOPM") ? atoi(getenv("PX_LS_LOOPM")) : 0;
+            rlim = px_ra_limit(o->f) - lm;
+            if (px_isel_lsrmax > 0 && rlim > px_isel_lsrmax - lm)
+                rlim = px_isel_lsrmax - lm;
             if (px_isel_noldhoist)
                 rlim -= rlim / 4;
             for (k = 0; k < c->nu; k++)
@@ -7745,6 +7762,7 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
     free(lblk);
     free(liveo);
     free(fdef);
+    free(inlp);
     free(si);
     free(gi);
     free(sok);

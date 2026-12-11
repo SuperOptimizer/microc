@@ -1335,8 +1335,9 @@ static int mma_dep(int pk, int rk, int pos)
    SASS_SCHED_UNTAB names them one by one), by its key (or class, with no key), weighted 16 for each loop it is
    in (the back branches around it). "ptx" marks a key ptxas gives a write barrier (a load: no miss); the rest
    are the misses, the forms the table has no times for (HMMA.16816.F32.BF16 R, R, R, RZ was one: each drained
-   and serialised the products). At exit: "schedmiss KIND PTX WEIGHT COUNT NAME" per key, most weight first,
-   and "schedmiss-total WEIGHT COUNT" of the misses. */
+   and serialised the products). After each function scheduled (not at exit: px_compile's tries run in children
+   that leave by _exit): "schedmiss KIND PTX WEIGHT COUNT NAME" per key, most weight first, and
+   "schedmiss-total WEIGHT COUNT" of the misses; sum them over functions and processes. */
 struct missent { char name[120]; char kind; char ptx; long n; double w; };
 static struct missent *miss_t;
 static int miss_n, miss_cap;
@@ -1362,6 +1363,7 @@ static void miss_dump(void)
     }
     fprintf(o, "schedmiss-total %.0f %ld\n", tw, tn);
     if (o != stderr) fclose(o);
+    miss_n = 0;
 }
 
 static void miss_add(const char *name, int bar, int ptx, double w)
@@ -1374,7 +1376,6 @@ static void miss_add(const char *name, int bar, int ptx, double w)
             miss_cap = miss_cap ? miss_cap * 2 : 256;
             miss_t = (struct missent *)realloc(miss_t, (size_t)miss_cap * sizeof *miss_t);
         }
-        if (!miss_n) atexit(miss_dump);
         memset(&miss_t[i], 0, sizeof miss_t[i]);
         snprintf(miss_t[i].name, sizeof miss_t[i].name, "%s", name);
         miss_t[i].kind = (char)bar;
@@ -2328,6 +2329,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
     for (j = 0; j <= f->n; j++) free(imps[j]);
     free(imps);
     free(ixof);
+    if (missw && miss_n) miss_dump();
     free(missw);
     free(c.grp);
     if (getenv("SASS_SCHED_LOG")) fprintf(stderr, "unseen read pairs taken from: reader's shapes %ld, producer's shapes %ld, both %ld, the mnemonics %ld; nothing %ld\n", fb_n[1], fb_n[2], fb_n[3], fb_n[4], fb_n[5]);

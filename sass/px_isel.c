@@ -722,8 +722,11 @@ static void packs(struct is *s)
         /* (and a store of a vector of two or four words, "st.shared.v2.u32 [a], {x, y}": the values are made in the
            registers it stores from. A vector gathered for the store had each value made in a register of its own
            and copied into the upper ones, the copies only cl_coalesce's whole registers do not take: dinovol_vit's
-           bf16 GEMMs pack their staging tile so, a MOV for each STS.64 where ptxas has none. PX_NOPACKST) */
-        stv = st->kind == PX_S_INSN && !strncmp(st->name, "st.", 3) && (strstr(st->name, ".v4.") || strstr(st->name, ".v2.")) && !getenv("PX_NOPACKST");
+           bf16 GEMMs pack their staging tile so, a MOV for each STS.64 where ptxas has none. To shared memory only:
+           a store to global memory of values made long before (a GEMM's results in its epilogue) held them four
+           together, unspillable, through the loop - ink3d's Winograd dconv read the frame 121 times a loop for 67,
+           and 41 with the shared ones alone. PX_NOPACKST) */
+        stv = st->kind == PX_S_INSN && !strncmp(st->name, "st.shared.", 10) && (strstr(st->name, ".v4.") || strstr(st->name, ".v2.")) && !getenv("PX_NOPACKST");
         if (st->kind != PX_S_INSN || (strncmp(st->name, "mma", 3) && strncmp(st->name, "ldmatrix", 8) && !ld && !ldv && !stv))
             continue;
         for (j = st->op0; j < st->op0 + (ld || ldv ? 1 : st->nop); j++) {

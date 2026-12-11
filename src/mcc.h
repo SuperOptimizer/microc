@@ -252,7 +252,9 @@ enum { PERM_IMPLICIT_FN = 1, PERM_IMPLICIT_INT = 2,
        PERM_DISCARD_QUAL = 4, /* -Wno-error=discarded-qualifiers: const dropped from a pointer's target is a warning, */
        PERM_DISCARD_QUIET = 8, /* -Wno-discarded-qualifiers: or nothing (for sources that are not ours) */
        PERM_INT_CONV = 16,     /* -Wno-error=int-conversion (and -fpermissive): pointer <-> integer without a cast is a warning, */
-       PERM_INT_CONV_QUIET = 32 /* -Wno-int-conversion: or nothing */ };
+       PERM_INT_CONV_QUIET = 32, /* -Wno-int-conversion: or nothing */
+       PERM_PTR_CONV_QUIET = 64 /* -Wno-incompatible-pointer-types: no diagnostic for a pointer to another type */ };
+extern int opt_werror_ptr; /* -Werror=incompatible-pointer-types: that diagnostic is an error */
 extern int opt_syntax_only; /* parse and check, generate nothing */
 extern int opt_skip_asm;    /* debugging aid: inline assembly generates nothing */
 int lex_keyword(u32 name);  /* token kind of a keyword or one of its aliases, else 0 */

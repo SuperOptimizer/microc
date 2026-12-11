@@ -2208,6 +2208,48 @@ static void int_ptr(Expr *e, Type *to, u32 loc, const char *what)
         warn_at(loc, "%s %s", what, m);
 }
 
+/* C (6.5.16.1): a pointer becomes a pointer to another type only through void * or a cast; an int * given for a
+   const int64_t * parameter is a constraint violation that needs a diagnostic (nwc's mx wgrad passed an int[11] where an
+   int64_t * was taken: mcc said nothing and the gradient was wrong for hours). gcc 14 makes it an error; here it is a
+   warning, and an error under -Werror=incompatible-pointer-types (nwc's flags). Lenient where gcc's -Wpointer-sign is:
+   integers of one size (signedness, long against long long, char) pass, and function pointers are not looked at. */
+static int ptr_target_ok(Type *a, Type *b)
+{
+    if (!a || !b || a == b || a->kind == TY_VOID || b->kind == TY_VOID)
+        return 1;
+    if (type_is_int(a) && type_is_int(b))
+        return type_size(a) == type_size(b);
+    if (a->kind != b->kind)
+        return 0;
+    switch (a->kind) {
+    case TY_PTR:
+    case TY_ARRAY:
+        return ptr_target_ok(a->base, b->base);
+    case TY_STRUCT:
+    case TY_UNION:
+        return (a->canon ? a->canon : a) == (b->canon ? b->canon : b);
+    }
+    return 1;
+}
+
+static void ptr_conv(const Expr *e, Type *to, u32 loc, const char *what)
+{
+    Type *fb;
+    if (opt_cxx || !to || to->kind != TY_PTR || !e->ty || is_null_const((Expr *)e) || (opt_permissive & PERM_PTR_CONV_QUIET))
+        return;
+    if (e->ty->kind == TY_PTR || e->ty->kind == TY_ARRAY)
+        fb = e->ty->base;
+    else if (e->ty->kind == TY_FUNC)
+        fb = e->ty;
+    else
+        return;
+    if (ptr_target_ok(fb, to->base))
+        return;
+    if (opt_werror_ptr)
+        error_at(loc, "%s: incompatible pointer types (the pointers point to different types)", what);
+    warn_at(loc, "%s: incompatible pointer types (the pointers point to different types)", what);
+}
+
 /* lhs = rhs; leaves the assigned value in *lhs as an rvalue. */
 static void binop(int op, Expr *l, Expr *r, u32 loc);
 static void cx_binop(int op, Expr *l, Expr *r, u32 loc);
@@ -2218,6 +2260,7 @@ static void assign(Expr *lhs, Expr *rhs)
     need_lvalue(lhs);
     qual_keep(rhs, lhs->ty, tok.loc, "assignment");
     int_ptr(rhs, lhs->ty, tok.loc, "assignment");
+    ptr_conv(rhs, lhs->ty, tok.loc, "assignment");
     if (special_pair(lhs->ty, rhs->ty))
         convert(rhs, lhs->ty);
     if (type_is_record(lhs->ty)) {
@@ -4671,6 +4714,7 @@ static void call(Expr *e)
                 error_at(loc, "incompatible type for argument %u", np + 1);
             qual_keep(&a, pt, loc, "argument");
             int_ptr(&a, pt, loc, "argument");
+            ptr_conv(&a, pt, loc, "argument");
             convert(&a, pt);
         } else {
             if (!ft->oldstyle && !ft->variadic)
@@ -10660,6 +10704,7 @@ static void init_scalar(Init *in, Type *ty, u64 off, Field *bf)
     }
     qual_keep(&e, ty, loc, "initializer");
     int_ptr(&e, ty, loc, "initializer");
+    ptr_conv(&e, ty, loc, "initializer");
     if (special_pair(ty, e.ty))
         convert(&e, ty);
     if (type_is_record(ty) != type_is_record(e.ty))
@@ -14204,6 +14249,8 @@ static void statement1(void)
             qual_keep(&e, cur_ret, loc, "return");
             if (cur_ret->kind != TY_VOID)
                 int_ptr(&e, cur_ret, loc, "return");
+            if (cur_ret->kind != TY_VOID)
+                ptr_conv(&e, cur_ret, loc, "return");
             if (cur_ret->kind != TY_VOID && special_pair(cur_ret, e.ty))
                 convert(&e, cur_ret);
             if (cur_ret->kind == TY_VOID) {

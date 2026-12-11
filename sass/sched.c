@@ -671,6 +671,32 @@ static int tab_key0(const struct sass_insn *in, int *what)
             }
             kb[l] = 0;
         }
+        if (k0 < 0 && kb[0] == 'L' && kb[1] == 'D' && !getenv("SASS_SCHED_NOLDFAM")) {
+            /* A load of a shape ptxas's corpus never wrote ("LDSM.16.MT88.2 R, [R]": only .MT88 and .MT88.4) is
+               one of its class's loads that holds a barrier: when its result comes is what the barrier says, the
+               shape changes nothing of that. Unknown, it drained - 80 times in qcf1c's attention backward kernel,
+               each waiting for everything before it (SASS_SCHED_MISSLOG). The class's key with the same mnemonic
+               (before the first '.') and the most operands alike stands for it. SASS_SCHED_NOLDFAM. */
+            static char fk[64][96];
+            static int fv[64], nf;
+            static const struct ss_tkey *ft;
+            const char *sp = strchr(kb, ' '), *sp2 = sp ? strchr(sp + 1, ' ') : 0, *d = sp ? strchr(sp + 1, '.') : 0;
+            size_t lc = sp ? (size_t)(sp - kb) : 0, lmn = d && (!sp2 || d < sp2) ? (size_t)(d - kb) : sp2 ? (size_t)(sp2 - kb) : 0;
+            int m, best = -1, bs = -1;
+            if (ft != ss_tab_keys) ft = ss_tab_keys, nf = 0;
+            for (m = 0; m < nf; m++)
+                if (!strcmp(fk[m], kb)) return fv[m];
+            for (m = 0; lc && lmn && sp2 && m < ss_tab_nkeys; m++) {
+                const char *n = ss_tab_keys[m].name, *t2;
+                int sc = 0;
+                if (strncmp(n, kb, lmn) || !(n[lmn] == '.' || n[lmn] == ' ') || !(ss_tab_keys[m].bar & 1)) continue;
+                t2 = strchr(n + lc + 1, ' ');
+                if (t2 && !strcmp(t2, sp2)) sc += 2; /* the same operands */
+                if (sc > bs) bs = sc, best = m;
+            }
+            if (nf < 64 && strlen(kb) < sizeof fk[0]) strcpy(fk[nf], kb), fv[nf++] = best;
+            return best;
+        }
         return k0;
     }
 }

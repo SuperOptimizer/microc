@@ -136,9 +136,20 @@ int px_isel_schedv(const struct px_func *f)
     if (getenv("PX_SCHEDV"))
         return atoi(getenv("PX_SCHEDV"));
     for (k = 0; k < f->nst; k++)
-        if (f->st[k].kind == PX_S_INSN && f->st[k].name && !strncmp(f->st[k].name, "mma.", 4) && (strstr(f->st[k].name, ".bf16") || strstr(f->st[k].name, ".f16")))
+        if (f->st[k].kind == PX_S_INSN && f->st[k].name && !strncmp(f->st[k].name, "mma.", 4) &&
+            (strstr(f->st[k].name, ".bf16") || strstr(f->st[k].name, ".f16") || (px_isel_fp8mma(f) && getenv("PX_LS_FP8"))))
             return 4;
     return px_isel_ffma(f) ? 4 : 3;
+}
+/* a function with an fp8 (e4m3 / e5m2, plain or block-scaled) matrix product: PX_LS_FP8=1 puts it in the list order
+   and px_compile makes it with the registers of the block's threads alone, as ptxas does */
+int px_isel_fp8mma(const struct px_func *f)
+{
+    int k;
+    for (k = 0; k < f->nst; k++)
+        if (f->st[k].kind == PX_S_INSN && f->st[k].name && !strncmp(f->st[k].name, "mma.", 4) && (strstr(f->st[k].name, ".e4m3") || strstr(f->st[k].name, ".e5m2")))
+            return 1;
+    return 0;
 }
 int px_isel_nols;   /* the list scheduler (PX_SCHEDV=4) is not used: its order did not fit the registers */
 int px_isel_lsrmax; /* >0: the list scheduler keeps at most this many alive (px_compile: occupancy) */

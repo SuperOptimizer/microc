@@ -2976,6 +2976,67 @@ static void ra_urfold(struct px_mfunc *o)
             else
                 uses[o->i[i].op[k].v] += 1 << 16; /* (written how often: above) */
     }
+    /* (a uniform register written once in the whole kernel - an R2UR behind the value's only write - has that value
+       wherever it is read after: its copy goes into every reader, past labels and however many there are. A loop's
+       uniform values (ur_pro) have their copy in front of the loop, where ra_hoist put it. PX_NOURFOLDG) */
+    if (!getenv("PX_NOURFOLDG")) {
+        int urw[64];
+        memset(urw, 0, sizeof urw);
+        for (i = 0; i < ni; i++) {
+            const char *q = strchr(o->i[i].text, ' ');
+            int m;
+            if (!q || strncmp(q + 1, "UR", 2) || q[3] < '0' || q[3] > '9')
+                continue;
+            m = atoi(q + 3);
+            if (m < 0 || m > 62)
+                continue;
+            urw[m]++;
+            if (strstr(o->i[i].text, ".64 ") && strstr(o->i[i].text, ".64 ") < q + 1 && m < 62)
+                urw[m + 1]++;
+            if (strncmp(o->i[i].text, "R2UR ", 5))
+                urw[m] += 2; /* (written by something else: a call's restore, instruction selection's) */
+        }
+        for (i = 0; i < ni; i++) {
+            struct px_minsn *mi = &o->i[i];
+            int t, ur, n = 0, ok = 1;
+            if (strncmp(mi->text, "MOV \1" "0, UR", 10) || mi->nop != 1 || mi->guard >= 0 || !mi->op[0].def || mi->op[0].half ||
+                width(o->vkind[mi->op[0].v]) != 1 || mi->text[10] < '0' || mi->text[10] > '9')
+                continue;
+            t = mi->op[0].v;
+            ur = atoi(mi->text + 10);
+            if (ur < UR_FIRST || ur > UR_LAST || urw[ur] != 1 || uses[t] >> 16 != 1 || !(uses[t] & 0xffff))
+                continue;
+            for (j = 0; j < ni && ok; j++) {
+                struct px_minsn c;
+                int has = 0;
+                if (j == i) continue;
+                if (o->i[j].guard == t)
+                    ok = 0;
+                for (k = 0; k < o->i[j].nop; k++)
+                    has += o->i[j].op[k].v == t;
+                if (!has)
+                    continue;
+                if (j < i) ok = 0; /* (read above its copy: through a loop's back edge, another value) */
+                c = o->i[j];
+                if (!uf_try(o, &c, t, ur))
+                    ok = 0;
+                n++;
+            }
+            if (!ok || n != (uses[t] & 0xffff))
+                continue;
+            for (j = i + 1; j < ni; j++)
+                for (k = 0; k < o->i[j].nop; k++)
+                    if (o->i[j].op[k].v == t) {
+                        if (uf_try(o, &o->i[j], t, ur))
+                            nr++;
+                        break;
+                    }
+            mi->text[0] = 0;
+            mi->nop = 0;
+            nf++;
+            nm++;
+        }
+    }
     for (i = 0; i < ni; i++) {
         struct px_minsn *mi = &o->i[i];
         int t, ur, n = 0, ok = 1, part = getenv("PX_URFOLDX") != 0;

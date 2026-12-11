@@ -6819,7 +6819,7 @@ static int cl_lsched(struct px_mfunc *o, const struct cl *c, int a, int b, const
                       const struct cl_ru *ru, const struct ss_gi *gi, const unsigned char *sok, const unsigned char *liveo,
                       const unsigned char *pre, int rlim, struct px_minsn *out)
 {
-    int n = b - a, i, j, k, x, ne = 0, cape = 4 * n + 64, nu = c->nu, t, clk = 0, pr = 0, pp = 0, plimp = getenv("PX_LS_PLIM") ? atoi(getenv("PX_LS_PLIM")) : 6, mxr = 0, mxp = 0, ncr = 0, ncp = 0;
+    int n = b - a, i, j, k, x, ne = 0, cape = 4 * n + 64, nu = c->nu, t, clk = 0, pr = 0, pp = 0, plimp = getenv("PX_LS_PLIM") ? atoi(getenv("PX_LS_PLIM")) : 6, lscc = getenv("PX_LSCC") ? atoi(getenv("PX_LSCC")) : getenv("PX_NOLSCC") ? 0 : 1, lsccp = !getenv("PX_LSCCP") || atoi(getenv("PX_LSCCP")) != 0, mxr = 0, mxp = 0, ncr = 0, ncp = 0;
     struct ls_e *e = (struct ls_e *)malloc((size_t)cape * sizeof *e);
     int *head = (int *)malloc((size_t)(6 * n + 6) * sizeof(int)), *npred = head + n + 1, *est = npred + n + 1, *hgt = est + n + 1;
     int *lastw = (int *)malloc((size_t)(3 * nu + 3) * sizeof(int)), *nxa = lastw + nu + 1, *ucnt = nxa + nu + 1;
@@ -7040,6 +7040,14 @@ static int cl_lsched(struct px_mfunc *o, const struct cl *c, int a, int b, const
                 better = 1;
             else if (crit) {
                 int ci = dr + (dp > 0 && pp + dp > plimp ? 64 : dp), cb = bd + (bdp > 0 && pp + bdp > plimp ? 64 : bdp);
+                /* (at the predicate limit, what the first load not placed waits for (its cone) counts one register
+                   less (PX_LSCC=n: n; PX_NOLSCC: not; PX_LSCCP=0: at any limit): without it the bounds checks waited
+                   for a predicate while every staging load's address arithmetic went out ahead of them - a 56x56 bf16
+                   dconv's stretch of 3504 instructions held 390 registers (limit 110), 369 LDL, 22 with it) */
+                if (lscc && tgt >= 0 && (!lsccp || pp >= plimp)) {
+                    ci -= cone[i] ? lscc : 0;
+                    cb -= cone[best] ? lscc : 0;
+                }
                 better = ci < cb;
             } else if (ic != bcone)
                 better = ic > bcone;

@@ -1,0 +1,12 @@
+entry k
+grid 64 1 1
+block 128 1 1
+smem 0
+seed 7
+model ulp
+buf 0 32768 zero
+buf 1 32768 seed
+scalar 2 u32 8192
+scalar 3 u32 5
+out 0
+predicate fakediff.sh

@@ -11,7 +11,7 @@ bad=0
 if command -v python3 > /dev/null 2>&1; then
     python3 tests/evalorder.py sass/*.c || { echo "FAIL pxhost: calls whose arguments have more than one effect (above)"; bad=1; }
 fi
-SRC="pxtool.c sass.c sasstab.c cubin.c pass.c roles.c flow.c sched.c schedtab.c pxpass.c px_parse.c px_isel.c px_ra.c px_asm.c px_cc.c px_elf.c sasstab89.c schedtab89.c schedtab86.c px_sm8x.c px_super.c sasstab103.c schedtab103.c"
+SRC="pxtool.c remark_tool.c sass.c sasstab.c cubin.c pass.c roles.c flow.c sched.c schedtab.c pxpass.c px_parse.c px_isel.c px_ra.c px_asm.c px_cc.c px_elf.c sasstab89.c schedtab89.c schedtab86.c px_sm8x.c px_super.c sasstab103.c schedtab103.c"
 M=$(cd $D && pwd)/mcc; O=$(pwd)/$T
 (cd sass && $M --target=x86_64-linux-gnu -mno-glibc -w -o $O/px.mcc $SRC) || { echo "FAIL pxhost: mcc does not build pxtool"; exit 1; }
 command -v cc > /dev/null 2>&1 || { echo "pxhost: no cc here: the scan only"; exit $bad; }

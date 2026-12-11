@@ -2,6 +2,7 @@
 # Stand-alone; nothing here is built by the top-level Makefile.
 #
 #   make            build ./sasstool from the checked-in tables
+#   make pxreduce   build ./pxreduce (a PTX case reducer, see pxreduce.c)
 #   make tables     regenerate sasstab.c from sm120.def
 #   make check WORK=dir PTX="dirs or files"
 #                   compile the PTX with ptxas, then run the round-trip and
@@ -13,8 +14,8 @@
 CC ?= cc
 CFLAGS = -std=c89 -pedantic -Wall -Wextra -Werror -O2
 
-SRC = sasstool.c remark.c sass.c sasstab.c cubin.c pass.c roles.c flow.c sched.c schedtab.c pxpass.c px_parse.c px_isel.c px_ra.c px_asm.c px_cc.c px_elf.c sasstab89.c schedtab89.c schedtab86.c px_sm8x.c px_super.c sasstab103.c schedtab103.c
-sasstool: $(SRC) remark.h sass.h cubin.h pass.h roles.h eiattr.h px.h px_isel.h px_asm.h px_cc.h sched.h px_sm8x.h px_super.h
+SRC = sasstool.c remark_tool.c sass.c sasstab.c cubin.c pass.c roles.c flow.c sched.c schedtab.c pxpass.c px_parse.c px_isel.c px_ra.c px_asm.c px_cc.c px_elf.c sasstab89.c schedtab89.c schedtab86.c px_sm8x.c px_super.c sasstab103.c schedtab103.c
+sasstool: $(SRC) remark.c remark.h sass.h cubin.h pass.h roles.h eiattr.h px.h px_isel.h px_asm.h px_cc.h sched.h px_sm8x.h px_super.h
 	$(CC) $(CFLAGS) -o $@ $(SRC)
 
 tables:
@@ -23,7 +24,11 @@ tables:
 check: sasstool
 	python3 corpus.py $(WORK) $(PTX)
 
+# pxreduce: shrink a differential PTX case (CASEDIR: k.ptx, case.txt) to CASEDIR.min/; tests/pxreduce.sh
+pxreduce: pxreduce.c
+	$(CC) $(CFLAGS) -o $@ pxreduce.c
+
 clean:
-	rm -f sasstool
+	rm -f sasstool pxreduce
 
 .PHONY: tables check clean

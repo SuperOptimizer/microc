@@ -1796,9 +1796,15 @@ static void sass_fallback(const char *kname, const char *why)
 
 /* the device is one our code is for: sm_120's, sm_100 / sm_103's, Ampere / Ada's (sm_80, sm_86, sm_87, sm_89; sass.c's
    sass_set_sm); another GPU's kernels go to the driver's compiler */
+extern int hw_amd_on;
+
+/* (an AMD GPU says compute capability 8.6, amd.c's cc_major / cc_minor: its kernels are our AMD compiler's from the
+   PTX, never NVIDIA's SASS) */
 static int own_arch(void)
 {
     int major = 0, minor = 0;
+    if (hw_amd_on)
+        return 0;
     if (hw.DeviceGetAttribute(&major, 75 /* COMPUTE_CAPABILITY_MAJOR */, hw_dev) ||
         hw.DeviceGetAttribute(&minor, 76 /* COMPUTE_CAPABILITY_MINOR */, hw_dev))
         return 0;
@@ -1822,7 +1828,7 @@ static int job_own(const Job *J)
     {
         if (!own_arch()) {
             static int said;
-            if (env == 1 && !said++) /* (asked for: once a process, the whole GPU is the gap) */
+            if (env == 1 && !hw_amd_on && !said++) /* (asked for: once a process, the whole GPU is the gap; an AMD GPU has no SASS at all) */
                 sass_fallback("*", "no own SASS assembler for this GPU");
             return 0;
         }
@@ -1867,7 +1873,6 @@ static int job_own(const Job *J)
 
 /* the cache's file for the job's texts as they are now, on this device under this driver */
 extern const char hw_amd_stamp[];
-extern int hw_amd_on;
 static void job_path(Job *J)
 {
     u64 h1 = J->h1, h2 = J->h2;

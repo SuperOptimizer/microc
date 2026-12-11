@@ -307,6 +307,7 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
                 const struct px_func *f = &mod[t]->fn[i];
                 long po = 0, so = 0, xal = 1;
                 int anysh = 0;
+                unsigned char *used;
                 k[nk].m = mod[t];
                 k[nk].f = f;
                 if (!(px_cubin_code ? px_cubin_code(mod[t], f, &k[nk].code, &err) : px_compile(mod[t], f, &k[nk].code, &err))) {
@@ -332,11 +333,12 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
                    begin at a multiple of their alignment after the others (px_isel's shared_off), and the size given
                    here must reach that, as ptxas's does: the driver puts the launch's bytes after it) */
                 k[nk].shal = 16;
+                used = px_vars_used(mod[t], f); /* (the kernel's own, as px_isel's shared_off places them) */
                 for (j = 0; j < mod[t]->nvar; j++) {
                     const struct px_var *v = &mod[t]->var[j];
                     long sz = type_size(v->type) * (v->count ? (long)v->count : 1), al = v->align ? (long)v->align : type_size(v->type);
                     anysh = 1;
-                    if (!strstr(v->space, ".shared"))
+                    if (!strstr(v->space, ".shared") || (used && !used[j]))
                         continue;
                     if (al > k[nk].shal)
                         k[nk].shal = al;
@@ -347,6 +349,7 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
                     }
                     so = (so + al - 1) / al * al + sz;
                 }
+                free(used);
                 so = (so + xal - 1) / xal * xal;
                 /* (with the 0x400 bytes below them that are the system's) */
                 k[nk].shsize = anysh ? (sm8x ? 0 : 0x400) + so : 0;

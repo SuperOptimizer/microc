@@ -1064,3 +1064,27 @@ int px_print(const struct px_func *f, const struct px_stmt *s, char *b)
     n += sprintf(b + n, ";");
     return n;
 }
+
+unsigned char *px_vars_used(const struct px_module *m, const struct px_func *f)
+{
+    unsigned char *u;
+    int i, j, k;
+    if (getenv("PX_SHALL") || !m->nvar || !(u = (unsigned char *)calloc((size_t)m->nvar, 1)))
+        return 0;
+    for (i = 0; i < m->nfn; i++) {
+        const struct px_func *g = &m->fn[i];
+        if (g != f && g->entry)
+            continue;
+        for (j = 0; j < g->nop; j++)
+            if ((g->op[j].kind == PX_O_SYM || g->op[j].kind == PX_O_MEM) && g->op[j].sym)
+                for (k = 0; k < m->nvar; k++)
+                    if (!u[k] && !strcmp(m->var[k].name, g->op[j].sym))
+                        u[k] = 1;
+    }
+    /* (a variable another variable's initializer names: kept for all) */
+    for (k = 0; k < m->nvar; k++)
+        for (j = 0; j < m->nvar && !u[k]; j++)
+            if (j != k && m->var[j].text && strstr(m->var[j].text, m->var[k].name) && strchr(m->var[j].text, '='))
+                u[k] = 1;
+    return u;
+}

@@ -2735,6 +2735,21 @@ static int jt_partial(void)
             if (mb->term == TERM_JMP && mb->npreds == 1 && mb->preds[0] == p && !mb->phis && chain_block(m))
                 continue;
         }
+        /* (nor a branch of B that only chooses a value for a phi - both ways empty to one join, or one way empty
+           to the other: a select, after if-conversion. A clamp "x < 0 ? 0 : x <= K ? x : K" with K a constant is such
+           a chain: on the way that chose 0, "0 <= K" is decided, and threaded it stayed three branches, the add of x
+           made again on each way; with K a kernel's parameter it was min and selp. nwc's strided convs with their
+           sizes written in: 16-29% slower than with the sizes passed (k74 3.44 -> 4.43 ms). MCC_NOJTPSEL: threaded
+           all the same.) */
+        if (!getenv("MCC_NOJTPSEL")) {
+            u32 s0 = bb->succ[0], s1 = bb->succ[1];
+            Block *b0 = &f->blk[s0], *b1 = &f->blk[s1];
+            int e0 = b0->term == TERM_JMP && !b0->first && !b0->phis && b0->npreds == 1 && s0 != B;
+            int e1 = b1->term == TERM_JMP && !b1->first && !b1->phis && b1->npreds == 1 && s1 != B;
+            u32 jn = e0 && e1 && b0->succ[0] == b1->succ[0] ? b0->succ[0] : e0 && b0->succ[0] == s1 ? s1 : e1 && b1->succ[0] == s0 ? s0 : 0;
+            if (jn && jn != B && jn != 1 && f->blk[jn].phis)
+                continue;
+        }
         Sd = bb->succ[d];
         So = bb->succ[1 - d];
         /* (nor a guard around a load and little else, "x[c] = c < C ? in[c] : 0" over unrolled c: left alone, the GPU's

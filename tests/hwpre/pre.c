@@ -61,6 +61,20 @@ int main(void)
             return 1;
         }
     }
+    { /* a compiler's knob (PX_*, SASS_*) is in the cache's key: with one set, the kernels are made anew under keys
+         of their own; unset again, the plain ones are found */
+        int n0 = files(dir), p0 = __mcuda_precompile_pending(&m), p1, p2, p3;
+        setenv("PX_HWPRE_KNOB", "1", 1);
+        p1 = __mcuda_precompile_pending(&m);
+        __mcuda_precompile(&m, 0, 1);
+        p2 = __mcuda_precompile_pending(&m);
+        unsetenv("PX_HWPRE_KNOB");
+        p3 = __mcuda_precompile_pending(&m);
+        if (p0 != 0 || p1 != 2 || p2 != 0 || p3 != 0 || files(dir) <= n0) {
+            printf("FAIL knob in the key: pending %d, with it %d, %d made, %d without; files %d -> %d\n", p0, p1, p2, p3, n0, files(dir));
+            return 1;
+        }
+    }
     for (a = 0; a < 64; a++)
         h[a] = (float)a;
     cudaMalloc((void **)&d, sizeof h);

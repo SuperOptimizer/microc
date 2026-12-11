@@ -1,0 +1,9 @@
+entry k
+grid 2 1 1
+block 64 1 1
+smem 0
+seed 2133
+model exact
+buf 0 8192 zero
+buf 1 2048 seed
+out 0

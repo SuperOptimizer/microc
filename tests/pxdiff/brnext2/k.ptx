@@ -1,0 +1,31 @@
+.version 8.8
+.target sm_120a
+.address_size 64
+
+.visible .entry k(
+	.param .u64 k_param_0,
+	.param .u64 k_param_1
+)
+{
+	.reg .pred %p<4>;
+	.reg .b32 %r<11>;
+	.reg .f32 %f<1>;
+	.reg .b64 %rd<7>;
+
+	mov.u32 %r10, %tid.x;
+	ld.param.u64 %rd1, [k_param_0];
+	ld.param.u64 %rd2, [k_param_1];
+	mul.wide.u32 %rd3, %r10, 16;
+	add.s64 %rd4, %rd2, %rd3;
+	ld.global.v4.u32 {%r0, %r1, %r2, %r3}, [%rd4];
+	abs.s32 %r5, %r0;
+	setp.gt.s32 %p3, %r1, 32;
+	@%p3 bra $L_s33;
+	cvt.rzi.s32.f32 %r3, 0f00000000;
+$L_s33:
+	shfl.sync.idx.b32 %r1, %r5, 0, 31, -1;
+	mov.b32 %r3, 0f00000000;
+	mul.wide.u32 %rd5, %r10, 64;
+	add.s64 %rd6, %rd1, %rd5;
+	st.global.v4.u32 [%rd6], {%r0, %r1, %r2, %r3};
+}

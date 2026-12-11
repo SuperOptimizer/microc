@@ -6354,6 +6354,34 @@ static int cl_mswap(int a, int b)
     return (a <= 2) != (b <= 2);
 }
 
+/* A branch to where it would go on anyway ("@p bra L; L:", what is left of an if whose arm is gone) is none: kept,
+   it parts the warp's threads at no place where they meet again, and a full-mask SHFL after it read the other part's
+   lanes as 0 (pxgen's c1015, c2133: ptxas has no branch there). Once in cleanup's branch section and once at its end:
+   an arm cleanup's rounds empty (a write read by nothing: pxgen's c2133 reduced again, own 00000000) leaves one too. */
+static void cl_brnext(struct px_mfunc *o)
+{
+    int i, j, k, n = 0;
+    for (i = 0, k = 0; i < o->ni; i++) {
+        struct px_minsn *a = &o->i[i];
+        if (!strcmp(a->text, "BRA") && a->target >= 0 && !a->fall) {
+            for (j = i + 1; j < o->ni && o->i[j].label != a->target && !o->i[j].text[0] && o->i[j].target < 0; j++)
+                ;
+            if (j < o->ni && o->i[j].label == a->target) {
+                n++;
+                a->text[0] = 0;
+                a->target = -1;
+                a->guard = -1;
+                if (a->label < 0 && k)
+                    continue; /* (goes; one holding a label stays, empty) */
+            }
+        }
+        o->i[k++] = *a;
+    }
+    o->ni = k;
+    if (n && getenv("PX_BRNEXTLOG"))
+        fprintf(stderr, "brnext: %d branches to the next instruction\n", n);
+}
+
 /* A label no branch names any more (the branches if-conversion took away left theirs) is no label: it ended the
    straight lines that cl_reorder orders and px_ra's blocks, and the loads of nwc's staging loops, guarded now,
    stayed each behind its own. PX_NODEADLAB. */
@@ -11676,23 +11704,8 @@ static void cleanup(struct px_mfunc *o)
                 bb->label = -2; /* (goes, below) */
             }
         }
-        /* A branch to where it would go on anyway ("@p bra L; L:", what is left of an if whose arm is gone) is none:
-           kept, it parts the warp's threads at no place where they meet again, and a full-mask SHFL after it read the
-           other part's lanes as 0 (pxgen's c1015, c2133: ptxas has no branch there) */
-        for (i = 0; i + 1 < ni; i++) {
-            struct px_minsn *a = &o->i[i];
-            if (strcmp(a->text, "BRA") || a->target < 0 || a->fall)
-                continue;
-            for (j = i + 1; j < ni && o->i[j].label != a->target && !o->i[j].text[0] && o->i[j].target < 0; j++)
-                ;
-            if (j < ni && o->i[j].label == a->target) {
-                a->text[0] = 0;
-                a->target = -1;
-                a->guard = -1;
-                if (a->label < 0)
-                    a->label = -2; /* (goes, below) */
-            }
-        }
+        cl_brnext(o);
+        ni = o->ni;
         for (i = 0; i < ni; i++)
             if (o->i[i].target >= 0 && o->i[i].target < o->nlab)
                 refs[o->i[i].target]++;
@@ -12348,6 +12361,7 @@ static void cleanup(struct px_mfunc *o)
     cl_layout(o); /* (again: for what the steps between have left) */
     cl_coalesce(o);
     cl_packcp(o); /* (again: the copies cl_gvn's work leaves are there now) */
+    cl_brnext(o); /* (again: an arm the rounds emptied) */
 }
 
 /* A register that holds zero, written once by "MOV r, RZ" without a guard, is the zero register where a plain

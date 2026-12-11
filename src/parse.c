@@ -5706,6 +5706,16 @@ static void call(Expr *e)
     }
     if (csym && F->cur && (csym->aflags & AT_NORETURN))
         nr_mark(F->cur);
+    else if (csym && F->cur && !csym->local && !csym->is_static) {
+        /* the C library's, whatever its headers say */
+        static const char *const nr[] = {"exit", "_exit", "_Exit", "abort", "quick_exit", "longjmp", "siglongjmp",
+                                         "__assert_fail", "pthread_exit", "err", "errx", "verr", "verrx", 0};
+        const char *cn = intern_str(csym->name);
+        int q;
+        for (q = 0; nr[q]; q++)
+            if (strcmp(cn, nr[q]) == 0)
+                nr_mark(F->cur);
+    }
     if (csym && !csym->local && ft->variadic && !cur_fn_dev && !opt_dev_parse && warn_on(W_FORMAT) && live()) {
         static const struct { const char *n; u8 fmt, a, scan; } ff[] = {
             {"printf", 0, 1, 0}, {"fprintf", 1, 2, 0}, {"dprintf", 1, 2, 0}, {"sprintf", 1, 2, 0}, {"snprintf", 2, 3, 0},

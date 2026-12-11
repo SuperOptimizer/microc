@@ -367,6 +367,12 @@ extern int opt_size; /* prefer smaller code where it costs speed */
 extern int opt_fp_contract; /* -ffp-contract=fast: a * b + c is rounded once (arm64.c: fmadd) */
 extern int opt_no_jump_tables; /* -fno-jump-tables: a switch stays a tree of comparisons (arm64.c) */
 int inline_saved(u32 sym);
+/* remark_ir.c: -Rperf */
+void perf_ir_remarks(Func *f, Obj *o);
+void asan_instrument(Func *f, Obj *o); /* asan.c: -fsanitize=address's checks, x86-64 host code */
+void inline_note(u32 sym, const char *why); /* opt_inline.c: why sym's body is not kept for inlining */
+void perf_cycles(u32 n, u32 (*succ)(u32, u32, void *), void *ctx, u8 *in_cycle);
+void perf_loc(Func *f, u32 v, char *out); /* "file:line:col" of v (256 bytes), or "-" */
 u32 inline_grows(u32 sym);
 void inline_restore(Func *f, u32 sym);
 void inline_save(Func *f);

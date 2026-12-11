@@ -17,6 +17,7 @@
 #include "cubin.h"
 #include "pass.h"
 #include "px_sm8x.h"
+#include "remark.h"
 
 void px_code_free(struct px_code *c)
 {
@@ -100,6 +101,10 @@ static int px_compile1(const struct px_module *m, const struct px_func *f, struc
     if (getenv("PX_LSLOG"))
         fprintf(stderr, "px: %s: stall sums: list order %ld, order 3 %ld\n", f->name, s4, s3);
     if (s4 * 100 > s3 * pick) {
+        if (perf_remark_on())
+            perf_remark(f->name, "sass-list-order-dropped", -1, 0,
+                        "the list scheduler's order would stall more than the PTX's order (stall sums %ld and %ld): the PTX "
+                        "order is used; fix: nothing in the source - the scheduler's own weighing (own SASS)", s4, s3);
         px_code_free(out);
         *out = c3;
     } else
@@ -115,6 +120,12 @@ static int px_compile1c(const struct px_module *m, const struct px_func *f, stru
     if (!r && f->minnctapersm > 1 && f->entry && !getenv("PX_NOMINCTATRY") && *err && strstr(*err, "more registers alive")) {
         px_ra_nomincta = 1;
         r = px_compile1b(m, f, out, err);
+        if (r && perf_remark_on())
+            perf_remark(f->name, "occupancy-mincta-dropped", -1, 0,
+                        ".minnctapersm %u (__launch_bounds__'s second argument) does not fit the registers the kernel keeps "
+                        "alive: compiled without it, so fewer blocks run at once (%d registers); fix: fewer values alive "
+                        "at once per thread (a smaller tile per thread, less unrolling), or ask for fewer blocks",
+                        f->minnctapersm, out->nregs);
         if (getenv("PX_TIGHTLOG"))
             fprintf(stderr, "mincta: %s: without .minnctapersm %u: %s\n", f->name, f->minnctapersm, r ? "done" : *err);
         px_ra_nomincta = 0;
@@ -183,6 +194,20 @@ static int px_compile1b(const struct px_module *m, const struct px_func *f, stru
     raok = px_ra(o, err);
     if (!raok && getenv("PX_RETRYLOG"))
         fprintf(stderr, "px: %s: first try: %s\n", f->name, *err ? *err : "?");
+    if (!raok && perf_remark_on())
+        perf_remark(f->name, "sass-ra-retry", -1, 0,
+                    "the first try did not fit in the registers (%.200s): what follows gives up the list order for the PTX "
+                    "order%s, then the hoisted loads, kept conditions and guarded stretches, one by one, until one fits; "
+                    "fix: %s", *err ? *err : "?", px_isel_lsused ? " (the list scheduler was used)" : "",
+                    *err && strstr(*err, "predicate") ? "fewer conditions alive at once: bounds tests taken out of the "
+                    "unrolled body or made one (a tile that is all in or all out), fewer unrolled guarded stretches"
+                    : "fewer values alive at once per thread: a smaller tile per thread, less unrolling, or loads issued "
+                    "nearer their use");
+    if (raok && px_isel_lsused && nls3 >= 0 && px_nlocal(o) > nls3 && perf_remark_on())
+        perf_remark(f->name, "sass-list-order-spills", -1, 0,
+                    "the list scheduler's order fits only with %d loads and stores of local memory (the PTX order: %d)%s; "
+                    "fix: fewer values alive at once per thread", px_nlocal(o), nls3,
+                    getenv("PX_LS_NOSPILL") ? ": the PTX order is used (PX_LS_NOSPILL)" : "");
     if (raok && px_isel_lsused && nls3 >= 0 && px_nlocal(o) > nls3 && getenv("PX_LS_NOSPILL")) {
         /* (PX_LS_NOSPILL: the scheduler's order is given up where it fits only with spills and order 3 had none.
            Not by default: the C=32 bf16 conv spills 36 times in it and is 9% faster than in order 3; px_compile1
@@ -662,9 +687,50 @@ static int px_compile0(const struct px_module *m, const struct px_func *f, struc
     return r;
 }
 
+/* the remarks on a kernel's code as made: local memory, and the registers where a few fewer would let another
+   block run (remark.h) */
+static void px_remark_code(const struct px_func *f, const struct px_code *c)
+{
+    /* (made by mcc, not the run time: the run time's PX_FAST, a CUDA program's usual setting, may give other code) */
+    const char *note = perf_remark_mcc() && !px_fast() ? " [mcc's own SASS with PX_FAST off: the run time's code (PX_FAST=1, as nwc runs) may differ]" : "";
+    long thr = (long)f->maxntid[0] * (f->maxntid[1] ? f->maxntid[1] : 1) * (f->maxntid[2] ? f->maxntid[2] : 1);
+    if (!thr)
+        thr = (long)f->reqntid[0] * (f->reqntid[1] ? f->reqntid[1] : 1) * (f->reqntid[2] ? f->reqntid[2] : 1);
+    if (c->frame > 0)
+        perf_remark(f->name, "local-mem", -1, 0,
+                    "%ld bytes of local memory a thread (spilled registers, or an array indexed by a value the compiler "
+                    "cannot see as a constant); fix: index local arrays only by constants (unrolled loops), keep fewer "
+                    "values alive at once%s", c->frame, note);
+    if (thr > 0) {
+        long t64 = (thr + 63) / 64 * 64, regs = (c->nregs + 2 + 7) / 8 * 8, nb = 65536 / (t64 * regs), need, maxb;
+        maxb = 1536 / thr; /* (threads a multiprocessor runs at once: 1536 on sm_8x / sm_120) */
+        if (nb < maxb && nb < 32) {
+            need = 65536 / (t64 * (nb + 1)) / 8 * 8 - 2; /* the most registers that let nb + 1 blocks run */
+            if (need > 0 && need >= c->nregs - 16)
+                perf_remark(f->name, "occupancy-regs", 1.0 - (double)nb / (double)(nb + 1), 0,
+                            "%d registers a thread: %ld blocks of %ld threads run on a multiprocessor at once; at %ld "
+                            "registers %ld would; fix: __launch_bounds__(%ld, %ld) (.minnctapersm), or %d fewer values "
+                            "alive at once%s", c->nregs, nb, thr, need, nb + 1, thr, nb + 1, (int)(c->nregs - need), note);
+        }
+    }
+}
+
 int px_compile(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err)
 {
     int r = px_compile0(m, f, out, err);
+    if (perf_remark_on()) {
+        if (r)
+            px_remark_code(f, out);
+        else if (perf_remark_mcc() && *err && strstr(*err, "not defined here") && strstr(*err, "__mcuda_"))
+            perf_remark(f->name, "sass-libcall", -1, 0,
+                        "a call of the device library (%.200s): mcc alone does not have it, and the run time appends "
+                        "it to the module, where own SASS takes the kernel; not a refusal at run time; fix: none",
+                        *err);
+        else
+            perf_remark(f->name, "sass-refused", -1, 0,
+                        "our own SASS does not take this kernel (%.200s): the driver's compiler makes its code; fix: "
+                        "none in the source (own SASS)", *err ? *err : "?");
+    }
     /* (the target's tables again, whatever px_compile1b left: the scheduler and px_elf read the code with them) */
     sass_tab(sass_sm);
     ss_tab(sass_sm);

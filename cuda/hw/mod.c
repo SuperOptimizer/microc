@@ -14,6 +14,7 @@
 #define MCUDA_FACTS_READ
 #define MCUDA_FACTS_HOLD
 #include "../facts.h"
+#include "../../sass/remark.h"
 #include <mcuda.h>
 #include <mcuda_pack.h>
 #include <stdio.h>
@@ -3957,6 +3958,202 @@ static void profile_print(void)
     free(v);
 }
 
+/* ---- MCUDA_PROF=1: a light profiler ----
+   Each launch outside a graph's capture is timed with a pair of events on its stream (no synchronisation: the
+   pairs are read when the GPU is past them, or at exit), and counted by (kernel, grid, block, dynamic shared
+   memory). At exit one line a record goes to MCUDA_PROF_OUT (an absolute path, appended; standard error without
+   it): the kernel's symbol as in the PTX (the key -Rperf's remarks carry), its launches and time, the sizes, the
+   registers and shared memory, the occupancy the sizes allow (achieved occupancy needs the GPU's counters: "-"),
+   and the SASS (MCUDA_SASS). A launch inside a capture is counted, not timed: a program that replays CUDA graphs
+   (nwc: NWC_GRAPH=0 to time each kernel) shows only its first, captured launches here. */
+typedef struct PRec {
+    const char *kernel;
+    unsigned grid[3], block[3], dyn;
+    unsigned long launches, timed;
+    double ms, minus;
+    int regs, sstat, nb;
+    double occ;
+    struct PRec *next;
+} PRec;
+#define PR_HASH 1024
+#define PR_PEND 512
+static PRec *pr_tab[PR_HASH];
+static struct {
+    CUhandle e0, e1;
+    PRec *r;
+} pr_pend[PR_PEND];
+static int pr_npend, pr_head;
+
+static int prof_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *v = getenv("MCUDA_PROF");
+        on = v && v[0] && v[0] != '0';
+    }
+    return on;
+}
+
+/* the timed launches the GPU is past (all: wait for each) added to their records; the hw lock held */
+static void prof_drain(int all)
+{
+    while (pr_npend) {
+        int k = pr_head;
+        float ms = 0;
+        if (all)
+            hw.EventSynchronize(pr_pend[k].e1);
+        else if (hw.EventQuery(pr_pend[k].e1))
+            break;
+        if (!hw.EventElapsedTime(&ms, pr_pend[k].e0, pr_pend[k].e1)) {
+            PRec *r = pr_pend[k].r;
+            r->timed++;
+            r->ms += ms;
+            if (r->minus <= 0 || ms * 1e3 < r->minus)
+                r->minus = ms * 1e3;
+        }
+        hw.EventDestroy(pr_pend[k].e0);
+        hw.EventDestroy(pr_pend[k].e1);
+        pr_head = (pr_head + 1) % PR_PEND;
+        pr_npend--;
+    }
+}
+
+static void prof_print(void)
+{
+    const char *out = getenv("MCUDA_PROF_OUT");
+    FILE *o = out && out[0] == '/' ? fopen(out, "a") : 0;
+    int k;
+    hw_lock();
+    prof_drain(1);
+    if (!o)
+        o = stderr;
+    {
+        char name[256] = "?";
+        int nsm = 0;
+        hw.DeviceGetName(name, (int)sizeof name, hw_dev);
+        hw.DeviceGetAttribute(&nsm, 16, hw_dev);
+        fprintf(o, "# device %s, %d multiprocessors\n", name, nsm);
+    }
+    fprintf(o, "#mcuda-prof v1\tkernel\tlaunches\ttotal_ms\tmin_us\tgrid\tblock\tregs\tsmem_static\tsmem_dyn\tocc_theory\t"
+               "occ_achieved\tbytes\tsass\n");
+    for (k = 0; k < PR_HASH; k++) {
+        PRec *r;
+        for (r = pr_tab[k]; r; r = r->next) {
+            char ms[32], mn[32];
+            if (r->timed)
+                sprintf(ms, "%.4f", r->ms * (double)r->launches / (double)r->timed), sprintf(mn, "%.2f", r->minus);
+            else
+                strcpy(ms, "-"), strcpy(mn, "-");
+            fprintf(o, "mcuda-prof\t%s\t%lu\t%s\t%s\t%ux%ux%u\t%ux%ux%u\t%d\t%d\t%u\t%.3f\t-\t-\t%s\n", r->kernel,
+                    r->launches, ms, mn, r->grid[0], r->grid[1], r->grid[2], r->block[0], r->block[1], r->block[2],
+                    r->regs, r->sstat, r->dyn, r->occ, getenv("MCUDA_SASS") ? getenv("MCUDA_SASS") : "-");
+        }
+    }
+    if (o != stderr)
+        fclose(o);
+    hw_unlock();
+}
+
+/* the record of this launch (made at its first): the hw lock held */
+static PRec *prof_rec(CUhandle fh, const char *kernel, const unsigned grid[3], const unsigned block[3], unsigned dyn)
+{
+    static int registered;
+    unsigned long h = (unsigned long)(size_t)kernel;
+    PRec *r;
+    int k, maxthr = 0;
+    h = h * 31 + grid[0] * 7 + grid[1] * 131 + grid[2] * 1031 + block[0] * 13 + block[1] * 17 + dyn;
+    for (r = pr_tab[h % PR_HASH]; r; r = r->next)
+        if (r->kernel == kernel && r->dyn == dyn && !memcmp(r->grid, grid, sizeof r->grid) &&
+            !memcmp(r->block, block, sizeof r->block))
+            return r;
+    r = (PRec *)malloc(sizeof *r);
+    if (!r)
+        return 0;
+    memset(r, 0, sizeof *r);
+    r->kernel = kernel;
+    for (k = 0; k < 3; k++)
+        r->grid[k] = grid[k], r->block[k] = block[k];
+    r->dyn = dyn;
+    hw.FuncGetAttribute(&r->regs, 4, fh);  /* CU_FUNC_ATTRIBUTE_NUM_REGS */
+    hw.FuncGetAttribute(&r->sstat, 1, fh); /* CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES */
+    hw.Occupancy(&r->nb, fh, (int)(block[0] * block[1] * block[2]), dyn, 0);
+    hw.DeviceGetAttribute(&maxthr, 39, hw_dev); /* threads a multiprocessor */
+    r->occ = maxthr > 0 ? (double)r->nb * block[0] * block[1] * block[2] / maxthr : 0;
+    r->next = pr_tab[h % PR_HASH];
+    pr_tab[h % PR_HASH] = r;
+    if (!registered) {
+        registered = 1;
+        atexit(prof_print);
+    }
+    return r;
+}
+
+/* a launch with the profiler on: timed unless the stream is being captured */
+static int prof_launch(CUhandle fh, const char *kernel, const unsigned grid[3], const unsigned block[3], unsigned dyn,
+                       CUhandle stream, void **args)
+{
+    int cap = 0, r;
+    CUhandle e0 = 0, e1 = 0;
+    PRec *rec;
+    hw_lock();
+    rec = prof_rec(fh, kernel, grid, block, dyn);
+    if (rec)
+        rec->launches++;
+    if (!rec || hw.StreamIsCapturing(stream, &cap) || cap || hw.EventCreate(&e0, 0))
+        e0 = 0;
+    else if (hw.EventCreate(&e1, 0)) {
+        hw.EventDestroy(e0);
+        e0 = 0;
+    }
+    hw_unlock();
+    if (e0)
+        hw.EventRecordWithFlags(e0, stream, 0);
+    r = hw.LaunchKernel(fh, grid[0], grid[1], grid[2], block[0], block[1], block[2], dyn, stream, args, 0);
+    if (e0) {
+        hw.EventRecordWithFlags(e1, stream, 0);
+        hw_lock();
+        if (pr_npend == PR_PEND)
+            prof_drain(0);
+        if (pr_npend == PR_PEND) {
+            hw.EventSynchronize(pr_pend[pr_head].e1);
+            prof_drain(0);
+        }
+        pr_pend[(pr_head + pr_npend) % PR_PEND].e0 = e0;
+        pr_pend[(pr_head + pr_npend) % PR_PEND].e1 = e1;
+        pr_pend[(pr_head + pr_npend) % PR_PEND].r = rec;
+        pr_npend++;
+        hw_unlock();
+    }
+    return r;
+}
+
+/* MCC_PERF_REMARKS (advisory tier): what the launch's sizes show - the last wave of blocks mostly empty (the grid's
+   tail), and the blocks a multiprocessor runs held down by the shared memory the launch asks for */
+static void launch_remarks(CUhandle fh, const char *kernel, const unsigned grid[3], const unsigned block[3],
+                           size_t shared)
+{
+    int nb = 0, nb0 = 0, nsm = 0;
+    unsigned long thr = (unsigned long)block[0] * block[1] * block[2], blocks, wave, waves, last;
+    if (!fh || !thr || hw.Occupancy(&nb, fh, (int)thr, shared, 0) || nb <= 0 ||
+        hw.DeviceGetAttribute(&nsm, 16, hw_dev) || nsm <= 0)
+        return;
+    blocks = (unsigned long)grid[0] * grid[1] * grid[2];
+    wave = (unsigned long)nb * (unsigned long)nsm;
+    waves = (blocks + wave - 1) / wave;
+    last = blocks - (waves - 1) * wave;
+    if (waves >= 2 && waves <= 8 && last * 2 < wave)
+        perf_remark(kernel, "grid-tail", (double)(wave - last) / (double)(wave * waves), 0,
+                    "%lu blocks of %lu threads in waves of %lu (%d a multiprocessor, %d multiprocessors): %lu waves, "
+                    "the last %.0f%% full; fix: a grid of a whole number of waves (larger or smaller tiles, or a "
+                    "persistent kernel looping over the tiles)", blocks, thr, wave, nb, nsm, waves,
+                    100.0 * (double)last / (double)wave);
+    if (shared && !hw.Occupancy(&nb0, fh, (int)thr, 0, 0) && nb0 > nb)
+        perf_remark(kernel, "occupancy-smem", 1.0 - (double)nb / (double)nb0, 0,
+                    "%lu bytes of shared memory a block (with the kernel's static): %d blocks of %lu threads run on a "
+                    "multiprocessor at once where %d would without it; fix: smaller tiles, or half-precision tiles",
+                    (unsigned long)shared, nb, thr, nb0);
+}
+
 int __mcuda_launch(struct __mcuda_module *m, const char *kernel, const unsigned grid[3], const unsigned block[3],
                    unsigned long shared_bytes, void *stream, void **args)
 {
@@ -4009,6 +4206,8 @@ int __mcuda_launch(struct __mcuda_module *m, const char *kernel, const unsigned 
         }
         hw_unlock();
     }
+    if (!r && fh && grid && block && perf_remark_all())
+        launch_remarks(fh, kernel, grid, block, (size_t)shared_bytes);
     if (!r && sxk) {
         r = sx_search(sxk, grid, block, (unsigned)shared_bytes, (CUhandle)stream, args, &sxl);
         if (r && !sxl)
@@ -4083,7 +4282,10 @@ int __mcuda_launch(struct __mcuda_module *m, const char *kernel, const unsigned 
             const char *v = getenv("CUDA_LAUNCH_BLOCKING");
             blocking = v && v[0] && v[0] != '0';
         }
-        r = hw.LaunchKernel(fh, grid[0], grid[1], grid[2], block[0], block[1], block[2], (unsigned)shared_bytes, stream, args, 0);
+        if (prof_on() && kernel)
+            r = prof_launch(fh, kernel, grid, block, (unsigned)shared_bytes, (CUhandle)stream, args);
+        else
+            r = hw.LaunchKernel(fh, grid[0], grid[1], grid[2], block[0], block[1], block[2], (unsigned)shared_bytes, stream, args, 0);
         if (!r && blocking) /* (as NVIDIA's run time: the launch returns when the kernel has run, with its error) */
             r = hw.CtxSynchronize();
     }

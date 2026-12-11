@@ -4,6 +4,7 @@
    text ends up as a string in the object file, beside a table of the host
    objects the device code refers to, for the CUDA runtime to load. */
 #include "ir.h"
+#include "../sass/remark.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -6357,6 +6358,14 @@ static int vec_blocks(int op)
            op == OP_VSTORE || op == OP_BYVAL;
 }
 
+static u8 *vw_said; /* -Rperf: an access already named in a remark of a run of them */
+typedef struct VwRec { /* -Rperf: a run of n0 accesses of sz bytes at consecutive addresses made as n0 / n */
+    u32 v, n0, n, sz, sp, tz;
+    int ld;
+} VwRec;
+static VwRec *vw;
+static u32 nvw, capvw;
+
 static void vec_find(Func *f)
 {
     u32 b, v;
@@ -6366,6 +6375,10 @@ static void vec_find(Func *f)
     vg_skip = (u8 *)xmalloc((size_t)f->nins + 1);
     memset(vg_mem, 0, ((size_t)f->nins + 1) * sizeof(u32));
     memset(vg_skip, 0, (size_t)f->nins + 1);
+    free(vw_said);
+    nvw = 0;
+    vw_said = (u8 *)xmalloc((size_t)f->nins + 1);
+    memset(vw_said, 0, (size_t)f->nins + 1);
     nvg_list = 0;
     if (opt_novecmem)
         return;
@@ -6379,7 +6392,7 @@ static void vec_find(Func *f)
     for (b = 1; b < f->nblk; b++) {
         for (v = f->blk[b].first; v; v = f->ins[v].next) {
             Ins *i = &f->ins[v];
-            u32 m[4], base, x, n = 1, sz, k, want, tz, last, steps = 0;
+            u32 m[4], base, x, n = 1, sz, k, want, tz, last, steps = 0, n0;
             i64 off, o2;
             int sp, ld = i->op == OP_LOAD;
             if ((i->op != OP_LOAD && i->op != OP_STORE) || vg_skip[v] || i->mem > M_F64)
@@ -6404,6 +6417,7 @@ static void vec_find(Func *f)
             }
             if (n == 3)
                 n = 2;
+            n0 = n;
             /* the alignment: what the address sum shows, or what the type of the copied object promises */
             tz = ld_tz(i->a, 0);
             if ((i->flags & IF_ALIGN) > tz)
@@ -6416,6 +6430,17 @@ static void vec_find(Func *f)
                     ;
                 if (tz >= k)
                     break;
+            }
+            if (n0 > (n < 2 ? 1 : n) && n0 * sz <= 16 && perf_remark_all() && !vw_said[v]) {
+                VwRec *r;
+                for (k = 0; k < n0; k++)
+                    vw_said[m[k]] = 1; /* (the rest of the run is not a run of its own) */
+                if (nvw == capvw) {
+                    capvw = capvw ? capvw * 2 : 64;
+                    vw = (VwRec *)xrealloc(vw, capvw * sizeof *vw);
+                }
+                r = &vw[nvw++];
+                r->v = v, r->n0 = n0, r->n = n < 2 ? 1 : n, r->sz = sz, r->sp = (u32)sp, r->tz = tz, r->ld = ld;
             }
             if (n < 2)
                 continue;
@@ -6448,6 +6473,470 @@ static void vec_find(Func *f)
         free(vg_regs[b]);
         vg_regs[b] = 0;
     }
+}
+
+/* ---- -Rperf: what the addresses of device code show (sass/remark.h) ---- */
+
+static u8 *tc_busy; /* phis being looked at */
+
+/* how the value v moves from one thread of a warp to the next (threadIdx.x + 1): 1 with *c, or 0 if that is not
+   known (a product of the thread's number by a value known only at run time, a value read through an address that
+   moves with the thread, ...). Values the same in a warp's threads (blockIdx, blockDim, parameters) move by 0;
+   threadIdx.y is taken for one too (blocks of 32 threads or more across). */
+static int tid_coef(u32 v, i64 *c, int depth)
+{
+    Ins *i;
+    i64 x, y;
+    u64 k;
+    u32 n, j;
+    const char *r;
+    v = RV(v);
+    i = &PF->ins[v];
+    if (depth > 32)
+        return 0;
+    switch (i->op) {
+    case OP_CONST: case OP_FCONST: case OP_ADDR: case OP_SLOT: case OP_PARAM:
+        *c = 0;
+        return 1;
+    case OP_LOAD:
+        if ((r = special_load(v)) != 0) {
+            *c = strcmp(r, "%tid.x") == 0;
+            return 1;
+        }
+        if (!tid_coef(i->a, &x, depth + 1) || x)
+            return 0;
+        *c = 0;
+        return 1;
+    case OP_ADD: case OP_SUB:
+        if (!tid_coef(i->a, &x, depth + 1) || !tid_coef(i->b, &y, depth + 1))
+            return 0;
+        *c = i->op == OP_ADD ? x + y : x - y;
+        return 1;
+    case OP_MUL:
+        if (!tid_coef(i->a, &x, depth + 1) || !tid_coef(i->b, &y, depth + 1))
+            return 0;
+        if (!x && !y) {
+            *c = 0;
+            return 1;
+        }
+        if (x && ir_is_const(PF, RV(i->b), &k)) {
+            *c = x * (i64)k;
+            return 1;
+        }
+        if (y && ir_is_const(PF, RV(i->a), &k)) {
+            *c = y * (i64)k;
+            return 1;
+        }
+        return 0;
+    case OP_SHL:
+        if (!tid_coef(i->a, &x, depth + 1))
+            return 0;
+        if (!x) {
+            if (!tid_coef(i->b, &y, depth + 1) || y)
+                return 0;
+            *c = 0;
+            return 1;
+        }
+        if (!ir_is_const(PF, RV(i->b), &k) || k > 40)
+            return 0;
+        *c = x * ((i64)1 << k);
+        return 1;
+    case OP_SEXT32: case OP_ZEXT32: case OP_TRUNC: case OP_COPY: case OP_PIN:
+        return tid_coef(i->a, c, depth + 1);
+    case OP_PHI:
+        if (tc_busy[v])
+            return 0;
+        tc_busy[v] = 1;
+        for (j = 0; j < i->b; j++)
+            if (tid_coef(PF->xargs[i->a + j], c, depth + 1)) {
+                tc_busy[v] = 0;
+                return 1; /* (a counter: as it starts, the steps being the same in every thread) */
+            }
+        tc_busy[v] = 0;
+        return 0;
+    default:
+        n = ir_opcount(PF, v);
+        if (i->op == OP_CALL || i->op == OP_ASMOUT || i->op == OP_XI || n == 0)
+            return 0;
+        for (j = 0; j < n; j++)
+            if (!tid_coef(*ir_opref(PF, v, j), &x, depth + 1) || x)
+                return 0;
+        *c = 0;
+        return 1;
+    }
+}
+
+static u32 ptx_bsucc(u32 b, u32 k, void *ctx)
+{
+    Block *bb = &PF->blk[b];
+    u32 ns = bb->term == TERM_BR ? 2 : bb->term == TERM_JMP ? 1 : 0;
+    (void)ctx;
+    return k < ns ? bb->succ[k] : (u32)-1;
+}
+
+static u8 *td_memo; /* tid_dep: 0 not known yet, 1 the same in a warp's threads, 2 may differ, 3 being looked at */
+
+/* 1 if the value v may differ between the threads of a warp: it comes from threadIdx (or the lane), or from memory
+   read at an address that does */
+static int tid_dep(u32 v, int depth)
+{
+    Ins *i;
+    const char *r;
+    u32 n, j;
+    int d = 0;
+    v = RV(v);
+    if (td_memo[v])
+        return td_memo[v] == 2; /* (3: a phi round a loop, taken for the same until shown otherwise) */
+    i = &PF->ins[v];
+    if (depth > 48)
+        return 1;
+    switch (i->op) {
+    case OP_CONST: case OP_FCONST: case OP_ADDR: case OP_SLOT: case OP_PARAM:
+        td_memo[v] = 1;
+        return 0;
+    case OP_LOAD:
+        if ((r = special_load(v)) != 0)
+            d = !strncmp(r, "%tid", 4);
+        else
+            d = tid_dep(i->a, depth + 1);
+        break;
+    case OP_ASMOUT: case OP_CALL: case OP_XI:
+        d = 1; /* (an inline assembly result: %laneid, a shuffle, a vote ... taken to differ) */
+        break;
+    case OP_PHI:
+        td_memo[v] = 3;
+        for (j = 0; j < i->b && !d; j++)
+            d = tid_dep(PF->xargs[i->a + j], depth + 1);
+        break;
+    default:
+        n = ir_opcount(PF, v);
+        for (j = 0; j < n && !d; j++)
+            d = tid_dep(*ir_opref(PF, v, j), depth + 1);
+    }
+    td_memo[v] = d ? 2 : 1;
+    return d;
+}
+
+/* the template of the inline assembly v is, or 0 */
+static const char *asm_tmpl(u32 v)
+{
+    Ins *i = &PF->ins[v];
+    u64 idx;
+    if (i->op != OP_CALL || !(i->flags & IF_ASM) || !ir_is_const(PF, i->c, &idx))
+        return 0;
+    return asm_stmts[idx].tmpl;
+}
+
+/* 1 if the address a is that of a local array (a frame slot) plus an offset not known while compiling */
+static int slot_dyn(u32 a, int *dyn, int depth)
+{
+    Ins *i = &PF->ins[RV(a)];
+    u64 k;
+    if (depth > 16)
+        return 0;
+    if (i->op == OP_SLOT)
+        return 1;
+    if (i->op == OP_COPY || i->op == OP_PIN)
+        return slot_dyn(i->a, dyn, depth + 1);
+    if (i->op == OP_ADD || i->op == OP_SUB) {
+        if (slot_dyn(i->a, dyn, depth + 1)) {
+            if (!ir_is_const(PF, RV(i->b), &k))
+                *dyn = 1;
+            return 1;
+        }
+        if (i->op == OP_ADD && slot_dyn(i->b, dyn, depth + 1)) {
+            if (!ir_is_const(PF, RV(i->a), &k))
+                *dyn = 1;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* one remark per kernel and category: the count and the first place */
+typedef struct KTally {
+    u32 n, nloop, v, vloop;
+} KTally;
+
+static void tally(KTally *t, u32 v, int inloop)
+{
+    t->n++;
+    t->nloop += inloop != 0;
+    if (!t->v || (inloop && !t->vloop)) /* (the first place, in a loop if there is one) */
+        t->v = v, t->vloop = inloop != 0;
+}
+
+/* 1 if two places "file:line:col" are on the same line */
+static int same_line(const char *a, const char *b)
+{
+    const char *x = strrchr(a, ':'), *y = strrchr(b, ':');
+    return x && y && x - a == y - b && !strncmp(a, b, (size_t)(x - a));
+}
+
+static void ptx_remarks(Func *f)
+{
+    u32 b, v, k, nwide = 0, wv = 0, nloopins = 0, nacc = 0, accv = 0, sh_static = 0;
+    int has_mma = 0, has_cpasync = 0, has_ldmatrix = 0, sh_dyn = 0, arch = atoi(opt_cuda_target + 3);
+    KTally f64 = {0}, divg = {0}, atom = {0}, rld = {0}, idiv = {0}, ldyn = {0}, g2s = {0}, shld = {0};
+    u8 *loop;
+    char where[256];
+    const char *fn = intern_str(PO->syms[f->sym].name);
+    tc_busy = (u8 *)xmalloc((size_t)f->nins + 1);
+    memset(tc_busy, 0, (size_t)f->nins + 1);
+    td_memo = (u8 *)xmalloc((size_t)f->nins + 1);
+    memset(td_memo, 0, (size_t)f->nins + 1);
+    loop = (u8 *)xmalloc(f->nblk + 1);
+    perf_cycles(f->nblk, ptx_bsucc, 0, loop);
+    for (b = 1; b < f->nblk; b++)
+        for (v = f->blk[b].first; v; v = f->ins[v].next) {
+            const char *t = asm_tmpl(v);
+            Ins *i = &f->ins[v];
+            if (loop[b])
+                nloopins++;
+            if (t) {
+                has_mma |= strstr(t, "mma.") != 0 || strstr(t, "wgmma") != 0;
+                has_cpasync |= strstr(t, "cp.async") != 0;
+                has_ldmatrix |= strstr(t, "ldmatrix") != 0;
+            }
+            if (i->op == OP_ADDR)
+                for (k = 0; k < nshared; k++)
+                    if (shared[k].sym == i->a && shared[k].ext)
+                        sh_dyn = 1;
+        }
+    for (k = 0; k < nshared; k++) { /* the static shared memory the kernel names */
+        u32 x;
+        int named = 0;
+        if (shared[k].ext)
+            continue;
+        for (x = 1; x < f->nins && !named; x++)
+            named = f->ins[x].op == OP_ADDR && f->ins[x].a == shared[k].sym;
+        if (named)
+            sh_static += (u32)shared[k].size;
+    }
+    for (b = 1; b < f->nblk; b++) {
+        Block *bb = &f->blk[b];
+        if (loop[b] && bb->term == TERM_BR && loop[bb->succ[0]] && loop[bb->succ[1]] && bb->last &&
+            tid_dep(bb->arg, 0))
+            tally(&divg, bb->last, 1);
+        /* a sum of products round a loop: a phi taking back phi + x * y */
+        for (v = loop[b] ? bb->phis : 0; v; v = f->ins[v].next) {
+            Ins *i = &f->ins[v];
+            if (i->op != OP_PHI || i->ty != IT_F32)
+                continue;
+            for (k = 0; k < i->b; k++) {
+                Ins *x = &f->ins[RV(f->xargs[i->a + k])];
+                if (x->op == OP_FADD && ((RV(x->a) == v && f->ins[RV(x->b)].op == OP_FMUL) ||
+                                         (RV(x->b) == v && f->ins[RV(x->a)].op == OP_FMUL))) {
+                    nacc++;
+                    if (!accv)
+                        accv = v;
+                    break;
+                }
+            }
+        }
+        for (v = bb->first; v; v = f->ins[v].next) {
+            Ins *i = &f->ins[v];
+            const char *t = asm_tmpl(v);
+            i64 c;
+            u64 kc;
+            u32 sz, sp, d;
+            int dyn = 0;
+            if (loop[b] && (i->op == OP_SEXT32 || i->op == OP_ZEXT32) && !ir_is_const(f, RV(i->a), &kc)) {
+                nwide++;
+                if (!wv)
+                    wv = v;
+            }
+            if (i->ty == IT_F64 && i->op >= OP_FADD && i->op <= OP_FNEG)
+                tally(&f64, v, loop[b]);
+            if ((i->op == OP_SDIV || i->op == OP_UDIV || i->op == OP_SREM || i->op == OP_UREM) &&
+                !ir_is_const(f, RV(i->b), &kc))
+                tally(&idiv, v, loop[b]);
+            if (t && loop[b] && (!strncmp(t, "atom.", 5) || !strncmp(t, "red.", 4)) && i->b >= 1 &&
+                !tid_dep(f->xargs[i->a], 0))
+                tally(&atom, v, 1);
+            if ((i->op != OP_LOAD && i->op != OP_STORE) || i->mem > M_F64 || (i->op == OP_LOAD && special_load(v)))
+                continue;
+            if (slot_dyn(i->a, &dyn, 0) && dyn)
+                tally(&ldyn, v, loop[b]);
+            sp = (u32)vec_space(v);
+            if (sp == 1 && i->op == OP_LOAD && loop[b] && M_SIZE(i->mem) == 4)
+                tally(&shld, v, 1);
+            if (sp == 1 && i->op == OP_STORE && loop[b] && f->ins[RV(i->b)].op == OP_LOAD &&
+                vec_space(RV(i->b)) == 2)
+                tally(&g2s, v, 1);
+            if (sp == 2 && i->op == OP_LOAD) { /* the same global address read again, nothing written between */
+                u32 x, steps = 0;
+                i64 o1, o2;
+                u32 b1 = ld_split(i->a, &o1);
+                for (x = i->prev; x && steps < 64; x = f->ins[x].prev, steps++) {
+                    Ins *xi = &f->ins[x];
+                    if (vec_blocks(xi->op) || (xi->op == OP_CALL))
+                        break;
+                    if (xi->op == OP_LOAD && xi->mem == i->mem && ld_split(xi->a, &o2) == b1 && o2 == o1) {
+                        tally(&rld, v, loop[b]);
+                        break;
+                    }
+                }
+            }
+            if (!sp || !tid_coef(i->a, &c, 0) || !c)
+                continue;
+            sz = M_SIZE(i->mem);
+            if (vg_mem && vg_mem[v])
+                sz *= vg_list[vg_mem[v] - 1]; /* (a vector access: its whole width) */
+            if (c < 0)
+                c = -c;
+            if (sp == 2 && c > 16 && c > (i64)sz) {
+                perf_loc(f, v, where);
+                perf_remark(fn, "uncoalesced", -1, where,
+                            "a %s of %lu bytes a thread from global memory with consecutive threads (threadIdx.x) %ld bytes "
+                            "apart: a warp's access is spread over %ld bytes for the %ld it uses; fix: make threadIdx.x step the "
+                            "fastest-moving index of the array (consecutive threads, consecutive elements), or go through "
+                            "shared memory (load coalesced, read across)", i->op == OP_LOAD ? "load" : "store",
+                            (unsigned long)sz, (long)c, (long)(c * 31 + sz), (long)(32 * sz));
+            } else if (sp == 1 && c % 4 == 0) {
+                u32 w = (u32)(c / 4) % 32;
+                if (!w)
+                    d = 32;
+                else {
+                    u32 a = w, bb = 32;
+                    while (bb) {
+                        u32 tt = a % bb;
+                        a = bb;
+                        bb = tt;
+                    }
+                    d = a;
+                }
+                if (sz > 4)
+                    d = d * 4 / sz;
+                if (d >= 2) {
+                    perf_loc(f, v, where);
+                    perf_remark(fn, "bank-conflict", 1.0 - 1.0 / d, where,
+                                "a %s of %lu bytes a thread in shared memory with consecutive threads %ld bytes apart: "
+                                "%lu-way bank conflict (the warp's access takes %lu turns); fix: pad each row by one "
+                                "element (a [N][33] array for [N][32]), or swizzle the column with the row (col ^ row)",
+                                i->op == OP_LOAD ? "load" : "store", (unsigned long)sz, (long)c, (unsigned long)d,
+                                (unsigned long)d);
+                }
+            }
+        }
+    }
+    /* runs of accesses left narrow: one remark a source line, in loops only (where it costs) */
+    for (k = 0; k < nvw; k++) {
+        VwRec *r = &vw[k];
+        u32 j, same = 0;
+        char w2[256];
+        if (!loop[f->ins[r->v].blk])
+            continue;
+        perf_loc(f, r->v, where);
+        for (j = 0; j < k && !same; j++)
+            if (loop[f->ins[vw[j].v].blk]) {
+                perf_loc(f, vw[j].v, w2);
+                same = same_line(w2, where);
+            }
+        if (same)
+            continue;
+        perf_remark(fn, "no-vector-width", -1, where,
+                    "%lu %s of %lu bytes at consecutive addresses (%s memory) in a loop are %lu instructions: the address "
+                    "is known aligned to %lu bytes only, and one %lu-byte access needs %lu; fix: a pointer of a vector "
+                    "type (float4, uint4, __half2), __builtin_assume_aligned (p, %lu), or offsets the compiler can see "
+                    "are multiples of %lu elements", (unsigned long)r->n0, r->ld ? "loads" : "stores",
+                    (unsigned long)r->sz, r->sp == 1 ? "shared" : "global", (unsigned long)(r->n0 / r->n),
+                    (unsigned long)(((u32)1 << r->tz) > r->sz ? (u32)1 << r->tz : r->sz), (unsigned long)(r->n0 * r->sz),
+                    (unsigned long)(r->n0 * r->sz), (unsigned long)(r->n0 * r->sz), (unsigned long)r->n0);
+    }
+    /* widening in loops: a remark when it is a twentieth of the loops' instructions or more */
+    if (nwide >= 4 && nloopins && 2.0 * nwide / nloopins >= 0.05) {
+        perf_loc(f, wv, where);
+        perf_remark(fn, "idx64-in-loop", 2.0 * nwide / nloopins, where,
+                    "%lu 32-bit values are widened to 64 bits inside loops (an int index made a 64-bit address each "
+                    "time round: the conversion and two-word adds, some %.0f%% of the loops' instructions); fix: advance "
+                    "a pointer (p += stride) instead of base + (long)i * stride, or keep 32-bit offsets from a base "
+                    "pointer and widen once", (unsigned long)nwide, 200.0 * nwide / nloopins);
+    }
+    if (f64.n) {
+        perf_loc(f, f64.v, where);
+        perf_remark(fn, "fp64", -1, where,
+                    "%lu double-precision operations (%lu in loops): a consumer GPU (GeForce, RTX PRO desktop) does "
+                    "them at 1/64 of the float rate; fix: float, or a float pair (Kahan / two-sum) where the "
+                    "precision is needed; 1.0f not 1.0 in float expressions", (unsigned long)f64.n,
+                    (unsigned long)f64.nloop);
+    }
+    if (nacc >= 4 && !has_mma) {
+        perf_loc(f, accv, where);
+        perf_remark(fn, "no-mma", -1, where,
+                    "%lu float sums of products round a loop (a matrix product made of FMAs) and no mma: the tensor "
+                    "cores do such a product 8 to 16 times faster; fix: mma.sync (wmma, or the m16n8k8/k16 forms) on "
+                    "tf32 / bf16 / f16 tiles", (unsigned long)nacc);
+    }
+    if (divg.n) {
+        perf_loc(f, divg.v, where);
+        perf_remark(fn, "divergent-branch", -1, where,
+                    "%lu branches inside loops on a value that differs between a warp's threads: where they disagree "
+                    "the warp runs both sides; fix: make the condition the same across a warp (branch on warp-sized "
+                    "groups), or compute both and select", (unsigned long)divg.n);
+    }
+    if (atom.n) {
+        perf_loc(f, atom.v, where);
+        perf_remark(fn, "atomic-same-address", -1, where,
+                    "%lu atomic operations in loops at an address the same in every thread of a warp: they are done "
+                    "one after another; fix: reduce in registers or with warp shuffles (__reduce_add_sync, "
+                    "__shfl_down_sync) first, then one atomic a warp or a block", (unsigned long)atom.n);
+    }
+    if (rld.n) {
+        perf_loc(f, rld.v, where);
+        perf_remark(fn, "redundant-load", -1, where,
+                    "%lu loads (%lu in loops) of a global address read just before with nothing written between: "
+                    "read again from memory; fix: keep the first value in a local variable (restrict / const "
+                    "__restrict__ on the pointers lets the compiler do it)", (unsigned long)rld.n, (unsigned long)rld.nloop);
+    }
+    if (idiv.n) {
+        perf_loc(f, idiv.v, where);
+        perf_remark(fn, "int-div", -1, where,
+                    "%lu integer divisions or remainders by a value not known while compiling (%lu in loops): each "
+                    "is a sequence of some 20 to 40 instructions; fix: a power of two (shift, mask), a constant, or "
+                    "a multiply-and-shift reciprocal worked out on the host and passed in", (unsigned long)idiv.n,
+                    (unsigned long)idiv.nloop);
+    }
+    if (ldyn.n) {
+        perf_loc(f, ldyn.v, where);
+        perf_remark(fn, "local-array-dynamic", -1, where,
+                    "%lu accesses of a local array at an index not known while compiling (%lu in loops): the array "
+                    "goes to local memory (as slow as global) instead of registers; fix: unroll the loop that "
+                    "indexes it (#pragma unroll with a constant count), or keep it in shared memory",
+                    (unsigned long)ldyn.n, (unsigned long)ldyn.nloop);
+    }
+    if (arch >= 80 && g2s.n && !has_cpasync) {
+        perf_loc(f, g2s.v, where);
+        perf_remark(fn, "no-cp-async", -1, where,
+                    "%lu values copied from global to shared memory through registers in a loop: the copy waits "
+                    "for the load; fix: cp.async (sm_80+: __pipeline_memcpy_async, cuda::memcpy_async) overlaps "
+                    "it with the work on the tile before", (unsigned long)g2s.n);
+    }
+    if (arch >= 75 && has_mma && !has_ldmatrix && shld.n >= 4) {
+        perf_loc(f, shld.v, where);
+        perf_remark(fn, "no-ldmatrix", -1, where,
+                    "mma fed by %lu 32-bit shared-memory loads in loops: ldmatrix loads a warp's fragment in one "
+                    "instruction (4 8x8 matrices), with no bank conflicts on a swizzled tile; fix: ldmatrix.sync "
+                    ".aligned.m8n8.x4", (unsigned long)shld.n);
+    }
+    if (sh_static && !sh_dyn) { /* the blocks the static shared memory lets run on a multiprocessor */
+        u32 thr = ptx_maxntid & 0xffff, per = arch == 80 || arch == 87 ? 164 : arch >= 90 && arch < 120 ? 228 : 100;
+        u32 bsh = per * 1024 / (sh_static + 1024), bth = thr ? (arch == 80 || arch == 90 || arch == 100 ? 2048 : 1536) / thr : 0;
+        if (bth > 32)
+            bth = 32;
+        if (thr && bsh < bth) {
+            perf_loc(f, f->blk[1].first, where);
+            perf_remark(fn, "occupancy-smem", 1.0 - (double)bsh / bth, where,
+                        "%lu bytes of shared memory a block: %lu blocks of %lu threads run on a multiprocessor at "
+                        "once where the threads would allow %lu; fix: smaller tiles, or a tile of half precision",
+                        (unsigned long)sh_static, (unsigned long)bsh, (unsigned long)thr, (unsigned long)bth);
+        }
+    }
+    free(loop);
+    free(tc_busy);
+    free(td_memo);
+    tc_busy = 0;
+    td_memo = 0;
 }
 
 /* the group that value v emits: its vector instruction; 0 if v emits none */
@@ -6764,6 +7253,8 @@ void ptx_gen(Func *f, Obj *o, int entry)
     coalesce_asm(live);
     coalesce_join(live);
     vec_find(f);
+    if (perf_remark_all())
+        ptx_remarks(f);
     opt_dom(f); /* (moves_early asks which edges are ways back) */
 
     /* the frame */

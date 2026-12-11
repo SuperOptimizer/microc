@@ -7,6 +7,7 @@
    forms and reads spilled operands from the frame. */
 #include "mir.h"
 #include "x86i.h"
+#include "../sass/remark.h"
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -8456,6 +8457,48 @@ static u32 x16_spilled(void)
     return n;
 }
 
+/* -Rperf: values spilled to the frame whose reads and writes are inside loops */
+static u32 mir_succ(u32 b, u32 k, void *ctx)
+{
+    (void)ctx;
+    return k < mf.blk[b - 1].nsucc ? mf.blk[b - 1].succ[k] + 1 : (u32)-1; /* (MIR blocks from 0, these from 1) */
+}
+
+static void remark_spills(void)
+{
+    u8 *cyc;
+    u32 b, k, nsp = 0, nuse = 0, j;
+    u8 *sp;
+    char where[256];
+    if (!mf.nblk)
+        return;
+    sp = (u8 *)xmalloc(mf.nvreg + 1);
+    for (k = 0; k < mf.nvreg; k++)
+        nsp += sp[k] = mf.loc[k] != NOREG && mf.loc[k] >= SPILL0;
+    cyc = (u8 *)xmalloc(mf.nblk + 1);
+    perf_cycles(mf.nblk + 1, mir_succ, 0, cyc); /* (MIR blocks are 0-based: block b is b + 1 there) */
+    for (b = 0; b < mf.nblk && nsp; b++) {
+        if (!cyc[b + 1])
+            continue;
+        for (k = mf.blk[b].first; k < mf.blk[b].first + mf.blk[b].n; k++) {
+            MIns *m = &mf.ins[k];
+            u32 r[4];
+            r[0] = m->d, r[1] = m->s0, r[2] = m->s1, r[3] = m->s2;
+            for (j = 0; j < 4; j++)
+                nuse += r[j] != NOREG && r[j] >= VREG0 && r[j] - VREG0 < mf.nvreg && sp[r[j] - VREG0];
+        }
+    }
+    if (nuse) {
+        perf_loc(f, f->blk[1].first, where);
+        perf_remark(intern_str(obj->syms[f->sym].name), "spill", -1, where,
+                    "%lu values did not get a register and live in the frame; %lu of their reads and writes are in loops; "
+                    "fix: fewer values alive at once in the hottest loop (split it in two, move what does not change out "
+                    "of it, or keep fewer pointers and partial sums at a time)", (unsigned long)nsp, (unsigned long)nuse);
+    }
+    free(cyc);
+    free(sp);
+}
+
 void x64_gen(Func *fn, Obj *o)
 {
     u32 k, n, off, start, nsaved, first_rel;
@@ -8467,6 +8510,10 @@ void x64_gen(Func *fn, Obj *o)
     f = fn;
     obj = o;
     fn_serial++;
+    if (perf_remark_all())
+        perf_ir_remarks(fn, o);
+    if (opt_san & SAN_ADDRESS)
+        asan_instrument(fn, o);
     if (getenv("MCC_DUMPIR") && strstr(intern_str(o->syms[fn->sym].name), getenv("MCC_DUMPIR")))
         ir_dump(fn); /* (debugging: the IR a function is selected from; --ir shows it before the whole-unit passes) */
     sel_loc = opt_debug ? dwarf_get_func_loc(f->sym) : 0;
@@ -8474,7 +8521,7 @@ void x64_gen(Func *fn, Obj *o)
     prepare();
     select_all();
     if (opt_nofpo < 0)
-        opt_nofpo = getenv("MCC_NOFPO") != 0;
+        opt_nofpo = getenv("MCC_NOFPO") != 0 || (opt_san & SAN_ADDRESS) != 0; /* (ASan: its backtraces follow rbp) */
     fpo = !opt_nofpo && opt_level >= 1 && !uses_fp && !uses_alloca;
     for (k = 0; k < mf.n && fpo; k++)
         if (mf.ins[k].op == X_ASM || mf.ins[k].op == X_FRAMEADDR || mf.ins[k].op == X_ALLOCA)
@@ -8587,6 +8634,8 @@ void x64_gen(Func *fn, Obj *o)
         }
     }
 
+    if (perf_remark_all())
+        remark_spills();
     /* The frame, from rbp downwards: saved registers, spills, slots; the
        outgoing arguments are at its bottom, where rsp points. */
     saved_regs = (mf.used | (asm_saved & target.allocatable[0])) & ~target.caller_saved & 0xffff;

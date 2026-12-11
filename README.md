@@ -107,6 +107,53 @@ Cost, mcc compiling its own source: built with all of `undefined` it runs 2.1 ti
 as long to build. `tests/ubsan.sh` (in `make test`). Compiling tests/c with it found one fault of mcc's own: wide
 string literals (`U"..."`) were placed at any byte, not aligned for their elements.
 
+    mcc -g -fsanitize=address prog.c         # x86-64 Linux: glibc (the default) or -static (mcc's C library)
+
+`-fsanitize=address` (src/asan.c puts the checks in, libc/src/asan.c is the run time, in the C library and in
+`glibc/lib/libmcc.a`): a shadow byte for each 8 bytes at `(addr >> 3) + 0x7fff8000`. Every load and store whose
+address is not a frame slot or an object at a fixed offset is checked, and so are block copies and fills and calls
+of `mem*` / `str*` (the library is not instrumented: the bytes they read and write are checked before the call).
+The heap (`malloc`, `free`, `realloc`, `calloc`, `aligned_alloc`, `posix_memalign`, `memalign`, `valloc`) has a
+64-byte redzone in front holding the block's header and where it was made, at least 32 behind, and a quarantine of
+freed blocks (`ASAN_OPTIONS=quarantine_size_mb=N`, default 64). A frame slot whose address escapes gets a 32-byte
+redzone behind it. Reports are clang's (`heap-buffer-overflow`, `heap-use-after-free`, `stack-buffer-overflow`,
+`attempting double-free`, `bad-free`), with backtraces by the frame pointers (kept under `-fsanitize=address`) as
+addresses for `addr2line -e PROG`, and end the program with status 1. Not yet: global redzones, use-after-return,
+leak checking, threads' own stacks beyond the main one's frames, recovery, and checks in vector code (vectorising is
+off under it). Each check is a call: mcc built with it compiles itself 7.1 times as slowly (14.3 s against 2.0 s),
+with the same output; tests/c run clean under it. `tests/asanmcc.sh` (in `make test`).
+
+## Performance remarks
+
+    mcc -O2 -Rperf -c k.c                    # tier 1, fallbacks: one line per remark on stderr
+    mcc -O2 -Rperf=all -c k.c                # and tier 3, advisory (MCC_PERF_TIER=all: the same)
+    MCC_PERF_REMARKS=1 make                  # the same with no change to the build; =/abs/path appends there
+    mcc -fperf-remarks=@ -c k.c -o k.o       # into k.o.remarks
+
+Each line is `function<TAB>tier<TAB>category<TAB>est<TAB>file:line:col<TAB>text; fix: hint<TAB>confidence`
+(after `mcc-perf<TAB>` on stderr). function is the symbol as in the PTX (the key tools join measured times on);
+est the fraction of time lost when known, else `-`; confidence `pipeline`, or `standalone` for own SASS made by mcc
+alone (the run time adds the device library and PX_FAST). The CUDA run time writes its own (own SASS, launches)
+to the same MCC_PERF_REMARKS. Nothing is looked at when it is off, and the code is the same either way.
+
+- Tier 1, fallback (the compiler took a slower path than it would have): `sass-refused`, `sass-ra-retry`,
+  `sass-list-order-dropped`, `sass-list-order-spills`, `sass-stretch-order3`, `occupancy-mincta-dropped`,
+  `local-mem`.
+- Tier 3, advisory, CPU: `not-vectorized` (the vectoriser's reason), `not-inlined` (a call in a loop, and why),
+  `div-in-loop`, `fdiv-in-loop`, `local-in-memory`, `spill`.
+- Tier 3, device code: `uncoalesced`, `bank-conflict` (n-way), `no-vector-width`, `idx64-in-loop` (over 5% of the
+  loops' instructions), `fp64`, `int-div`, `divergent-branch`, `atomic-same-address`, `redundant-load`,
+  `local-array-dynamic`, `no-mma` (float sums of products round a loop), `no-cp-async`, `no-ldmatrix`,
+  `occupancy-smem`, `occupancy-regs`, `sass-libcall`; at launch: `grid-tail`, `occupancy-smem`.
+
+tests/perf.sh checks them on tests/perf/.
+
+`MCUDA_PROF=1`: the CUDA run time times each launch with events (no synchronisation) and at exit writes a line
+per (kernel, grid, block, dynamic shared memory) to `MCUDA_PROF_OUT` (absolute path, appended; else stderr):
+`mcuda-prof kernel launches total_ms min_us grid block regs smem_static smem_dyn occ_theory occ_achieved bytes sass`
+(tab-separated, after a `#mcuda-prof v1` header; `-` where not known). Launches in a graph's capture are counted, not
+timed (a program replaying graphs: turn replay off to time each kernel, nwc's `NWC_GRAPH=0`).
+
 ## Aliasing
 
 The optimiser assumes the C rule that an object is accessed through its own

@@ -1,5 +1,6 @@
 /* mcc driver. One binary: mcc (compiler), mas (assembler), mld (linker). */
 #include "cc.h"
+#include "../sass/remark.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -255,10 +256,26 @@ static int san_mask(const char *list, int all)
     return mask;
 }
 
+static const char *perf_dest; /* -Rperf, -fperf-remarks[=DEST]: where the performance remarks go (sass/remark.h) */
+
 /* 1 if a is one of the -fsanitize options (and is taken) */
 static int san_option(const char *a)
 {
-    if (strncmp(a, "-fsanitize=", 11) == 0)
+    if (strcmp(a, "-Rperf") == 0 || strcmp(a, "-fperf-remarks") == 0)
+        perf_dest = "1";
+    else if (strcmp(a, "-Rperf=all") == 0) {
+        perf_dest = "1";
+        perf_remark_tier(3);
+    } else if (strcmp(a, "-Rperf=fallback") == 0) {
+        perf_dest = "1";
+        perf_remark_tier(1);
+    } else if (strcmp(a, "-fperf-remarks-all") == 0)
+        perf_remark_tier(3);
+    else if (strncmp(a, "-fperf-remarks=", 15) == 0)
+        perf_dest = a + 15;
+    else if (strcmp(a, "-fno-perf-remarks") == 0)
+        perf_dest = "0";
+    else if (strncmp(a, "-fsanitize=", 11) == 0)
         opt_san |= san_mask(a + 11, 0);
     else if (strncmp(a, "-fno-sanitize=", 14) == 0)
         opt_san &= ~san_mask(a + 14, 1);
@@ -1457,8 +1474,11 @@ static int cc_main(const char *argv0, int argc, char **argv)
     /* the checks of signed sums are made from the sums themselves: nothing may be concluded from their not wrapping */
     if (opt_san & SAN_SIGNED)
         opt_wrapv = 1;
-    if (opt_san & SAN_ADDRESS)
-        die("-fsanitize=address is not done yet");
+    if ((opt_san & SAN_ADDRESS) && !(opt_arch == ARCH_X64 && opt_target == TARGET_LINUX))
+        die("-fsanitize=address: x86-64 Linux only");
+    if (perf_dest && strcmp(perf_dest, "1") == 0 && getenv("MCC_PERF_REMARKS") && getenv("MCC_PERF_REMARKS")[0] == '/')
+        perf_dest = 0; /* (-Rperf where the environment names a file, as nwc's run sets: the file) */
+    perf_remark_set(perf_dest, out_path); /* (with no option: MCC_PERF_REMARKS) */
     if (jobs == 0)
         jobs = os_ncpu();
     if (nsources < 2 || preprocess_only || dump_ir || opt_target == TARGET_LINUX)

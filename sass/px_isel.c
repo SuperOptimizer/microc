@@ -3407,6 +3407,25 @@ static void sel(struct is *s, const struct px_stmt *st)
         E(s, "IADD @0, -$1, 0x1f", 2, V(s, st, 0), tmp);
         return;
     }
+    if (na == 2 && !strcmp(st->name, "clz.b64") && !st->guard) {
+        /* (the upper half's leading zeros if it has a bit, else 32 and the lower half's: 31 - FLO of the upper, 63 - FLO
+           of the lower - FLO's -1 for no bit gives 64 for 0. Refused, it fell to ptxas: 6 kernels of nwc's warm cache) */
+        struct val a = VR(s, st, 1, PX_R_B64), th = R(newv(s, PX_R_B32)), tl = R(newv(s, PX_R_B32)), r = R(newv(s, PX_R_B32));
+        struct val p1 = R(newv(s, PX_R_PRED));
+        struct px_minsn *mi;
+        if (a.kind != 0) {
+            fail(s, "the leading zeros of a constant: not selected yet", st);
+            return;
+        }
+        E(s, "FLO.U32 @0, $1h", 2, th, a);
+        E(s, "ISETP.NE.U32.AND @0, PT, $1, -0x1, PT", 2, p1, th);
+        E(s, "FLO.U32 @0, $1", 2, tl, a);
+        E(s, "IADD @0, -$1, 0x3f", 2, r, tl);
+        mi = E(s, "IADD @0, -$1, 0x1f", 2, r, th);
+        mi->guard = p1.v;
+        E(s, "MOV @0, $1", 2, V(s, st, 0), r);
+        return;
+    }
     if (na == 2 && !strcmp(st->name, "popc.b64")) {
         struct val lo = R(newv(s, PX_R_B32)), hi = R(newv(s, PX_R_B32)), a = VR(s, st, 1, PX_R_B64);
         if (a.kind != 0) {

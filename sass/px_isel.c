@@ -7713,8 +7713,26 @@ static void cl_fold(struct px_mfunc *o)
                 const struct px_minsn *d;
                 const char *un;
                 char imm[24];
-                if (mi->op[3 - p].v == a || nuse[a] != 1 || ndef[a] != 1 || stamp[a] != blkid || o->vkind[a] != PX_R_B64)
+                int many = 0;
+                if (mi->op[3 - p].v == a || nuse[a] < 1 || ndef[a] != 1 || stamp[a] != blkid || o->vkind[a] != PX_R_B64)
                     continue;
+                /* (a product that several sums read - one index into several arrays, "IMAD.WIDE t, i, 0x4, RZ; IADD.64 p, b1,
+                   t; IADD.64 q, b2, t" - is a product with each of them added, where they all are sums of it: each sum
+                   becomes one, the product goes when the last has, as ptxas has it - nwc's winding map kernels had 25
+                   such sums each. PX_NOMULADDN) */
+                if (nuse[a] > 1) {
+                    int q2, z2, ns = 0;
+                    if (getenv("PX_NOMULADDN"))
+                        continue;
+                    for (q2 = 0; q2 < o->ni; q2++)
+                        for (z2 = 0; z2 < o->i[q2].nop; z2++)
+                            if (o->i[q2].op[z2].v == a && !o->i[q2].op[z2].def)
+                                ns += !strcmp(o->i[q2].text, "IADD.64 \1" "0, \1" "1, \1" "2") && o->i[q2].guard < 0 && !o->i[q2].op[z2].half &&
+                                      o->i[q2].op[3 - z2 > 0 && 3 - z2 < 3 ? 3 - z2 : 0].v != a;
+                    if (ns != nuse[a])
+                        continue;
+                    many = 1;
+                }
                 d = &o->i[defat[a]];
                 un = !strcmp(d->text, "IMAD.WIDE \1" "0, \1" "1, \1" "2, RZ") ? "" : !strcmp(d->text, "IMAD.WIDE.U32 \1" "0, \1" "1, \1" "2, RZ") ? ".U32" : 0;
                 imm[0] = 0;
@@ -7751,7 +7769,7 @@ static void cl_fold(struct px_mfunc *o)
                             if (o->i[q].op[z].v == r)
                                 early = 0;
                     }
-                    if (md && atoi(md) == 2)
+                    if ((md && atoi(md) == 2) || many)
                         early = 0;
                     if (!early && md && atoi(md) == 1)
                         continue;
@@ -7779,7 +7797,7 @@ static void cl_fold(struct px_mfunc *o)
                             mi->op[2] = other;
                             mi->nop = 3;
                             sprintf(mi->text, "IMAD.WIDE%s \1" "0, \1" "1, %s, \1" "2", un, imm);
-                            nuse[a] = 0;
+                            nuse[a] = many ? nuse[a] - 1 : 0;
                             nuse[x]++;
                         } else {
                             mi->op[1] = d->op[1];
@@ -7787,7 +7805,7 @@ static void cl_fold(struct px_mfunc *o)
                             mi->op[3] = other;
                             mi->nop = 4;
                             sprintf(mi->text, "IMAD.WIDE%s \1" "0, \1" "1, \1" "2, \1" "3", un);
-                            nuse[a] = 0;
+                            nuse[a] = many ? nuse[a] - 1 : 0;
                             nuse[x]++;
                             nuse[y]++;
                         }

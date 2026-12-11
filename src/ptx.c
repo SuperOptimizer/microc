@@ -5371,6 +5371,7 @@ static i64 *rg_lo, *rg_hi;
 static u8 *rg_st; /* 0 not yet, 1 being worked out (a cycle: no range), 2 known */
 static u32 rg_depth;
 static int opt_norange64 = -1;
+static int opt_nonarrow = -1; /* MCC_NONARROW: no narrow64 */
 
 static void rg_of(u32 v, i64 *lo, i64 *hi);
 static u32 ld_tz(u32 v, int d);
@@ -5455,8 +5456,70 @@ static i64 rg_cond_ub(u32 w, int sense, u32 x, i64 *kx)
     return RG64_MAX;
 }
 
+/* x is p + c, c a positive constant, or p + s for an s not known (a grid-stride loop's gridDim.x * 256) but known not
+   to be negative: *cc, the most the step can be (0: x is not such a step) */
+static i64 rg_step(Func *f, u32 x, u32 p)
+{
+    Ins *xi = &f->ins[x];
+    u32 s;
+    i64 cc, lo, hi;
+    if (xi->op != OP_ADD)
+        return 0;
+    if (RV(xi->a) == p)
+        s = RV(xi->b);
+    else if (RV(xi->b) == p)
+        s = RV(xi->a);
+    else
+        return 0;
+    if (rg_const(f, s, &cc))
+        return cc > 0 && cc <= RG_MAX ? cc : 0;
+    if (opt_nonarrow < 0)
+        opt_nonarrow = getenv("MCC_NONARROW") != 0;
+    if (opt_nonarrow || getenv("MCC_NORGSTEP"))
+        return 0; /* (MCC_NONARROW: constant steps only, as before) */
+    rg_of(s, &lo, &hi);
+    return lo >= 0 && hi > 0 && hi < rg_tmax(xi->ty) ? hi : 0;
+}
+
 /* phi p of block h: a loop counter (each way back brings p + c, c > 0) whose way back is taken only while a
    comparison of p or p + c (or of either plus K) with a bounded value holds */
+/* the most x can be on the way from block pr into the phi p's block, as the tests on that way say: pr's own branch
+   or one whose successor (come to from it alone) dominates pr; with cc (p's step), also from the tests of p, plus
+   cc. RG64_MAX: nothing said. *kx as rg_cond_ub's. */
+static i64 rg_edge_ub(Func *f, u32 p, u32 pr, u32 x, i64 cc, i64 *kx)
+{
+    u32 hb = f->ins[p].blk, j, nb = f->nblk;
+    i64 ub = RG64_MAX, t;
+    Block *pb = &f->blk[pr];
+    if (pb->term == TERM_BR && (pb->succ[0] == hb) != (pb->succ[1] == hb)) {
+        int sense = pb->succ[0] == hb;
+        t = rg_cond_ub(pb->arg, sense, x, kx);
+        ub = t < ub ? t : ub;
+        if (cc) {
+            t = rg_cond_ub(pb->arg, sense, p, kx);
+            ub = t < RG64_MAX && t + cc < ub ? t + cc : ub;
+        }
+    }
+    for (j = 1; j < nb && ub == RG64_MAX; j++) {
+        Block *bb = &f->blk[j];
+        int s;
+        if (bb->term != TERM_BR || bb->succ[0] == bb->succ[1])
+            continue;
+        for (s = 0; s < 2; s++) {
+            u32 sb = bb->succ[s];
+            if (f->blk[sb].npreds != 1 || sb == hb || !opt_dominates(sb, pr))
+                continue;
+            t = rg_cond_ub(bb->arg, s == 0, x, kx);
+            ub = t < ub ? t : ub;
+            if (cc) {
+                t = rg_cond_ub(bb->arg, s == 0, p, kx);
+                ub = t < RG64_MAX && t + cc < ub ? t + cc : ub;
+            }
+        }
+    }
+    return ub;
+}
+
 static int rg_phi(u32 p, i64 *lo, i64 *hi)
 {
     Func *f = PF;
@@ -5464,40 +5527,16 @@ static int rg_phi(u32 p, i64 *lo, i64 *hi)
     Block *hb = &f->blk[pi->blk];
     int ty = pi->ty;
     i64 l = RG64_MAX, h = RG64_MIN, a, b, kx = 0, tmax = rg_tmax(ty);
-    u32 k, j, nb = f->nblk;
+    u32 k;
     int ivs = 0;
     for (k = 0; k < pi->b; k++) {
         u32 x = RV(f->xargs[pi->a + k]), pr = hb->preds[k];
-        Ins *xi = &f->ins[x];
-        i64 cc;
+        i64 cc, ub;
         if (x == p)
             continue;
-        if (xi->op == OP_ADD && RV(xi->a) == p && rg_const(f, RV(xi->b), &cc) && cc > 0 && cc <= RG_MAX) {
+        if ((cc = rg_step(f, x, p)) > 0) {
             /* the way back: what keeps it going bounds p + c */
-            i64 ub = RG64_MAX, t;
-            Block *pb = &f->blk[pr];
-            if (pb->term == TERM_BR && (pb->succ[0] == pi->blk) != (pb->succ[1] == pi->blk)) {
-                int sense = pb->succ[0] == pi->blk;
-                t = rg_cond_ub(pb->arg, sense, x, &kx);
-                ub = t < ub ? t : ub;
-                t = rg_cond_ub(pb->arg, sense, p, &kx);
-                ub = t < RG64_MAX && t + cc < ub ? t + cc : ub;
-            }
-            for (j = 1; j < nb && ub == RG64_MAX; j++) {
-                Block *bb = &f->blk[j];
-                int s;
-                if (bb->term != TERM_BR || bb->succ[0] == bb->succ[1])
-                    continue;
-                for (s = 0; s < 2; s++) {
-                    u32 sb = bb->succ[s];
-                    if (f->blk[sb].npreds != 1 || sb == pi->blk || !opt_dominates(sb, pr))
-                        continue;
-                    t = rg_cond_ub(bb->arg, s == 0, x, &kx);
-                    ub = t < ub ? t : ub;
-                    t = rg_cond_ub(bb->arg, s == 0, p, &kx);
-                    ub = t < RG64_MAX && t + cc < ub ? t + cc : ub;
-                }
-            }
+            ub = rg_edge_ub(f, p, pr, x, cc, &kx);
             if (ub >= tmax)
                 return 0;
             h = ub > h ? ub : h;
@@ -5507,15 +5546,24 @@ static int rg_phi(u32 p, i64 *lo, i64 *hi)
             continue;
         }
         rg_of(x, &a, &b);
+        if (opt_nonarrow < 0)
+            opt_nonarrow = getenv("MCC_NONARROW") != 0;
+        if (!opt_nonarrow && !getenv("MCC_NORGEDGE")) {
+            /* a way in that is tested too (a loop turned around: "e < N" before the first round as well as after
+               each): what the test lets in */
+            i64 kx0 = 0;
+            ub = rg_edge_ub(f, p, pr, x, 0, &kx0);
+            if (ub < b && b + kx0 <= tmax && ub >= a)
+                b = ub;
+        }
         l = a < l ? a : l;
         h = b > h ? b : h;
     }
     if (!ivs || l > h)
         return 0;
     for (k = 0; k < pi->b; k++) { /* (every step again, against the final h, and p + c + K of the tests) */
-        Ins *xi = &f->ins[RV(f->xargs[pi->a + k])];
         i64 cc;
-        if (xi->op == OP_ADD && RV(xi->a) == p && rg_const(f, RV(xi->b), &cc) && h + cc + kx > tmax)
+        if ((cc = rg_step(f, RV(f->xargs[pi->a + k]), p)) > 0 && h + cc + kx > tmax)
             return 0;
     }
     if (h + kx > tmax || l < rg_tmin(ty))
@@ -5704,7 +5752,16 @@ static void rg_of(u32 v, i64 *lo, i64 *hi)
         if (!rg_const(f, RV(i->b), &x) || (x &= ty == IT_I64 ? 63 : 31) == 0)
             break;
         rg_of(i->a, &a0, &a1);
-        if (i->op == OP_SAR || a0 >= 0)
+        if (ty == IT_I64 && (a1 >= RG64_MAX || (i->op == OP_SAR && a0 <= RG64_MIN))) {
+            /* a 64-bit number without a bound on that side is any up to 2^63, not 2^61: shifted, at most 2^(63 - x)
+               (a shift of the limit would claim a bound the number does not have, and narrow64 would believe it) */
+            if (x < 3)
+                break;
+            l = a0 <= RG64_MIN ? -((i64)1 << (63 - x)) : a0 >= 0 ? rg_fl(a0, (u32)x) : i->op == OP_SAR ? rg_fl(a0, (u32)x) : 0;
+            h = ((i64)1 << (63 - x)) - 1;
+            if (i->op == OP_SHR && a0 < 0)
+                l = 0, h = (i64)(~(u64)0 >> x);
+        } else if (i->op == OP_SAR || a0 >= 0)
             l = rg_fl(a0, (u32)x), h = rg_fl(a1, (u32)x);
         else if (ty == IT_I32)
             l = 0, h = (i64)(0xffffffffUL >> x);
@@ -5767,6 +5824,29 @@ static void rg_of(u32 v, i64 *lo, i64 *hi)
         rg_of(i->b, &b0, &b1);
         if (a0 >= 0 && b0 > 0)
             l = 0, h = i->op == OP_SDIV || i->op == OP_UDIV ? a1 : (a1 < b1 - 1 ? a1 : b1 - 1);
+        else if (b0 == b1 && b0 > 0 && i->op == OP_SDIV)
+        {
+            l = a0 / b0, h = a1 / b0; /* (rounded toward 0, which keeps the order) */
+            if (ty == IT_I64 && a0 <= RG64_MIN)
+                l = RG64_MIN; /* (no lower bound: the 64-bit number could be below -2^61, and so its quotient) */
+            if (ty == IT_I64 && a1 >= RG64_MAX)
+                h = RG64_MAX;
+        }
+        else if (b0 == b1 && b0 < -1 && i->op == OP_SDIV) {
+            l = a1 / b0, h = a0 / b0; /* (by a negative number: the order turned around) */
+            if (ty == IT_I64 && a1 >= RG64_MAX)
+                l = RG64_MIN;
+            if (ty == IT_I64 && a0 <= RG64_MIN)
+                h = RG64_MAX;
+        } else if (b0 == b1 && b0 < -1 && b0 > RG64_MIN && i->op == OP_SREM) {
+            /* the dividend's sign, and less than the divisor's size */
+            l = a0 >= 0 ? 0 : -(-a0 < -b0 - 1 ? -a0 : -b0 - 1);
+            h = a1 <= 0 ? 0 : a1 < -b0 - 1 ? a1 : -b0 - 1;
+        } else if (b0 == b1 && b0 > 0 && i->op == OP_SREM) {
+            /* the dividend's sign, and less than the divisor and the dividend in size */
+            l = a0 >= 0 ? 0 : -(-a0 < b0 - 1 ? -a0 : b0 - 1);
+            h = a1 <= 0 ? 0 : a1 < b0 - 1 ? a1 : b0 - 1;
+        }
         break;
     case OP_EQ: case OP_NE: case OP_SLT: case OP_SLE: case OP_SGT: case OP_SGE: case OP_ULT: case OP_ULE: case OP_UGT:
     case OP_UGE: case OP_FEQ: case OP_FNE: case OP_FLT: case OP_FLE: case OP_FGT: case OP_FGE:
@@ -5801,7 +5881,18 @@ static void rg_of(u32 v, i64 *lo, i64 *hi)
             l = 0, h = 65535;
         else if (i->mem == M_32 && f->ins[RV(i->a)].op == OP_ADDR && (sp = special_of(f->ins[RV(i->a)].a)) >= 0)
         {
+            u32 dim = f->ins[RV(i->a)].b >> 2;
             l = sp >= 2, h = sp == 0 ? 1023 : sp == 2 ? 1024 : RG_MAX; /* threadIdx, blockIdx from 0; blockDim, gridDim from 1 */
+            /* (the hardware's limits: a grid's y and z are 65535 at most, a block's z 64; ptxas narrows nwc's
+               int64_t (int64_t)blockIdx.y * 48 + ... by them) */
+            if (dim == 2 && sp == 0)
+                h = 63;
+            else if (dim == 2 && sp == 2)
+                h = 64;
+            else if ((dim == 1 || dim == 2) && sp == 1)
+                h = 65534;
+            else if ((dim == 1 || dim == 2) && sp == 3)
+                h = 65535;
             if (sp == 0 && (ptx_maxntid & 0xffff) && !opt_norange64)
                 h = (i64)(ptx_maxntid & 0xffff) - 1; /* (launch_bounds: no more threads than that, in any dimension) */
             if (ptx_fact_mask && f->sym == ptx_fact_sym && f->ins[RV(i->a)].b <= 8 && !(f->ins[RV(i->a)].b & 3)) {
@@ -6021,6 +6112,380 @@ static void range_fold(Func *f)
             range_fold(f);
         range_rounds = 0;
     }
+}
+
+/* ---- 64-bit whole numbers done in 32 bits where their ranges allow (narrow64) ----
+   nwc's kernels count in int64_t ("for (int64_t e = blockIdx.x * 256 + threadIdx.x; e < 1296; e += gridDim.x * 256)")
+   and take the counter apart with / and %: the dconv of the winding net had 659 add.s64, 209 setp.lt.s64 and 64-bit
+   divisions by constants (mul.hi.s64), where every number fits in 32 bits. Here an i64 sum, difference, product, and,
+   or, xor, shift left by k < 32 or choice whose range (rg_of) lies in [-2^31, 2^31) is done in 32 bits on the low
+   halves of its operands and sign-extended back: those operations are the same modulo 2^32 whatever the operands
+   are and however the 32-bit steps between wrap, and a result known to fit is its own low half sign-extended. Of
+   shifts right, divisions, remainders and comparisons, which look at the high bits, the operands' ranges must fit
+   as well (and be non-negative for the unsigned ones). A loop counter (phi) whose range fits is a 32-bit phi of
+   the low halves of what comes in. Only what reads a narrowed value (a comparison, a division, a product, a shift
+   right, a truncation, or another narrowed value) is narrowed, so an address sum stays 64-bit. Then the divisions by
+   a constant, 64-bit ones left whole by ir.c (opt_div64late) and the new 32-bit ones, become products by the
+   reciprocal. MCC_NONARROW: off (and ir.c divides 64 bits at once); MCC_NARROWLOG: counts. */
+static int opt_narrowlog = -1;
+
+static int nw_fits(u32 v)
+{
+    i64 lo, hi;
+    rg_of(v, &lo, &hi);
+    return lo >= RG_MIN && hi <= RG_MAX && lo <= hi;
+}
+
+static int nw_nonneg(u32 v)
+{
+    i64 lo, hi;
+    rg_of(v, &lo, &hi);
+    return lo >= 0 && hi <= RG_MAX && lo <= hi;
+}
+
+/* can v (i64) be worked out in 32 bits: 1, or a comparison of i64s that can: 2 */
+static int nw_cand(Func *f, u32 v)
+{
+    Ins *i = &f->ins[v];
+    u64 c;
+    if (!i->blk)
+        return 0;
+    if (i->op >= OP_EQ && i->op <= OP_UGE) {
+        u32 a = RV(i->a), b = RV(i->b);
+        if (f->ins[a].ty != IT_I64 || f->ins[b].ty != IT_I64)
+            return 0;
+        if (i->op >= OP_ULT)
+            return nw_nonneg(a) && nw_nonneg(b) ? 2 : 0;
+        return nw_fits(a) && nw_fits(b) ? 2 : 0;
+    }
+    if (i->ty != IT_I64)
+        return 0;
+    switch (i->op) {
+    case OP_ADD: case OP_SUB: case OP_MUL: case OP_AND: case OP_OR: case OP_XOR: case OP_SELECT: case OP_PHI:
+        return nw_fits(v);
+    case OP_SHL:
+        return ir_is_const(f, RV(i->b), &c) && c < 32 && nw_fits(v);
+    case OP_SAR:
+        return ir_is_const(f, RV(i->b), &c) && c < 64 && nw_fits(RV(i->a));
+    case OP_SHR:
+        return ir_is_const(f, RV(i->b), &c) && c > 0 && c < 32 && nw_nonneg(RV(i->a));
+    case OP_SDIV: case OP_SREM:
+        return nw_fits(RV(i->a)) && nw_fits(RV(i->b)) && nw_fits(v);
+    case OP_UDIV: case OP_UREM:
+        return nw_nonneg(RV(i->a)) && nw_nonneg(RV(i->b));
+    }
+    return 0;
+}
+
+static u32 *nw_nar, *nw_tr;
+static int nw_max = -2, nw_cnt; /* MCC_NARROWMAX, and how many so far in this compilation */
+static u32 nw_n;
+
+/* the low 32 bits of i64 o, for an operand of user u (a phi's: coming from block pred) */
+static u32 nw_low(Func *f, u32 o, u32 u, u32 pred)
+{
+    Ins *oi;
+    u64 c;
+    u32 t;
+    o = RV(o);
+    if (o < nw_n && nw_nar[o])
+        return nw_nar[o];
+    if (ir_is_const(f, o, &c))
+        return ir_const(f, IT_I32, (u64)(u32)c);
+    oi = &f->ins[o];
+    if ((oi->op == OP_SEXT32 || oi->op == OP_ZEXT32) && f->ins[RV(oi->a)].ty == IT_I32)
+        return RV(oi->a);
+    if (o < nw_n && nw_tr[o])
+        return nw_tr[o];
+    t = ir_raw(f, OP_TRUNC, IT_I32, o, 0);
+    oi = &f->ins[o];
+    if (!oi->blk) {
+        /* (an address, made where it is read: just before the user, or at the end of the way into its phi) */
+        if (f->ins[u].op == OP_PHI)
+            ir_append(f, pred, t);
+        else
+            ir_insert_before(f, u, t);
+        return t;
+    }
+    if (oi->op == OP_PHI) {
+        if (f->blk[oi->blk].first)
+            ir_insert_before(f, f->blk[oi->blk].first, t);
+        else
+            ir_append(f, oi->blk, t);
+    } else if (oi->next)
+        ir_insert_before(f, oi->next, t);
+    else
+        ir_append(f, oi->blk, t);
+    if (o < nw_n)
+        nw_tr[o] = t;
+    return t;
+}
+
+/* divisions by a constant: by reciprocal (ir.c's fold), in place of each; the 64-bit ones, and the 32-bit ones from
+   instruction from on (narrow64's) */
+static int nw_divs(Func *f, u32 from)
+{
+    u32 v, n = f->nins, m, k, r, cur = f->cur;
+    int done = 0, saved = opt_div64late, dev = opt_dev_fn;
+    u64 c;
+    u32 *list = (u32 *)xmalloc((size_t)(n + 1) * sizeof(u32)), nl = 0, bb, x, y;
+    u32 *qv = (u32 *)xmalloc(((size_t)n + 1) * sizeof(u32)); /* what each became */
+    u32 *la = (u32 *)xmalloc(((size_t)n + 1) * sizeof(u32) * 3), *lbv = la + n + 1, *lb = lbv + n + 1;
+    u8 *lo = (u8 *)xmalloc((size_t)n + 1), *lt = (u8 *)xmalloc((size_t)n + 1); /* each's op, type, operands, block:
+                                                                                 (kept, as replacing changes them) */
+    memset(qv, 0, ((size_t)n + 1) * sizeof(u32));
+    opt_div64late = 0;
+    opt_dev_fn = 1; /* (the device's way: a 32-bit product's high half for a 32-bit quotient) */
+    f->cur = 0;
+    for (bb = 1; bb < f->nblk; bb++) /* (what is in a block's list: one taken out may still name its block) */
+        for (v = f->blk[bb].first; v; v = f->ins[v].next)
+            if (f->ins[v].op >= OP_SDIV && f->ins[v].op <= OP_UREM) {
+                lo[nl] = (u8)f->ins[v].op, lt[nl] = (u8)f->ins[v].ty, la[nl] = RV(f->ins[v].a), lbv[nl] = RV(f->ins[v].b);
+                lb[nl] = bb;
+                list[nl++] = v;
+            }
+    for (x = 0; x < nl; x++) {
+        Ins *i = &f->ins[v = list[x]];
+        int op = i->op, ty = i->ty;
+        u32 a, b;
+        if (op < OP_SDIV || op > OP_UREM || !(ty == IT_I64 || (ty == IT_I32 && v >= from)) ||
+            !ir_is_const(f, RV(i->b), &c))
+            continue;
+        if (qv[x]) { /* (made already, for a remainder before it) */
+            ir_replace(f, v, qv[x]);
+            done++;
+            continue;
+        }
+        a = RV(i->a);
+        b = RV(i->b);
+        m = f->nins;
+        r = 0;
+        if (op == OP_SREM || op == OP_UREM) /* a quotient of the same made before it in its block: a - q*b */
+            for (y = 0; y < nl; y++)
+                if (y != x && (y > x || qv[y]) && lb[y] == i->blk && lo[y] == (op == OP_SREM ? OP_SDIV : OP_UDIV) &&
+                    lt[y] == ty && la[y] == a && lbv[y] == b) {
+                    if (!qv[y]) { /* (the quotient comes after: made here, and it then stands for that one) */
+                        u32 q = ir_ins(f, lo[y], ty, a, b);
+                        if (q >= m && f->ins[q].op == lo[y])
+                            break; /* (not folded) */
+                        qv[y] = q;
+                    }
+                    r = ir_ins(f, OP_SUB, ty, a, ir_ins(f, OP_MUL, ty, qv[y], b));
+                    break;
+                }
+        if (!r)
+            r = ir_ins(f, op, ty, a, b);
+        i = &f->ins[v];
+        if (r >= m && f->ins[r].op == op && RV(f->ins[r].a) == a && RV(f->ins[r].b) == b)
+            continue; /* (not folded: left as it is) */
+        qv[x] = r;
+        for (k = m; k < f->nins; k++) {
+            int ko = f->ins[k].op;
+            if (!f->ins[k].blk && ko != OP_CONST && ko != OP_FCONST && ko != OP_ADDR && ko != OP_SLOT)
+                ir_insert_before(f, v, k);
+        }
+        ir_replace(f, v, r);
+        done++;
+    }
+    free(list);
+    free(qv);
+    free(la);
+    free(lo);
+    free(lt);
+    opt_div64late = saved;
+    opt_dev_fn = dev;
+    f->cur = cur;
+    return done;
+}
+
+static void narrow64(Func *f)
+{
+    u32 v, n = f->nins, k, *wl, nwl = 0, b;
+    u8 *cand, *want, *live;
+    int nn = 0, ncmp = 0, nd;
+    u64 c;
+    if (opt_nonarrow < 0)
+        opt_nonarrow = getenv("MCC_NONARROW") != 0;
+    if (opt_narrowlog < 0)
+        opt_narrowlog = getenv("MCC_NARROWLOG") != 0;
+    if (opt_norange64 < 0)
+        opt_norange64 = getenv("MCC_NORANGE64") != 0;
+    if (opt_nonarrow || opt_norange || opt_norange64) {
+        if (nw_divs(f, n)) { /* (no ranges: the divisions ir.c left, if it did) */
+            f->copies = 1;
+            ir_resolve_all(f);
+            opt_dce(f);
+        }
+        return;
+    }
+    rg_lo = (i64 *)xmalloc((size_t)(n + 1) * sizeof(i64));
+    rg_hi = (i64 *)xmalloc((size_t)(n + 1) * sizeof(i64));
+    rg_st = (u8 *)xmalloc((size_t)n + 1);
+    memset(rg_st, 0, (size_t)n + 1);
+    rg_depth = 0;
+    opt_dom(f);
+    cand = (u8 *)xmalloc((size_t)n + 1);
+    want = (u8 *)xmalloc((size_t)n + 1);
+    live = (u8 *)xmalloc((size_t)n + 1);
+    wl = (u32 *)xmalloc((size_t)(n + 1) * sizeof(u32));
+    memset(want, 0, (size_t)n + 1);
+    memset(cand, 0, (size_t)n + 1);
+    /* (what is in a block's lists: an instruction taken out may still name the block it was in) */
+    for (b = 1; b < f->nblk; b++) {
+        for (v = f->blk[b].phis; v; v = f->ins[v].next)
+            cand[v] = 3;
+        for (v = f->blk[b].first; v; v = f->ins[v].next)
+            cand[v] = 3;
+    }
+    memcpy(live, cand, (size_t)n + 1);
+    for (v = 1; v < n; v++)
+        cand[v] = cand[v] == 3 ? (u8)nw_cand(f, v) : 0;
+    /* what is worth it: comparisons, products, divisions, shifts right, what is truncated, and what they read */
+    for (v = 1; v < n; v++) {
+        Ins *i = &f->ins[v];
+        int s = 0;
+        if (!live[v])
+            continue;
+        if (cand[v] == 2 || (cand[v] && (i->op == OP_MUL || (i->op >= OP_SDIV && i->op <= OP_UREM) || i->op == OP_SHR ||
+                                         i->op == OP_SAR)))
+            s = 1;
+        else if (i->op == OP_TRUNC && RV(i->a) < n && cand[RV(i->a)] == 1)
+            s = 1, v = RV(i->a);
+        if (s && !want[v])
+            want[v] = 1, wl[nwl++] = v;
+        v = (u32)(i - f->ins);
+    }
+    while (nwl) {
+        Ins *i = &f->ins[v = wl[--nwl]];
+        u32 *ops, nops, o;
+        if (i->op == OP_PHI)
+            ops = f->xargs + i->a, nops = i->b;
+        else if (i->op == OP_SELECT)
+            ops = &i->b, nops = 2;
+        else if (i->op == OP_SHL || i->op == OP_SHR || i->op == OP_SAR)
+            ops = &i->a, nops = 1;
+        else
+            ops = &i->a, nops = 2;
+        for (k = 0; k < nops; k++) {
+            o = RV(ops[k]);
+            if (o < n && cand[o] == 1 && !want[o])
+                want[o] = 1, wl[nwl++] = o;
+        }
+    }
+    nw_n = n;
+    nw_nar = (u32 *)xmalloc((size_t)(n + 1) * sizeof(u32));
+    nw_tr = (u32 *)xmalloc((size_t)(n + 1) * sizeof(u32));
+    memset(nw_nar, 0, (size_t)(n + 1) * sizeof(u32));
+    memset(nw_tr, 0, (size_t)(n + 1) * sizeof(u32));
+    /* the 32-bit instructions, operands later (a phi reads what is made after it). MCC_NARROWMAX=n: the first n only
+       (to find which one matters) */
+    if (nw_max == -2)
+        nw_max = getenv("MCC_NARROWMAX") ? atoi(getenv("MCC_NARROWMAX")) : -1;
+    for (v = 1; v < n; v++) {
+        Ins *i = &f->ins[v];
+        int op = i->op;
+        u32 nv;
+        if (!want[v] || (nw_max >= 0 && nw_cnt++ >= nw_max))
+            continue;
+        if (opt_narrowlog && getenv("MCC_NARROWLOG")[0] == '2')
+            fprintf(stderr, "narrow64: #%d v%u op %d block %u%s\n", nw_cnt - 1, v, op, i->blk, blk_in_loop(f, i->blk) ? " (loop)" : "");
+        if (op == OP_PHI) {
+            nv = ir_phi(f, i->blk, IT_I32);
+        } else {
+            if ((op == OP_SDIV || op == OP_SREM) && nw_nonneg(RV(i->a)) && nw_nonneg(RV(i->b)))
+                op = op == OP_SDIV ? OP_UDIV : OP_UREM; /* (of what is not negative: the unsigned one, fewer steps) */
+            nv = ir_raw(f, op, IT_I32, 0, 0);
+            ir_insert_before(f, v, nv);
+        }
+        nw_nar[v] = nv;
+    }
+    for (v = 1; v < n; v++) {
+        Ins *i = &f->ins[v];
+        u32 nv = nw_nar[v];
+        if (!nv)
+            continue;
+        if (i->op == OP_PHI) {
+            u32 np = i->b, *args = (u32 *)xmalloc((size_t)(np + 1) * sizeof(u32));
+            for (k = 0; k < np; k++)
+                args[k] = nw_low(f, f->xargs[f->ins[v].a + k], v, f->blk[f->ins[v].blk].preds[k]);
+            ir_phi_set_args(f, nv, args, np);
+            free(args);
+        } else if (i->op == OP_SELECT) {
+            u32 x = nw_low(f, i->b, nv, 0), y = nw_low(f, f->ins[v].c, nv, 0);
+            f->ins[nv].a = RV(f->ins[v].a);
+            f->ins[nv].b = x;
+            f->ins[nv].c = y;
+        } else if (i->op == OP_SHL || i->op == OP_SHR || i->op == OP_SAR) {
+            u32 x = nw_low(f, i->a, nv, 0);
+            (void)ir_is_const(f, RV(f->ins[v].b), &c);
+            f->ins[nv].a = x;
+            f->ins[nv].b = ir_const(f, IT_I32, c > 31 ? 31 : c);
+        } else {
+            u32 x = nw_low(f, i->a, nv, 0), y = nw_low(f, f->ins[v].b, nv, 0);
+            f->ins[nv].a = x;
+            f->ins[nv].b = y;
+        }
+    }
+    /* what reads the old ones: a truncation, the new one itself; the rest, the new one sign-extended */
+    for (v = 1; v < n; v++)
+        if (live[v] && f->ins[v].op == OP_TRUNC && RV(f->ins[v].a) < n && nw_nar[RV(f->ins[v].a)])
+            ir_replace(f, v, nw_nar[RV(f->ins[v].a)]);
+    for (v = 1; v < n; v++) {
+        Ins *i = &f->ins[v];
+        u32 nv = nw_nar[v], sx, *link;
+        if (!nv)
+            continue;
+        if (cand[v] == 2) {
+            ir_replace(f, v, nv);
+            ncmp++;
+            continue;
+        }
+        nn++;
+        sx = ir_raw(f, OP_SEXT32, IT_I64, nv, 0);
+        i = &f->ins[v];
+        if (i->op != OP_PHI) {
+            ir_insert_before(f, v, sx);
+            ir_replace(f, v, sx);
+            continue;
+        }
+        b = i->blk;
+        if (f->blk[b].first)
+            ir_insert_before(f, f->blk[b].first, sx);
+        else
+            ir_append(f, b, sx);
+        for (link = &f->blk[b].phis; *link && *link != v; link = &f->ins[*link].next)
+            ;
+        if (*link)
+            *link = f->ins[v].next;
+        i = &f->ins[v];
+        i->op = OP_COPY;
+        i->a = sx;
+        i->blk = 0;
+        i->next = 0;
+        f->copies = 1;
+    }
+    free(rg_lo);
+    free(rg_hi);
+    free(rg_st);
+    free(cand);
+    free(want);
+    free(live);
+    free(wl);
+    free(nw_nar);
+    free(nw_tr);
+    nw_nar = nw_tr = 0;
+    if (nn || ncmp) {
+        f->copies = 1;
+        ir_resolve_all(f);
+    }
+    nd = nw_divs(f, n);
+    if (nn || ncmp || nd) {
+        f->copies = 1;
+        ir_resolve_all(f);
+        opt_dce(f);
+    }
+    if (opt_narrowlog)
+        fprintf(stderr, "narrow64 %s: %d narrowed, %d comparisons, %d divisions by reciprocal\n", pname(f->sym), nn, ncmp, nd);
 }
 
 /* ---- loads of neighbouring bytes, put together ----
@@ -7063,6 +7528,7 @@ void ptx_gen(Func *f, Obj *o, int entry)
     if (entry && opt_nospecial1)
         special_once(f);
     range_fold(f);
+    narrow64(f);
     sh_index(f);
     addr_split(f);
     if (ld_combine(f)) {

@@ -567,6 +567,12 @@ static u64 pow2_div(u32 p, u64 d, u64 *rem)
     return q;
 }
 
+/* Device code: a 64-bit division by a constant is left whole as it is built (a quotient by reciprocal is a 64-bit
+   product's high half, which says nothing of its range), and ptx.c's narrow64 does it in 32 bits where the ranges
+   allow, or by reciprocal as here where they do not. -1: not yet read; 0 (MCC_NONARROW, or while narrow64 divides):
+   by reciprocal at once. */
+int opt_div64late = -1;
+
 #define K64(x) ir_const(f, IT_I64, (u64)(x))
 #define K32(v) ir_const(f, IT_I32, (u64)(u32)(v))
 
@@ -1253,7 +1259,14 @@ static u32 fold(Func *f, int op, int ty, u32 a, u32 b)
                 if (y && (y & (y - 1)) == 0 && (ty == IT_I64 || y < 0x80000000UL))
                     return ir_ins(f, OP_AND, ty, a, ir_const(f, ty, y - 1));
             reciprocal: {
-                u32 q = div_const(f, op == OP_SDIV || op == OP_SREM, ty, a, y);
+                u32 q;
+                if (ty == IT_I64 && (opt_dev_fn || opt_dev_parse) && opt_div64late) {
+                    if (opt_div64late < 0)
+                        opt_div64late = getenv("MCC_NONARROW") == 0 && getenv("MCC_NODIVLATE") == 0;
+                    if (opt_div64late)
+                        return 0; /* (kept whole for ptx.c's narrow64, which knows the ranges) */
+                }
+                q = div_const(f, op == OP_SDIV || op == OP_SREM, ty, a, y);
                 if (!q || op == OP_SDIV || op == OP_UDIV)
                     return q;
                 return ir_ins(f, OP_SUB, ty, a, ir_ins(f, OP_MUL, ty, q, ir_const(f, ty, y)));

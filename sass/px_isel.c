@@ -7650,7 +7650,7 @@ static void cl_fold(struct px_mfunc *o)
             int neg = mi->text[strlen(mi->text) - 3] == '-', p;
             for (p = neg ? 2 : 1; p <= 2; p++) {
                 int a = mi->op[p].v, x;
-                long c = 0;
+                long c = 0, lsh = 0;
                 const struct px_minsn *d;
                 if (mi->op[p].half || mi->op[3 - p].v == a || nuse[a] < 1 || ndef[a] != 1 || stamp[a] != blkid || o->vkind[a] != PX_R_B32)
                     continue;
@@ -7661,11 +7661,16 @@ static void cl_fold(struct px_mfunc *o)
                 if (!strncmp(d->text, "SHF.L.U32 \1" "0, \1" "1, ", 18) && (k = cl_imm(d->text + 18, &c)) != 0 && !strcmp(d->text + 18 + k, ", RZ") && c >= 1 && c <= 30) {
                     if (nuse[a] == 1 && !neg)
                         continue; /* (LEA, below) */
+                    lsh = c;
                     c = 1L << c;
                 }
                 else if ((!strncmp(d->text, "IMAD \1" "0, \1" "1, ", 13) && (k = cl_imm(d->text + 13, &c)) != 0 && !strcmp(d->text + 13 + k, ", RZ")) ||
-                         (!strncmp(d->text, "IMAD.SHL.U32 \1" "0, \1" "1, ", 21) && (k = cl_imm(d->text + 21, &c)) != 0 && !strcmp(d->text + 21 + k, ", RZ")))
+                         (!strncmp(d->text, "IMAD.SHL.U32 \1" "0, \1" "1, ", 21) && (k = cl_imm(d->text + 21, &c)) != 0 && !strcmp(d->text + 21 + k, ", RZ"))) {
                     c &= 0xffffffffL;
+                    if (c >= 2 && c <= (1L << 30) && !(c & (c - 1)))
+                        for (lsh = 0; (1L << lsh) < c; lsh++)
+                            ;
+                }
                 else
                     continue;
                 x = d->op[1].v;
@@ -7676,7 +7681,13 @@ static void cl_fold(struct px_mfunc *o)
                     unsigned long cc = (unsigned long)(neg ? (0 - (unsigned long)c) : (unsigned long)c) & 0xfffffffful;
                     mi->op[1] = d->op[1];
                     mi->op[2] = other;
-                    sprintf(mi->text, "IMAD \1" "0, \1" "1, 0x%lx, \1" "2", cc);
+                    /* (a shift: LEA, which the integer pipe does, where IMAD takes the FMA pipe from an attention
+                       kernel's exponentials and products - nwc's attention forward, its int64 index arithmetic in 32
+                       bits, had 12 "IMAD r, x, 0x2, y" in its loop. PX_NOLEAMU) */
+                    if (lsh && !neg && !getenv("PX_NOLEAMU"))
+                        sprintf(mi->text, "LEA \1" "0, \1" "1, \1" "2, 0x%lx", (unsigned long)lsh);
+                    else
+                        sprintf(mi->text, "IMAD \1" "0, \1" "1, 0x%lx, \1" "2", cc);
                     nuse[a]--;
                     nuse[x]++;
                     nf++;

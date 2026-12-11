@@ -114,6 +114,10 @@ extern struct HwDriver hw;
 
 /* The devices: the driver's (as CUDA_VISIBLE_DEVICES shows them), each with its primary context, retained when a
    thread first makes it current. Each thread has a current device (cudaSetDevice), device 0 at first. */
+/* MCUDA_DRY=1 (dry.c): the driver's table made dry - nothing done on the GPU; HW_DRY_SKIP: job_compile's answer for a
+   kernel only the driver's compiler makes (not made in a dry run, nor cached) */
+extern int hw_dry_on;
+#define HW_DRY_SKIP 0x7d7d
 #define HW_MAXDEV 16
 extern int hw_ndev;
 extern CUdevice hw_devs[HW_MAXDEV];

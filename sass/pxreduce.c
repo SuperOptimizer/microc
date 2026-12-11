@@ -250,6 +250,70 @@ static void rg_decls(const Lines *L)
     }
 }
 
+/* the registers of instruction s (one the .reg lines declare): each with whether the instruction writes it (the
+   destination, outside [..]) or reads it (the guard, every other operand, an address). The op's name goes to op.
+   Returns the count (at most max). */
+typedef struct {
+    const char *a;
+    int len, def;
+} Rg;
+static int ins_regs(const char *s, char *op, size_t opsz, Rg *r, int max)
+{
+    const char *q, *ops, *end;
+    int nodef, depth = 0, indest = 0, inbr = 0, seen_op = 0, n = 0;
+    size_t k;
+    end = strchr(s, ';');
+    if (!end)
+        end = s + strlen(s);
+    q = s;
+    if (*q == '@') /* the guard: read */
+        while (*q && *q != ' ' && *q != '\t')
+            q++;
+    q = skipws(q);
+    for (k = 0; q[k] && q[k] != ' ' && q[k] != '\t' && q[k] != ';' && k < opsz - 1; k++)
+        op[k] = q[k];
+    op[k] = 0;
+    ops = q + k;
+    nodef = !strncmp(op, "st", 2) || !strncmp(op, "red", 3) || !strncmp(op, "bar", 3) || !strncmp(op, "bra", 3) ||
+            !strncmp(op, "ret", 3) || !strncmp(op, "exit", 4) || !strncmp(op, "trap", 4) || !strncmp(op, "cp.", 3) ||
+            !strncmp(op, "prefetch", 8) || !strncmp(op, "fence", 5) || !strncmp(op, "membar", 6) ||
+            !strncmp(op, "mbarrier.init", 13) || !strncmp(op, "mbarrier.arrive", 15) || !strncmp(op, "griddep", 7) ||
+            !strncmp(op, "setmaxnreg", 10) || !strncmp(op, "call", 4);
+    for (q = s; q < end; q++) {
+        if (q == ops) {
+            seen_op = 1;
+            indest = !nodef;
+        }
+        if (*q == '{')
+            depth++;
+        else if (*q == '}')
+            depth--;
+        else if (*q == '[')
+            inbr++;
+        else if (*q == ']')
+            inbr--;
+        else if (*q == ',' && !depth && !inbr && seen_op)
+            indest = 0;
+        if (*q == '%') {
+            const char *a = q + 1, *z = a;
+            while (z < end && (isalnum((unsigned char)*z) || *z == '_' || *z == '$'))
+                z++;
+            q = z - 1;
+            if (!rg_declared(a, (size_t)(z - a)) || n >= max)
+                continue;
+            r[n].a = a;
+            r[n].len = (int)(z - a);
+            r[n++].def = seen_op && indest && !inbr;
+        }
+    }
+    return n;
+}
+
+static int rg_same(const char *a, int n, const char *b)
+{
+    return strlen(b) == (size_t)n && !strncmp(a, b, (size_t)n);
+}
+
 /* 1: every read register was written at an earlier line */
 static int rg_ok(const Lines *L)
 {
@@ -257,73 +321,89 @@ static int rg_ok(const Lines *L)
     int nd = 0, b, e, i;
     body_range(L, &b, &e);
     for (i = b; i < e; i++) {
-        const char *s = skipws(L->l[i]), *q, *ops, *end;
+        const char *s = skipws(L->l[i]);
         char op[64];
-        int nodef, pass, depth;
-        size_t k;
+        Rg r[64];
+        int n, j, d;
         if (!is_ins(s) || is_label(s))
             continue;
-        end = strchr(s, ';');
-        if (!end)
-            end = s + strlen(s);
-        q = s;
-        if (*q == '@') /* the guard: read */
-            while (*q && *q != ' ' && *q != '\t')
-                q++;
-        q = skipws(q);
-        for (k = 0; q[k] && q[k] != ' ' && q[k] != '\t' && q[k] != ';' && k < sizeof op - 1; k++)
-            op[k] = q[k];
-        op[k] = 0;
-        ops = q + k;
-        nodef = !strncmp(op, "st", 2) || !strncmp(op, "red", 3) || !strncmp(op, "bar", 3) || !strncmp(op, "bra", 3) ||
-                !strncmp(op, "ret", 3) || !strncmp(op, "exit", 4) || !strncmp(op, "trap", 4) || !strncmp(op, "cp.", 3) ||
-                !strncmp(op, "prefetch", 8) || !strncmp(op, "fence", 5) || !strncmp(op, "membar", 6) ||
-                !strncmp(op, "mbarrier.init", 13) || !strncmp(op, "mbarrier.arrive", 15) || !strncmp(op, "griddep", 7) ||
-                !strncmp(op, "setmaxnreg", 10) || !strncmp(op, "call", 4);
-        /* pass 0: the reads (the guard, and every operand but the destination, whose [..] are reads too);
-           pass 1: the destination's registers become written */
-        for (pass = 0; pass < 2; pass++) {
-            const char *t = pass ? ops : s;
-            int indest = 0, inbr = 0, seen_op = pass;
-            depth = 0;
-            for (; t < end; t++) {
-                if (t == ops) {
-                    seen_op = 1;
-                    indest = !nodef;
+        n = ins_regs(s, op, sizeof op, r, 64);
+        for (j = 0; j < n; j++) {
+            int found = 0;
+            if (r[j].def)
+                continue;
+            for (d = 0; d < nd && !found; d++)
+                found = rg_same(r[j].a, r[j].len, def[d]);
+            if (!found)
+                return 0;
+        }
+        for (j = 0; j < n; j++)
+            if (r[j].def && nd < RG_MAX && r[j].len < 32) {
+                memcpy(def[nd], r[j].a, (size_t)r[j].len);
+                def[nd++][r[j].len] = 0;
+            }
+    }
+    return 1;
+}
+
+/* ---- no dead loads (a fault the reference's dead-code elimination hides is no case) ----
+   ptxas deletes a load whose value nothing uses, even at -O0; ours may keep it. A reduction of a fault that drops
+   the load's users ends at a load from a garbage address that only our side executes (the 700 of a conv kernel
+   reduced to an unused ld.global from 0). So in the reduction of a fault, every ld* but ld.param must be live: its destination read, transitively, by
+   something with an effect (a store, a branch, a barrier, ...), by register name, ignoring the order of lines.
+   The original's own dead loads are the limit: if it has one, the check is off. */
+static int dl_check = 1;
+static int dl_ok(const Lines *L)
+{
+    static char live[RG_MAX][32];
+    static unsigned char ilive[1 << 16];
+    int nl = 0, b, e, i, j, changed = 1;
+    body_range(L, &b, &e);
+    if (e - b > (int)sizeof ilive)
+        return 1;
+    memset(ilive, 0, sizeof ilive);
+    while (changed) {
+        changed = 0;
+        for (i = b; i < e; i++) {
+            const char *s = skipws(L->l[i]);
+            char op[64];
+            Rg r[64];
+            int n, root, ndef = 0, use = 0, d;
+            if (ilive[i - b] || !is_ins(s) || is_label(s))
+                continue;
+            n = ins_regs(s, op, sizeof op, r, 64);
+            for (j = 0; j < n; j++)
+                if (r[j].def) {
+                    ndef++;
+                    for (d = 0; d < nl && !use; d++)
+                        use = rg_same(r[j].a, r[j].len, live[d]);
                 }
-                if (*t == '{')
-                    depth++;
-                else if (*t == '}')
-                    depth--;
-                else if (*t == '[')
-                    inbr++;
-                else if (*t == ']')
-                    inbr--;
-                else if (*t == ',' && !depth && !inbr && seen_op)
-                    indest = 0;
-                if (*t == '%') {
-                    const char *a = t + 1, *z = a;
-                    int isdef;
-                    while (z < end && (isalnum((unsigned char)*z) || *z == '_' || *z == '$'))
-                        z++;
-                    t = z - 1;
-                    if (!rg_declared(a, (size_t)(z - a)))
-                        continue;
-                    isdef = seen_op && indest && !inbr;
-                    if (pass == 0 && !isdef) {
-                        int j, found = 0;
-                        for (j = 0; j < nd && !found; j++)
-                            found = strlen(def[j]) == (size_t)(z - a) && !strncmp(def[j], a, (size_t)(z - a));
-                        if (!found)
-                            return 0;
-                    }
-                    if (pass == 1 && isdef && nd < RG_MAX && z - a < 32) {
-                        memcpy(def[nd], a, (size_t)(z - a));
-                        def[nd++][z - a] = 0;
-                    }
+            root = !ndef && strncmp(op, "ld", 2) && strncmp(op, "mov", 3);
+            if (!root && !use)
+                continue;
+            ilive[i - b] = 1;
+            changed = 1;
+            for (j = 0; j < n; j++) {
+                int found = 0;
+                if (r[j].def || r[j].len >= 32)
+                    continue;
+                for (d = 0; d < nl && !found; d++)
+                    found = rg_same(r[j].a, r[j].len, live[d]);
+                if (!found && nl < RG_MAX) {
+                    memcpy(live[nl], r[j].a, (size_t)r[j].len);
+                    live[nl++][r[j].len] = 0;
                 }
             }
         }
+    }
+    for (i = b; i < e; i++) {
+        const char *s = skipws(L->l[i]);
+        if (*s == '@')
+            while (*s && *s != ' ' && *s != '\t')
+                s++;
+        s = skipws(s);
+        if (!ilive[i - b] && !strncmp(s, "ld", 2) && strncmp(s, "ld.param", 8) && is_ins(L->l[i]))
+            return 0;
     }
     return 1;
 }
@@ -335,6 +415,8 @@ static int try_case(Lines *p, Lines *c, int new_out)
     char model[64];
     ntry++;
     if (rg_check && !rg_ok(p))
+        return 0;
+    if (dl_check && has_sig && sig_fault && !dl_ok(p))
         return 0;
     writelines(tryd, "k.ptx", p);
     writelines(tryd, "case.txt", c);
@@ -850,6 +932,9 @@ int main(int argc, char **argv)
     rg_check = rg_ok(&ptx);
     if (verbose && !rg_check)
         fprintf(stderr, "pxreduce: the case reads a register before writing it: the check of that is off\n");
+    dl_check = dl_ok(&ptx);
+    if (verbose && !dl_check)
+        fprintf(stderr, "pxreduce: the case has a load nothing uses: the check of that is off\n");
     if (strchr(pred, '\'')) {
         fprintf(stderr, "pxreduce: a quote in the predicate's path\n");
         return 2;

@@ -27,6 +27,13 @@ grep -v '^grid' tests/pxreduce/case/case.txt > $T/pass/case.txt
 echo 'grid 1 1 1' >> $T/pass/case.txt
 $T/pxreduce -t 30 $T/pass > $T/out2 2>&1
 if [ $? = 2 ]; then ok; else bad "a passing case is not refused"; fi
+# a fault: the load stays live (a store still uses it), or ptxas's dead-code elimination would hide the fault
+mkdir -p $T/fault
+cp tests/pxreduce/case/k.ptx tests/pxreduce/fakefault.sh $T/fault/
+sed 's/^predicate .*/predicate fakefault.sh/' tests/pxreduce/case/case.txt > $T/fault/case.txt
+$T/pxreduce -t 30 $T/fault > $T/out3 2>&1
+k=$T/fault.min/k.ptx
+if grep -q '^[[:space:]]*ld.global' $k && grep -q '^[[:space:]]*st.global' $k; then ok; else bad "a fault's load lost its users: $(grep -c '^[[:space:]]*[a-z@]' $k) instructions"; fi
 rm -rf $T
 echo "pxreduce: $pass passed, $fail failed"
 [ $fail = 0 ]

@@ -63,7 +63,10 @@ cudaError_t cudaPeekAtLastError(void) { return (cudaError_t)err_read(0); }
 
 /* ---- the device ---- */
 
-/* 1 unless CUDA_VISIBLE_DEVICES is set and does not list device 0. */
+/* 1 unless CUDA_VISIBLE_DEVICES hides every device. The CPU's device stands in for whichever GPU the list names
+   (CUDA_VISIBLE_DEVICES=1 on a machine with two GPUs is a job given the second one: here it is still the one device);
+   as in NVIDIA's driver, the list ends at its first entry that names no device, so an empty value, or one that starts
+   with such an entry ("-1", "none"), hides it. */
 static int dev_count(void)
 {
     static int count = -1;
@@ -73,16 +76,9 @@ static int dev_count(void)
         const char *e = getenv("CUDA_VISIBLE_DEVICES");
         count = 1;
         if (e) {
-            count = 0;
-            while (*e) {
-                const char *s = e;
-                while (*e && *e != ',')
-                    e++;
-                if (e - s == 1 && *s == '0')
-                    count = 1;
-                if (*e)
-                    e++;
-            }
+            while (*e == ' ')
+                e++;
+            count = (*e >= '0' && *e <= '9') || !strncmp(e, "GPU-", 4) || !strncmp(e, "MIG-", 4);
         }
     }
     n = count;
@@ -1405,6 +1401,12 @@ int __mcuda_precompile_pending(struct __mcuda_module *m)
 int __mcuda_precompile(struct __mcuda_module *m, int part, int parts)
 {
     (void)m, (void)part, (void)parts;
+    return 0;
+}
+/* (nor is there a module to load ahead) */
+int __mcuda_load(struct __mcuda_module *m, const char *const *kernels, int n)
+{
+    (void)m, (void)kernels, (void)n;
     return 0;
 }
 static int launch1(struct __mcuda_module *m, const char *kernel, const unsigned grid[3], const unsigned block[3],

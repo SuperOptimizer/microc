@@ -1748,7 +1748,15 @@ int ss_schedule(struct sp_func *f, long *nstalled)
                 }
                 if (q->rold >= 0) want(&c, q->rold, 0, q->roix);
                 for (i = 0; i < q->rn; i++) {
-                    int g = gap_of(q->rkey[i], key, pair_type(SS_T_A, &ru.def[u], k, q->rk[i]));
+                    int g = gap_of(q->rkey[i], key, pair_type(SS_T_A, &ru.def[u], k, q->rk[i])), i2, waited = 0;
+                    /* (a reader that also wrote it, whose write this one waited for above as it reads it too, read it
+                       before its own write: "FFMA R2, R2, R3, R3" after another took the unseen pair's anti gap, 5,
+                       where the dependence is 4 - every accumulating chain a cycle an instruction longer than
+                       ptxas's on sm_86, measured with bench/gpu/lat. SASS_SCHED_NOANTIRAW) */
+                    if (alsoread && !(q->rkey[i] >= 0 && kmma[q->rkey[i]]) && !getenv("SASS_SCHED_NOANTIRAW"))
+                        for (i2 = 0; i2 < q->n; i2++)
+                            if (q->ix[i2] == q->rix[i]) waited = 1;
+                    if (waited) continue;
                     if (q->rkey[i] >= 0 && kmma[q->rkey[i]]) {
                         /* A matrix product reads its operands for 8 cycles: every arithmetic writer ptxas lets
                            follow one has that gap or a few have less - where the product does not read the

@@ -355,7 +355,9 @@ int pg_finish(struct pg_ctx *c, struct pg_kernel *k)
         c->nmi = n;
         c->cmi = cap;
     }
-    if (getenv("PG_LIST")) {
+    /* PG_LIST=1 every kernel's code, PG_LIST=NAME that kernel's */
+    if (getenv("PG_LIST") && (!strcmp(getenv("PG_LIST"), "1") || (k->name && !strcmp(getenv("PG_LIST"), k->name)))) {
+        fprintf(stderr, "%s:\n", k->name ? k->name : "?");
         char buf[256];
         for (i = 0; i < c->nmi; i++) {
             if (c->mi[i].op == G_LABEL)
@@ -539,7 +541,9 @@ int pg_compile(const struct gcn_target *t, const char *const *texts, int ntext, 
             } else {
                 pg_flatten(c);
                 pg_lower(c);
+                k->name = (char *)f->name; /* (for PG_LIST: the copy is made below) */
                 r = pg_finish(c, k);
+                k->name = 0;
                 if (r == 2 && !spill) { /* the registers do not fit: again, with some of them in memory */
                     free(c->st), free(c->q), free(c->vr), free(c->pv), free(c->shoff), free(c->koff), free(c->ksize);
                     free(c->mi), free(c->mblk), free(c->mflag), free(c->bsucc), free(c->rank), free(c->labblk), free(c->bstart);

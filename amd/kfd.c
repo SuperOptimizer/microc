@@ -45,6 +45,18 @@ struct kfd_memory_policy { u64 alt_base, alt_size; u32 gpu_id, default_policy, a
 #define IOC_UNMAP KIOC(KR | KW, 0x19, sizeof(struct kfd_map))
 #define IOC_SET_MEMORY_POLICY KIOC(KW, 0x04, sizeof(struct kfd_memory_policy))
 #define IOC_RUNTIME_ENABLE KIOC(KR | KW, 0x25, sizeof(struct kfd_runtime_enable))
+/* events: a memory event (HSA_EVENTTYPE_MEMORY) is signalled on the process's GPU page faults */
+struct kfd_create_event { u64 page_offset; u32 trigger_data, type, auto_reset, node_id, event_id, slot_index; };
+struct kfd_event_data { u32 not_present, read_only, no_execute, imprecise; u64 va; u32 gpu_id, error_type; u64 ext; u32 event_id, pad; };
+struct kfd_wait_events { u64 events_ptr; u32 num_events, wait_for_all, timeout, wait_result; };
+#define IOC_CREATE_EVENT KIOC(KR | KW, 0x08, sizeof(struct kfd_create_event))
+#define IOC_WAIT_EVENTS KIOC(KR | KW, 0x0C, sizeof(struct kfd_wait_events))
+static int faulted(struct amd_dev *d);
+/* the kernel of each recent dispatch (amd.c sets it), for a fault's message */
+const char *amd_dispatch_names[1024];
+unsigned long long amd_dispatch_args[1024][16];   /* each dispatch's kernel arguments as given (amd.c) */
+const void *amd_dispatch_ka[1024];
+unsigned amd_dispatch_nka[1024], amd_dispatch_grid[1024][2];
 
 #define MEM_VRAM (1u << 0)
 #define MEM_GTT (1u << 1)
@@ -122,6 +134,9 @@ struct alloc {
 };
 static struct alloc *allocs;
 static int nalloc, capalloc;
+/* the last allocations freed, and the dispatch count then (for a fault's report: memory freed under a kernel) */
+static struct freed { u64 va, size; long long done, sub; } freed[256];
+static unsigned nfreed;
 
 static int xioctl(int fd, unsigned long req, void *arg)
 {
@@ -425,6 +440,9 @@ void *amd_alloc(struct amd_dev *d, size_t size, int kind)
         munmap(p, (size_t)len);
         return 0;
     }
+    /* (not into a child: nwc forks its compilers while kernels run, and a fork's copy of a GPU buffer's mapping is what
+       ROCm's thunk keeps out of children too) */
+    madvise(p, (size_t)len, MADV_DONTFORK);
     memset(&m, 0, sizeof m);
     m.handle = a.handle;
     m.devices = (u64)(size_t)&d->gpu_id;
@@ -458,6 +476,12 @@ void amd_free(struct amd_dev *d, void *p)
         return;
     }
     A = allocs[i];
+    {
+        struct freed *F = &freed[nfreed++ & 255];
+        F->va = A.va, F->size = A.size;
+        F->sub = A.d && A.d->q ? (long long)A.d->q->submitted : -1;
+        F->done = A.d && A.d->q ? (long long)(SIG0 - A.d->q->sig->value) : -1;
+    }
     memmove(allocs + i, allocs + i + 1, (size_t)(nalloc - i - 1) * sizeof *allocs);
     nalloc--;
     pthread_mutex_unlock(&lock);
@@ -483,7 +507,12 @@ static struct amd_queue *queue_try(struct amd_dev *d)
     q->nslot = 1024;
     ringbytes = q->nslot * sizeof(struct aql_dispatch);
     q->aq = (struct amd_queue_t *)amd_alloc(d, 4096, AMD_MEM_HOST | AMD_MEM_UNCACHED);
-    q->ring = (struct aql_dispatch *)amd_alloc(d, ringbytes, AMD_MEM_CODE);
+    /* (the ring in coherent host memory the command processor may execute from: in AMD_MEM_CODE, GTT the CPU caches and the
+       device does not snoop, a busy command processor polling the write index read packets whose lines had not all left the
+       CPU's cache - a dispatch with another's grid or kernel arguments, a page fault far from any allocation, only with
+       dispatches queued (MCUDA_AMD_SYNC=1 hid it): ink_v8in faulted in 5 of 6 runs, none of 6 since; uncached did as well,
+       fences around the header did not help) */
+    q->ring = (struct aql_dispatch *)amd_alloc(d, ringbytes, AMD_MEM_HOST | AMD_MEM_EXEC);
     q->sig = (struct amd_signal_t *)amd_alloc(d, 4096, AMD_MEM_HOST | AMD_MEM_UNCACHED);
     /* (the command processor faults on an end-of-pipe buffer it may not execute from) */
     q->eop = amd_alloc(d, d->eop_size, AMD_MEM_DEVICE | AMD_MEM_VRAM | AMD_MEM_EXEC);
@@ -681,8 +710,10 @@ long long amd_submit(struct amd_dev *d, const struct amd_dispatch *k)
     u64 id;
     unsigned dims;
     pthread_mutex_lock(&qlock);
-    if (!d->q)
+    if (!d->q) {
         d->q = queue_new(d);
+        faulted(d); /* (the fault event made before the first dispatch: one made after a fault does not see it) */
+    }
     q = d->q;
     pthread_mutex_unlock(&qlock);
     if (!q)
@@ -727,6 +758,78 @@ int amd_done(struct amd_dev *d, long long id)
     return fin > id;
 }
 
+/* a GPU page fault of this process since the last call: 1 (and what it was, on stderr), else 0. (A faulting dispatch never
+   signals its completion: without this a wait for it is forever.) */
+static int faulted(struct amd_dev *d)
+{
+    static int ev = -1;
+    struct kfd_event_data e;
+    struct kfd_wait_events w;
+    if (ev == -1) {
+        struct kfd_create_event c;
+        memset(&c, 0, sizeof c);
+        c.type = 8; /* HSA_EVENTTYPE_MEMORY */
+        c.auto_reset = 1;
+        c.node_id = d->node;
+        ev = xioctl(kfd, IOC_CREATE_EVENT, &c) ? -2 : (int)c.event_id;
+    }
+    if (ev < 0)
+        return 0;
+    memset(&e, 0, sizeof e);
+    e.event_id = (u32)ev;
+    memset(&w, 0, sizeof w);
+    w.events_ptr = (u64)(size_t)&e;
+    w.num_events = 1;
+    w.wait_for_all = 1;
+    w.timeout = 0;
+    if (xioctl(kfd, IOC_WAIT_EVENTS, &w) || w.wait_result != 0)
+        return 0;
+    fprintf(stderr, "amd: %s: GPU memory fault at 0x%llx (%s%s%s)\n", d->name, (unsigned long long)e.va,
+            e.not_present ? "not present" : "", e.read_only ? " read only" : "", e.no_execute ? " no execute" : "");
+    {
+        unsigned j;
+        int i = find(e.va);
+        if (i >= 0)
+            fprintf(stderr, "amd: (in a live allocation %#llx + %#llx)\n", (unsigned long long)allocs[i].va, (unsigned long long)allocs[i].size);
+        else {
+            int k, below = -1, above = -1;
+            for (k = 0; k < nalloc; k++)
+                if (allocs[k].va + allocs[k].size <= e.va)
+                    below = k;
+                else if (above < 0 && allocs[k].va > e.va)
+                    above = k;
+            if (below >= 0)
+                fprintf(stderr, "amd: (%#llx past the end of %#llx + %#llx)\n", (unsigned long long)(e.va - allocs[below].va - allocs[below].size),
+                        (unsigned long long)allocs[below].va, (unsigned long long)allocs[below].size);
+            if (above >= 0)
+                fprintf(stderr, "amd: (%#llx before %#llx + %#llx)\n", (unsigned long long)(allocs[above].va - e.va),
+                        (unsigned long long)allocs[above].va, (unsigned long long)allocs[above].size);
+        }
+        for (j = nfreed > 256 ? nfreed - 256 : 0; j < nfreed; j++) {
+            const struct freed *F = &freed[j & 255];
+            if (e.va >= F->va && e.va < F->va + F->size)
+                fprintf(stderr, "amd: (in %#llx + %#llx, freed when %lld dispatches were submitted and %lld done)\n",
+                        (unsigned long long)F->va, (unsigned long long)F->size, F->sub, F->done);
+        }
+    }
+    return 1;
+}
+
+/* a dispatch's grid and arguments, as given and as its kernel finds them now */
+static void dispatch_report(long long id)
+{
+    const unsigned j = (unsigned)(id & 1023), nw = (amd_dispatch_nka[j] + 7) / 8;
+    unsigned w;
+    fprintf(stderr, "amd: (dispatch %lld %s: grid %u x %u; arguments as given, then as the kernel finds them now)\n", id,
+            amd_dispatch_names[j] ? amd_dispatch_names[j] : "?", amd_dispatch_grid[j][0], amd_dispatch_grid[j][1]);
+    for (w = 0; w < nw; w++) {
+        unsigned long long now = 0;
+        if (amd_dispatch_ka[j])
+            memcpy(&now, (const char *)amd_dispatch_ka[j] + 8 * w, 8);
+        fprintf(stderr, "amd:   +%-3u %#18llx %#18llx%s\n", 8 * w, amd_dispatch_args[j][w], now, now != amd_dispatch_args[j][w] ? "  CHANGED" : "");
+    }
+}
+
 int amd_wait(struct amd_dev *d, long long id)
 {
     unsigned long spin = 0;
@@ -741,10 +844,34 @@ int amd_wait(struct amd_dev *d, long long id)
         if (++spin > 1000) {
             usleep(spin > 100000 ? 200 : 20);
             waited += spin > 100000 ? 200e-6 : 20e-6;
+            if (spin % 512 == 0 && faulted(d)) {
+                {
+                    const long long fin = SIG0 - d->q->sig->value;
+                    const char *nm = amd_dispatch_names[fin & 1023];
+                    fprintf(stderr, "amd: %s: dispatch %lld will not finish: dispatch %lld (%s) faulted\n", d->name, id, fin, nm ? nm : "?");
+                    dispatch_report(fin);
+                }
+                return -1;
+            }
             if (limit > 0 && waited > limit) {
                 struct amd_queue *q = d->q;
                 fprintf(stderr, "amd: %s: dispatch %lld not done after %.0f s: read %llu write %llu signal %lld\n", d->name, id, limit,
                         q->aq->read_dispatch_id, q->aq->write_dispatch_id, SIG0 - q->sig->value);
+                return -1;
+            }
+        }
+    }
+    {   /* MCUDA_AMD_FAULTCHECK=1 (with MCUDA_AMD_SYNC=1: one dispatch at a time): a fault seen when a dispatch is done is
+           that dispatch's (a fault without XNACK does not stop the kernel: it reads zeros and finishes, and the event
+           comes after; without this the report names whichever dispatch is waited on when it is seen) */
+        static int fc = -1;
+        if (fc < 0)
+            fc = getenv("MCUDA_AMD_FAULTCHECK") && getenv("MCUDA_AMD_FAULTCHECK")[0] == '1';
+        if (fc && r > 0) {
+            usleep(100);
+            if (faulted(d)) {
+                fprintf(stderr, "amd: %s: the fault is dispatch %lld's (done, MCUDA_AMD_FAULTCHECK)\n", d->name, id);
+                dispatch_report(id);
                 return -1;
             }
         }

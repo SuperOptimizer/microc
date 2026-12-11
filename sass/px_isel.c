@@ -8775,6 +8775,99 @@ static int sf_live(const struct px_mfunc *o, const unsigned *lin, const int *blk
     return (int)(lin[(size_t)blk[i] * (size_t)w + (size_t)(v >> 5)] >> (v & 31) & 1);
 }
 
+/* "ISETP.LT P, a, b; SEL d, a, b, P" - a comparison and the choice of one of the two it compared - is the smaller or
+   the larger of them: VIMNMX (IMNMX before sm_100), one instruction of the integer pipe where the pair waits on a
+   predicate (sm_86: 4.1 clocks a step for 11.3). LT, LE, GT, GE, signed or not; the SEL in the same straight line,
+   nothing between writing a, b or P. The ISETP stays for its other readers, if any (PX_NOMINMAX; PX_MINMAXLOG). */
+static void cl_minmax(struct px_mfunc *o)
+{
+    int ni = o->ni, i, j, n = 0, ngone = 0, *dpos, *nrd;
+    if (getenv("PX_NOMINMAX") || ni < 2)
+        return;
+    dpos = (int *)malloc(((size_t)o->nv + 1) * 2 * sizeof(int));
+    nrd = dpos + o->nv + 1;
+    for (i = 0; i <= o->nv; i++)
+        dpos[i] = -1;
+    for (j = 1; j < ni; j++) {
+        struct px_minsn *sel = &o->i[j];
+        const char *t;
+        int inv, P, x, y, a = -1, b = -1, lt = 0, u = 0, k, smaller;
+        if (strncmp(sel->text, "SEL \1" "0, \1" "1, \1" "2, ", 16) || sel->nop != 4 || sel->guard >= 0 || !sel->op[0].def || sel->op[0].half ||
+            sel->op[1].half || sel->op[2].half)
+            continue;
+        if (!strcmp(sel->text + 16, "\1" "3"))
+            inv = 0;
+        else if (!strcmp(sel->text + 16, "!\1" "3"))
+            inv = 1;
+        else
+            continue;
+        P = sel->op[3].v, x = sel->op[1].v, y = sel->op[2].v;
+        if (o->vkind[P] != PX_R_PRED || x == y || cl_width(o->vkind[sel->op[0].v]) != 1)
+            continue;
+        /* back along the straight line to P's write */
+        for (i = j - 1; i >= 0; i--) {
+            const struct px_minsn *mi = &o->i[i];
+            int w = 0;
+            if (mi->target >= 0 || strstr(mi->text, "CALL"))
+                break;
+            for (k = 0; k < mi->nop; k++)
+                if (mi->op[k].def && (mi->op[k].v == P || mi->op[k].v == x || mi->op[k].v == y))
+                    w |= mi->op[k].v == P ? 1 : 2;
+            if (w & 1) {
+                if (w == 1 && mi->guard < 0 && mi->nop == 3 && !strncmp(mi->text, "ISETP.", 6) && !mi->op[1].half && !mi->op[2].half) {
+                    t = mi->text + 6;
+                    lt = !strncmp(t, "LT", 2) || !strncmp(t, "LE", 2) ? 1 : !strncmp(t, "GT", 2) || !strncmp(t, "GE", 2) ? 0 : -1;
+                    t += 2;
+                    u = !strncmp(t, ".U32", 4);
+                    if (u)
+                        t += 4;
+                    if (lt >= 0 && !strcmp(t, ".AND \1" "0, PT, \1" "1, \1" "2, PT"))
+                        a = mi->op[1].v, b = mi->op[2].v, dpos[P] = i;
+                }
+                break;
+            }
+            if (w || mi->label >= 0)
+                break;
+        }
+        if (a < 0 || !((x == a && y == b) || (x == b && y == a)) || cl_width(o->vkind[a]) != 1 || cl_width(o->vkind[b]) != 1 ||
+            o->vkind[a] == PX_R_F32 || o->vkind[b] == PX_R_F32)
+            continue;
+        /* (SEL d, x, y, P: P ? x : y; x the smaller where P says x < y) */
+        smaller = (lt == 1) == (x == a);
+        if (inv)
+            smaller = !smaller;
+        sprintf(sel->text, "VIMNMX.%s \1" "0, \1" "1, \1" "2, %s", u ? "U32" : "S32", smaller ? "PT" : "!PT");
+        sel->nop = 3;
+        n++;
+    }
+    /* the comparisons nothing reads now: gone */
+    if (n) {
+        memset(nrd, 0, ((size_t)o->nv + 1) * sizeof(int));
+        for (i = 0; i < ni; i++) {
+            if (o->i[i].guard >= 0)
+                nrd[o->i[i].guard]++;
+            for (j = 0; j < o->i[i].nop; j++)
+                if (!o->i[i].op[j].def)
+                    nrd[o->i[i].op[j].v]++;
+        }
+        for (i = 0; i < o->nv; i++)
+            if (dpos[i] >= 0 && !nrd[i] && o->i[dpos[i]].nop == 3 && o->i[dpos[i]].op[0].v == i && o->i[dpos[i]].label < 0) {
+                o->i[dpos[i]].text[0] = 0;
+                o->i[dpos[i]].nop = 0;
+                ngone++;
+            }
+        if (ngone) {
+            for (i = 0, j = 0; i < ni; i++)
+                if (o->i[i].text[0] || o->i[i].label >= 0)
+                    o->i[j++] = o->i[i];
+            o->ni = j;
+        }
+    }
+    if (getenv("PX_MINMAXLOG"))
+        fprintf(stderr, "minmax: %d comparisons and choices are VIMNMX (%d comparisons gone)\n", n, ngone);
+    free(dpos);
+}
+
 static void cl_selfold(struct px_mfunc *o)
 {
     int ni = o->ni, nv = o->nv, i, j, k, q, n = 0, nb_ = 0, round, wayb = getenv("PX_SELFOLDB") ? atoi(getenv("PX_SELFOLDB")) : 1;
@@ -11808,6 +11901,7 @@ static void cleanup(struct px_mfunc *o)
     if (!getenv("PX_NOGVN2"))
         cl_gvn(o); /* (again: the arms if-conversion took in are one block with what was around them now) */
     cl_selfold(o);
+    cl_minmax(o);
     cl_lop3(o); /* (after cl_fold: an OR of a shifted value is LEA there, one instruction too) */
     cl_fabs(o);
     cl_rzprop(o);

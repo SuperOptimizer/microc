@@ -1572,6 +1572,24 @@ static void lower_cvt(struct pg_ctx *c, const struct opn *o)
             E(c, "%s %s, %s, 0, %d", TSIGNED(dt) ? "v_bfe_i32" : "v_bfe_u32", R1(d), w, db);
         return;
     }
+    if (!strcmp(dt, "tf32") && !strcmp(st, "f32")) {
+        /* f32 to tf32 (an f32 with 10 bits of fraction): rna to nearest, ties away; rn (rz) ties to even (toward 0);
+           NaN and the infinities as they are */
+        int a = opv(c, qs, 1), t = T(c, 1), x = T(c, 1);
+        if (has(o, "rna"))
+            E(c, "v_add_nc_u32 %s, 0x1000, %s", R1(x), R1(a));
+        else if (has(o, "rz"))
+            E(c, "v_mov_b32 %s, %s", R1(x), R1(a));
+        else {
+            E(c, "v_bfe_u32 %s, %s, 13, 1", R1(t), R1(a));
+            E(c, "v_add3_u32 %s, %s, %s, 0xfff", R1(x), R1(a), R1(t));
+        }
+        E(c, "v_and_b32 %s, 0xffffe000, %s", R1(x), R1(x));
+        E(c, "v_and_b32 %s, 0x7f800000, %s", R1(t), R1(a));
+        E(c, "v_cmp_eq_u32 vcc_lo, 0x7f800000, %s", R1(t));
+        E(c, "v_cndmask_b32 %s, %s, %s, vcc_lo", R1(d), R1(x), R1(a));
+        return;
+    }
     if ((!strcmp(dt, "bf16x2") || !strcmp(dt, "f16x2")) && !strcmp(st, "f32")) {
         /* two floats into a pair: the first operand the upper half */
         int h, r[2], relu = has(o, "relu");
@@ -2679,6 +2697,104 @@ static void lower_stmt1(struct pg_ctx *c, struct qst *s)
         unsupported(c, o.buf);
 }
 
+/* A loop's blocks together, right after its header, in the order rank_blocks gave them. Reverse postorder alone puts a
+   loop's way back (the latch) and its exit in either order: with the exit first, the lanes that left the loop ran what
+   follows it (a warp shuffle, a bar.sync) while the others still waited at the latch. Each block's key is the ranks of
+   the headers of the loops around it, the outermost first, then its own: sorted by it, a loop's blocks follow its header
+   with nothing between, and every edge but a loop's way back still goes forward (a loop is entered at its header). */
+static int *lkeys;   /* (for the sort: block b's key at lkeys + b * lkw, -1 padded) */
+static int lkw;
+static int key_cmp(const void *x, const void *y)
+{
+    const int *a = lkeys + *(const int *)x * lkw, *b = lkeys + *(const int *)y * lkw;
+    int i;
+    for (i = 0; i < lkw; i++)
+        if (a[i] != b[i])
+            return a[i] < b[i] ? -1 : 1;
+    return 0;
+}
+static void loops_contiguous(struct pg_ctx *c, const int *succ)
+{
+    int n = c->nblk, b, k, i, depth = 0, nback = 0;
+    int *npred = (int *)calloc((size_t)n + 1, sizeof(int)), *pred, *pbeg = (int *)calloc((size_t)n + 1, sizeof(int));
+    int *nest = (int *)calloc((size_t)n, sizeof(int)), *in = (int *)malloc((size_t)n * sizeof(int));
+    int *work = (int *)malloc((size_t)n * sizeof(int)), *ord = (int *)malloc((size_t)n * sizeof(int));
+    int **hdr = (int **)calloc((size_t)n, sizeof(int *)), *nh = (int *)calloc((size_t)n, sizeof(int));
+    /* predecessors */
+    for (b = 0; b < n; b++)
+        for (k = 0; k < 2; k++)
+            if (succ[2 * b + k] >= 0)
+                npred[succ[2 * b + k]]++;
+    for (b = 0; b < n; b++)
+        pbeg[b + 1] = pbeg[b] + npred[b];
+    pred = (int *)malloc((size_t)pbeg[n] * sizeof(int) + 1);
+    memset(npred, 0, (size_t)n * sizeof(int));
+    for (b = 0; b < n; b++)
+        for (k = 0; k < 2; k++)
+            if (succ[2 * b + k] >= 0) {
+                int t = succ[2 * b + k];
+                pred[pbeg[t] + npred[t]++] = b;
+            }
+    /* each way back t -> h (h not after t): its loop, h and what reaches t without passing h */
+    for (b = 0; b < n; b++)
+        for (k = 0; k < 2; k++) {
+            int h = succ[2 * b + k], top = 0, j;
+            if (h < 0 || c->rank[h] > c->rank[b])
+                continue;
+            nback++;
+            for (j = 0; j < n; j++)
+                in[j] = 0;
+            in[h] = 1;
+            if (!in[b])
+                in[b] = 1, work[top++] = b;
+            while (top > 0) {
+                int v = work[--top];
+                for (j = pbeg[v]; j < pbeg[v + 1]; j++)
+                    if (!in[pred[j]])
+                        in[pred[j]] = 1, work[top++] = pred[j];
+            }
+            for (j = 0; j < n; j++)
+                if (in[j]) {
+                    int q, dup = 0;
+                    for (q = 0; q < nh[j]; q++)
+                        dup |= hdr[j][q] == c->rank[h];
+                    if (dup)
+                        continue;
+                    hdr[j] = (int *)realloc(hdr[j], (size_t)(nh[j] + 1) * sizeof(int));
+                    hdr[j][nh[j]++] = c->rank[h];
+                    if (nh[j] > depth)
+                        depth = nh[j];
+                }
+        }
+    if (nback) {
+        lkw = depth + 1;
+        lkeys = (int *)malloc((size_t)n * lkw * sizeof(int));
+        for (b = 0; b < n; b++) {
+            int *key = lkeys + b * lkw, q, r;
+            /* the headers' ranks, outermost (smallest) first, then the block's own */
+            for (q = 1; q < nh[b]; q++)
+                for (r = q; r > 0 && hdr[b][r - 1] > hdr[b][r]; r--) {
+                    int t = hdr[b][r];
+                    hdr[b][r] = hdr[b][r - 1], hdr[b][r - 1] = t;
+                }
+            for (q = 0; q < lkw; q++)
+                key[q] = q < nh[b] ? hdr[b][q] : -1;
+            key[nh[b]] = c->rank[b];
+            for (q = nh[b] + 1; q < lkw; q++)
+                key[q] = -1;
+            ord[b] = b;
+        }
+        qsort(ord, (size_t)n, sizeof(int), key_cmp);
+        for (i = 0; i < n; i++)
+            c->rank[ord[i]] = i;
+        free(lkeys);
+        lkeys = 0;
+    }
+    for (b = 0; b < n; b++)
+        free(hdr[b]);
+    free(hdr), free(nh), free(npred), free(pbeg), free(pred), free(nest), free(in), free(work), free(ord);
+}
+
 /* The order the dispatcher runs waiting blocks in: reverse postorder, so that every block runs after the blocks
    that lead to it (but by a loop's way back). The lanes that went different ways meet again before a block runs:
    a bar.sync after an if is reached by all of them at once, not once per way. */
@@ -2733,6 +2849,7 @@ static void rank_blocks(struct pg_ctx *c, const int *sblk)
             if (!seen[b])
                 c->rank[b] = r++;
     }
+    loops_contiguous(c, succ);
     free(succ), free(last), free(stk), free(it), free(seen);
 }
 

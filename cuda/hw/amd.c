@@ -327,7 +327,10 @@ static CUresult a_CtxGetStreamPriorityRange(int *lo, int *hi) { if (lo) *lo = 0;
 /* ---- memory ---- */
 static int memkind(void)
 {
-    return D()->local_mem ? AMD_MEM_DEVICE : AMD_MEM_HOST; /* (an APU: system memory, coherent) */
+    static int gtt = -1;   /* (MCUDA_AMD_GTT=1: device memory in system memory too, as on an APU without local memory) */
+    if (gtt < 0)
+        gtt = getenv("MCUDA_AMD_GTT") && getenv("MCUDA_AMD_GTT")[0] == '1';
+    return D()->local_mem && !gtt ? AMD_MEM_DEVICE : AMD_MEM_HOST; /* (an APU: system memory, coherent) */
 }
 static CUresult a_MemAlloc(CUdeviceptr *p, size_t n)
 {
@@ -337,6 +340,10 @@ static CUresult a_MemAlloc(CUdeviceptr *p, size_t n)
     *p = (CUdeviceptr)(size_t)m;
     return 0;
 }
+extern const char *amd_dispatch_names[1024];
+extern unsigned long long amd_dispatch_args[1024][16];
+extern const void *amd_dispatch_ka[1024];
+extern unsigned amd_dispatch_nka[1024], amd_dispatch_grid[1024][2];
 static CUresult a_MemFree(CUdeviceptr p)
 {
     if (!p)
@@ -609,10 +616,18 @@ static int load(struct module *m)
     return 0;
 }
 
+/* (one compile at a time: the AMD compiler (amd/pg_*.c) keeps state in statics - register-name rings, the statement
+   being lowered, the block sort's keys - and a program that loads modules from several threads (nwc) had kernels
+   compiled with another's state: wrong code, GPU faults far outside every allocation) */
+static pthread_mutex_t compile_lock = PTHREAD_MUTEX_INITIALIZER;
 static CUresult compile(const char *const *texts, int n, struct pg_program *p, char *log, size_t loglen)
 {
     char w[256];
-    if (!pg_compile(&tgt[cur()], texts, n, p, w)) {
+    int ok;
+    pthread_mutex_lock(&compile_lock);
+    ok = pg_compile(&tgt[cur()], texts, n, p, w);
+    pthread_mutex_unlock(&compile_lock);
+    if (!ok) {
         if (log && loglen)
             snprintf(log, loglen, "%s", w);
         fprintf(stderr, "mcuda: amd: %s\n", w);
@@ -883,6 +898,16 @@ static CUresult a_LaunchKernel(CUhandle fh, unsigned gx, unsigned gy, unsigned g
     }
     ka_id[d][slot] = id;
     last[d] = id;
+    amd_dispatch_names[id & 1023] = k->name;
+    {   /* (what it was given, for a fault's report: kfd.c) */
+        const unsigned nb = k->kernarg < sizeof amd_dispatch_args[0] ? (unsigned)k->kernarg : (unsigned)sizeof amd_dispatch_args[0];
+        memset(amd_dispatch_args[id & 1023], 0, sizeof amd_dispatch_args[0]);
+        memcpy(amd_dispatch_args[id & 1023], a, nb);
+        amd_dispatch_ka[id & 1023] = a, amd_dispatch_nka[id & 1023] = nb;
+        amd_dispatch_grid[id & 1023][0] = gx, amd_dispatch_grid[id & 1023][1] = bx;
+    }
+    if (trace)
+        fprintf(stderr, "amd: dispatch %lld is %s\n", id, k->name);
     pthread_mutex_unlock(&lock);
     {
         static int sync = -1;

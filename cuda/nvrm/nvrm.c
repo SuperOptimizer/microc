@@ -113,6 +113,7 @@ typedef struct {
 #define NV2080_CTRL_CMD_GPU_GET_GID_INFO 0x2080014a
 #define NV2080_CTRL_CMD_GR_GET_INFO 0x20801201
 #define NVA06C_CTRL_CMD_GPFIFO_SCHEDULE 0xa06c0101
+#define NVA06C_CTRL_CMD_SET_TIMESLICE 0xa06c0103
 #define NVC36F_CTRL_CMD_GPFIFO_GET_WORK_SUBMIT_TOKEN 0xc36f0108
 
 /* ---- UVM (uvm_ioctl.h, uvm_linux_ioctl.h): the request is the number itself ---- */
@@ -1185,6 +1186,13 @@ cards:
         sch.enable = 1;
         if (rm_control(d, d->group, NVA06C_CTRL_CMD_GPFIFO_SCHEDULE, &sch, sizeof sch))
             return -1;
+        /* the TSG's timeslice beside other contexts: libcuda's 2048 us (RM's default is shorter: more context switches
+           when another process shares the GPU); refused, the default stays (said only when NVRM_TIMESLICE_US asked) */
+        {
+            u64 us = getenv("NVRM_TIMESLICE_US") ? strtoull(getenv("NVRM_TIMESLICE_US"), 0, 0) : 2048;
+            if (us && rm_control(d, d->group, NVA06C_CTRL_CMD_SET_TIMESLICE, &us, sizeof us) && getenv("NVRM_TIMESLICE_US"))
+                fprintf(stderr, "mcuda: nvrm: the timeslice of %llu us refused (%s)\n", (unsigned long long)us, why_buf ? why_buf : "");
+        }
     }
     /* local memory (the stack): 0x400 bytes a thread for every warp the GPU holds */
     {

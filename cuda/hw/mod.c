@@ -1871,6 +1871,27 @@ static int job_own(const Job *J)
     return 0;
 }
 
+/* the compiler's knobs in the environment: every PX_* and SASS_* variable, NAME=VALUE, in the order of their names.
+   Each changes the code made for the same text (PX_SCHEDV the order, PX_NOMMARZ ...), and the cache's key had only
+   PX_FAST: a run with a knob against a shared cache stored its code under the plain key, and later runs loaded it. */
+extern char **environ;
+static int knob_cmp(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
+static void knob_hash(u64 *h1, u64 *h2)
+{
+    const char *k[256];
+    int n = 0, i;
+    for (i = 0; environ && environ[i]; i++)
+        if ((!strncmp(environ[i], "PX_", 3) || !strncmp(environ[i], "SASS_", 5)) && n < 256)
+            k[n++] = environ[i];
+    if (!n)
+        return; /* (no knob: the key as before) */
+    qsort(k, (size_t)n, sizeof k[0], knob_cmp);
+    for (i = 0; i < n; i++) {
+        *h1 = fnv(*h1, k[i], strlen(k[i]) + 1);
+        *h2 = fnv(*h2 * 31 + 11, k[i], strlen(k[i]) + 1);
+    }
+}
+
 /* the cache's file for the job's texts as they are now, on this device under this driver */
 extern const char hw_amd_stamp[];
 static void job_path(Job *J)
@@ -1897,6 +1918,7 @@ static void job_path(Job *J)
         h1 = fnv(h1, mo, strlen(mo));
         h2 = fnv(h2, hw_sass_stamp, strlen(hw_sass_stamp));
     }
+    knob_hash(&h1, &h2); /* (whoever's code: what the knobs make is not the plain key's) */
     J->have_path = cache_path(J->path, sizeof J->path, h1, h2);
 }
 

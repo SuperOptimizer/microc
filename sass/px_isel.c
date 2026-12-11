@@ -8255,6 +8255,111 @@ static void cl_layout(struct px_mfunc *o)
     free(placed);
 }
 
+/* A 64-bit register that is only a copy of another - "MOV.64 v, u", or its halves "MOV v, u; MOV v.h, u.h" (what
+   cl_gvn leaves of a cvt.s64.s32 of a value converted before) - and is read only further down the same block, before
+   u is written again, is u: the readers read u and the copies go. cl_coalesce takes only registers of 32 bits read
+   whole: nwc's winding map kernels kept 36 such copies each (qfcb47c28a0daba76: 41 MOVs, ptxas 5). PX_NOCP64;
+   PX_CP64LOG */
+static int cp64_mov(const struct px_minsn *m, int half)
+{
+    return m->guard < 0 && m->nop == 2 && m->op[0].def && !m->op[1].def && m->op[0].half == half && m->op[1].half == half &&
+           !strcmp(m->text, "MOV \1" "0, \1" "1");
+}
+
+static void cl_cp64(struct px_mfunc *o)
+{
+    int ni = o->ni, nv = o->nv, i, j, k, n = 0, n2;
+    int *nuse, *ndef;
+    unsigned char *inpk;
+    if (getenv("PX_NOCP64"))
+        return;
+    nuse = (int *)calloc((size_t)nv + 1, sizeof(int));
+    ndef = (int *)calloc((size_t)nv + 1, sizeof(int));
+    inpk = (unsigned char *)calloc((size_t)nv + 1, 1);
+    for (i = 0; i < o->npack; i++) {
+        inpk[o->pack[i].g] = 1;
+        for (k = 0; k < o->pack[i].n; k++)
+            inpk[o->pack[i].v[k]] = 1;
+    }
+    for (i = 0; i < ni; i++) {
+        if (o->i[i].guard >= 0 && o->i[i].guard < nv)
+            nuse[o->i[i].guard]++;
+        for (k = 0; k < o->i[i].nop; k++)
+            if (o->i[i].op[k].v >= 0 && o->i[i].op[k].v < nv)
+                (o->i[i].op[k].def ? ndef : nuse)[o->i[i].op[k].v]++;
+    }
+    for (i = 0; i < ni; i++) {
+        struct px_minsn *a = &o->i[i];
+        int v, u, c2 = -1, last, found = 0, ok = 1, w64 = 0;
+        if (a->guard >= 0 || a->nop != 2 || !a->op[0].def || a->op[1].def || a->op[0].half || a->op[1].half)
+            continue;
+        if (!strcmp(a->text, "MOV.64 \1" "0, \1" "1"))
+            w64 = 1;
+        else if (!cp64_mov(a, 0))
+            continue;
+        v = a->op[0].v, u = a->op[1].v;
+        if (v == u || o->vkind[v] != PX_R_B64 || o->vkind[u] != PX_R_B64 || inpk[v] || inpk[u] || !nuse[v])
+            continue;
+        last = i;
+        if (!w64) {
+            /* (the upper half's copy further down the block, with nothing between that names v or writes u) */
+            for (j = i + 1; j < ni && o->i[j].label < 0; j++) {
+                const struct px_minsn *b = &o->i[j];
+                int hit = 0;
+                if (cp64_mov(b, 1) && b->op[0].v == v && b->op[1].v == u) {
+                    c2 = j;
+                    break;
+                }
+                for (k = 0; k < b->nop; k++)
+                    hit |= b->op[k].v == v || (b->op[k].v == u && b->op[k].def);
+                if (hit || b->guard == v || b->target >= 0 || !strcmp(b->text, "EXIT"))
+                    break;
+            }
+            if (c2 < 0)
+                continue;
+            last = c2;
+        }
+        if (ndef[v] != (w64 ? 1 : 2))
+            continue;
+        /* (every reader of v after the copies in the block, u not written before the last) */
+        for (j = last + 1; j < ni && ok && found < nuse[v]; j++) {
+            const struct px_minsn *b = &o->i[j];
+            int r = 0, wu = 0;
+            if (b->label >= 0)
+                break;
+            for (k = 0; k < b->nop; k++) {
+                r += b->op[k].v == v && !b->op[k].def;
+                wu |= b->op[k].v == u && b->op[k].def;
+            }
+            if (b->guard == v)
+                ok = 0;
+            found += r;
+            if (wu && found < nuse[v])
+                ok = 0; /* (u written while v is still to be read; one that reads v and writes u reads first) */
+            if (b->target >= 0 || !strcmp(b->text, "EXIT"))
+                break;
+        }
+        if (!ok || found != nuse[v])
+            continue;
+        for (j = last + 1; j < ni && found > 0; j++)
+            for (k = 0; k < o->i[j].nop; k++)
+                if (o->i[j].op[k].v == v && !o->i[j].op[k].def)
+                    o->i[j].op[k].v = u, found--, nuse[u]++;
+        a->text[0] = 0, a->nop = 0;
+        if (c2 >= 0)
+            o->i[c2].text[0] = 0, o->i[c2].nop = 0;
+        nuse[u]--, nuse[v] = 0, ndef[v] = 0;
+        n++;
+    }
+    for (i = n2 = 0; i < ni; i++)
+        if (o->i[i].text[0] || o->i[i].label >= 0 || o->i[i].nop)
+            o->i[n2++] = o->i[i];
+    o->ni = n2;
+    if (getenv("PX_CP64LOG") && n)
+        fprintf(stderr, "cp64: %s: %d copies of 64 bits go\n", o->f->name, n);
+    free(nuse), free(ndef), free(inpk);
+}
+
 /* Registers that only hand a value on to each other by MOV become one register, and those MOVs go, when
    neither is written while the other is still to be read (a write that is the MOV between the two does not
    count: both hold the same then). That is what the front end's copies at the ends of loops and branches
@@ -12277,6 +12382,7 @@ static void cleanup(struct px_mfunc *o)
     free(c.ub);
     cl_layout(o); /* (again: for what the steps between have left) */
     cl_coalesce(o);
+    cl_cp64(o);
     cl_packcp(o); /* (again: the copies cl_gvn's work leaves are there now) */
 }
 

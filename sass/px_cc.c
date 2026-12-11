@@ -142,7 +142,18 @@ static int px_nlocal(const struct px_mfunc *o)
     return n;
 }
 
+static int px_compile1d(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err);
+
 static int px_compile1b(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err)
+{
+    int r;
+    px_isel_forcesv = -1;
+    r = px_compile1d(m, f, out, err);
+    px_isel_forcesv = -1; /* (the order the one-block-more loop may have taken: for this making only) */
+    return r;
+}
+
+static int px_compile1d(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err)
 {
     static char errbuf[400];
     int nls3 = -1;
@@ -463,6 +474,34 @@ static int px_compile1b(const struct px_module *m, const struct px_func *f, stru
                 if (tr & 1)
                     noweb = !noweb;
             }
+        }
+        if (!o2 && px_isel_forcesv < 0 && px_isel_schedv(f) != 0 && !getenv("PX_NOTIGHTSV0")) {
+            /* (in the PTX's order, PX_SCHEDV=0, where the scheduler's would not fit: the loads it moves up all
+               alive at once - winding's map kernels, 256 threads, 80 registers in order 3 where ptxas has 40,
+               three blocks for six; 40 in the PTX's order with 4% more instructions. Kept for the rest of the
+               tries. PX_NOTIGHTSV0) */
+            const char *e2 = 0;
+            px_ra_maxreg = (int)lim - 2;
+            px_isel_forcesv = 0;
+            o2 = px_isel(m, f, &e2);
+            if (o2 && !px_ra(o2, &e2)) {
+                px_mfree(o2);
+                o2 = 0;
+            }
+            px_ra_maxreg = 0;
+            if (o2) {
+                l2 = 0;
+                for (j = 0; j < o2->ni; j++)
+                    l2 += !strncmp(o2->i[j].text, "LDL", 3);
+                if (getenv("PX_TIGHTLOG"))
+                    fprintf(stderr, "tight: %s: %ld blocks with limit %ld in the PTX's order: %d registers, %d instructions (%d), loads %d (%d)\n", f->name, b + 1, lim, o2->nregs, o2->ni, n1, l2, l1);
+                if (o2->ni > n1 + n1 / 16 || l2 > l1 + slack) {
+                    px_mfree(o2);
+                    o2 = 0;
+                }
+            }
+            if (!o2)
+                px_isel_forcesv = -1;
         }
         if (!o2)
             break;

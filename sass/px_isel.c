@@ -8775,6 +8775,177 @@ static int sf_live(const struct px_mfunc *o, const unsigned *lin, const int *blk
     return (int)(lin[(size_t)blk[i] * (size_t)w + (size_t)(v >> 5)] >> (v & 31) & 1);
 }
 
+/* "ISETP.LT P, a, b; SEL d, a, b, P" - a comparison and the choice of one of the two it compared - is the smaller or
+   the larger of them: VIMNMX (IMNMX before sm_100), one instruction of the integer pipe where the pair waits on a
+   predicate (sm_86: 4.1 clocks a step for 11.3). LT, LE, GT, GE, signed or not; the SEL in the same straight line,
+   nothing between writing a, b or P. The ISETP stays for its other readers, if any (PX_NOMINMAX; PX_MINMAXLOG). */
+static void cl_minmax(struct px_mfunc *o)
+{
+    int ni = o->ni, i, j, n = 0, ngone = 0, *dpos, *nrd;
+    if (getenv("PX_NOMINMAX") || ni < 2)
+        return;
+    dpos = (int *)malloc(((size_t)o->nv + 1) * 2 * sizeof(int));
+    nrd = dpos + o->nv + 1;
+    for (i = 0; i <= o->nv; i++)
+        dpos[i] = -1;
+    for (j = 1; j < ni; j++) {
+        struct px_minsn *sel = &o->i[j];
+        const char *t;
+        int inv, P, x, y, a = -1, b = -1, lt = 0, u = 0, k, smaller;
+        if (strncmp(sel->text, "SEL \1" "0, \1" "1, \1" "2, ", 16) || sel->nop != 4 || sel->guard >= 0 || !sel->op[0].def || sel->op[0].half ||
+            sel->op[1].half || sel->op[2].half)
+            continue;
+        if (!strcmp(sel->text + 16, "\1" "3"))
+            inv = 0;
+        else if (!strcmp(sel->text + 16, "!\1" "3"))
+            inv = 1;
+        else
+            continue;
+        P = sel->op[3].v, x = sel->op[1].v, y = sel->op[2].v;
+        if (o->vkind[P] != PX_R_PRED || x == y || cl_width(o->vkind[sel->op[0].v]) != 1)
+            continue;
+        /* back along the straight line to P's write */
+        for (i = j - 1; i >= 0; i--) {
+            const struct px_minsn *mi = &o->i[i];
+            int w = 0;
+            if (mi->target >= 0 || strstr(mi->text, "CALL"))
+                break;
+            for (k = 0; k < mi->nop; k++)
+                if (mi->op[k].def && (mi->op[k].v == P || mi->op[k].v == x || mi->op[k].v == y))
+                    w |= mi->op[k].v == P ? 1 : 2;
+            if (w & 1) {
+                if (w == 1 && mi->guard < 0 && mi->nop == 3 && !strncmp(mi->text, "ISETP.", 6) && !mi->op[1].half && !mi->op[2].half) {
+                    t = mi->text + 6;
+                    lt = !strncmp(t, "LT", 2) || !strncmp(t, "LE", 2) ? 1 : !strncmp(t, "GT", 2) || !strncmp(t, "GE", 2) ? 0 : -1;
+                    t += 2;
+                    u = !strncmp(t, ".U32", 4);
+                    if (u)
+                        t += 4;
+                    if (lt >= 0 && !strcmp(t, ".AND \1" "0, PT, \1" "1, \1" "2, PT"))
+                        a = mi->op[1].v, b = mi->op[2].v, dpos[P] = i;
+                }
+                break;
+            }
+            if (w || mi->label >= 0)
+                break;
+        }
+        if (a < 0 || !((x == a && y == b) || (x == b && y == a)) || cl_width(o->vkind[a]) != 1 || cl_width(o->vkind[b]) != 1 ||
+            o->vkind[a] == PX_R_F32 || o->vkind[b] == PX_R_F32)
+            continue;
+        /* (SEL d, x, y, P: P ? x : y; x the smaller where P says x < y) */
+        smaller = (lt == 1) == (x == a);
+        if (inv)
+            smaller = !smaller;
+        sprintf(sel->text, "VIMNMX.%s \1" "0, \1" "1, \1" "2, %s", u ? "U32" : "S32", smaller ? "PT" : "!PT");
+        sel->nop = 3;
+        n++;
+    }
+    /* the comparisons nothing reads now: gone */
+    if (n) {
+        memset(nrd, 0, ((size_t)o->nv + 1) * sizeof(int));
+        for (i = 0; i < ni; i++) {
+            if (o->i[i].guard >= 0)
+                nrd[o->i[i].guard]++;
+            for (j = 0; j < o->i[i].nop; j++)
+                if (!o->i[i].op[j].def)
+                    nrd[o->i[i].op[j].v]++;
+        }
+        for (i = 0; i < o->nv; i++)
+            if (dpos[i] >= 0 && !nrd[i] && o->i[dpos[i]].nop == 3 && o->i[dpos[i]].op[0].v == i && o->i[dpos[i]].label < 0) {
+                o->i[dpos[i]].text[0] = 0;
+                o->i[dpos[i]].nop = 0;
+                ngone++;
+            }
+        if (ngone) {
+            for (i = 0, j = 0; i < ni; i++)
+                if (o->i[i].text[0] || o->i[i].label >= 0)
+                    o->i[j++] = o->i[i];
+            o->ni = j;
+        }
+    }
+    if (getenv("PX_MINMAXLOG"))
+        fprintf(stderr, "minmax: %d comparisons and choices are VIMNMX (%d comparisons gone)\n", n, ngone);
+    free(dpos);
+}
+
+/* A load or store of shared memory by an address that is another register times four - "SHF.L.U32 a, x, 0x2"
+   (through a copy, as an "add of the window's base" of 0 leaves) - addresses by x scaled: [x.X4], as ptxas has it
+   (sm_8x; a pointer chase on the A4000 waited 43 clocks a step for ptxas's 23). x, the shift and the copy written
+   once; the shift and the copy go when nothing else reads them (PX_NOLDSX4; PX_LDSX4LOG). */
+static void cl_ldsx4(struct px_mfunc *o)
+{
+    int ni = o->ni, nv = o->nv, i, k, n = 0, ngone = 0, *nd, *di, *nrd;
+    if (getenv("PX_NOLDSX4") || !SASS_SM8X || ni < 2)
+        return;
+    nd = (int *)calloc(((size_t)nv + 1) * 3, sizeof(int));
+    di = nd + nv + 1, nrd = di + nv + 1;
+    for (i = 0; i < ni; i++)
+        for (k = 0; k < o->i[i].nop; k++)
+            if (o->i[i].op[k].def)
+                nd[o->i[i].op[k].v] += o->i[i].guard >= 0 || o->i[i].op[k].half || o->i[i].op[k].def != 1 ? 2 : 1, di[o->i[i].op[k].v] = i;
+    for (i = 0; i < ni; i++) {
+        struct px_minsn *mi = &o->i[i];
+        char *b = !strncmp(mi->text, "LDS", 3) || !strncmp(mi->text, "STS", 3) ? strstr(mi->text, "[\1") : 0;
+        int q, a, x;
+        const struct px_minsn *d;
+        if (!b || b[2] < '0' || b[2] >= '0' + mi->nop || (b[3] != ']' && b[3] != '+') || strncmp(mi->text + 3, ".U8", 3) == 0)
+            continue;
+        q = b[2] - '0';
+        a = mi->op[q].v;
+        if (mi->op[q].def || mi->op[q].half || nd[a] != 1)
+            continue;
+        d = &o->i[di[a]];
+        if (d->nop == 2 && d->guard < 0 && !d->op[1].half && (!strcmp(d->text, "IADD \1" "0, \1" "1, RZ") || !strcmp(d->text, "MOV \1" "0, \1" "1")) && nd[d->op[1].v] == 1)
+            d = &o->i[di[d->op[1].v]];
+        if (d->nop != 2 || d->guard >= 0 || d->op[1].half || (strcmp(d->text, "SHF.L.U32 \1" "0, \1" "1, 0x2, RZ") && strcmp(d->text, "IMAD.SHL.U32 \1" "0, \1" "1, 0x4, RZ")))
+            continue;
+        x = d->op[1].v;
+        if (nd[x] != 1 || o->vkind[x] == PX_R_PRED)
+            continue;
+        {
+            char tail[PX_MTEXT];
+            if (strlen(mi->text) + 4 >= PX_MTEXT)
+                continue;
+            strcpy(tail, b + 3);
+            memcpy(b + 3, ".X4", 3);
+            memcpy(b + 6, tail, strlen(tail) + 1);
+        }
+        mi->op[q].v = x;
+        n++;
+    }
+    /* the shifts and copies nothing reads now: gone */
+    if (n) {
+        for (i = 0; i < ni; i++) {
+            if (o->i[i].guard >= 0)
+                nrd[o->i[i].guard]++;
+            for (k = 0; k < o->i[i].nop; k++)
+                if (!o->i[i].op[k].def)
+                    nrd[o->i[i].op[k].v]++;
+        }
+        for (k = 0; k < 2; k++) /* (the copies first: then the shifts they read) */
+            for (i = ni; i-- > 0;) {
+                struct px_minsn *mi = &o->i[i];
+                if (mi->nop == 2 && mi->guard < 0 && mi->label < 0 && mi->op[0].def == 1 && nd[mi->op[0].v] == 1 && !nrd[mi->op[0].v] &&
+                    (!strcmp(mi->text, "IADD \1" "0, \1" "1, RZ") || !strcmp(mi->text, "MOV \1" "0, \1" "1") || !strcmp(mi->text, "SHF.L.U32 \1" "0, \1" "1, 0x2, RZ") ||
+                     !strcmp(mi->text, "IMAD.SHL.U32 \1" "0, \1" "1, 0x4, RZ"))) {
+                    nrd[mi->op[1].v]--;
+                    mi->text[0] = 0;
+                    mi->nop = 0;
+                    ngone++;
+                }
+            }
+        if (ngone) {
+            for (i = 0, k = 0; i < ni; i++)
+                if (o->i[i].text[0] || o->i[i].label >= 0)
+                    o->i[k++] = o->i[i];
+            o->ni = k;
+        }
+    }
+    if (getenv("PX_LDSX4LOG"))
+        fprintf(stderr, "ldsx4: %d accesses of shared memory by a register scaled (%d instructions gone)\n", n, ngone);
+    free(nd);
+}
+
 static void cl_selfold(struct px_mfunc *o)
 {
     int ni = o->ni, nv = o->nv, i, j, k, q, n = 0, nb_ = 0, round, wayb = getenv("PX_SELFOLDB") ? atoi(getenv("PX_SELFOLDB")) : 1;
@@ -9360,6 +9531,259 @@ static void cl_dse(struct px_mfunc *o)
     }
     if (getenv("PX_DSELOG"))
         fprintf(stderr, "dse: %d frame stores are not done\n", n);
+}
+
+/* A load from the frame that a store to the same place - by the same register, of the same width, unguarded - stands
+   in front of in one straight line, with no other store that may be that place, nothing else that names memory other
+   than global, shared or constant, and neither register written between, is a copy of what was stored. An inlined
+   call passes its arguments and its result through the frame ("st.param; call; ld.param"): the e4m3 encode of nwc's
+   fp8 output tiles, 88 of them, stored and loaded each argument (PX_NOSTLFWD; PX_STLFWDLOG). */
+static int fw_reg(int kind)
+{
+    return kind == PX_R_B64 || kind == PX_R_F64 ? 8 : kind == PX_R_PRED || kind == PX_R_B128 || kind == PX_R_OTHER ? 0 : 4;
+}
+
+/* Each place of the frame that is only ever stored and loaded whole - by R1, at one offset, 32 or 64 bits, no other
+   access overlapping it, nothing in the function naming the frame any other way - is a register: STL becomes a MOV
+   into it (under the store's guard), LDL a MOV out of it, and cl_web then makes each of its values one of its own.
+   An inlined call passes its arguments and its result through such places: nwc's fp8 output-tile encodes, 88 of them,
+   stored and reloaded each (PX_NOFRAME2REG; PX_STLFWDLOG). */
+static int f2r_r1(const char *t)
+{
+    const char *p;
+    for (p = t; (p = strstr(p, "R1")) != 0; p += 2)
+        if ((p == t || (p[-1] != 'U' && p[-1] != '[' && p[-1] != 'S')) && !(p[2] >= '0' && p[2] <= '9'))
+            return 1; /* (R1 itself, not in an address of the frame: the frame's address is taken) */
+    return 0;
+}
+
+static void cl_frame2reg(struct px_mfunc *o)
+{
+    int ni = o->ni, i, k, k2, ns = 0, cap = 64, bad = 0, nmade = 0, nacc = 0;
+    long *so;
+    int *sw, *sv, *sok;
+    if (getenv("PX_NOFRAME2REG") || px_isel_safe || ni < 2)
+        return;
+    so = (long *)malloc((size_t)cap * sizeof(long));
+    sw = (int *)malloc((size_t)cap * 3 * sizeof(int));
+    sv = sw + cap, sok = sv + cap;
+    for (i = 0; i < ni && !bad; i++) {
+        const struct px_minsn *mi = &o->i[i];
+        const char *t = mi->text;
+        int isl = !strncmp(t, "LDL", 3), iss = !strncmp(t, "STL", 3), lb, lw, ok;
+        long lo;
+        if (strstr(t, "CALL") || strchr(t, '%') || f2r_r1(t) || (!isl && !iss && strstr(t, "[R1")) ||
+            (strncmp(t, "LDL", 3) && strncmp(t, "STL", 3) && (strstr(t, "LDL") || strstr(t, "STL") || !strncmp(t, "LDLK", 4))))
+            bad = 1;
+        if (bad || (!isl && !iss))
+            continue;
+        if (!dse_place(mi, &lb, &lo, &lw) || lb >= 0) {
+            bad = 1;
+            continue;
+        }
+        ok = lw == 4 || lw == 8;
+        if (isl)
+            ok = ok && mi->nop == 1 && mi->op[0].def == 1 && !mi->op[0].half && fw_reg(o->vkind[mi->op[0].v]) == lw;
+        else {
+            const char *c = strstr(t, "], \1");
+            ok = ok && mi->nop == 1 && c && c[4] == '0' && !mi->op[0].def && !mi->op[0].half && fw_reg(o->vkind[mi->op[0].v]) == lw;
+        }
+        for (k = 0; k < ns; k++)
+            if (so[k] < lo + lw && lo < so[k] + sw[k])
+                break;
+        if (k < ns) {
+            if (so[k] != lo || sw[k] != lw || !ok)
+                sok[k] = 0;
+            /* (one overlapping two: neither) */
+            for (k2 = k + 1; k2 < ns; k2++)
+                if (so[k2] < lo + lw && lo < so[k2] + sw[k2])
+                    sok[k] = sok[k2] = 0;
+            continue;
+        }
+        if (ns == cap) {
+            int *nw = (int *)malloc((size_t)cap * 6 * sizeof(int));
+            memcpy(nw, sw, (size_t)cap * sizeof(int)), memcpy(nw + 2 * cap, sv, (size_t)cap * sizeof(int)), memcpy(nw + 4 * cap, sok, (size_t)cap * sizeof(int));
+            free(sw);
+            sw = nw, sv = nw + 2 * cap, sok = nw + 4 * cap;
+            cap *= 2;
+            so = (long *)realloc(so, (size_t)cap * sizeof(long));
+        }
+        so[ns] = lo, sw[ns] = lw, sv[ns] = -1, sok[ns] = ok, ns++;
+    }
+    if (!bad) {
+        for (k = 0; k < ns; k++)
+            if (sok[k])
+                nmade++;
+        o->vkind = (unsigned char *)realloc(o->vkind, (size_t)(o->nv + nmade + 8));
+        for (k = 0; k < ns; k++)
+            if (sok[k]) {
+                sv[k] = o->nv;
+                o->vkind[o->nv++] = sw[k] == 8 ? PX_R_B64 : PX_R_B32;
+            }
+        for (i = 0; i < ni; i++) {
+            struct px_minsn *mi = &o->i[i];
+            int isl = !strncmp(mi->text, "LDL", 3), lb, lw;
+            long lo;
+            if ((!isl && strncmp(mi->text, "STL", 3)) || !dse_place(mi, &lb, &lo, &lw))
+                continue;
+            for (k = 0; k < ns && !(so[k] == lo && sw[k] == lw); k++)
+                ;
+            if (k == ns || !sok[k])
+                continue;
+            sprintf(mi->text, lw == 8 ? "MOV.64 \1" "0, \1" "1" : "MOV \1" "0, \1" "1");
+            mi->nop = 2;
+            if (isl) {
+                mi->op[1].v = sv[k], mi->op[1].def = 0, mi->op[1].half = 0;
+            } else {
+                mi->op[1] = mi->op[0];
+                mi->op[1].def = 0;
+                mi->op[0].v = sv[k], mi->op[0].def = 1, mi->op[0].half = 0;
+            }
+            nacc++;
+        }
+    }
+    if (getenv("PX_STLFWDLOG"))
+        fprintf(stderr, "frame2reg: %d places of the frame of %d are registers (%d accesses)%s\n", nmade, ns, nacc, bad ? "; the frame is named otherwise" : "");
+    free(so), free(sw);
+}
+
+static void cl_stlfwd(struct px_mfunc *o)
+{
+    int ni = o->ni, i, k, k2, q, n = 0, nsel = 0, np = 0;
+    int pi[64], pb[64], pw[64], pv[64], pg[64], ps[64];
+    long po[64];
+#define FW_DROP(k_) (pi[k_] = pi[np - 1], pb[k_] = pb[np - 1], po[k_] = po[np - 1], pw[k_] = pw[np - 1], pv[k_] = pv[np - 1], \
+                     pg[k_] = pg[np - 1], ps[k_] = ps[np - 1], np--)
+    if (getenv("PX_NOSTLFWD") || px_isel_safe)
+        return;
+    for (i = 0; i < ni; i++) {
+        struct px_minsn *mi = &o->i[i];
+        const char *t = mi->text;
+        int stl = !strncmp(t, "STL", 3), ldl = !strncmp(t, "LDL", 3), lb, lw;
+        long lo;
+        if (mi->label >= 0)
+            np = 0;
+        if (ldl && mi->guard < 0 && mi->nop >= 1 && mi->nop <= 2 && mi->op[0].def == 1 && !mi->op[0].half && dse_place(mi, &lb, &lo, &lw)) {
+            /* the latest store of the place; if it is under a guard, the one before it of the place, unguarded or
+               under the other sense of that guard: the load is the one or the other */
+            for (k = -1, q = 0; q < np; q++)
+                if (pb[q] == lb && po[q] == lo && pw[q] == lw && (k < 0 || pi[q] > pi[k]))
+                    k = q;
+            k2 = -1;
+            if (k >= 0 && pg[k] >= 0 && !getenv("PX_NOSTLFWDSEL"))
+                for (q = 0; q < np; q++)
+                    if (q != k && pb[q] == lb && po[q] == lo && pw[q] == lw && (pg[q] < 0 || (pg[q] == pg[k] && ps[q] != ps[k])))
+                        k2 = q;
+            if (k >= 0 && (pg[k] < 0 || k2 >= 0) && fw_reg(o->vkind[mi->op[0].v]) == lw && fw_reg(o->vkind[pv[k]]) == lw &&
+                (k2 < 0 || fw_reg(o->vkind[pv[k2]]) == lw)) {
+                struct px_mop d = mi->op[0], v = {0}, v2 = {0}, g = {0};
+                v.v = pv[k];
+                v2.v = k2 >= 0 ? pv[k2] : -1;
+                if (k2 < 0) {
+                    sprintf(mi->text, lw == 8 ? "MOV.64 \1" "0, \1" "1" : "MOV \1" "0, \1" "1");
+                    mi->nop = 2;
+                } else {
+                    /* (SEL d, a, b, p: p ? a : b; the latest store is under p, or under !p) */
+                    sprintf(mi->text, lw == 8 ? "SEL.64 \1" "0, \1" "1, \1" "2, \1" "3" : "SEL \1" "0, \1" "1, \1" "2, \1" "3");
+                    g.v = pg[k];
+                    mi->nop = 4;
+                    if (ps[k])
+                        v = v2, v2.v = pv[k];
+                    nsel++;
+                }
+                mi->op[0] = d;
+                mi->op[1] = v;
+                if (k2 >= 0)
+                    mi->op[2] = v2, mi->op[3] = g;
+                n++;
+            }
+        } else if (stl) {
+            const char *c = strstr(t, "], \1");
+            int sv = c && c[4] >= '0' && c[4] < '0' + mi->nop ? mi->op[c[4] - '0'].v : -1, half = sv >= 0 && mi->op[c[4] - '0'].half, keep = -1;
+            if (!dse_place(mi, &lb, &lo, &lw))
+                np = 0;
+            else {
+                /* (under a guard: the latest store of this very place stays, if it is unguarded or under the other
+                   sense of the same guard - the place is the one or the other after) */
+                if (mi->guard >= 0)
+                    for (k = 0; k < np; k++)
+                        if (pb[k] == lb && po[k] == lo && pw[k] == lw && (keep < 0 || pi[k] > pi[keep]))
+                            keep = k;
+                if (keep >= 0 && !(pg[keep] < 0 || (pg[keep] == mi->guard && ps[keep] != mi->gneg)))
+                    keep = -1;
+                if (keep >= 0)
+                    keep = pi[keep];
+                for (k = 0; k < np; k++)
+                    if ((pb[k] != lb || (po[k] < lo + lw && lo < po[k] + pw[k])) && pi[k] != keep)
+                        FW_DROP(k), k--;
+            }
+            if (sv >= 0 && !half && (lw == 4 || lw == 8) && np < 64 && dse_place(mi, &lb, &lo, &lw))
+                pi[np] = i, pb[np] = lb, po[np] = lo, pw[np] = lw, pv[np] = sv, pg[np] = mi->guard, ps[np] = mi->gneg, np++;
+            else if (mi->guard >= 0 && dse_place(mi, &lb, &lo, &lw))
+                for (k = 0; k < np; k++) /* (one under a guard that is not kept: what was there may or may not be) */
+                    if (pb[k] == lb && po[k] < lo + lw && lo < po[k] + pw[k])
+                        FW_DROP(k), k--;
+            continue;
+        } else if (mi->target >= 0 || !strncmp(t, "BRA", 3) || strstr(t, "CALL") || !strncmp(t, "RET", 3) || !strncmp(t, "EXIT", 4) ||
+                   (strchr(t, '[') && !ldl && strncmp(t, "LDS", 3) && strncmp(t, "STS", 3) && strncmp(t, "LDG", 3) && strncmp(t, "STG", 3) &&
+                    strncmp(t, "LDC", 3)))
+            np = 0;
+        /* (a register written: what it stored, the address it named or the guard it was under is not that any more) */
+        for (q = 0; q < mi->nop; q++)
+            if (mi->op[q].def)
+                for (k = 0; k < np; k++)
+                    if (pv[k] == mi->op[q].v || pb[k] == mi->op[q].v || pg[k] == mi->op[q].v)
+                        FW_DROP(k), k--;
+    }
+#undef FW_DROP
+    /* the stores to places of the frame (by R1) that no load reads, when every load is by R1 and nothing else names
+       the frame: not done */
+    if (n) {
+        int nr = 0, cap = 64, other = 0, nst = 0;
+        long *ro = (long *)malloc((size_t)cap * sizeof(long));
+        int *rw = (int *)malloc((size_t)cap * sizeof(int));
+        for (i = 0; i < ni && !other; i++) {
+            const char *t = o->i[i].text;
+            int lb, lw;
+            long lo;
+            if (!strncmp(t, "LDL", 3) || (strchr(t, '[') && strstr(t, "R1") && strncmp(t, "STL", 3)) || strstr(t, "CALL") || strchr(t, '%')) {
+                if (strncmp(t, "LDL", 3) || !dse_place(&o->i[i], &lb, &lo, &lw) || lb >= 0) {
+                    other = 1;
+                    break;
+                }
+                if (nr == cap)
+                    cap *= 2, ro = (long *)realloc(ro, (size_t)cap * sizeof(long)), rw = (int *)realloc(rw, (size_t)cap * sizeof(int));
+                ro[nr] = lo, rw[nr++] = lw;
+            } else if (!strncmp(t, "STL", 3) && (!dse_place(&o->i[i], &lb, &lo, &lw) || lb >= 0))
+                other = 1;
+        }
+        for (i = 0; i < ni && !other; i++) {
+            struct px_minsn *mi = &o->i[i];
+            int lb, lw;
+            long lo;
+            if (strncmp(mi->text, "STL", 3) || mi->label >= 0 || !dse_place(mi, &lb, &lo, &lw))
+                continue;
+            for (k = 0; k < nr && !(ro[k] < lo + lw && lo < ro[k] + rw[k]); k++)
+                ;
+            if (k == nr) {
+                mi->text[0] = 0;
+                mi->nop = 0;
+                mi->guard = -1;
+                nst++;
+            }
+        }
+        if (nst) {
+            for (i = 0, k = 0; i < ni; i++)
+                if (o->i[i].text[0] || o->i[i].label >= 0)
+                    o->i[k++] = o->i[i];
+            o->ni = k;
+        }
+        if (getenv("PX_STLFWDLOG"))
+            fprintf(stderr, "stlfwd: %d stores to the frame that nothing reads are not done\n", nst);
+        free(ro), free(rw);
+    }
+    if (getenv("PX_STLFWDLOG"))
+        fprintf(stderr, "stlfwd: %d loads from the frame are copies of what was stored (%d of them a choice of two)\n", n, nsel);
 }
 
 /* A load from the frame that the same load - the same place by the same register, the same width - stands in
@@ -11164,6 +11588,9 @@ static void cleanup(struct px_mfunc *o)
     cl_addr(o);
     cl_ldsvec(o);
     cl_dse(o);
+    cl_frame2reg(o);
+    cl_stlfwd(o);
+    cl_dse(o);
     cl_ldlcse(o);
     cl_ldscse(o);
     ni = o->ni;
@@ -11808,11 +12235,16 @@ static void cleanup(struct px_mfunc *o)
     if (!getenv("PX_NOGVN2"))
         cl_gvn(o); /* (again: the arms if-conversion took in are one block with what was around them now) */
     cl_selfold(o);
+    cl_minmax(o);
+    cl_ldsx4(o);
     cl_lop3(o); /* (after cl_fold: an OR of a shifted value is LEA there, one instruction too) */
     cl_fabs(o);
     cl_rzprop(o);
     cl_widen(o);
     cl_deadlab(o);
+    cl_stlfwd(o); /* (again: a call's result that both arms stored is under the two senses of a guard now, and the
+                     label where the arms met is gone) */
+    cl_dse(o);
     {
         int nv0 = o->nv;
         cl_sinkinv(o);

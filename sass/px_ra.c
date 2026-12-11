@@ -1038,7 +1038,11 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
         struct sg *sg = 0, *g2;
         int rlast[260], rhi = 0, ragap = ra_gap0 ? 0 : getenv("PX_RAGAP") ? atoi(getenv("PX_RAGAP")) : 24;
         int noaccpref = getenv("PX_NOACCPREF") != 0;
-        int nsg = 0, capsg = 0, *end = (int *)malloc((size_t)(3 * nv + 3) * sizeof(int)), *lst = 0, capl = 0, *six = end + nv + 1, *sct = six + nv + 1, nl, npl = 2 * ni + 2;
+        int nsg = 0, capsg = 0, *end = (int *)malloc((size_t)(4 * nv + 4) * sizeof(int)), *lst = 0, capl = 0, *six = end + nv + 1, *sct = six + nv + 1, nl, npl = 2 * ni + 2;
+        /* (whether u's intervals meet those of the value being placed, worked out once per value placed: the search for
+           the place cheapest to clear asked it for every register of every place, each u once per register it holds -
+           a third of own SASS's time on an attention kernel) */
+        int *meet = sct + nv + 1, mst = 0;
         int *map = (int *)malloc((size_t)(nv + 1) * sizeof(int)), nord = 0, x, y, fail = 0;
         size_t W = ((size_t)npl + 63) / 64;
         unsigned long *occ = (unsigned long *)calloc((size_t)(nreg + NPRED + 1) * W, sizeof(unsigned long));
@@ -1049,6 +1053,7 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
 #define PUSH(v_, s_, e_) do { if (nsg == capsg) { capsg = capsg ? 2 * capsg : 4096; sg = (struct sg *)realloc(sg, (size_t)capsg * sizeof *sg); } \
         sg[nsg].v = (v_); sg[nsg].s = (s_); sg[nsg].e = (e_); nsg++; } while (0)
 #define LST(v_) do { if (nl == capl) { capl = capl ? 2 * capl : 1024; lst = (int *)realloc(lst, (size_t)capl * sizeof(int)); } lst[nl++] = (v_); } while (0)
+        memset(meet, 0, (size_t)(nv + 1) * sizeof(int));
         for (i = 0; i < nv; i++) {
             end[i] = -1;
             map[i] = i;
@@ -1346,9 +1351,15 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
                     int bj = -1, bg = -1;
                     for (j = from; j + wd <= rhi && j + wd <= nreg; j += step) {
                         int gp = 1 << 30;
-                        for (q = 0; q < wd && !VBUSY(j + q); q++)
+                        /* (the gap first, from rlast alone: a place that could neither end the search nor beat the best
+                           so far needs no look at whether it is free - the bitmap test was a fifth of own SASS's time) */
+                        for (q = 0; q < wd; q++)
                             if (g2[0].s - rlast[j + q] < gp)
                                 gp = g2[0].s - rlast[j + q];
+                        if (gp < 2 * ragap && gp <= bg)
+                            continue;
+                        for (q = 0; q < wd && !VBUSY(j + q); q++)
+                            ;
                         if (q < wd)
                             continue;
                         if (gp >= 2 * ragap) {
@@ -1370,13 +1381,15 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
                     /* the place cheapest to clear */
                     int bp = -1;
                     double pd = 0;
+#define MEET(u_) ((meet[u_] >> 1) == mst ? (meet[u_] & 1) : ((meet[u_] = mst << 1 | sg_meet(sg + six[u_], sct[u_], g2, sct[v])) & 1))
+                    mst++;
                     for (j = from; j + wd <= nreg; j += step) {
                         double d = 0;
                         int bad = j <= 1 && j + wd > 1;
                         for (q = 0; q < wd && !bad; q++)
                             for (x = 0; x < nown[j + q] && !bad; x++) {
                                 int u = own[j + q][x];
-                                if (!sg_meet(sg + six[u], sct[u], g2, sct[v]))
+                                if (!MEET(u))
                                     continue;
                                 if (CANT(u))
                                     bad = 1;
@@ -1405,7 +1418,7 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
                     for (q = 0; q < wd; q++)
                         for (x = 0; x < nown[bp + q];) {
                             int u = own[bp + q][x], uw, z;
-                            if (!sg_meet(sg + six[u], sct[u], g2, sct[v])) {
+                            if (!MEET(u)) {
                                 x++;
                                 continue;
                             }
@@ -1454,6 +1467,7 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
 #undef CANT
 #undef PUSH
 #undef LST
+#undef MEET
         free(lst);
         for (i = 0; i < nreg; i++)
             free(own[i]);

@@ -1,6 +1,6 @@
 /* __mcuda_precompile on the card (mcudahw): a module made while the program runs (a JIT's) is compiled into the caches by
    parts, here both parts in this process, into an empty MCUDA_CACHE; the parts together take every kernel once, the cache
-   then holds them, and the launches run. Prints SKIP without a GPU. */
+   then holds them, __mcuda_load loads them, and the launches run. Prints SKIP without a GPU. */
 #include <cuda_runtime.h>
 #include <mcuda.h>
 #include <stdio.h>
@@ -53,6 +53,13 @@ int main(void)
     if (files(dir) < 2) {
         printf("FAIL the cache holds %d files\n", files(dir));
         return 1;
+    }
+    { /* __mcuda_load: both loaded ahead of their launches; a name the module lacks is not counted */
+        static const char *const names[3] = {"addone", "twice", "nothing"};
+        if ((a = __mcuda_load(&m, names, 3)) != 2) {
+            printf("FAIL __mcuda_load: %d loaded\n", a);
+            return 1;
+        }
     }
     for (a = 0; a < 64; a++)
         h[a] = (float)a;

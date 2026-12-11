@@ -1894,7 +1894,24 @@ int ss_schedule(struct sp_func *f, long *nstalled)
                 }
             }
         if (carry) settle(&c, tix, cstall, rus, ctls, mmaanti, !nobssy);
-        if (ctl && !carry) {
+        /* A branch back (a loop's): its target's instructions are placed already and wait for no barrier this one
+           holds, so those held are waited for here as at all control flow (below); but what is counted needs only
+           the time its readers there are away, as behind a forward branch, not all a result can need - the last
+           FFMA of an 8 by 8 loop waited 8 cycles in front of the branch (lat's thr_ffma), ptxas's none.
+           SASS_SCHED_NOBACKSETTLE */
+        else if (ctl && cstall && !nobar && in->cls >= 0 && !keep[j] && j >= rlo && j < rhi && (!strncmp(sass_classes[in->cls].name, "BRA_947", 7) || !strncmp(sass_classes[in->cls].name, "BRA_1547", 8)) &&
+                 f->v[j].tgt >= 0 && f->v[j].tgt < f->nextid && ixof[f->v[j].tgt] >= 0 && ixof[f->v[j].tgt] <= j && !getenv("SASS_SCHED_NOBACKSETTLE")) {
+            settle(&c, ixof[f->v[j].tgt], cstall, rus, ctls, mmaanti, !nobssy);
+            /* (and the code behind it, where it falls through, as at any branch: settle of it too) */
+            if (j + 1 < f->n) settle(&c, j + 1, cstall, rus, ctls, mmaanti, !nobssy);
+            for (i = 0; i < NSLOT; i++) {
+                struct pend *q = &c.pd[i];
+                if (q->told >= 0) want(&c, q->told, 0, q->oix);
+                if (q->rold >= 0) want(&c, q->rold, 0, q->roix);
+            }
+            ctl = 2; /* (closed: below) */
+        }
+        if (ctl == 1 && !carry) {
             /* control flow: everything on its way gets all the time a result can need */
             for (i = 0; i < NSLOT; i++) {
                 struct pend *q = &c.pd[i];

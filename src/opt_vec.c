@@ -9,6 +9,7 @@
    The copy always leaves at least one iteration to the original loop, which
    therefore still produces every value the code after the loop may use. */
 #include "ir.h"
+#include "../sass/remark.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -953,8 +954,11 @@ static int exact_liveouts(u32 l, const u32 *red_next, u32 nred)
 }
 
 static u32 missv; /* the instruction being looked at, for the report */
+static void vec_remark(const char *why);
 #define MISS(why) \
     do { \
+        if (!epi_pass && perf_remark_on()) \
+            vec_remark(why); \
         if (opt_vec_report && !epi_pass) { \
             fprintf(stderr, "%s: loop not vectorised: %s", f->name, why); \
             if (opt_vec_report > 1 && missv) \
@@ -965,6 +969,36 @@ static u32 missv; /* the instruction being looked at, for the report */
         } \
         return 0; \
     } while (0)
+
+/* -Rperf: the loop L was not vectorised, for the reason why: the remark, with what to change for it */
+static void vec_remark(const char *why)
+{
+    static const struct { const char *key, *fix; } fixes[] = {
+        {"calls a function", "make the callee static inline (small enough to go in line), or move the call out of the loop"},
+        {"-ffast-math", "-ffast-math or -fassociative-math (a float sum may then be added in another order), or sum into "
+                        "several partial sums yourself"},
+        {"carried from one iteration", "a value carried round the loop: only sums, products, maxima and minima are "
+                                       "vectorised; keep the dependence out of the loop body"},
+        {"does not move by one element", "a stride other than one element: iterate the contiguous index innermost, or "
+                                          "change the data layout (a structure of arrays)"},
+        {"may wrap", "a 32-bit index compared the way it could wrap: use a long / size_t index, or an int compared with <"},
+        {"bound changes", "keep the bound in a local variable before the loop (a store through a pointer may change it: "
+                          "restrict on the pointers says it does not)"},
+        {"different sizes", "elements of one width in the loop (convert outside the loop, or split it)"},
+        {"different widths", "elements of one width in the loop (convert outside the loop, or split it)"},
+        {"too many", "split the loop into two"},
+        {"sse4.1", "-msse4.1 (or -march=native)"},
+        {"AVX", "-mavx2 (or -march=native)"},
+        {"no vector form", "an operation the vector unit lacks (64-bit multiply, division): take it out of the loop"},
+        {0, "rewrite the loop as a plain counted loop over arrays"}};
+    char where[256];
+    int k;
+    for (k = 0; fixes[k].key && !strstr(why, fixes[k].key); k++)
+        ;
+    perf_loc(f, missv ? missv : f->blk[L].first, where);
+    perf_remark(f->name ? f->name : "-", "not-vectorized", -1, where, "the loop is not vectorised: %s; fix: %s", why,
+                fixes[k].fix);
+}
 
 static int try_loop(u32 l, u32 n0)
 {

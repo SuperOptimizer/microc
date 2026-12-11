@@ -369,6 +369,11 @@ extern int opt_size; /* prefer smaller code where it costs speed */
 extern int opt_fp_contract; /* -ffp-contract=fast: a * b + c is rounded once (arm64.c: fmadd) */
 extern int opt_no_jump_tables; /* -fno-jump-tables: a switch stays a tree of comparisons (arm64.c) */
 int inline_saved(u32 sym);
+/* remark_ir.c: -Rperf */
+void perf_ir_remarks(Func *f, Obj *o);
+void inline_note(u32 sym, const char *why); /* opt_inline.c: why sym's body is not kept for inlining */
+void perf_cycles(u32 n, u32 (*succ)(u32, u32, void *), void *ctx, u8 *in_cycle);
+void perf_loc(Func *f, u32 v, char *out); /* "file:line:col" of v (256 bytes), or "-" */
 u32 inline_grows(u32 sym);
 void inline_restore(Func *f, u32 sym);
 void inline_save(Func *f);
@@ -420,6 +425,9 @@ void ptx_constant(u32 sym); /* CUDA: sym is a __constant__ object (constant memo
 void ptx_gen(Func *f, Obj *o, int entry);
 extern u32 ptx_fact_sym, ptx_fact[7]; /* ptx.c: what every launch of that kernel has in common (see there) */
 extern u8 ptx_fact_mask;
+extern int opt_kernel;    /* ir.c: the function being optimised is a kernel (__global__), whose parameters point to global memory */
+int ptx_is_shared(u32 sym); /* ptx.c: sym is a __shared__ object */
+extern u32 opt_ntid;     /* ir.c: the threads of the block at most of the kernel being optimised (launch_bounds), 0: unknown */
 extern u32 ptx_maxntid; /* of the kernel ptx_gen is about to write: the threads of a block at most, 0: not stated */
 extern u32 ptx_maxnreg; /* and its register budget a thread (.maxnreg), 0: none */
 extern u32 ptx_cluster; /* and its thread-block cluster (x | y << 8 | z << 16), 0: none */

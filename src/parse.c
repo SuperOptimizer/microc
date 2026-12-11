@@ -1859,6 +1859,9 @@ static void cx_exact(const Expr *e, Type *to, u32 loc)
 static u32 *cx_sgn, cx_nsgn, cx_capsgn;
 static int cx_fn_parse, cx_pass, cx_required, cx_quiet;
 static int cx_dead; /* an operand that is never evaluated is being read: the other arm of "1 ? x : y", the right of "0 && x" */
+static int ub_on(int bit);
+static void ub_check(int bit, u32 bad, int kind, int tcode, Type *t, u64 extra, u32 a, u32 b, u32 loc);
+static void ub_fcast(u32 v, Type *from, Type *to, u32 loc);
 static u32 cx_last_call;
 
 static void cx_signed(u32 v)
@@ -1932,6 +1935,8 @@ static void rvalue(Expr *e)
     if (!e->bitwidth && cx_load(e, t))
         return;
     e->v = load_val(t, e->v);
+    if (t->kind == TY_BOOL && !e->bitwidth && ub_on(SAN_BOOL))
+        ub_check(SAN_BOOL, ir_ins(F, OP_UGT, IT_I32, e->v, ir_const(F, IT_I32, 1)), 'L', 'u', ty_bool, 0, e->v, 0, tok.loc);
     e->ty = unqual(t);
     if (e->bitwidth) {
         int w = e->bitwidth;
@@ -2032,6 +2037,8 @@ static void convert(Expr *e, Type *to)
         return;
     }
     if (type_is_float(from)) {
+        if (opt_san & SAN_FCAST)
+            ub_fcast(e->v, from, to, tok.loc);
         e->v = ir_ins(F, type_is_unsigned(to) ? OP_FTOUI : OP_FTOSI, ti, e->v, 0);
     } else if (fi == IT_I32 && ti == IT_I64) {
         if (from->kind == TY_INT && !type_is_unsigned(from) && opt_arch == ARCH_X64 && !cur_fn_dev && !opt_dev_parse && !opt_cuda &&
@@ -2347,6 +2354,341 @@ static void ptr_conv(const Expr *e, Type *to, u32 loc, const char *what)
     warn_at(loc, "%s: incompatible pointer types (the pointers point to different types)", what);
 }
 
+/* ---- -fsanitize=undefined ----
+   Each check is a branch on the fault to a block of its own that reports it and comes back (or traps, or does not
+   come back: -fsanitize-trap=, -fno-sanitize-recover=). The report is a call of libc/src/ubsan.c's
+   __mcc_ubsan (site, a, b), site a constant string made here: the kind of fault, how to print the values, the type,
+   a number (an alignment), and FILE:LINE:COLUMN; a and b are the values involved. Host code only. */
+static u32 string_sym(const u8 *data, size_t len);
+static int ub_amp;     /* the operand of unary & is being read: there a[n] (one past the end) and *p are no access */
+static u32 ub_flex_v;  /* the address member () made last for the last member of a record: an array there may be flexible */
+
+static int ub_on(int bit)
+{
+    return (opt_san & bit) && F && F->cur && F != const_func && !cx_fn_parse && !cur_fn_dev && !opt_dev_parse;
+}
+
+static void ub_tyname(Buf *b, Type *t, int depth)
+{
+    static const char *const names[] = {"void", "_Bool", "char", "signed char", "unsigned char", "short",
+                                        "unsigned short", "int", "unsigned int", "long", "unsigned long", "long long",
+                                        "unsigned long long", "__int128", "unsigned __int128", "__bf16", "_Float16",
+                                        "float", "double", "long double"};
+    char num[32];
+    if (depth > 6) {
+        buf_put(b, "...", 3);
+    } else if (t->kind <= TY_LDOUBLE) {
+        if (t->quals & Q_CONST)
+            buf_put(b, "const ", 6);
+        buf_put(b, names[t->kind], strlen(names[t->kind]));
+    } else if (t->kind == TY_PTR) {
+        ub_tyname(b, t->base, depth + 1);
+        buf_put(b, " *", 2);
+    } else if (t->kind == TY_ARRAY) {
+        ub_tyname(b, t->base, depth + 1);
+        sprintf(num, "[%lu]", (unsigned long)t->len);
+        buf_put(b, num, strlen(num));
+    } else if (t->kind == TY_STRUCT || t->kind == TY_UNION) {
+        u32 tag = t->tag ? t->tag : t->canon ? t->canon->tag : 0;
+        buf_put(b, t->kind == TY_STRUCT ? "struct " : "union ", t->kind == TY_STRUCT ? 7 : 6);
+        if (tag)
+            buf_put(b, intern_str(tag), strlen(intern_str(tag)));
+        else
+            buf_put(b, "(unnamed)", 9);
+    } else if (t->kind == TY_FUNC) {
+        buf_put(b, "function", 8);
+    } else {
+        buf_put(b, "?", 1);
+    }
+}
+
+/* how the run time prints a value of type t: i u (32 bits) l m (64), p pointer, f d floating, b _Bool */
+static int ub_tcode(Type *t)
+{
+    if (!t)
+        return 'l';
+    if (t->kind == TY_FLOAT)
+        return 'f';
+    if (type_is_float(t))
+        return 'd';
+    if (t->kind == TY_PTR)
+        return 'p';
+    if (t->kind == TY_BOOL)
+        return 'b';
+    if (!type_is_int(t))
+        return 'l';
+    if (type_ir(t) == IT_I64)
+        return type_is_unsigned(t) ? 'm' : 'l';
+    return type_is_unsigned(t) ? 'u' : 'i';
+}
+
+static u32 ub_site(int kind, int tcode, Type *t, u64 extra, u32 loc)
+{
+    Buf m;
+    char num[48];
+    const char *file = "?";
+    u32 line = 0, col = 0, s;
+    memset(&m, 0, sizeof m);
+    buf_u8(&m, (u32)kind);
+    buf_u8(&m, (u32)tcode);
+    if (t)
+        ub_tyname(&m, t, 0);
+    buf_u8(&m, 0);
+    sprintf(num, "%lu", (unsigned long)extra);
+    buf_put(&m, num, strlen(num) + 1);
+    loc_line(loc, &file, &line, &col); /* (loc_decode counts the lines anew each time: slow, with a check at every + and *) */
+    buf_put(&m, file, strlen(file));
+    sprintf(num, ":%lu:%lu", (unsigned long)line, (unsigned long)col);
+    buf_put(&m, num, strlen(num) + 1);
+    s = string_sym(m.p, m.len);
+    free(m.p);
+    return ir_addr(F, s, 0);
+}
+
+static u32 ub_fn(const char *name, int fp, int trap)
+{
+    u32 id = intern_cstr(name);
+    Sym *s;
+    names_reserve(id);
+    s = gsyms[id];
+    if (!s) {
+        Type **ps = (Type **)arena_alloc(&A, 3 * sizeof(Type *));
+        ps[0] = type_ptr(ty_char);
+        ps[1] = fp ? ty_double : ty_long;
+        ps[2] = ty_long;
+        s = new_sym(id, SK_VAR, type_func(ty_void, ps, 0, fp ? 2 : 3, 0, 0));
+        gsyms[id] = s;
+    }
+    if (trap)
+        O->syms[sym_obj(s)].trap = 1; /* the call is a ud2 (x64.c, arm64.c) */
+    return ir_addr(F, sym_obj(s), 0);
+}
+
+/* v (of type t) as the 64-bit argument of a report */
+static u32 ub_arg(u32 v, Type *t, int fp)
+{
+    if (fp) {
+        if (!v)
+            return ir_fconst(F, IT_F64, 0.0);
+        return F->ins[v].ty == IT_F32 ? ir_ins(F, OP_FEXT, IT_F64, v, 0) : v;
+    }
+    if (!v)
+        return ir_const(F, IT_I64, 0);
+    if (F->ins[v].ty == IT_I32)
+        return ir_ins(F, t && type_is_unsigned(t) ? OP_ZEXT32 : OP_SEXT32, IT_I64, v, 0);
+    return v;
+}
+
+/* the check: where bad is not 0, the fault kind of type t (named in the report) with the values a and b; tcode: how
+   a and b are printed (0: as t) */
+static void ub_check(int bit, u32 bad, int kind, int tcode, Type *t, u64 extra, u32 a, u32 b, u32 loc)
+{
+    u32 fail, cont, args[3];
+    u64 c;
+    int fp;
+    if (!F->cur || (ir_is_const(F, bad, &c) && !c))
+        return;
+    if (!tcode)
+        tcode = ub_tcode(t);
+    fp = tcode == 'f' || tcode == 'd';
+    fail = ir_new_block(F);
+    cont = ir_new_block(F);
+    ir_br(F, bad, fail, cont);
+    F->cur = fail;
+    if (opt_san_trap & bit) {
+        ir_call(F, IT_VOID, ub_fn("__mcc_ubsan_trap", 0, 1), args, 0, 0xffffffffU, 0);
+    } else {
+        int abort_ = (opt_san_norecover & bit) != 0;
+        args[0] = ub_site(kind, tcode, t, extra, loc);
+        args[1] = ub_arg(a, t, fp);
+        args[2] = ub_arg(b, t, 0);
+        ir_call(F, IT_VOID, ub_fn(fp ? (abort_ ? "__mcc_ubsan_fabort" : "__mcc_ubsan_f")
+                                     : (abort_ ? "__mcc_ubsan_abort" : "__mcc_ubsan"), fp, 0),
+                args, fp ? 2 : 3, 0xffffffffU, 0);
+    }
+    ir_jmp(F, cont);
+    F->cur = cont;
+}
+
+#define UB_I(op, ty, a, b) ir_ins(F, op, ty, a, b)
+
+/* a signed sum, difference or product r = a op b (irop) of type t: did it wrap? */
+static void ub_arith(int irop, Type *t, u32 a, u32 b, u32 r, u32 loc)
+{
+    int it = type_ir(t);
+    u32 bad, zero = ir_const(F, it, 0);
+    if (!ub_on(SAN_SIGNED) || !type_is_int(t) || type_is_unsigned(t) || t->kind < TY_INT || type_is_128(t))
+        return;
+    if (irop == OP_ADD)
+        bad = UB_I(OP_SLT, IT_I32, UB_I(OP_AND, it, UB_I(OP_XOR, it, a, r), UB_I(OP_XOR, it, b, r)), zero);
+    else if (irop == OP_SUB)
+        bad = UB_I(OP_SLT, IT_I32, UB_I(OP_AND, it, UB_I(OP_XOR, it, a, b), UB_I(OP_XOR, it, a, r)), zero);
+    else if (irop == OP_MUL && it == IT_I32) {
+        u32 p = UB_I(OP_MUL, IT_I64, UB_I(OP_SEXT32, IT_I64, a, 0), UB_I(OP_SEXT32, IT_I64, b, 0));
+        bad = UB_I(OP_NE, IT_I32, UB_I(OP_SEXT32, IT_I64, UB_I(OP_TRUNC, IT_I32, p, 0), 0), p);
+    } else if (irop == OP_MUL) {
+        u32 hi = UB_I(OP_SMULH, IT_I64, a, b);
+        bad = UB_I(OP_NE, IT_I32, hi, UB_I(OP_SAR, IT_I64, UB_I(OP_MUL, IT_I64, a, b), ir_const(F, IT_I64, 63)));
+    } else
+        return;
+    ub_check(SAN_SIGNED, bad, irop == OP_ADD ? '+' : irop == OP_SUB ? '-' : '*', 0, t, 0, a, b, loc);
+}
+
+/* before a / b or a % b of type t: the divisor to divide by (where a report goes on, a faulty one is replaced by 1, so
+   that the program does not die of the division it was told of) */
+static u32 ub_select(int it, u32 c, u32 a, u32 b)
+{
+    u32 v = ir_raw(F, OP_SELECT, it, c, a);
+    F->ins[v].c = b;
+    ir_append(F, F->cur, v);
+    return v;
+}
+
+static u32 ub_div(Type *t, u32 a, u32 b, u32 loc)
+{
+    int it;
+    u32 bad;
+    if (!type_is_int(t) || type_is_128(t))
+        return b;
+    it = type_ir(t);
+    if (ub_on(SAN_DIVZERO)) {
+        bad = UB_I(OP_EQ, IT_I32, b, ir_const(F, it, 0));
+        ub_check(SAN_DIVZERO, bad, 'z', 0, t, 0, a, b, loc);
+        if (!(opt_san_trap & SAN_DIVZERO) && !(opt_san_norecover & SAN_DIVZERO) && F->cur)
+            b = ub_select(it, bad, ir_const(F, it, 1), b);
+    }
+    if (ub_on(SAN_SIGNED) && !type_is_unsigned(t) && t->kind >= TY_INT) {
+        bad = UB_I(OP_AND, IT_I32,
+                   UB_I(OP_EQ, IT_I32, a, ir_const(F, it, it == IT_I64 ? 0x8000000000000000UL : 0xffffffff80000000UL)),
+                   UB_I(OP_EQ, IT_I32, b, ir_const(F, it, ~(u64)0)));
+        ub_check(SAN_SIGNED, bad, '/', 0, t, 0, a, b, loc);
+        if (!(opt_san_trap & SAN_SIGNED) && !(opt_san_norecover & SAN_SIGNED) && F->cur)
+            b = ub_select(it, bad, ir_const(F, it, 1), b);
+    }
+    return b;
+}
+
+/* a << b, a >> b of the (promoted) type t, b already of the same width */
+static void ub_shift(int shl, Type *t, u32 a, u32 b, u32 loc)
+{
+    int it = type_ir(t), w = it == IT_I64 ? 64 : 32;
+    if (!type_is_int(t) || type_is_128(t))
+        return;
+    if (ub_on(SAN_SHIFT_EXP))
+        ub_check(SAN_SHIFT_EXP, UB_I(OP_UGE, IT_I32, b, ir_const(F, it, (u64)w)), '<', 0, t, 0, a, b, loc);
+    if (shl && ub_on(SAN_SHIFT_BASE) && !type_is_unsigned(t)) {
+        /* the bits from w - 1 - b up (the sign and what is shifted into it) must all be 0 */
+        u32 k = UB_I(OP_AND, it, UB_I(OP_SUB, it, ir_const(F, it, (u64)(w - 1)), b), ir_const(F, it, (u64)(w - 1)));
+        u32 bad = UB_I(OP_AND, IT_I32, UB_I(OP_ULT, IT_I32, b, ir_const(F, it, (u64)w)),
+                       UB_I(OP_NE, IT_I32, UB_I(OP_SHR, it, a, k), ir_const(F, it, 0)));
+        ub_check(SAN_SHIFT_BASE, bad, 'b', 0, t, 0, a, b, loc);
+    }
+}
+
+static void ub_neg(Type *t, u32 a, u32 loc)
+{
+    int it = type_ir(t);
+    if (!ub_on(SAN_SIGNED) || !type_is_int(t) || type_is_unsigned(t) || t->kind < TY_INT || type_is_128(t))
+        return;
+    ub_check(SAN_SIGNED, UB_I(OP_EQ, IT_I32, a, ir_const(F, it, it == IT_I64 ? 0x8000000000000000UL : 0xffffffff80000000UL)),
+             'n', 0, t, 0, a, 0, loc);
+}
+
+/* the two checks as one branch where they end alike (fewer blocks: the register allocator's time grows with them) */
+static int ub_alike(int b1, int b2)
+{
+    return !(opt_san_trap & b1) == !(opt_san_trap & b2) && !(opt_san_norecover & b1) == !(opt_san_norecover & b2);
+}
+
+/* p is about to be used to reach an object of type t (kind 'N': *p or p[i], 'M': p->m). Null and misaligned are one
+   check where they can be: the run time tells them apart by p */
+static void ub_deref(u32 p, Type *t, int kind, u32 loc)
+{
+    u32 al = 0, isnull = 0, mis = 0;
+    if (t->kind == TY_FUNC || t->kind == TY_VOID)
+        return;
+    if (ub_on(SAN_NULL))
+        isnull = UB_I(OP_EQ, IT_I32, p, ir_const(F, IT_I64, 0));
+    if (ub_on(SAN_ALIGN) && type_complete(t) && (al = (u32)type_align(t)) > 1)
+        mis = UB_I(OP_NE, IT_I32, UB_I(OP_AND, IT_I64, p, ir_const(F, IT_I64, al - 1)), ir_const(F, IT_I64, 0));
+    if (isnull && mis && ub_alike(SAN_NULL, SAN_ALIGN)) {
+        ub_check(SAN_NULL, UB_I(OP_OR, IT_I32, isnull, mis), kind, 'p', t, al, p, 0, loc);
+        return;
+    }
+    if (isnull)
+        ub_check(SAN_NULL, isnull, kind, 'p', t, al, p, 0, loc);
+    if (mis)
+        ub_check(SAN_ALIGN, mis, kind, 'p', t, al, p, 0, loc);
+}
+
+/* r = p + off (bytes, signed): did it wrap, or move a null pointer? (one check: the run time sees which by p) */
+static void ub_ptradd(u32 p, u32 off, u32 r, u32 loc)
+{
+    u32 bad;
+    if (!ub_on(SAN_PTROVF))
+        return;
+    bad = UB_I(OP_AND, IT_I32, UB_I(OP_NE, IT_I32, r, p),
+               UB_I(OP_OR, IT_I32, UB_I(OP_EQ, IT_I32, p, ir_const(F, IT_I64, 0)),
+                    UB_I(OP_XOR, IT_I32, UB_I(OP_ULT, IT_I32, r, p), UB_I(OP_SLT, IT_I32, off, ir_const(F, IT_I64, 0)))));
+    ub_check(SAN_PTROVF, bad, 'P', 'p', 0, 0, p, r, loc);
+}
+
+/* a floating value v of type from converted to the integer type to: is it in range? */
+static void ub_fcast(u32 v, Type *from, Type *to, u32 loc)
+{
+    u32 x, ok;
+    int bits;
+    double lo, hi;
+    if (!ub_on(SAN_FCAST) || to->kind == TY_BOOL || !type_is_int(to) || type_is_128(to))
+        return;
+    bits = (int)type_size(to) * 8;
+    x = F->ins[v].ty == IT_F32 ? ir_ins(F, OP_FEXT, IT_F64, v, 0) : v;
+    if (type_is_unsigned(to)) {
+        lo = -1.0;
+        hi = bits == 64 ? 18446744073709551616.0 : (double)(1UL << bits);
+        ok = UB_I(OP_FGT, IT_I32, x, ir_fconst(F, IT_F64, lo));
+    } else {
+        lo = bits == 64 ? -9223372036854775808.0 : -(double)(1UL << (bits - 1));
+        hi = bits == 64 ? 9223372036854775808.0 : (double)(1UL << (bits - 1));
+        ok = bits == 64 ? UB_I(OP_FGE, IT_I32, x, ir_fconst(F, IT_F64, lo))
+                        : UB_I(OP_FGT, IT_I32, x, ir_fconst(F, IT_F64, lo - 1.0));
+    }
+    ok = UB_I(OP_AND, IT_I32, ok, UB_I(OP_FLT, IT_I32, x, ir_fconst(F, IT_F64, hi)));
+    ub_check(SAN_FCAST, UB_I(OP_EQ, IT_I32, ok, ir_const(F, IT_I32, 0)), 'F', from->kind == TY_FLOAT ? 'f' : 'd', to, 0, x, 0,
+             loc);
+}
+
+/* the token after an operand: is it a postfix operator that goes on with it? */
+static int ub_postfix_end(void)
+{
+    switch (tok.kind) {
+    case T_LBRACK: case T_DOT: case T_ARROW: case T_LPAREN: case T_INC: case T_DEC:
+        return 0;
+    }
+    return 1;
+}
+
+/* e[idx], e the pointer (rvalue) an array aty (or a pointer) gave; flex: the array is the last member of a record
+   (with -fstrict-flex-arrays=0, gcc's and clang's default, any such array may be a flexible one); amp: the operand of
+   unary & (&a[n] is the end of a: no fault) */
+static void ub_subscript(Expr *e, Type *aty, Expr *idx, int flex, int amp, u32 loc)
+{
+    int end = amp && ub_postfix_end();
+    if (e->ty->kind != TY_PTR || !type_is_int(idx->ty) || type_is_128(idx->ty))
+        return;
+    if (aty->kind == TY_ARRAY) {
+        Expr ix = *idx;
+        int uns = type_is_unsigned(idx->ty);
+        if (!ub_on(SAN_BOUNDS) || flex || !aty->len || aty->vslot)
+            return;
+        convert(&ix, uns ? ty_ulong : ty_long);
+        ub_check(SAN_BOUNDS, ir_ins(F, end ? OP_UGT : OP_UGE, IT_I32, ix.v, ir_const(F, IT_I64, aty->len)), 'B',
+                 uns ? 'm' : 'l', aty, 0, ix.v, 0, loc);
+    } else if (aty->kind == TY_PTR && !end) {
+        ub_deref(e->v, aty->base, 'N', loc);
+    }
+}
+
 /* lhs = rhs; leaves the assigned value in *lhs as an rvalue. */
 static void binop(int op, Expr *l, Expr *r, u32 loc);
 static void cx_binop(int op, Expr *l, Expr *r, u32 loc);
@@ -2600,7 +2942,12 @@ static void binop(int op, Expr *l, Expr *r, u32 loc)
             }
             convert(r, ty_long);
             r->v = ir_ins(F, OP_MUL, IT_I64, r->v, vsize ? vsize : ir_const(F, IT_I64, size));
-            l->v = ir_ins(F, op == T_PLUS ? OP_ADD : OP_SUB, IT_I64, l->v, r->v);
+            {
+                u32 p0 = l->v;
+                l->v = ir_ins(F, op == T_PLUS ? OP_ADD : OP_SUB, IT_I64, l->v, r->v);
+                if (ub_on(SAN_PTROVF))
+                    ub_ptradd(p0, op == T_PLUS ? r->v : ir_ins(F, OP_NEG, IT_I64, r->v, 0), l->v, loc);
+            }
             return;
         }
     }
@@ -2610,6 +2957,8 @@ static void binop(int op, Expr *l, Expr *r, u32 loc)
         convert(l, type_promote(l->ty));
         convert(r, type_ir(l->ty) == IT_I64 ? ty_long : ty_int);
         it = type_ir(l->ty);
+        if (opt_san & (SAN_SHIFT_EXP | SAN_SHIFT_BASE))
+            ub_shift(op == T_SHL, l->ty, l->v, r->v, loc);
         l->v = ir_ins(F, op == T_SHL ? OP_SHL : type_is_unsigned(l->ty) ? OP_SHR : OP_SAR, it, l->v, r->v);
         return;
     }
@@ -2685,8 +3034,15 @@ static void binop(int op, Expr *l, Expr *r, u32 loc)
             u32 la = l->v, rb = r->v;
             Ins *ni;
             u64 c1, c2;
-            u32 nins0 = F->nins;
+            u32 nins0;
+            if (opt_san && (irop == OP_SDIV || irop == OP_UDIV || irop == OP_SREM || irop == OP_UREM))
+                rb = r->v = ub_div(t, l->v, r->v, loc);
+            if (irop == OP_FDIV && ub_on(SAN_FDIVZERO))
+                ub_check(SAN_FDIVZERO, ir_ins(F, OP_FEQ, IT_I32, r->v, ir_fconst(F, it, 0.0)), 'D', 0, t, 0, l->v, 0, loc);
+            nins0 = F->nins;
             l->v = ir_ins(F, irop, it, l->v, r->v);
+            if (opt_san & SAN_SIGNED)
+                ub_arith(irop, t, la, rb, l->v, loc);
             ni = &F->ins[l->v];
             if (cx_fn_parse && l->v >= nins0 && ni->blk && (irop == OP_ADD || irop == OP_SUB || irop == OP_MUL) &&
                 type_is_int(t) && !type_is_unsigned(t) && t->kind != TY_BOOL && !type_is_128(t))
@@ -3228,7 +3584,8 @@ typedef struct StrLit {
 static StrLit *strlits; /* literals of this translation unit, hashed: equal ones share storage */
 static u32 nstrlits, cap_strlits;
 
-static u32 string_sym(const u8 *data, size_t len)
+/* a constant of len bytes, aligned to align (a wide string: its element's size), shared with an equal one */
+static u32 string_sym_al(const u8 *data, size_t len, u32 align)
 {
     u32 h = HASH_INIT, k, mask;
     u64 off;
@@ -3254,10 +3611,10 @@ static u32 string_sym(const u8 *data, size_t len)
     mask = cap_strlits - 1;
     for (k = h & mask; strlits[k].sym; k = (k + 1) & mask) {
         e = &strlits[k];
-        if (e->hash == h && e->len == len && memcmp(O->sec[SEC_CONST].p + e->off, data, len) == 0)
+        if (e->hash == h && e->len == len && e->off % align == 0 && memcmp(O->sec[SEC_CONST].p + e->off, data, len) == 0)
             return e->sym - 1;
     }
-    off = obj_reserve(O, SEC_CONST, len, 1);
+    off = obj_reserve(O, SEC_CONST, len, align);
     buf_put(&O->sec[SEC_CONST], data, len);
     e = &strlits[k];
     e->hash = h;
@@ -3267,6 +3624,11 @@ static u32 string_sym(const u8 *data, size_t len)
     O->syms[e->sym - 1].dsize = len;
     nstrlits++;
     return e->sym - 1;
+}
+
+static u32 string_sym(const u8 *data, size_t len)
+{
+    return string_sym_al(data, len, 1);
 }
 
 /* The byte at an offset in a string literal, so that "abc"[1] is a constant. */
@@ -5397,6 +5759,8 @@ static void member(Expr *e, int arrow)
         rvalue(e);
         if (e->ty->kind != TY_PTR)
             error_at(tok.loc, "'->' applied to a non-pointer");
+        if (opt_san & (SAN_NULL | SAN_ALIGN))
+            ub_deref(e->v, e->ty->base, 'M', tok.loc);
         e->ty = e->ty->base;
         e->lval = 1;
     }
@@ -5416,6 +5780,8 @@ static void member(Expr *e, int arrow)
     if ((e->ty->quals & Q_PUN) || member_puns(e->ty, f->name) > 0)
         t = type_pun(t); /* what is read and written through a union may be read and written as another type too */
     e->v = ir_ins(F, OP_ADD, IT_I64, e->v, ir_const(F, IT_I64, off));
+    if (opt_san && !f->next)
+        ub_flex_v = e->v;
     e->ty = t;
     e->lval = 1;
     e->bitoff = f->bitoff;
@@ -6262,7 +6628,7 @@ static u32 vec_const32(const i32 *lane, u32 n)
     memset(b, 0, sizeof b);
     for (k = 0; k < n; k++)
         put_u32le(b + 4 * k, (u32)lane[k]);
-    return ir_load(F, n == 8 ? IT_V256 : IT_V128, n == 8 ? M_V256 : M_V128, ir_addr(F, string_sym(b, 4 * n), 0));
+    return ir_load(F, n == 8 ? IT_V256 : IT_V128, n == 8 ? M_V256 : M_V128, ir_addr(F, string_sym_al(b, 4 * n, 4 * n), 0));
 }
 
 /* __builtin_shufflevector of vectors that are registers, lanes of 4 or 8 bytes, as many as there are: vpermd
@@ -6928,6 +7294,10 @@ static int builtin(Expr *e)
                 ir_jmp(F, after);
                 F->cur = after;
             }
+            if (ub_on(SAN_UNREACH)) {
+                ub_check(SAN_UNREACH, ir_const(F, IT_I32, 1), 'U', 0, 0, 0, 0, 0, loc);
+                on = 0; /* (nothing is concluded from a point the program is checked not to reach) */
+            }
             if (on && F->cur)
                 ir_append(F, F->cur, (ir_assumes = 1, ir_raw)(F, OP_ASSUME, IT_VOID, ir_const(F, IT_I32, 0), 0));
         } else if (!F->cur || F == const_func) {
@@ -7045,6 +7415,8 @@ static int builtin(Expr *e)
             it = wide ? IT_I64 : IT_I32;
             convert(&a, at);
             op = k == 0 ? OP_CLZ : k == 3 ? OP_POPCNT : k == 4 ? OP_BSWAP : OP_CTZ;
+            if (k <= 1 && !has_zero && ub_on(SAN_BUILTIN))
+                ub_check(SAN_BUILTIN, ir_ins(F, OP_EQ, IT_I32, a.v, ir_const(F, it, 0)), 'C', 0, at, (u64)k, a.v, 0, loc);
             if (k == 3 && F->ins[a.v].op != OP_CONST && !(opt_arch == ARCH_X64 && opt_x64_popcnt && !cur_fn_dev && !opt_cuda)) {
                 /* no instruction counts bits in a general register (x86-64 with -mpopcnt has one: OP_POPCNT stays) */
                 u64 m1 = 0x5555555555555555UL, m2 = 0x3333333333333333UL, m4 = 0x0f0f0f0f0f0f0f0fUL;
@@ -8895,7 +9267,7 @@ static void primary(Expr *e)
         k = string_literal(&b);
         set_expr(e, type_array(k == 1 ? ty_int : k == 2 ? ty_ushort : k == 3 ? ty_uint : ty_char,
                                k == 1 || k == 3 ? b.len / 4 : k == 2 ? b.len / 2 : b.len, 1),
-                 ir_addr(F, string_sym(b.p, b.len), 0), 1);
+                 ir_addr(F, string_sym_al(b.p, b.len, k == 1 || k == 3 ? 4 : k == 2 ? 2 : 1), 0), 1);
         buf_free(&b);
         return;
     }
@@ -9180,8 +9552,10 @@ static void postfix_ops(Expr *e)
             break;
         case T_LBRACK: {
             Expr idx;
-            int saved_stop = launch_stop;
+            int saved_stop = launch_stop, amp = ub_amp;
             Type *aty = e->ty; /* (an array: its extent goes on the address, see below) */
+            u32 flex = opt_san && e->v && e->v == ub_flex_v;
+            ub_amp = 0;
             next();
             rvalue(e);
             launch_stop = 0;
@@ -9189,6 +9563,9 @@ static void postfix_ops(Expr *e)
             launch_stop = saved_stop;
             rvalue(&idx);
             expect(T_RBRACK);
+            if (opt_san & (SAN_BOUNDS | SAN_NULL | SAN_ALIGN))
+                ub_subscript(e, aty, &idx, flex, amp, loc);
+            ub_amp = amp;
             if (VK(e->ty) == 1) {
                 e->ty = type_ptr(e->ty->canon->base); /* the elements, as an array */
                 e->lval = 0;
@@ -9221,6 +9598,7 @@ static void postfix_ops(Expr *e)
             break;
         }
         case T_LPAREN:
+            ub_amp = 0;
             next();
             if (opt_cxx && LAM(e->ty)) {
                 Expr av[32];
@@ -9337,7 +9715,9 @@ static void unary(Expr *e)
         }
         reg_addr_v = 0;
         in_addrof++;
+        ub_amp = 1;
         cast_expr(e);
+        ub_amp = 0;
         in_addrof--;
         cv_lvalue = 0;
         if (e->ty->kind == TY_FUNC) {
@@ -9351,15 +9731,20 @@ static void unary(Expr *e)
         e->ty = type_ptr(e->ty);
         e->lval = 0;
         return;
-    case T_STAR:
+    case T_STAR: {
+        int amp = ub_amp;
+        ub_amp = 0;
         next();
         cast_expr(e);
         rvalue(e);
         if (e->ty->kind != TY_PTR)
             error_at(loc, "indirection requires a pointer");
+        if ((opt_san & (SAN_NULL | SAN_ALIGN)) && !(amp && ub_postfix_end()))
+            ub_deref(e->v, e->ty->base, 'N', loc);
         e->ty = e->ty->base;
         e->lval = e->ty->kind != TY_FUNC;
         return;
+    }
     case T_PLUS:
     case T_MINUS:
     case T_TILDE: {
@@ -9393,7 +9778,10 @@ static void unary(Expr *e)
         }
         it = type_ir(e->ty);
         if (op == T_MINUS) {
-            u32 nins0 = F->nins;
+            u32 nins0;
+            if (opt_san & SAN_SIGNED)
+                ub_neg(e->ty, e->v, loc);
+            nins0 = F->nins;
             e->v = ir_ins(F, type_is_float(e->ty) ? OP_FNEG : OP_NEG, it, e->v, 0);
             if (cx_fn_parse && e->v >= nins0 && F->ins[e->v].blk && type_is_int(e->ty) && !type_is_unsigned(e->ty))
                 cx_signed(e->v);
@@ -10876,6 +11264,12 @@ static i64 array_len(u32 *vla)
         error_at(loc, "integer constant expression required");
     if (ir_is_const(F, e.v, &v))
         return (i64)v;
+    if (ub_on(SAN_VLA)) {
+        Expr l = e;
+        convert(&l, type_is_unsigned(e.ty) ? ty_ulong : ty_long);
+        ub_check(SAN_VLA, ir_ins(F, type_is_unsigned(e.ty) ? OP_EQ : OP_SLE, IT_I32, l.v, ir_const(F, IT_I64, 0)), 'V',
+                 type_is_unsigned(e.ty) ? 'm' : 'l', e.ty, 0, l.v, 0, loc);
+    }
     convert(&e, ty_ulong);
     *vla = e.v;
     return 0;
@@ -14939,9 +15333,13 @@ static void ptx_one(u32 sym, int entry)
     memcpy(ptx_fact, lazy[sym].fact_grid, 3 * sizeof(u32));
     memcpy(ptx_fact + 3, lazy[sym].fact_block, 3 * sizeof(u32));
     ptx_fact[6] = lazy[sym].fact_shared;
+    opt_ntid = entry ? lazy[sym].maxntid & 0xffff : 0; /* (ir.c's umax_of: threadIdx below it while this kernel is optimised) */
+    opt_kernel = entry;
     func_realise(fn_func, sym);
     func_unstash(fn_func, sym);
     opt_finish(fn_func);
+    opt_ntid = 0;
+    opt_kernel = 0;
     ptx_maxntid = entry ? lazy[sym].maxntid : 0;
     ptx_cluster = entry ? lazy[sym].cluster : 0;
     ptx_maxnreg = entry ? lazy[sym].maxnreg : 0;

@@ -81,6 +81,55 @@ In CUDA device code `-g` writes `.file` / `.loc` into the PTX, and mcudahw then 
 for line information (compute-sanitizer, cuda-gdb). Without `-g` the output is byte-identical. mcc's own
 ELF linker keeps the `.debug_*` sections after the image.
 
+## Sanitizers
+
+    mcc -fsanitize=undefined prog.c          # checks that report and go on: FILE:LINE:COL: runtime error: ...
+    mcc -fsanitize=undefined -fsanitize-trap=undefined prog.c   # each failed check is a ud2: no run time at all
+    mcc -fsanitize=undefined -fno-sanitize-recover=all prog.c   # the first report ends the program (status 1)
+    mcc -fsanitize=shift,null -fno-sanitize=null prog.c         # single checks by name, clang's names
+
+`-fsanitize=undefined` (host code, tested on x86-64 Linux; device code is not checked) checks: `signed-integer-overflow` (`+ - *` and
+unary `-` of signed int and long, `INT_MIN / -1`), `integer-divide-by-zero`, `shift-exponent` and `shift-base`
+(`shift`), `null` and `alignment` (`*p`, `p->m`, `p[i]`; `&*p` and `&p[i]` are not accesses), `bounds` (`a[i]` of an
+array of known length; `&a[n]` is allowed; a trailing member array is taken for a flexible one, as gcc and clang do
+by default; not variable length arrays), `pointer-overflow` (`p + n` that wraps, or a nonzero offset on a null
+pointer), `vla-bound`, `float-cast-overflow`, `bool` (a `_Bool` read that is neither 0 nor 1), `builtin`
+(`__builtin_clz` / `ctz` of 0), `unreachable`. `float-divide-by-zero` is there, outside the group, as in clang.
+`return` and `enum` (C++ only in clang and gcc), `function`, `vptr`, `object-size`, `nonnull-attribute` and
+`returns-nonnull-attribute` are taken and check nothing. The parser puts each check in as it reads the code, a branch
+to a block of its own, so the optimiser treats it as any other code; a signed sum is not assumed not to wrap (as
+`-fwrapv`) while its overflow is checked. A report is clang's text, once for each place (libc/src/ubsan.c, in the C
+library and in `glibc/lib/libmcc.a`, so `-mglibc` works too); a division whose fault was reported goes on with the
+divisor 1 instead of dying of it. `-fno-sanitize-recover[=...]`, `-fsanitize-recover[=...]`, `-fsanitize-trap[=...]`,
+`-fno-sanitize-trap[=...]`, `-fsanitize-undefined-trap-on-error` are clang's; `unreachable` never recovers.
+`UBSAN_OPTIONS=halt_on_error=1` ends the program at the first report, `MCC_UBSAN_LOG=PATH` appends them to PATH.
+Cost, mcc compiling its own source: built with all of `undefined` it runs 2.1 times as long, and takes 3.7 times
+as long to build. `tests/ubsan.sh` (in `make test`). Compiling tests/c with it found one fault of mcc's own: wide
+string literals (`U"..."`) were placed at any byte, not aligned for their elements.
+
+## Performance remarks
+
+    mcc -O2 -Rperf -c k.c                    # (or -fperf-remarks) one line per remark on stderr
+    MCC_PERF_REMARKS=1 make                  # the same with no change to the build; =/abs/path appends there
+    mcc -fperf-remarks=@ -c k.c -o k.o       # into k.o.remarks
+
+Each line is `mcc-perf<TAB>function<TAB>category<TAB>est<TAB>file:line:col<TAB>text; fix: hint` (no `mcc-perf`
+field in a file; est is a fraction of time lost when it is known, else `-`). Nothing is looked at when it is off, and
+the code is the same either way. Categories:
+
+- CPU: `not-vectorized` (the vectoriser's reason: a call, a float sum without -ffast-math, a stride, an index that may
+  wrap, a bound that may change), `not-inlined` (a call in a loop, and why the callee was not kept: noinline,
+  variadic, recursive, alloca, setjmp, size, a vectorised body, another floating-point mode), `div-in-loop`,
+  `fdiv-in-loop`, `local-in-memory` (an address-taken or volatile local read in a loop), `spill` (values in the frame,
+  counted in loops).
+- Device code (PTX): `uncoalesced` (threadIdx.x moves the address by more than an element), `bank-conflict` (shared
+  memory, n-way, from the static stride), `no-vector-width` (consecutive accesses left scalar for want of known
+  alignment), `idx64-in-loop`.
+- Own SASS (at compile time, and in the CUDA runtime when it makes SASS): `sass-refused`, `sass-ra-retry`,
+  `sass-list-order-dropped`, `sass-list-order-spills`, `occupancy-mincta-dropped`, `occupancy-regs`, `local-mem`.
+
+tests/perf.sh checks each one on tests/perf/.
+
 ## Aliasing
 
 The optimiser assumes the C rule that an object is accessed through its own

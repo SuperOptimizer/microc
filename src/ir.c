@@ -691,7 +691,44 @@ static u32 div_const(Func *f, int sgn, int ty, u32 a, u64 c)
 
 /* v is the low 16 bits of a 32-bit x, or (high) its high 16, as a whole number: x, or 0. */
 /* A bound of the 32-bit value v read as an unsigned number: v <= the result. */
+int opt_divnow = -1; /* MCC_DIVNOW (fold) */
 static u64 umax_of(Func *f, u32 v, int depth);
+
+/* A number that i32 value v is at least, as umax_of bounds it from above (0 when nothing is known): a sum with a
+   constant, a product or a shift of something known at least that much. */
+static u64 umin_of(Func *f, u32 v, int depth)
+{
+    Ins *i = &f->ins[v];
+    u64 c, m, n;
+    if (i->ty != IT_I32)
+        return 0;
+    if (ir_is_const(f, v, &c))
+        return c & 0xffffffffUL;
+    if (!depth)
+        return 0;
+    switch (i->op) {
+    case OP_ADD:
+        m = umin_of(f, i->a, depth - 1) + umin_of(f, i->b, depth - 1);
+        return m < 0xffffffffUL ? m : 0;
+    case OP_MUL:
+        m = umin_of(f, i->a, depth - 1);
+        n = umin_of(f, i->b, depth - 1);
+        return m < 0x10000 && n < 0x10000 ? m * n : 0;
+    case OP_SHL:
+        return ir_is_const(f, i->b, &c) && c < 16 && (m = umin_of(f, i->a, depth - 1)) < 0x10000 ? m << c : 0;
+    case OP_SHR:
+        return ir_is_const(f, i->b, &c) && c < 32 ? umin_of(f, i->a, depth - 1) >> c : 0;
+    case OP_UDIV:
+        return ir_is_const(f, i->b, &c) && (c & 0xffffffffUL) ? umin_of(f, i->a, depth - 1) / (c & 0xffffffffUL) : 0;
+    case OP_SELECT:
+        m = umin_of(f, i->b, depth - 1);
+        n = umin_of(f, i->c, depth - 1);
+        return m < n ? m : n;
+    }
+    return 0;
+}
+int opt_kernel;
+u32 opt_ntid; /* the kernel being optimised: its launch_bounds threads (0: not stated, or not a kernel) */
 u64 ir_umax(Func *f, u32 v) { return umax_of(f, v, 6); }
 
 static u64 umax_of(Func *f, u32 v, int depth)
@@ -708,6 +745,19 @@ static u64 umax_of(Func *f, u32 v, int depth)
         return 255;
     if (i->op == OP_ZEXT16 || (i->op == OP_LOAD && i->mem == M_16U))
         return 65535;
+    if (i->op == OP_LOAD && i->mem == M_32 && (opt_dev_fn || opt_dev_parse)) {
+        /* threadIdx, blockIdx, blockDim, gridDim (CUDA's limits): (tid.x + 128) % 16 is then tid.x + 128 & 15, which
+           folds to tid.x & 15 (below), and nwc's GEMM staging elements e = tid.x + 128 * j share their e % 16 and
+           its bounds test (480x13824x12960: 287 64-bit compares where nvcc has 70) */
+        Ins *a = &f->ins[ir_resolve(f, i->a)];
+        int sp = a->op == OP_ADDR && a->b <= 8 && !(a->b & 3) ? ptx_special(a->a) : -1;
+        static const u64 lim[4][3] = {{1023, 1023, 63}, {0x7ffffffeUL, 65534, 65534}, {1024, 1024, 64},
+                                      {0x7fffffffUL, 65535, 65535}};
+        if (sp == 0 && opt_ntid)
+            return opt_ntid - 1; /* (launch_bounds: no more threads than that, in any dimension) */
+        if (sp >= 0)
+            return lim[sp][a->b >> 2];
+    }
     if (!depth)
         return full;
     switch (i->op) {
@@ -946,6 +996,8 @@ static u32 fold(Func *f, int op, int ty, u32 a, u32 b)
     u64 xa = 0, xb = 0;
     int ca, cb;
 
+    if (opt_divnow < 0)
+        opt_divnow = getenv("MCC_DIVNOW") != 0;
     if (op == OP_ISCONST)
         return ia->op == OP_CONST || ia->op == OP_FCONST ? ir_const(f, IT_I32, 1) : 0;
     if (IT_ISVEC(ty)) {
@@ -1057,12 +1109,39 @@ static u32 fold(Func *f, int op, int ty, u32 a, u32 b)
                     return w;
             }
         }
+        /* x - (x & -2^k) is x & (2^k - 1): what is left of a signed remainder by 2^k once the bias of a negative x is
+           known to be 0 (umax_of) */
+        if (op == OP_SUB && f->ins[b].op == OP_AND && ir_resolve(f, f->ins[b].a) == a && ir_is_const(f, f->ins[b].b, &x)) {
+            u64 m = ty == IT_I32 ? (u64)(i64)(i32)x : x;
+            if (m && !((~m + 1) & ~m))
+                return ir_ins(f, OP_AND, ty, a, ir_const(f, ty, ty == IT_I32 ? (u32)~m : ~m));
+        }
         if (cb && op == OP_AND && ty == IT_I32 && !opt_noumax && ((u32)y & ((u32)y + 1)) == 0 && (u32)y &&
             umax_of(f, a, 4) <= (u32)y)
             return a; /* (a mask of low bits over a value that has no others) */
         if (cb) {
             if (ty == IT_I32)
                 y = (u64)(i64)(i32)y;
+            /* a value below the divisor: x / c is 0 and x % c is x (e / 4800 of nwc's dconv staging, e = tid + 256 j: the
+               elements' channel is then one, and so are their group-norm loads) */
+            if ((op == OP_SDIV || op == OP_UDIV || op == OP_SREM || op == OP_UREM) && ty == IT_I32 && !opt_noumax &&
+                y > 0 && y < 0x80000000UL && umax_of(f, a, 4) < y)
+                return op == OP_SDIV || op == OP_UDIV ? ir_const(f, ty, 0) : a;
+            /* x between two multiples of c: x / c is their quotient, x % c is x less it times c (e / 4800 of the elements
+               e = tid + 256 j that are all past 4800) */
+            if ((op == OP_SDIV || op == OP_UDIV || op == OP_SREM || op == OP_UREM) && ty == IT_I32 && !opt_noumax &&
+                y > 1 && y < 0x80000000UL) {
+                u64 hi = umax_of(f, a, 4), lo;
+                if (hi < 0x80000000UL && (lo = umin_of(f, a, 4)) / y == hi / y)
+                    return op == OP_SDIV || op == OP_UDIV ? ir_const(f, ty, hi / y)
+                                                          : ir_ins(f, OP_ADD, ty, a, ir_const(f, ty, (u32)(0 - (hi / y) * y)));
+            }
+            /* device code being read: a local's value is a load of its slot until mem2reg, which hides what umax_of would
+               see (the thread's number, its sum with a constant); the division waits for GVN's fold, which expands it
+               the same way if nothing better is known. MCC_DIVNOW: expanded at once, as before. */
+            if ((op == OP_SDIV || op == OP_UDIV || op == OP_SREM || op == OP_UREM) && opt_dev_parse && opt_level >= 1 &&
+                ia->op == OP_LOAD && y > 1 && !opt_divnow)
+                return 0;
             switch (op) {
             case OP_ADD:
             case OP_SUB:
@@ -1191,6 +1270,10 @@ static u32 fold(Func *f, int op, int ty, u32 a, u32 b)
                 if (ty == IT_I32 && ia->op == OP_SHR && ir_is_const(f, ia->b, &x) && x > 0 && x < 32 &&
                     (y & (0xffffffffUL >> x)) == 0xffffffffUL >> x)
                     return a; /* the bits taken away are zeros already */
+                /* (x + c) & (2^k - 1), c a multiple of 2^k: x & (2^k - 1) (the low bits of a sum are those of the
+                   low bits' sum) */
+                if (ia->op == OP_ADD && y && !((y + 1) & y) && ir_is_const(f, ia->b, &x) && !(x & y))
+                    return ir_ins(f, OP_AND, ty, ia->a, b);
                 break;
             }
         }

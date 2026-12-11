@@ -12083,6 +12083,8 @@ static void cleanup(struct px_mfunc *o)
     o->ni = ni = j;
     if (!getenv("PX_NOGVN2"))
         cl_gvn(o); /* (again: the arms if-conversion took in are one block with what was around them now) */
+    cl_stlfwd(o); /* (again: a call's result that both arms stored is under the two senses of a guard now) */
+    cl_dse(o);
     cl_selfold(o);
     cl_minmax(o);
     cl_ldsx4(o);

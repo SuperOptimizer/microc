@@ -11676,6 +11676,23 @@ static void cleanup(struct px_mfunc *o)
                 bb->label = -2; /* (goes, below) */
             }
         }
+        /* A branch to where it would go on anyway ("@p bra L; L:", what is left of an if whose arm is gone) is none:
+           kept, it parts the warp's threads at no place where they meet again, and a full-mask SHFL after it read the
+           other part's lanes as 0 (pxgen's c1015, c2133: ptxas has no branch there) */
+        for (i = 0; i + 1 < ni; i++) {
+            struct px_minsn *a = &o->i[i];
+            if (strcmp(a->text, "BRA") || a->target < 0 || a->fall)
+                continue;
+            for (j = i + 1; j < ni && o->i[j].label != a->target && !o->i[j].text[0] && o->i[j].target < 0; j++)
+                ;
+            if (j < ni && o->i[j].label == a->target) {
+                a->text[0] = 0;
+                a->target = -1;
+                a->guard = -1;
+                if (a->label < 0)
+                    a->label = -2; /* (goes, below) */
+            }
+        }
         for (i = 0; i < ni; i++)
             if (o->i[i].target >= 0 && o->i[i].target < o->nlab)
                 refs[o->i[i].target]++;

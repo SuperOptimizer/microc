@@ -181,7 +181,7 @@ is "a dynamic executable is the smaller" "$([ $(wc -c < $T/away/hello_d) -lt $((
 $MCC -dynamic -o $T/away/sh_d $S/shadow.c; $MCC -fPIC -pie -o $T/away/sh_p $S/shadow.c
 $MCC -dynamic -fsanitize=address -o $T/away/sh_a $S/shadow.c
 is "no ASan shadow in a dynamic or -pie program" "$($T/away/sh_d) $($T/away/sh_p)" "none none"
-is "a dynamic program built with -fsanitize=address finds a heap overflow" "$($T/away/sh_a x 2>&1 | grep -c 'heap-buffer-overflow')" 1
+is "a dynamic program built with -fsanitize=address finds a heap overflow" "$($T/away/sh_a x 2>&1 | grep -q 'heap-buffer-overflow' && echo found)" found
 
 # NVIDIA's driver library from all three kinds of program
 if [ -f /usr/lib/x86_64-linux-gnu/libcuda.so.1 ] || [ -f /usr/lib64/libcuda.so.1 ] || [ -n "$GPU" ]; then

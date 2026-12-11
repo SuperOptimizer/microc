@@ -1407,6 +1407,12 @@ int __mcuda_precompile(struct __mcuda_module *m, int part, int parts)
     (void)m, (void)part, (void)parts;
     return 0;
 }
+/* (nor is there a module to load ahead) */
+int __mcuda_load(struct __mcuda_module *m, const char *const *kernels, int n)
+{
+    (void)m, (void)kernels, (void)n;
+    return 0;
+}
 static int launch1(struct __mcuda_module *m, const char *kernel, const unsigned grid[3], const unsigned block[3],
                    unsigned long shared_bytes, void *stream, void **args);
 

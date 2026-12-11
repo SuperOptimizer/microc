@@ -3543,6 +3543,20 @@ static Fn *fn_get(struct __mcuda_module *m, const char *kernel, int *err)
     return f;
 }
 
+/* __mcuda_load (mcuda.h): the kernels loaded as by their first launches, before any of them runs */
+int __mcuda_load(struct __mcuda_module *m, const char *const *kernels, int n)
+{
+    int i, e = 0, done = 0;
+    if (!m || n < 0 || (n && !kernels) || hw_enter())
+        return -1;
+    hw_lock();
+    for (i = 0; i < n; i++)
+        if (kernels[i] && kern_get(m, kernels[i], &e))
+            done++;
+    hw_unlock();
+    return done;
+}
+
 static void spec_report(void)
 {
     unsigned i;

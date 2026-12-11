@@ -56,6 +56,12 @@ int __mcuda_precompile(struct __mcuda_module *m, int part, int parts);
 /* how many kernels of the module neither cache holds (what __mcuda_precompile would compile): a program
    that starts precompiling processes can skip them, or start fewer; -1 without a device */
 int __mcuda_precompile_pending(struct __mcuda_module *m);
+/* Loads the named kernels of module m (or of the units that define them) on the calling thread's device now, as their
+   first launches would, and returns how many are loaded (-1 without a device; the CPU's run time: 0). The driver loads a
+   module in about 35 us on an idle GPU but 1.8 ms while the program's kernels run (it waits on them: an RTX 5060 Ti,
+   595.x), so a program that knows what it will launch (a JIT's plan) loads it all before the first launch. A kernel that
+   does not load is no error here: its launch says so. */
+int __mcuda_load(struct __mcuda_module *m, const char *const *kernels, int n);
 
 /* Host address of the device global (a PTX .global or .const) `name` of module m, which is also its device
    address; 0 if the module has none (or does not parse). cudaMemcpyToSymbol and friends take this address. */

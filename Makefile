@@ -16,7 +16,8 @@ LIBC_SRC = $(wildcard libc/src/*.c) $(wildcard libc/sys/*.s) $(wildcard libc/inc
 
 all: $(MCC) $(LIBC)
 
-$(MCC): $(SRC) $(HDR)
+# (src/sx_*.c include sass/'s sources: a change there rebuilds mcc too)
+$(MCC): $(SRC) $(HDR) $(wildcard sass/*.c) $(wildcard sass/*.h)
 	@mkdir -p build/stage0
 	$(CC) $(CFLAGS) $(FPFLAGS) -o $@ $(SRC)
 

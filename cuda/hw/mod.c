@@ -4340,8 +4340,14 @@ int __mcuda_launch(struct __mcuda_module *m, const char *kernel, const unsigned 
             r = prof_launch(fh, kernel, grid, block, (unsigned)shared_bytes, (CUhandle)stream, args);
         else
             r = hw.LaunchKernel(fh, grid[0], grid[1], grid[2], block[0], block[1], block[2], (unsigned)shared_bytes, stream, args, 0);
-        if (!r && blocking) /* (as NVIDIA's run time: the launch returns when the kernel has run, with its error) */
-            r = hw.CtxSynchronize();
+        /* (as NVIDIA's run time: the launch returns when the kernel has run, with its error. Its stream's work only:
+           a whole-context synchronisation while a stream is being captured into a graph is an error that ends the
+           capture, and a launch inside a capture runs nothing to wait for) */
+        if (!r && blocking) {
+            int cap = 0;
+            if (hw.StreamIsCapturing((CUhandle)stream, &cap) || !cap)
+                r = hw.StreamSynchronize((CUhandle)stream);
+        }
     }
     if (verbose() && kernel && (r || getenv("MCUDA_TRACE")))
         fprintf(stderr, "mcuda: launch %s: %d\n", kernel, r);

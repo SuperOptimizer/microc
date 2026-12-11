@@ -1,0 +1,23 @@
+// mul.lo by an immediate: 0, 1 and the powers of two were written "IMAD d, a, 0x4, RZ", a text no IMAD form has
+// (the machine's names are IMAD.MOV, IMAD.SHL); pxgen.py found them, pxreduce made them this.
+.version 8.8
+.target sm_120a
+.address_size 64
+.visible .entry k(.param .u64 p, .param .u32 q)
+{
+	.reg .b32 %r<12>;
+	.reg .b64 %rd<3>;
+	ld.param.u32 %r1, [q];
+	mul.lo.s32 %r2, %r1, 0;
+	mul.lo.s32 %r3, %r1, 1;
+	mul.lo.s32 %r4, %r1, 2;
+	mul.lo.s32 %r5, %r1, 4;
+	mul.lo.s32 %r6, %r1, 256;
+	mul.lo.s32 %r7, %r1, 65536;
+	mul.lo.s32 %r8, %r1, -2147483648;
+	mul.lo.s32 %r9, 0, 0;
+	ld.param.u64 %rd1, [p];
+	st.global.v4.u32 [%rd1], {%r2, %r3, %r4, %r5};
+	st.global.v4.u32 [%rd1+16], {%r6, %r7, %r8, %r9};
+	ret;
+}

@@ -701,6 +701,37 @@ static int px_asm0(const char *line, sass_u64 pc, struct sass_insn *out, const c
         return 1;
     }
     }
+    {
+        /* IMAD with an immediate multiplier, written plain: the machine's text names it by its operands (IMAD.MOV
+           when a is RZ or the multiplier 0, or 1 with no addend; IMAD.IADD for 1 with one; IMAD.SHL for another
+           power of two with no addend, but 0x10000 and 0x80000000), and the plain name is no form of it. Written
+           as the machine's name, once. (The register allocator puts a constant in a product's operand: pxgen's
+           mul.lo by 0, 1, 2, 4, 256 were refused.) */
+        const char *p = body;
+        char nt[300], a[32], c[32];
+        unsigned long m;
+        int u32, na, nc;
+        if (strncmp(p, "IMAD ", 5) && strncmp(p, "IMAD.U32 ", 9))
+            goto refused;
+        u32 = p[4] == '.';
+        p = strchr(p, ',');
+        if (!p || sscanf(p, ", %31[^,], 0x%lx, %31s%n", a, &m, c, &nc) < 3 || p[nc] || m > 0xffffffffUL)
+            goto refused;
+        na = !strncmp(a, "RZ", 2) && (!a[2] || a[2] == '.');
+        {
+            const char *cc = c[0] == '-' ? c + 1 : c;
+            int crz = !strncmp(cc, "RZ", 2) && (!cc[2] || cc[2] == '.');
+            const char *mod = na || !m || (m == 1 && crz) ? ".MOV"
+                              : m == 1 ? ".IADD"
+                              : crz && !(m & (m - 1)) && m != 0x10000UL && m != 0x80000000UL ? ".SHL" : 0;
+            if (!mod || strlen(text) > 250)
+                goto refused;
+            sprintf(nt, "%.*sIMAD%s%s%s", (int)(body - text), text, mod, u32 ? ".U32" : "", body + (u32 ? 8 : 4));
+            if (px_asm0(nt, pc, out, err))
+                return 1;
+        }
+    }
+refused:
     sprintf(errbuf, "px_asm: no instruction is written so: %.240s", text);
     *err = errbuf;
     return 0;

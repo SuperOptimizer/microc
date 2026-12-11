@@ -37,6 +37,7 @@ test: $(MCC) $(LIBC)
 	@sh tests/perf.sh build/stage$(STAGE)/mcc
 	@sh tests/asanmcc.sh build/stage$(STAGE)/mcc
 	@sh tests/pxreduce.sh
+	@sh tests/pxasm.sh
 	@sh tests/cuarch.sh build/stage$(STAGE)
 	@sh tests/tc5.sh build/stage$(STAGE)
 	@if command -v python3 > /dev/null 2>&1; then python3 tests/evalorder.py sass/*.c; fi

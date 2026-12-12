@@ -574,7 +574,7 @@ static void line_program(void)
     buf_uleb(b, DW_LNCT_path);
     buf_uleb(b, DW_FORM_string);
     buf_uleb(b, 1);
-    str(b, cwd ? cwd : ".");
+    str(b, cwd ? prefix_apply(PFX_DEBUG, cwd) : ".");
     /* files, each as it was named (relative ones are relative to that directory) */
     buf_u8(b, 2);
     buf_uleb(b, DW_LNCT_path);
@@ -583,7 +583,7 @@ static void line_program(void)
     buf_uleb(b, DW_FORM_udata);
     buf_uleb(b, nfiles);
     for (k = 0; k < nfiles; k++) {
-        str(b, files[k].name);
+        str(b, prefix_apply(PFX_DEBUG, files[k].name));
         buf_uleb(b, 0);
     }
     put32(b, hdr_at, (u32)(b->len - hdr_at - 4));
@@ -1240,8 +1240,8 @@ static void info(const char *path)
     buf_uleb(b, 1);
     str(b, "mcc");
     u16le(b, opt_cxx || opt_cuda ? 0x21 /* DW_LANG_C_plus_plus_14 */ : opt_c23 ? 0x1d /* DW_LANG_C11 */ : 0x0c /* C99 */);
-    str(b, path);
-    str(b, cwd ? cwd : ".");
+    str(b, prefix_apply(PFX_DEBUG, path));
+    str(b, cwd ? prefix_apply(PFX_DEBUG, cwd) : ".");
     buf_zero(b, 8); /* the base address: the ranges are absolute */
     reloc_here(s_info, R_ABS32, y_rng, 12, 4); /* the list, after the 12-byte header */
     reloc_here(s_info, R_ABS32, y_line, 0, 4);

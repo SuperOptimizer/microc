@@ -34,6 +34,7 @@ test: $(MCC) $(LIBC)
 	@sh tests/std.sh build/stage$(STAGE)/mcc
 	@sh tests/static.sh build/stage$(STAGE)/mcc
 	@sh tests/attr.sh build/stage$(STAGE)/mcc
+	@sh tests/prefixmap.sh build/stage$(STAGE)/mcc
 	@sh tests/ubsan.sh build/stage$(STAGE)/mcc
 	@sh tests/perf.sh build/stage$(STAGE)/mcc
 	@sh tests/asanmcc.sh build/stage$(STAGE)/mcc

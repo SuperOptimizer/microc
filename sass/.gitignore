@@ -1,0 +1,8 @@
+# site details, never committed
+.private-patterns
+exp/px/site.sh
+# tools built here
+/sasstool
+/pxtool
+/pxreduce
+/pxdiff

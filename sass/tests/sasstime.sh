@@ -8,9 +8,9 @@
 #   SASSTIME_WRITE=1   write the budget from this machine's times (best of SASSTIME_RUNS, default 3)
 #   SASSTIME_SCALE=x   this machine is x times slower than the budget's (default 1)
 # Run by hand or from a gate: sh tests/sasstime.sh
-D=build/test/sasstime; B=tests/sasstime/budget; mkdir -p $D
-SRC=$(ls sass/*.c | grep -v -e sasstool.c -e pxtool.c)
-${CC:-cc} -O2 -o $D/pxtool sass/pxtool.c $SRC -lm || { echo "FAIL sasstime: pxtool does not build"; exit 1; }
+D=${TMPDIR:-/tmp}/sasstime.$$; B=tests/sasstime/budget; mkdir -p $D
+SRC=$(ls *.c | grep -v -e sasstool.c -e pxtool.c)
+${CC:-cc} -O2 -o $D/pxtool pxtool.c $SRC -lm || { echo "FAIL sasstime: pxtool does not build"; exit 1; }
 runs=${SASSTIME_RUNS:-3}; slack=${SASSTIME_SLACK:-1.2}; scale=${SASSTIME_SCALE:-1}; fail=0; out=
 for f in tests/sasstime/*.ptx; do
     n=$(basename $f .ptx)

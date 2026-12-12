@@ -21,6 +21,8 @@ nwc (~/nwc) is built only by mcc and JITs through it; a bug that nwc hits is fix
   README tested rev in the same round.
 
 ## SASS
+- sass/ is sassy (github.com/SuperOptimizer/sassy), vendored at the pin in deps.lock: don't edit it here. Change sassy,
+  run its `make test` (tests/golden.sh's sums move with any change to a kernel's code), then `sh mkdeps.sh sassy <sha>`.
 - Own SASS is the default for nwc (`MCUDA_SASS=own`); ptxas only as a reference. A kernel the assembler refuses falls
   back to the driver and is logged: treat each fallback as a bug.
 - `MCUDA_SASS_BISECT=MASK:VALUE` (+ `MCUDA_VERBOSE`, `MCUDA_SASS_BISECT_DUMP=DIR`) halves the kernels made by own SASS

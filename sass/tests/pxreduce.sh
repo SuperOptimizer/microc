@@ -10,7 +10,7 @@ ok() { pass=$((pass + 1)); }
 bad() { fail=$((fail + 1)); echo "FAIL: pxreduce: $1"; }
 command -v timeout > /dev/null 2>&1 || { echo "pxreduce: skipped (no timeout)"; exit 0; }
 mkdir -p $T
-$CC -std=c89 -pedantic -Wall -Wextra -Werror -O2 -o $T/pxreduce sass/pxreduce.c || { bad "build"; rm -rf $T; exit 1; }
+$CC -std=c89 -pedantic -Wall -Wextra -Werror -O2 -o $T/pxreduce pxreduce.c || { bad "build"; rm -rf $T; exit 1; }
 cp -r tests/pxreduce/case $T/case
 if $T/pxreduce -t 30 $T/case > $T/out 2>&1; then ok; else bad "exit $?: $(head -3 $T/out)"; fi
 k=$T/case.min/k.ptx c=$T/case.min/case.txt

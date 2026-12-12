@@ -39,15 +39,16 @@ test: $(MCC) $(LIBC)
 	@sh tests/ubsan.sh build/stage$(STAGE)/mcc
 	@sh tests/perf.sh build/stage$(STAGE)/mcc
 	@sh tests/asanmcc.sh build/stage$(STAGE)/mcc
-	@sh tests/pxreduce.sh
-	@sh tests/pxasm.sh
-	@sh tests/pxstale.sh
-	@sh tests/pxhazard.sh
-	@if [ "$(TEST_GPU)" = 1 ]; then sh tests/pxdiff.sh; fi
+	@cd sass && sh tests/pxreduce.sh
+	@cd sass && sh tests/pxasm.sh
+	@cd sass && sh tests/pxstale.sh
+	@cd sass && sh tests/pxhazard.sh
+	@cd sass && sh tests/golden.sh
+	@if [ "$(TEST_GPU)" = 1 ]; then cd sass && sh tests/pxdiff.sh; fi
 	@sh tests/cuarch.sh build/stage$(STAGE)
 	@sh tests/tc5.sh build/stage$(STAGE)
 	@if [ "$(TEST_GPU)" = 1 ]; then sh tests/hwpre.sh build/stage$(STAGE); fi
-	@if command -v python3 > /dev/null 2>&1; then python3 tests/evalorder.py sass/*.c; fi
+	@if command -v python3 > /dev/null 2>&1; then python3 sass/tests/evalorder.py sass/*.c; fi
 
 # The rest of the toolchain, all built by mcc: the C libraries for Linux programs and for programs of this
 # machine, and mbox (the shell and the Unix tools a build needs). build/stage$(STAGE)/bin then holds every
@@ -149,7 +150,7 @@ test-selfrepro: x64
 # the own SASS assembler's cubins do not depend on the compiler that built it (pxtool built by mcc against cc -O2 on nwc's
 # kernels and ultra's; x86-64 Linux, no GPU)
 test-pxhost: x64
-	@sh tests/pxhost.sh build/stage$(STAGE)
+	@cd sass && sh tests/pxhost.sh $(CURDIR)/build/stage$(STAGE)
 # x86-64 Linux with the machine's GNU C library (--sysroot / -mglibc): mcc self-hosting and the C and thread
 # tests there; the third-party libraries built that way and their tests. GLIBC_SYSROOT: the machine's
 # /usr/include mirrored here (tests/x64glibc.sh fetches it).

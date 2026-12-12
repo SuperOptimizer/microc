@@ -8690,21 +8690,30 @@ static const struct {
     {"cvt.rna.tf32", "", 80, 0, 0},
     {"ldmatrix.", "", 75, 0, 0},
 };
+/* (memchr to each place the first byte is: a memcmp at every position was a tenth of a kernel's compile) */
 static const char *ptx_find(const char *s, size_t n, const char *w, size_t m)
 {
-    size_t i;
-    for (i = 0; i + m <= n; i++)
-        if (!memcmp(s + i, w, m))
-            return s + i;
+    const char *p = s, *e = s + n;
+    if (m == 0)
+        return s;
+    while (p + m <= e && (p = (const char *)memchr(p, w[0], (size_t)(e - p) - m + 1)) != 0) {
+        if (!memcmp(p, w, m))
+            return p;
+        p++;
+    }
     return 0;
 }
 /* an instruction's name starting with w: not inside another's ("mma." of "tcgen05.mma.") */
 static const char *ptx_find_op(const char *s, size_t n, const char *w, size_t m)
 {
-    size_t i;
-    for (i = 0; i + m <= n; i++)
-        if (!memcmp(s + i, w, m) && (i == 0 || !((s[i - 1] >= 'a' && s[i - 1] <= 'z') || (s[i - 1] >= '0' && s[i - 1] <= '9') || s[i - 1] == '.' || s[i - 1] == '_')))
-            return s + i;
+    const char *p = s;
+    size_t left = n;
+    while ((p = ptx_find(p, left, w, m)) != 0) {
+        if (p == s || !((p[-1] >= 'a' && p[-1] <= 'z') || (p[-1] >= '0' && p[-1] <= '9') || p[-1] == '.' || p[-1] == '_'))
+            return p;
+        p++;
+        left = n - (size_t)(p - s);
+    }
     return 0;
 }
 static void ptx_arch_check(const char *t)
@@ -8813,8 +8822,14 @@ void ptx_finish(Obj *o)
             q++; /* the closing $ */
             s = sig_find(sym);
             BP(&t, "%s%s", s && s->defined ? "" : "__mcuda_", pname(sym));
-        } else {
+        } else if (q[0] == '$') {
             buf_u8(&t, (u8)*q++);
+        } else { /* (up to the next '$' at once) */
+            const char *d = (const char *)memchr(q, '$', (size_t)(e - q));
+            if (!d)
+                d = e;
+            buf_put(&t, q, (size_t)(d - q));
+            q = d;
         }
     }
     buf_u8(&t, 0);

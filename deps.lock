@@ -1,5 +1,5 @@
 # microc's split-out dependencies, vendored at pinned revisions (mkdeps.sh; the format is microbuild's). One row per dep:
 #   name  url  sha  path      (sorted by name; the tree at path is exactly git archive of url at sha)
 microlibc https://github.com/SuperOptimizer/microlibc 0a2ee10852483ad38159cb7f8f90fee6ee11f40b libc
-nvrm https://github.com/SuperOptimizer/nvrm 6a14c8f6b783bcecdb97db00849562cfe93c0863 nvrm
+nvrm https://github.com/SuperOptimizer/nvrm 68166d3d5310faeff0fcf605ce9c4f634a9da827 nvrm
 sassy https://github.com/SuperOptimizer/sassy 6b765041faf569ebbbf3908f4a08932a282d1e3f sass

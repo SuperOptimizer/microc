@@ -500,6 +500,19 @@ static u32 alloc_obj(struct nvrm_dev *d, u64 size, int sysmem, u64 page, int con
 static u64 fixed_va; /* (nvrm_alloc_host_at) */
 
 /* memory with its object handle (*h) */
+/* Host memory goes to the GPU in pieces of at most this many bytes (NVRM_HOSTCHUNK, default 4 GB), each an OS descriptor of
+   its own (consecutive handles) mapped at its place in one UVM range: one 46.8 GB descriptor's DMA mapping was refused
+   (status 0x51, NO_MEMORY) where libcuda's cudaMallocHost of it worked (winding train untuned at NWC_VRAM=7936M) */
+static u64 host_chunk(void)
+{
+    static u64 c;
+    if (!c) {
+        const char *e = getenv("NVRM_HOSTCHUNK");
+        c = e && atoll(e) > 0 ? ((u64)atoll(e) + 4095) & ~4095ull : 4ull << 30;
+    }
+    return c;
+}
+
 static void *alloc_h(struct nvrm_dev *d, size_t size, int kind, u64 *va, u32 *h, u32 mapflags)
 {
     u64 page = kind == NVRM_HOST ? 4096 : size >= (8u << 20) ? (2u << 20) : 4096;
@@ -515,20 +528,42 @@ static void *alloc_h(struct nvrm_dev *d, size_t size, int kind, u64 *va, u32 *h,
             fail("host mmap at 0x%llx: %s", v, strerror(errno));
             return 0;
         }
-        memset(&m, 0, sizeof m);
-        m.p.hRoot = d->root;
-        m.p.hObjectParent = d->device;
-        m.p.hObjectNew = ++next_h;
-        m.p.hClass = NV01_MEMORY_SYSTEM_OS_DESCRIPTOR;
-        m.p.flags = (1u << 4) /* NONCONTIGUOUS */ | (1u << 12) /* COHERENCY_CACHED */ | (1u << 30) /* MAPPING_NO_MAP */;
-        m.p.pMemory = v;
-        m.p.limit = sz - 1;
-        m.fd = -1;
-        if (nv_ioctl(d->fd_dev, NV_ESC_RM_ALLOC_MEMORY, &m, sizeof m) < 0 || m.p.status) {
-            fail("host memory descriptor: status 0x%x errno %d", m.p.status, errno);
-            return 0;
+        const u64 ch = host_chunk();
+        u64 off;
+        if (sz > ch) { /* (in pieces: one UVM range, each piece's descriptor mapped in it) */
+            UVM_CREATE_EXTERNAL_RANGE_PARAMS r;
+            memset(&r, 0, sizeof r);
+            r.base = v, r.length = sz;
+            if (uvm(d, d->fd_uvm, UVM_CREATE_EXTERNAL_RANGE, &r, &r.rmStatus)) {
+                munmap(cpu, sz);
+                return 0;
+            }
         }
-        *h = m.p.hObjectNew;
+        for (off = 0; off < sz; off += ch) {
+            const u64 n = sz - off < ch ? sz - off : ch;
+            memset(&m, 0, sizeof m);
+            m.p.hRoot = d->root;
+            m.p.hObjectParent = d->device;
+            m.p.hObjectNew = ++next_h;
+            m.p.hClass = NV01_MEMORY_SYSTEM_OS_DESCRIPTOR;
+            m.p.flags = (1u << 4) /* NONCONTIGUOUS */ | (1u << 12) /* COHERENCY_CACHED */ | (1u << 30) /* MAPPING_NO_MAP */;
+            m.p.pMemory = v + off;
+            m.p.limit = n - 1;
+            m.fd = -1;
+            if (nv_ioctl(d->fd_dev, NV_ESC_RM_ALLOC_MEMORY, &m, sizeof m) < 0 || m.p.status) {
+                fail("host memory descriptor of %llu bytes at +%llu: status 0x%x errno %d", (unsigned long long)n,
+                     (unsigned long long)off, m.p.status, errno);
+                return 0;
+            }
+            if (!off)
+                *h = m.p.hObjectNew;
+            if (sz > ch && gpu_map_r(d, m.p.hObjectNew, n, v + off, 0))
+                return 0;
+        }
+        if (sz > ch) {
+            *va = v;
+            return cpu;
+        }
     } else {
         if (!(*h = alloc_obj(d, sz, 0, page, mapflags != 0)))
             return 0;
@@ -658,11 +693,15 @@ int nvrm_free(struct nvrm_dev *d, nvrm_u64 va)
         f[1] = allocs[i].size;
     ioctl(d->fd_uvm, 34 /* UVM_FREE */, f);
     if (allocs[i].kind != 3) {
-        memset(&o, 0, sizeof o);
-        o.hRoot = d->root;
-        o.hObjectParent = d->device;
-        o.hObjectOld = allocs[i].h;
-        nv_ioctl(d->fd_ctl, NV_ESC_RM_FREE, &o, sizeof o);
+        /* (host memory in pieces: their descriptors' consecutive handles) */
+        u64 k, nch = allocs[i].kind == NVRM_HOST ? (allocs[i].size + host_chunk() - 1) / host_chunk() : 1;
+        for (k = 0; k < nch; k++) {
+            memset(&o, 0, sizeof o);
+            o.hRoot = d->root;
+            o.hObjectParent = d->device;
+            o.hObjectOld = allocs[i].h + (u32)k;
+            nv_ioctl(d->fd_ctl, NV_ESC_RM_FREE, &o, sizeof o);
+        }
         if (allocs[i].kind != NVRM_VRAM)
             munmap((void *)(size_t)va, allocs[i].size);
     }

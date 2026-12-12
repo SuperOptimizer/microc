@@ -19,6 +19,7 @@
 #include NVRM_STR(NVRM_SASS_DIR/sass.h)
 #endif
 int perf_remark_mcc(void) { return 0; } /* (sassy asks: 0 outside mcc, as in the run time) */
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -248,8 +249,71 @@ static int run(const char *path, int N, int gpu)
     return 0;
 }
 
+/* prof FILE [N]: an NVRM_PROF file summed by kernel - launches, total, mean, min and max time, share of the GPU time -
+   the N (20) that took the most, then the total */
+struct pk { char *name; long long n; double tot, mn, mx; char cfg[64]; };
+static int pk_cmp(const void *a, const void *b)
+{
+    const struct pk *x = a, *y = b;
+    return x->tot < y->tot ? 1 : x->tot > y->tot ? -1 : 0;
+}
+static int prof_summary(const char *path, int top)
+{
+    FILE *f = fopen(path, "r");
+    static char line[4096];
+    struct pk *k = 0;
+    int nk = 0, cap = 0, i;
+    double all = 0, span0 = -1, span1 = 0;
+    long long nl = 0;
+    if (!f)
+        return fprintf(stderr, "nvrmtool prof: %s: %s\n", path, strerror(errno)), 1;
+    while (fgets(line, sizeof line, f)) {
+        char *fld[9], *s = line;
+        int nf = 0;
+        while (nf < 9 && s) {
+            fld[nf++] = s;
+            s = strchr(s, '\t');
+            if (s)
+                *s++ = 0;
+        }
+        if (nf < 9 || !strcmp(fld[0], "dev"))
+            continue;
+        double st = atof(fld[7]), ns = atof(fld[8]);
+        nl++, all += ns;
+        if (span0 < 0 || st < span0)
+            span0 = st;
+        if (st + ns > span1)
+            span1 = st + ns;
+        for (i = 0; i < nk && strcmp(k[i].name, fld[1]); i++)
+            ;
+        if (i == nk) {
+            if (nk == cap)
+                k = realloc(k, (cap = cap ? 2 * cap : 256) * sizeof *k);
+            memset(&k[nk], 0, sizeof *k);
+            k[nk].name = strdup(fld[1]), k[nk].mn = ns;
+            snprintf(k[nk].cfg, sizeof k[nk].cfg, "%s x %s, %s regs", fld[2], fld[3], fld[5]);
+            nk++;
+        }
+        k[i].n++, k[i].tot += ns;
+        if (ns < k[i].mn)
+            k[i].mn = ns;
+        if (ns > k[i].mx)
+            k[i].mx = ns;
+    }
+    fclose(f);
+    qsort(k, nk, sizeof *k, pk_cmp);
+    printf("%lld launches of %d kernels: %.3f ms on the GPU over %.3f ms\n", nl, nk, all / 1e6, span1 > span0 ? (span1 - span0) / 1e6 : 0);
+    printf("%6s %8s %10s %10s %10s %10s  %s\n", "share", "launches", "total ms", "mean us", "min us", "max us", "kernel (first grid x block, regs)");
+    for (i = 0; i < nk && i < top; i++)
+        printf("%5.1f%% %8lld %10.3f %10.2f %10.2f %10.2f  %s (%s)\n", all > 0 ? 100 * k[i].tot / all : 0, k[i].n, k[i].tot / 1e6,
+               k[i].tot / k[i].n / 1e3, k[i].mn / 1e3, k[i].mx / 1e3, k[i].name, k[i].cfg);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc >= 3 && !strcmp(argv[1], "prof"))
+        return prof_summary(argv[2], argc >= 4 ? atoi(argv[3]) : 20);
     setvbuf(stdout, 0, _IOLBF, 0);
     if (argc >= 4 && !strcmp(argv[1], "cubin")) {
         size_t n, olen;
@@ -296,6 +360,6 @@ int main(int argc, char **argv)
     }
     if (argc >= 3 && !strcmp(argv[1], "run"))
         return run(argv[2], argc > 3 ? atoi(argv[3]) : 1000, argc > 4 ? atoi(argv[4]) : 0);
-    fprintf(stderr, "usage: nvrmtool cubin IN.ptx OUT.cubin | info [GPU] | run CUBIN [N] [GPU]\n");
+    fprintf(stderr, "usage: nvrmtool cubin IN.ptx OUT.cubin | info [GPU] | run CUBIN [N] [GPU] | prof NVRM_PROF-FILE [N]\n");
     return 2;
 }

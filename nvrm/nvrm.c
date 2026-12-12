@@ -1449,10 +1449,15 @@ struct nvrm_module *nvrm_module_load(struct nvrm_dev *d, const void *img, size_t
         size += sc->size;
     }
     size = ((size + 4095) & ~4095ull) + 4096; /* (prefetch past the end must not fault) */
+    /* (a small BAR1 - 256 MB for every process together - keeps the image out of it: VRAM the CPU does not map, filled by
+       the copy engine from host memory) */
     va_code = 1;
-    m->cpu = nvrm_alloc(d, size, NVRM_VRAM_MAPPED, &m->va);
+    if (d->qhost && d->dc.sem)
+        nvrm_alloc(d, size, NVRM_VRAM, &m->va), m->cpu = 0;
+    else
+        m->cpu = nvrm_alloc(d, size, NVRM_VRAM_MAPPED, &m->va);
     va_code = 0;
-    if (!m->cpu)
+    if (!m->va)
         return 0;
     d->inv = 1; /* (the next launch heads a submission: the shader caches invalidated before it) */
     m->size = size;
@@ -1494,7 +1499,23 @@ struct nvrm_module *nvrm_module_load(struct nvrm_dev *d, const void *img, size_t
                 }
             }
         }
-        memcpy(m->cpu, b, size);
+        if (m->cpu)
+            memcpy(m->cpu, b, size);
+        else {
+            nvrm_u64 hva, v;
+            void *h = nvrm_alloc(d, size, NVRM_HOST, &hva);
+            if (!h) {
+                free(b);
+                return fail("module image: no host memory to stage %llu bytes", (unsigned long long)size), (struct nvrm_module *)0;
+            }
+            memcpy(h, b, size);
+            v = nvrm_copy(d, m->va, hva, size);
+            if (nvrm_copy_wait(d, v, 60000)) {
+                free(b);
+                return fail("module image: the copy to VRAM did not finish"), (struct nvrm_module *)0;
+            }
+            nvrm_free(d, hva);
+        }
         for (i = 0; i < m->c.nsec; i++) /* (relocated: bank 0's bytes are copied into each launch's from here) */
             if (m->secoff[i] != ~0ull && m->c.sec[i].data)
                 memcpy(m->c.sec[i].data, b + m->secoff[i], m->c.sec[i].size);

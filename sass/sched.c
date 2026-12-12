@@ -38,15 +38,25 @@ static int is_control(const struct sass_insn *in, const struct sass_ru *ru)
                                         "WARPSYNC", "BPT", "KILL", "YIELD", "NOP", "BAR", "DEPBAR", "MEMBAR",
                                         "ENDCOLLECTIVE", "PEXIT", "RTT", "TRAP", "SAM", "RAM", "PRET", "PCNT",
                                         "PBK", "PLONGJMP", "ERRBAR", 0};
+    /* (the names' answer of each class, kept for the tables it was found in: 2% of own SASS's time was these
+       strncmps; 0 not yet known, 1 no, 2 yes) */
+    static const struct sass_class *tab;
+    static unsigned char memo[4096];
     const char *n;
-    int i;
+    int i, r;
     if (in->cls < 0) return 1;
     if (ru->flags & (SASS_RU_UNSURE | SASS_RU_CALL | SASS_RU_RET | SASS_RU_EXIT)) return 1;
     if (sp_rel_field(in) >= 0) return 1;
+    if (tab != sass_classes) {
+        memset(memo, 0, sizeof memo);
+        tab = sass_classes;
+    }
+    if (in->cls < (int)sizeof memo && memo[in->cls]) return memo[in->cls] - 1;
     n = sass_classes[in->cls].name;
-    for (i = 0; names[i]; i++)
-        if (!strncmp(n, names[i], strlen(names[i]))) return 1;
-    return 0;
+    for (i = 0, r = 0; names[i] && !r; i++)
+        if (!strncmp(n, names[i], strlen(names[i]))) r = 1;
+    if (in->cls < (int)sizeof memo) memo[in->cls] = (unsigned char)(r + 1);
+    return r;
 }
 
 static int slot_of(const struct sass_reg *r, int k) { return r->kind * 256 + ((r->n + k) & 255); }
@@ -1065,6 +1075,11 @@ struct sched {
     struct sp_func *f;
     unsigned char *fixed; /* instructions that take no more stall (they drain) */
     struct pend *pd;
+    /* the slots that have had a producer or reader listed since clear_pend (only they can need moving in add_stall,
+       which went over all 1024 for every stall added: 3% of own SASS's time) */
+    short act[NSLOT];
+    int nact;
+    unsigned char isact[NSLOT];
     int *cs, ncs; /* the counted instructions since control flow */
     long t;       /* when the instruction being looked at issues */
     int j;
@@ -1076,7 +1091,7 @@ struct sched {
    between the two is right), and the times of everything behind that are moved. */
 static long add_stall(struct sched *c, long need, int pix)
 {
-    int q, i, k;
+    int q, k, a;
     for (q = c->ncs - 1; q >= 0 && need > 0 && c->cs[q] >= pix; q--) {
         struct sass_insn *b = &c->f->v[c->cs[q]].in;
         long room = 15 - (long)b->stall, take = need < room ? need : room;
@@ -1084,8 +1099,8 @@ static long add_stall(struct sched *c, long need, int pix)
         b->stall += (unsigned)take;
         need -= take;
         c->t += take;
-        for (i = 0; i < NSLOT; i++) {
-            struct pend *p = &c->pd[i];
+        for (a = 0; a < c->nact; a++) {
+            struct pend *p = &c->pd[c->act[a]];
             for (k = 0; k < p->n; k++)
                 if (p->ix[k] > c->cs[q]) p->t[k] += take;
             for (k = 0; k < p->rn; k++)
@@ -1138,11 +1153,20 @@ static int anti_gap(int key)
     return ss_tab_anti;
 }
 
-static void clear_pend(struct pend *pd)
+static void clear_pend(struct sched *c)
 {
+    struct pend *pd = c->pd;
     int i;
     memset(pd, 0, NSLOT * sizeof *pd);
     for (i = 0; i < NSLOT; i++) pd[i].told = pd[i].rold = -1;
+    memset(c->isact, 0, sizeof c->isact);
+    c->nact = 0;
+}
+
+static void pend_active(struct sched *c, const struct pend *q)
+{
+    const int s = (int)(q - c->pd);
+    if (!c->isact[s]) c->isact[s] = 1, c->act[c->nact++] = (short)s;
 }
 
 /* An instruction without a class is carried as its two words; the scheduling fields are at the same bits
@@ -1351,8 +1375,23 @@ static int listed(const char *list, const char *mn)
 static int mma_dep(int pk, int rk, int pos)
 {
     static int md = -1;
+    /* (whether a key is an HMMA.16816.F32 one, kept for the table it was found in: 1 no, 2 yes) */
+    static const struct ss_tkey *mtab;
+    static unsigned char *mhm;
+    static int mn;
     if (md < 0) md = getenv("SASS_SCHED_MMADEP") ? atoi(getenv("SASS_SCHED_MMADEP")) : 29;
-    if (!md || pk < 0 || rk < 0 || !ktwin || ktwin[pk] != ktwin[rk] || pos != 64 || !strstr(ss_tab_keys[pk].name, "HMMA.16816.F32")) return -1;
+    if (!md || pk < 0 || rk < 0 || !ktwin || ktwin[pk] != ktwin[rk] || pos != 64) return -1;
+    if (mtab != ss_tab_keys || mn != ss_tab_nkeys) {
+        free(mhm);
+        mhm = (unsigned char *)calloc((size_t)ss_tab_nkeys + 1, 1);
+        mtab = ss_tab_keys;
+        mn = ss_tab_nkeys;
+    }
+    if (pk < mn && mhm) {
+        if (!mhm[pk]) mhm[pk] = strstr(ss_tab_keys[pk].name, "HMMA.16816.F32") ? 2 : 1;
+        if (mhm[pk] == 1) return -1;
+    } else if (!strstr(ss_tab_keys[pk].name, "HMMA.16816.F32"))
+        return -1;
     return md;
 }
 
@@ -1827,7 +1866,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
     c.fixed = (unsigned char *)calloc((size_t)f->n + 1, 1);
     c.ncs = 0;
     c.t = 0;
-    clear_pend(c.pd);
+    clear_pend(&c);
     memset(wmask, 0, sizeof wmask);
     memset(rmask, 0, sizeof rmask);
     for (i = 0; i < 6; i++) bar_age[i] = 0;
@@ -2216,7 +2255,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
             in->stall = (unsigned)cstall;
             if (carry == 2) {
                 /* (nothing falls through it) */
-                clear_pend(c.pd);
+                clear_pend(&c);
                 c.ncs = 0;
                 memset(wmask, 0, sizeof wmask);
                 memset(rmask, 0, sizeof rmask);
@@ -2228,7 +2267,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
             continue;
         }
         if (ctl) {
-            clear_pend(c.pd);
+            clear_pend(&c);
             c.ncs = 0;
             if (cstall) in->stall = (unsigned)cstall;
             continue;
@@ -2282,6 +2321,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
                 q->t[q->n] = c.t;
                 q->pk[q->n] = (unsigned char)k;
                 q->n++;
+                pend_active(&c, q);
             }
         for (u = 0; u < ru.nu; u++)
             for (k = 0; k < ru.use[u].w; k++) {
@@ -2306,6 +2346,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
                 q->rt[q->rn] = c.t;
                 q->rk[q->rn] = (unsigned char)k;
                 q->rn++;
+                pend_active(&c, q);
             }
         c.t += in->stall;
     }

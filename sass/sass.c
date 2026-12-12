@@ -184,6 +184,32 @@ static char *puts_(char *p, const char *s)
     return p;
 }
 
+/* (sprintf's "%lu" and "%lx": the printer runs for every instruction assembled and printed back, and sprintf was a
+   twentieth of own SASS's time) */
+static char *put_u(char *p, sass_u64 v)
+{
+    char t[24];
+    int k = 0;
+    do
+        t[k++] = (char)('0' + v % 10);
+    while ((v /= 10) != 0);
+    while (k > 0) *p++ = t[--k];
+    *p = 0;
+    return p;
+}
+static char *put_x(char *p, sass_u64 v)
+{
+    char t[20];
+    int k = 0;
+    *p++ = '0', *p++ = 'x';
+    do
+        t[k++] = "0123456789abcdef"[v & 15];
+    while ((v >>= 4) != 0);
+    while (k > 0) *p++ = t[--k];
+    *p = 0;
+    return p;
+}
+
 static double bits_to_f32(unsigned v)
 {
     float f;
@@ -247,42 +273,42 @@ static char *put_field(char *p, const struct sass_field *f, sass_u64 v, sass_u64
     switch (f->kind) {
     case SASS_K_REG:
         if (v == 255) return puts_(p, "RZ");
-        return p + sprintf(p, "R%lu", v);
+        return put_u(puts_(p, "R"), v);
     case SASS_K_UREG:
         if (v == (((sass_u64)1) << w) - 1) return puts_(p, "URZ");
-        return p + sprintf(p, "UR%lu", v);
+        return put_u(puts_(p, "UR"), v);
     case SASS_K_PRED:
         if (v == 7) return puts_(p, "PT");
-        return p + sprintf(p, "P%lu", v);
+        return put_u(puts_(p, "P"), v);
     case SASS_K_UPRED:
         if (v == 7) return puts_(p, "UPT");
-        return p + sprintf(p, "UP%lu", v);
+        return put_u(puts_(p, "UP"), v);
     case SASS_K_BREG:
-        return p + sprintf(p, "B%lu", v);
+        return put_u(puts_(p, "B"), v);
     case SASS_K_HEX:
-        return p + sprintf(p, "0x%lx", v);
+        return put_x(p, v);
     case SASS_K_SCALED:
-        return p + sprintf(p, "0x%lx", v << f->arg);
+        return put_x(p, v << f->arg);
     case SASS_K_DEC:
-        return p + sprintf(p, "%lu", v);
+        return put_u(p, v);
     case SASS_K_SHEX:
         if (w < 64 && (v >> (w - 1)) & 1)
-            return p + sprintf(p, "-0x%lx", ((((sass_u64)1) << w) - v) << f->arg);
-        if (w == 64 && (long)v < 0) return p + sprintf(p, "-0x%lx", ((sass_u64)0 - v) << f->arg);
-        return p + sprintf(p, "0x%lx", v << f->arg);
+            return put_x(puts_(p, "-"), ((((sass_u64)1) << w) - v) << f->arg);
+        if (w == 64 && (long)v < 0) return put_x(puts_(p, "-"), ((sass_u64)0 - v) << f->arg);
+        return put_x(p, v << f->arg);
     case SASS_K_MEMOFF:
         if (v == 0) return p;
-        if (w < 64 && (v >> (w - 1)) & 1) return p + sprintf(p, "+-0x%lx", ((((sass_u64)1) << w) - v) << f->arg);
-        return p + sprintf(p, "+0x%lx", v << f->arg);
+        if (w < 64 && (v >> (w - 1)) & 1) return put_x(puts_(p, "+-"), ((((sass_u64)1) << w) - v) << f->arg);
+        return put_x(puts_(p, "+"), v << f->arg);
     case SASS_K_UMEMOFF:
         if (v == 0) return p;
-        return p + sprintf(p, "+0x%lx", v << f->arg);
+        return put_x(puts_(p, "+"), v << f->arg);
     case SASS_K_REL: {
         sass_u64 t = v;
         if (w < 64 && (v >> (w - 1)) & 1) t = v | ~((((sass_u64)1) << w) - 1);
         t = pc + 16 + (t << f->arg);
-        if ((long)t < 0) return p + sprintf(p, "-0x%lx", (sass_u64)0 - t);
-        return p + sprintf(p, "0x%lx", t);
+        if ((long)t < 0) return put_x(puts_(p, "-"), (sass_u64)0 - t);
+        return put_x(p, t);
     }
     case SASS_K_F32:
         return put_fp(p, bits_to_f32((unsigned)v), v, 8, 23);

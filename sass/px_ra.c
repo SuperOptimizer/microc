@@ -367,10 +367,10 @@ static int ur_pure(const struct px_minsn *mi)
         m[n++] = *p++;
     m[n] = 0;
     for (k = 0; ok[k]; k++)
-        if (!strcmp(m, ok[k]))
+        if (m[0] == ok[k][0] && !strcmp(m, ok[k]))
             return 1;
     for (k = 0; okf[k] && !getenv("PX_NOUFP"); k++)
-        if (!strcmp(m, okf[k]))
+        if (m[0] == okf[k][0] && !strcmp(m, okf[k]))
             return 1;
     return 0;
 }
@@ -421,6 +421,7 @@ static unsigned char *uniform(const struct px_mfunc *o)
     unsigned char *u = (unsigned char *)calloc((size_t)nv + 1, 1), *nd = (unsigned char *)calloc((size_t)nv + 1, 1);
     int *di = (int *)malloc((size_t)(nv + 1) * sizeof(int));
     unsigned char *part = (unsigned char *)calloc((size_t)nv + 1, 1); /* written in part somewhere, or of a pack */
+    unsigned char *pure = (unsigned char *)calloc((size_t)nv + 1, 1); /* ur_pure of its one write, + 1 (0: not yet asked) */
     int numd = 0;
     for (i = 0; i < o->ni; i++)
         for (k = 0; k < o->i[i].nop; k++)
@@ -450,7 +451,10 @@ static unsigned char *uniform(const struct px_mfunc *o)
             for (i = 0; i < nv; i++)
                 if (!u[i] && nd[i] == 1) {
                     const struct px_minsn *mi = &o->i[di[i]];
-                    int ok = ur_pure(mi);
+                    int ok;
+                    if (!pure[i])
+                        pure[i] = (unsigned char)(ur_pure(mi) + 1);
+                    ok = pure[i] - 1;
                     for (k = 1; k < mi->nop && ok; k++)
                         if (mi->op[k].def || (!u[mi->op[k].v] && !(o->vkind[mi->op[k].v] == PX_R_PRED && upred_at(o, u, di[i], mi->op[k].v, 0))))
                             ok = 0;
@@ -624,6 +628,7 @@ static unsigned char *uniform(const struct px_mfunc *o)
     free(ublk), free(ul2b), free(ubs);
     free(nd);
     free(part);
+    free(pure);
     free(di);
     return u;
 }
@@ -3110,7 +3115,7 @@ static void ra_urfold(struct px_mfunc *o)
     /* (the copies that went: out, but for those that carry a label) */
     for (i = j = 0; i < ni; i++)
         if (o->i[i].text[0] || o->i[i].label >= 0 || o->i[i].nop)
-            o->i[j++] = o->i[i];
+            { if (j != i) o->i[j] = o->i[i]; j++; }
     o->ni = j;
     if (getenv("PX_URFOLDLOG"))
         fprintf(stderr, "urfold: %d of %d copies from uniform registers are read where they are used (%d readers)\n", nf, nm, nr);
@@ -3573,7 +3578,7 @@ static void ra_framedse(struct px_mfunc *o)
     }
     for (i = 0; i < o->ni; i++)
         if (o->i[i].text[0] || o->i[i].label >= 0)
-            o->i[n++] = o->i[i];
+            { if (n != i) o->i[n] = o->i[i]; n++; }
     o->ni = n;
     if (getenv("PX_FRAMEDSELOG"))
         fprintf(stderr, "framedse: %s: %d stores to the frame went\n", o->f->name, gone);
@@ -3647,7 +3652,7 @@ static void ra_reload(struct px_mfunc *o)
     }
     for (i = 0; i < o->ni; i++)
         if (o->i[i].text[0] || o->i[i].label >= 0)
-            o->i[n++] = o->i[i];
+            { if (n != i) o->i[n] = o->i[i]; n++; }
     o->ni = n;
     if (getenv("PX_RELOADLOG"))
         fprintf(stderr, "reload: %s: %d loads from the frame went\n", o->f->name, gone);
@@ -3885,7 +3890,7 @@ static void ra_zero(struct px_mfunc *o, int *capv)
     }
     for (i = 0; i < o->ni; i++)
         if (o->i[i].text[0] || o->i[i].label >= 0)
-            o->i[n++] = o->i[i];
+            { if (n != i) o->i[n] = o->i[i]; n++; }
     o->ni = n;
     if (getenv("PX_ZEROLOG"))
         fprintf(stderr, "zero: %s: %d zeroings by RZ (%d under a guard), %d pairs as CS2R (%d not next to each other)\n", o->f->name, nmov, ngz, npair, nfar);
@@ -4866,26 +4871,55 @@ int px_ra(struct px_mfunc *o, const char **err)
     return px_ra1(o, err);
 }
 
+/* (a decimal int at b, as sprintf's "%d": this runs for every instruction many times over - sprintf was a tenth of own
+   SASS's time) */
+static int put_dec(char *b, int v)
+{
+    char t[12];
+    int n = 0, k = 0;
+    unsigned u = v < 0 ? 0u - (unsigned)v : (unsigned)v;
+    if (v < 0)
+        b[n++] = '-';
+    do
+        t[k++] = (char)('0' + u % 10);
+    while ((u /= 10) != 0);
+    while (k > 0)
+        b[n++] = t[--k];
+    return n;
+}
+
 /* An instruction as text with the machine's registers; a branch's target as ".L<n>". */
 int px_mprint_phys(const struct px_mfunc *o, const struct px_minsn *mi, char *b)
 {
     int n = 0;
     const char *p;
-    if (mi->guard >= 0)
-        n += sprintf(b + n, "@%sP%d ", mi->gneg ? "!" : "", o->phys[mi->guard]);
+    if (mi->guard >= 0) {
+        b[n++] = '@';
+        if (mi->gneg)
+            b[n++] = '!';
+        b[n++] = 'P';
+        n += put_dec(b + n, o->phys[mi->guard]);
+        b[n++] = ' ';
+    }
     for (p = mi->text; *p; p++) {
         if (*p == '\1') {
             const struct px_mop *q = &mi->op[p[1] - '0'];
             p++;
-            if (o->vkind[q->v] == PX_R_PRED)
-                n += sprintf(b + n, "P%d", o->phys[q->v]);
-            else
-                n += sprintf(b + n, "R%d", o->phys[q->v] + q->half);
+            if (o->vkind[q->v] == PX_R_PRED) {
+                b[n++] = 'P';
+                n += put_dec(b + n, o->phys[q->v]);
+            } else {
+                b[n++] = 'R';
+                n += put_dec(b + n, o->phys[q->v] + q->half);
+            }
         } else
             b[n++] = *p;
     }
-    if (mi->target >= 0)
-        n += sprintf(b + n, " .L%d", mi->target);
+    if (mi->target >= 0) {
+        memcpy(b + n, " .L", 3);
+        n += 3;
+        n += put_dec(b + n, mi->target);
+    }
     b[n] = 0;
     return n;
 }

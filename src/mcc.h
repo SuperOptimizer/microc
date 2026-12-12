@@ -370,6 +370,9 @@ void pp_text(Buf *b);
 void pp_undef(const char *name);
 void src_deps(Buf *b); /* " name" for every file read, the first one first */
 void pp_prefix_map(const char *map);
+enum { PFX_MACRO, PFX_DEBUG };
+void prefix_map_add(int which, const char *map);       /* -f{macro,debug,file}-prefix-map=OLD=NEW */
+const char *prefix_apply(int which, const char *path); /* PATH as the maps spell it */
 extern int pp_asm;
 /* eld.c: the ELF linker */
 void eld_add(const char *name, const u8 *d, size_t len, int whole);

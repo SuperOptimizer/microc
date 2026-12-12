@@ -1352,6 +1352,12 @@ static int cc_main(const char *argv0, int argc, char **argv)
             opt_fastmath = 1; /* nvcc's -use_fast_math */
         else if (strncmp(a, "-fmacro-prefix-map=", 19) == 0)
             pp_prefix_map(a + 19);
+        else if (strncmp(a, "-fdebug-prefix-map=", 19) == 0)
+            prefix_map_add(PFX_DEBUG, a + 19);
+        else if (strncmp(a, "-ffile-prefix-map=", 18) == 0) {
+            prefix_map_add(PFX_MACRO, a + 18);
+            prefix_map_add(PFX_DEBUG, a + 18);
+        }
         else if (strcmp(a, "-isystem") == 0 && i + 1 < argc) {
             /* as -I: a standard directory named again (pkg-config's -isystem /usr/include) would move it ahead of
                mcc's own glibc/include, whose headers must come first (bits/floatn.h's _Float128) */

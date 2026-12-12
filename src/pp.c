@@ -64,7 +64,9 @@ static u32 ninc_dirs;
 static const char **sys_dirs, **forced; /* -isystem, searched after the -I directories; -include */
 static u32 nsys_dirs, nforced;
 static u32 counter, id_va_args, id_include_next, id_warning, id_embed;
-static const char *prefix_old, *prefix_new;
+/* -fmacro-prefix-map / -fdebug-prefix-map / -ffile-prefix-map: OLD=NEW pairs, the last given that matches wins (as gcc) */
+static struct { const char *old, *new_; } pfx[2][32];
+static int npfx[2];
 /* Floating-point pragmas: which of a function's FP_* bits (ir.h) the pragmas in force take away (pp_fp_clear) or add
    (pp_fp_set). The parser reads the two when a function's definition starts, and takes away what a pragma inside the body
    clears (the whole function then, never less). Each family has its own switch, so that one's "off" does not undo another's:
@@ -494,10 +496,7 @@ static int expand(Macro *m, const Token *name)
             Buf b;
             memset(&b, 0, sizeof b);
             buf_u8(&b, '"');
-            if (prefix_old && strncmp(file, prefix_old, strlen(prefix_old)) == 0) {
-                buf_put(&b, prefix_new, strlen(prefix_new));
-                file += strlen(prefix_old);
-            }
+            file = prefix_apply(PFX_MACRO, file);
             buf_put(&b, file, strlen(file));
             buf_u8(&b, '"');
             make_token(&ft, T_STR, perm_copy((const char *)b.p, b.len), b.len, name->loc);
@@ -1512,14 +1511,40 @@ void pp_next(Token *t)
     pp_expanded(t);
 }
 
-/* -fmacro-prefix-map=old=new: how __FILE__ spells the start of a path */
-void pp_prefix_map(const char *map)
+/* -fmacro-prefix-map=old=new (PFX_MACRO: how __FILE__ spells the start of a path) and -fdebug-prefix-map=old=new
+   (PFX_DEBUG: the paths -g writes, DW_AT_comp_dir, DW_AT_name and the line table's), -ffile-prefix-map both: a -g
+   object or a __FILE__ then reads the same from any checkout, so build caches keyed without the directory share it */
+void prefix_map_add(int which, const char *map)
 {
     const char *eq = strchr(map, '=');
-    if (!eq)
+    if (!eq || npfx[which] == (int)(sizeof pfx[0] / sizeof pfx[0][0]))
         return;
-    prefix_old = perm_copy(map, (size_t)(eq - map));
-    prefix_new = eq + 1;
+    pfx[which][npfx[which]].old = perm_copy(map, (size_t)(eq - map));
+    pfx[which][npfx[which]].new_ = eq + 1;
+    npfx[which]++;
+}
+
+/* PATH with the last matching OLD at its start spelled NEW (PATH itself when none matches) */
+const char *prefix_apply(int which, const char *path)
+{
+    int k;
+    for (k = npfx[which] - 1; k >= 0; k--) {
+        size_t n = strlen(pfx[which][k].old), m = strlen(pfx[which][k].new_), r;
+        char *o;
+        if (!path || strncmp(path, pfx[which][k].old, n) != 0)
+            continue;
+        r = strlen(path + n);
+        o = (char *)arena_alloc_raw(&perm_arena, m + r + 1);
+        memcpy(o, pfx[which][k].new_, m);
+        memcpy(o + m, path + n, r + 1);
+        return o;
+    }
+    return path;
+}
+
+void pp_prefix_map(const char *map)
+{
+    prefix_map_add(PFX_MACRO, map);
 }
 
 void pp_system_dir(const char *dir)

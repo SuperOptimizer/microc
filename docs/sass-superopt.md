@@ -94,7 +94,7 @@ What is correct by construction and what is tested:
 
 ## 4. Results
 
-RTX 5060 Ti (forlindesk2 GPU 0, shared with other jobs), nwc wf/opt2 (block-scaled weight gradient), ultra 128^3,
+RTX 5060 Ti (the desk machine's GPU 0, shared with other jobs), nwc wf/opt2 (block-scaled weight gradient), ultra 128^3,
 `NWC_GEMM=bf16 NWC_ACT=mx4 NWC_ACT_SR=1`, tuned schedules from nwc's cache, `MCUDA_SASS=auto MCUDA_SUPER_MIN=300
 MCUDA_SUPER_SECS=2`: the 80 kernels whose first launch took 300 us or more, searched in the first step (about 8
 minutes for them all; the decisions are then read from the cache). Times are each kernel's least of 10 launches in

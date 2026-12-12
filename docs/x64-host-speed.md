@@ -153,7 +153,7 @@ lost there, and the base counts as escaped).
 
 ## Round 3 (2026-11-16 / 17, hostperf-20261116): instructions on ten tests
 
-Yardstick: user instructions (`perf stat -e instructions:u`, UFSM_NCPU=1) of ten CPU tests on forlindesk2 (Zen 5):
+Yardstick: user instructions (`perf stat -e instructions:u`, UFSM_NCPU=1) of ten CPU tests on the desk machine (Zen 5):
 test_volcomp_fast, test_zcache, test_wind_sampler, test_spatial_augment, test_reg, test_scrollaug, test_strip, test_fit_emb,
 test_crush, test_repair (UFSM_TEST_QUICK=1). Cycles were not usable (the desk was loaded). Repeatable to ~0.1 % except
 test_zcache (+-2 G).

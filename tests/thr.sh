@@ -6,7 +6,7 @@
 #   KERNEL=dir  the kernel tree (arch/arm64/boot/Image and usr/gen_init_cpio), default linux/mb10 of the main tree
 #   ACCELS="hvf emu"   SECS=seconds allowed for each boot
 D=$1; shift
-K=${KERNEL:-/Users/forrest/mcc/linux/mb10}
+K=${KERNEL:-linux/mb10}
 T=build/thr
 CC="$D/mcc --target=aarch64-linux-gnu"
 mkdir -p $T

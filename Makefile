@@ -16,16 +16,27 @@ LIBC_SRC = $(wildcard libc/src/*.c) $(wildcard libc/sys/*.s) $(wildcard libc/inc
 
 all: $(MCC) $(LIBC)
 
+# The C library, built by mcc itself, next to the compiler that built it.
+libc: $(LIBC)
+
+# With microbuild on PATH or in ~/.local/bin (github.com/SuperOptimizer/microbuild; or MB=path), stage 0 (mcc and the C
+# library) is built by it from BUILD: the same commands and bytes, mcc's sources compiled in parallel (68 s -> 15 s at -j4),
+# cached by content. Without it (MB=, or not installed) by the rules below, as before.
+MB ?= $(firstword $(shell command -v microbuild 2>/dev/null) $(wildcard $(HOME)/.local/bin/microbuild))
+ifneq ($(strip $(MB)),)
+$(MCC) $(LIBC): mb-stage0 ;
+mb-stage0:
+	@CC='$(CC)' CFLAGS='$(CFLAGS)' FPFLAGS='$(FPFLAGS)' $(MB) $(if $(findstring s,$(firstword -$(MAKEFLAGS))),-s) $(patsubst -j,,$(filter -j%,$(MAKEFLAGS))) :default
+.PHONY: mb-stage0
+else
 # (src/sx_*.c include sass/'s sources: a change there rebuilds mcc too)
 $(MCC): $(SRC) $(HDR) $(wildcard sass/*.c) $(wildcard sass/*.h)
 	@mkdir -p build/stage0
 	$(CC) $(CFLAGS) $(FPFLAGS) -o $@ $(SRC)
 
-# The C library, built by mcc itself, next to the compiler that built it.
-libc: $(LIBC)
-
 $(LIBC): $(MCC) $(LIBC_SRC) mklibc.sh
 	@sh mklibc.sh $(MCC) build/stage0
+endif
 
 # The tests: tests/run.sh and tests/std.sh run theirs J at a time (default the CPUs; make test J=1: one at a time), 35 s
 # for what took 5-6 min one at a time (x86-64, 24 threads)

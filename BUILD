@@ -73,3 +73,18 @@ gen(
     cmd = "build/stage0/bin/sh mkcuda.sh build/stage0/mcc build/stage0",
     env = FP,
 )
+
+# The x86-64 Linux container image (make hostfs): mkhostfs.sh's root file system as a tar, then an OCI image layout
+# of it with a zstd layer, the lockfile's hash in its manifest (microbuild's rootfs_image). The builder reads only this
+# tree and the built toolchain, and one file of the machine: the certificate authorities (CACERTS; none: left out),
+# an input like the rest. SOURCE_DATE_EPOCH: mkhostfs.sh's own default, so the tar is make's.
+CACERTS = env("CACERTS", "/etc/ssl/certs/ca-certificates.crt")
+rootfs_image(
+    name = "hostfs",
+    srcs = STAGE0 + [":x64", ":tools", ":cuda", "mkhostfs.sh", "deps.lock"] + LIBC_TREE + glob(["box/**", "desk/**"]),
+    tools = [CACERTS] if exists(CACERTS) else [],
+    lock = "deps.lock",
+    epoch = "1700000000",
+    env = {"FPFLAGS": env("FPFLAGS", "-ffast-math"), "CACERTS": CACERTS if exists(CACERTS) else "none"},
+    cmd = "build/stage0/bin/sh mkhostfs.sh build/stage0/mcc build/hostfs && mv build/hostfs/hostfs.tar $(TAR)",
+)

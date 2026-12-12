@@ -8,6 +8,7 @@
 #   libcudart.a    both run times and the choice
 #   HOSTCC   a compiler for programs of this machine (default: MCC --hosted), for cuda/mux/symprefix.c
 set -e
+LC_ALL=C; export LC_ALL   # (the globs below, the sources' order and the SASS stamp, are the same in every locale)
 MCC=$1; D=$2
 HOSTCC=${HOSTCC:-$MCC --hosted}
 CC="$MCC --target=x86_64-linux-gnu -mno-glibc"

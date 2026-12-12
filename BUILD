@@ -34,3 +34,42 @@ c_library(
 )
 
 filegroup(name = "default", srcs = [":mcc", ":libc"])
+
+# The run times and tools that `make x64`, `make tools` and `make cuda` build: the same scripts, run as make runs
+# them, so the same bytes. Each script writes trees, not files known up front (out_dirs: removed before it runs,
+# stored file by file, restored whole); a tree inside another's (linux/obj/cuda in linux/obj) is its own action's.
+# They read the whole source tree of what they build: srcs is the directories, keyed by content.
+FP = {"FPFLAGS": env("FPFLAGS", "-ffast-math")}
+STAGE0 = [":mcc", ":libc", ":libc_headers", ":libc_sys_headers"]
+LIBC_TREE = glob(["libc/**"], exclude = ["libc/tests/**", "libc/BUILD"])
+
+# x86-64 Linux: libc.a, libc.so and its loader, and the glibc-mode headers and libmcc.a
+gen(
+    name = "x64",
+    srcs = STAGE0 + LIBC_TREE,
+    out_dirs = ["stage0/linux-x64/include", "stage0/linux-x64/lib", "stage0/linux-x64/obj", "stage0/glibc"],
+    cmd = "sh libc/mklxlibc.sh build/stage0/mcc build/stage0 x86_64",
+    env = FP,
+)
+
+# aarch64 Linux's C library, this machine's (on x86-64 Linux: x64, already built), mbox and DIR/bin, mvm (macOS),
+# mdesk. (mkhostlibc.sh rebuilds linux-x64 only when it is missing or older than libc/: never here, :x64 is an input)
+gen(
+    name = "tools",
+    srcs = STAGE0 + [":x64"] + LIBC_TREE + glob(["box/**", "vm/**", "desk/**"]) + ["mkbox.sh", "mkvm.sh", "mkdesk.sh"],
+    outs = ["stage0/mbox", "stage0/linux/mdesk"] + select({"darwin-arm64": ["stage0/mvm"], "default": []}),
+    out_dirs = ["stage0/linux/include", "stage0/linux/lib", "stage0/linux/obj", "stage0/host/include", "stage0/host/lib",
+                "stage0/host/obj", "stage0/bin"],
+    cmd = "set -e; for s in libc/mklxlibc.sh libc/mkhostlibc.sh mkbox.sh mkvm.sh mkdesk.sh; do sh $s build/stage0/mcc build/stage0; done",
+    env = FP,
+)
+
+# mcuda for each flavour whose C library is built, NVIDIA-toolkit-shaped lib64, x86-64 Linux's mcudahw and mux
+gen(
+    name = "cuda",
+    srcs = STAGE0 + [":x64", ":tools"] + glob(["cuda/**", "sass/**"]) + ["mkcuda.sh", "libc/src/f16.c"],
+    out_dirs = ["stage0/cuda", "stage0/host/cuda", "stage0/host/obj/cuda", "stage0/linux/cuda", "stage0/linux/obj/cuda",
+                "stage0/linux-x64/cuda", "stage0/linux-x64/obj/cuda", "stage0/linux-x64/obj/cudahw"],
+    cmd = "build/stage0/bin/sh mkcuda.sh build/stage0/mcc build/stage0",
+    env = FP,
+)

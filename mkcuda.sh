@@ -13,6 +13,7 @@
 # machine and its C library as it stands (HWCC: the command, default MCC). Installed like NVIDIA's toolkit
 # under DIR/cudahw: include, and lib64 with libcudart.a (all of it), libcublasLt.a and libstdc++.a (nothing).
 set -e
+LC_ALL=C; export LC_ALL   # (the globs below, the sources' order and the SASS stamp, are the same in every locale)
 MCC=$1; D=$2
 if [ "$3" = hw ]; then
     CC=${HWCC:-$MCC}

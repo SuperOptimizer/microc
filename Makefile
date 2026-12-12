@@ -25,10 +25,13 @@ libc: $(LIBC)
 # library) is built by it from BUILD: the same commands and bytes, mcc's sources compiled in parallel (68 s -> 15 s at -j4),
 # cached by content. Without it (MB=, or not installed) by the rules below, as before.
 MB ?= $(firstword $(shell command -v microbuild 2>/dev/null) $(wildcard $(HOME)/.local/bin/microbuild))
+MBRUN = CC='$(CC)' CFLAGS='$(CFLAGS)' FPFLAGS='$(FPFLAGS)' $(MB) $(if $(findstring s,$(firstword -$(MAKEFLAGS))),-s) $(patsubst -j,,$(filter -j%,$(MAKEFLAGS)))
+# tools, x64, cuda: from BUILD too when microbuild is there and STAGE=0 (the same scripts; their trees cached by content)
+MBT = $(and $(strip $(MB)),$(filter 0,$(STAGE)))
 ifneq ($(strip $(MB)),)
 $(MCC) $(LIBC): mb-stage0 ;
 mb-stage0:
-	@CC='$(CC)' CFLAGS='$(CFLAGS)' FPFLAGS='$(FPFLAGS)' $(MB) $(if $(findstring s,$(firstword -$(MAKEFLAGS))),-s) $(patsubst -j,,$(filter -j%,$(MAKEFLAGS))) :default
+	@$(MBRUN) :default
 .PHONY: mb-stage0
 else
 # (src/sx_*.c include sass/'s sources: a change there rebuilds mcc too)
@@ -67,11 +70,12 @@ test: $(MCC) $(LIBC)
 # machine, and mbox (the shell and the Unix tools a build needs). build/stage$(STAGE)/bin then holds every
 # tool by name, and a build run with only that directory on PATH uses nothing of the system's.
 tools: $(MCC) $(LIBC)
-	@sh libc/mklxlibc.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
-	@sh libc/mkhostlibc.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
-	@sh mkbox.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
-	@sh mkvm.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
-	@sh mkdesk.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
+	$(if $(MBT),@$(MBRUN) :tools)
+	@$(if $(MBT),:,sh libc/mklxlibc.sh build/stage$(STAGE)/mcc build/stage$(STAGE))
+	@$(if $(MBT),:,sh libc/mkhostlibc.sh build/stage$(STAGE)/mcc build/stage$(STAGE))
+	@$(if $(MBT),:,sh mkbox.sh build/stage$(STAGE)/mcc build/stage$(STAGE))
+	@$(if $(MBT),:,sh mkvm.sh build/stage$(STAGE)/mcc build/stage$(STAGE))
+	@$(if $(MBT),:,sh mkdesk.sh build/stage$(STAGE)/mcc build/stage$(STAGE))
 
 test-tools: tools
 	@sh tests/box.sh build/stage$(STAGE)
@@ -84,7 +88,8 @@ test-threads: tools
 # x86-64 Linux: the C library for it, and the tests on an x86-64 machine (X64_SSH says how to reach one, see
 # tests/x64.sh): the C tests, the thread tests, and the calling convention against that machine's C compiler.
 x64: $(MCC) $(LIBC)
-	@sh libc/mklxlibc.sh build/stage$(STAGE)/mcc build/stage$(STAGE) x86_64
+	$(if $(MBT),@$(MBRUN) :x64)
+	@$(if $(MBT),:,sh libc/mklxlibc.sh build/stage$(STAGE)/mcc build/stage$(STAGE) x86_64)
 test-x64: x64
 	@sh tests/x64.sh build/stage$(STAGE)
 	@SUITE=thr sh tests/x64.sh build/stage$(STAGE)
@@ -187,7 +192,8 @@ test-ulibs: ulibs
 
 # mcuda: the CUDA runtime that runs the PTX mcc writes for device code on the CPU (cuda/)
 cuda: tools
-	@build/stage$(STAGE)/bin/sh mkcuda.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
+	$(if $(MBT),@$(MBRUN) :cuda)
+	@$(if $(MBT),:,build/stage$(STAGE)/bin/sh mkcuda.sh build/stage$(STAGE)/mcc build/stage$(STAGE))
 test-cuda: cuda
 	@build/stage$(STAGE)/bin/sh tests/cuda.sh build/stage$(STAGE)
 # the same run time and tests for x86-64 Linux, on the x86-64 machine (X64_SSH, X64_DIR)

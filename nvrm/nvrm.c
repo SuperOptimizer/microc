@@ -216,6 +216,8 @@ struct nvrm_dev {
     int pending;         /* launches not yet submitted */
     int inv;             /* a module loaded since the last invalidation of the shader caches */
     u32 sms, pci_domain, pci_bus, pci_slot, buswidth, l2;
+    u64 bar1;  /* the CPU's window on VRAM (BAR1), bytes: 256 MB without resizable BAR */
+    int qhost; /* QMDs in host memory (a small BAR1, or NVRM_QMDHOST=1) */
     char name[128];
     char desc[256], drv[64];
 };
@@ -524,8 +526,13 @@ static void *alloc_h(struct nvrm_dev *d, size_t size, int kind, u64 *va, u32 *h,
     } else {
         if (!(*h = alloc_obj(d, sz, 0, page, mapflags != 0)))
             return 0;
-        if (kind == NVRM_VRAM_MAPPED && !(cpu = cpu_map(d, *h, sz, v, mapflags, 0)))
+        if (kind == NVRM_VRAM_MAPPED && !(cpu = cpu_map(d, *h, sz, v, mapflags, 0))) {
+            NVOS00 o; /* (the VRAM back: the caller may take host memory instead) */
+            memset(&o, 0, sizeof o);
+            o.hRoot = d->root, o.hObjectParent = d->device, o.hObjectOld = *h;
+            nv_ioctl(d->fd_ctl, NV_ESC_RM_FREE, &o, sizeof o);
             return 0;
+        }
     }
     if (gpu_map(d, *h, sz, v))
         return 0;
@@ -587,6 +594,15 @@ void *nvrm_alloc(struct nvrm_dev *d, size_t size, int kind, nvrm_u64 *va)
 {
     u32 h;
     void *p = alloc_h(d, size, kind, va, &h, kind == NVRM_VRAM_MAPPED ? 2u << 23 /* WRITECOMBINED */ : 0);
+    if (!*va && kind == NVRM_VRAM_MAPPED) { /* (BAR1 full - 256 MB shared by every process without resizable BAR -
+                                               or VRAM: what the CPU writes and the GPU reads goes to host memory) */
+        static int said;
+        if (!said++)
+            fprintf(stderr, "mcuda: nvrm: CPU-mapped VRAM refused (BAR1 %llu MB): modules and QMDs in host memory\n",
+                    (unsigned long long)(d->bar1 >> 20));
+        kind = NVRM_HOST;
+        p = alloc_h(d, size, kind, va, &h, 0);
+    }
     if (*va) {
         u64 page = kind == NVRM_HOST ? 4096 : size >= (8u << 20) ? (2u << 20) : 4096;
         track(d, *va, (size + page - 1) & ~(page - 1), h, kind);
@@ -1161,6 +1177,7 @@ cards:
         return fail("no GPU %d (%d of them)", ordinal, n);
     d->minor = cards[idx].minor_number;
     d->pci_domain = cards[idx].pci.domain, d->pci_bus = cards[idx].pci.bus, d->pci_slot = cards[idx].pci.slot;
+    d->bar1 = cards[idx].fb_size;
     if ((d->fd_dev = gpu_fd(d)) < 0)
         return -1;
     {
@@ -1335,7 +1352,13 @@ int nvrm_start(struct nvrm_dev *d, char *why)
     /* QMDs and constant banks in VRAM (written through the CPU's write-combined mapping): the GPU fetches a chained
        QMD after the previous one is done, and from host memory that is a PCIe round trip a launch (measured: 1.86
        against 0.67 us an empty kernel); NVRM_QMDHOST=1 puts them in host memory */
-    if (!(d->qmd = nvrm_alloc(d, QMD_RING, getenv("NVRM_QMDHOST") ? NVRM_HOST : NVRM_VRAM_MAPPED, &d->qmdva)))
+    /* (a BAR1 of 256 MB - a host without resizable BAR - is every process's CPU-mapped VRAM together: 64 MB of QMDs each
+       left room for three processes, the fourth's map failing with status 0x51. There they go to host memory) */
+    {
+        const char *qh = getenv("NVRM_QMDHOST");
+        d->qhost = qh && qh[0] ? atoi(qh) != 0 : d->bar1 && d->bar1 < (4ull << 30);
+    }
+    if (!(d->qmd = nvrm_alloc(d, QMD_RING, d->qhost ? NVRM_HOST : NVRM_VRAM_MAPPED, &d->qmdva)))
         return -1;
     {
         struct chan *c = &d->cc;
@@ -1772,7 +1795,7 @@ int nvrm_launch_dyn(struct nvrm_dev *d, struct nvrm_kernel *k, const unsigned gr
         struct nvrm_graph *g = d->cap;
         if (g->qpos + QMD_SLOT > g->qcap) {
             u32 h;
-            if (g->nchunk == 4096 || !(g->qmd = nvrm_alloc(d, GRAPH_CHUNK, NVRM_VRAM_MAPPED, &g->qmdva)))
+            if (g->nchunk == 4096 || !(g->qmd = nvrm_alloc(d, GRAPH_CHUNK, d->qhost ? NVRM_HOST : NVRM_VRAM_MAPPED, &g->qmdva)))
                 return fail("graph of %d launches: no more room", g->n);
             g->chunk[g->nchunk++] = g->qmdva;
             g->qpos = 0, g->qcap = GRAPH_CHUNK;

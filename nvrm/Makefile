@@ -11,7 +11,7 @@ GPU ?= 0
 B ?= build
 CFLAGS ?= -O2
 NVCFLAGS = $(CFLAGS) -I. -I$(SASS) -DNVRM_CUBIN_H='"$(abspath $(SASS))/cubin.h"'
-SASSMAIN = pxdiff.c sasstool.c pxreduce.c pxtool.c remark_tool.c
+SASSMAIN = pxdiff.c sasstool.c pxreduce.c pxtool.c remark_tool.c hazard.c   # (programs, and hazard.c, which sched.c includes)
 SASSSRC = $(filter-out $(addprefix $(SASS)/,$(SASSMAIN)),$(wildcard $(SASS)/*.c))
 
 all: $(B)/libnvrm.a $(B)/nvrmtool $(B)/mcuda-smi $(B)/ioctlspy.so $(B)/cubench

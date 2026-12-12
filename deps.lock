@@ -1,3 +1,3 @@
 # microc's split-out dependencies, vendored at pinned revisions (mkdeps.sh; the format is microbuild's). One row per dep:
 #   name  url  sha  path      (sorted by name; the tree at path is exactly git archive of url at sha)
-nvrm https://github.com/SuperOptimizer/nvrm 2d4bfb0d4acdcf10f5bbf8e51fd4a71942ebbfaf nvrm
+nvrm https://github.com/SuperOptimizer/nvrm e26c42dae0e8abf4e5a4443ed85b032ceb35863e nvrm

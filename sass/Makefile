@@ -24,17 +24,21 @@ SRC = sasstool.c remark_tool.c sass.c sasstab.c cubin.c pass.c roles.c flow.c sc
 PXSRC = pxtool.c $(filter-out sasstool.c,$(SRC))
 HDRS = remark.c remark.h sass.h cubin.h pass.h roles.h eiattr.h px.h px_isel.h px_asm.h px_cc.h sched.h px_sm8x.h px_super.h
 
+# With microbuild on PATH or in ~/.local/bin (github.com/SuperOptimizer/microbuild; or MB=path) the tools are built by it
+# from BUILD (the same bytes; the library's sources compiled once for both tools, cached by content) and copied here;
+# without it (MB=, or not installed) by the rules below.
+MB ?= $(firstword $(shell command -v microbuild 2>/dev/null) $(wildcard $(HOME)/.local/bin/microbuild))
+ifneq ($(strip $(MB)),)
+pxtool sasstool pxreduce pxdiff: mb-force
+	@CC='$(CC)' $(MB) $(if $(findstring s,$(firstword -$(MAKEFLAGS))),-s) $(patsubst -j,,$(filter -j%,$(MAKEFLAGS))) :$@ && cp -p build/$@ $@
+mb-force:
+.PHONY: mb-force
+else
 pxtool: $(PXSRC) $(HDRS) hazard.c
 	$(CC) $(CFLAGS) -o $@ $(PXSRC) -lm
 
 sasstool: $(SRC) remark.c remark.h sass.h cubin.h pass.h roles.h eiattr.h px.h px_isel.h px_asm.h px_cc.h sched.h px_sm8x.h px_super.h
 	$(CC) $(CFLAGS) -o $@ $(SRC)
-
-tables:
-	python3 gen/mktab.py sm120.def sasstab.c
-
-check: sasstool
-	python3 corpus.py $(WORK) $(PTX)
 
 # pxreduce: shrink a differential PTX case (CASEDIR: k.ptx, case.txt) to CASEDIR.min/; tests/pxreduce.sh
 pxreduce: pxreduce.c
@@ -43,6 +47,14 @@ pxreduce: pxreduce.c
 # pxdiff: the GPU half of pxdiff.sh, the own-SASS-against-ptxas predicate (libcuda.so.1 opened at run time)
 pxdiff: pxdiff.c
 	$(CC) $(CFLAGS) -o $@ pxdiff.c -ldl
+
+endif
+
+tables:
+	python3 gen/mktab.py sm120.def sasstab.c
+
+check: sasstool
+	python3 corpus.py $(WORK) $(PTX)
 
 # the CPU tests: each builds what it needs into $$TMPDIR (the tree stays clean: microc checks its vendored copy)
 test: check-public

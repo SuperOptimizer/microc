@@ -30,6 +30,7 @@ $(LIBC): $(MCC) $(LIBC_SRC) mklibc.sh
 # The tests: tests/run.sh and tests/std.sh run theirs J at a time (default the CPUs; make test J=1: one at a time), 35 s
 # for what took 5-6 min one at a time (x86-64, 24 threads)
 test: $(MCC) $(LIBC)
+	@sh mkdeps.sh --check
 	@sh tests/run.sh build/stage$(STAGE)/mcc
 	@sh tests/std.sh build/stage$(STAGE)/mcc
 	@sh tests/static.sh build/stage$(STAGE)/mcc
@@ -177,7 +178,7 @@ test-cuda: cuda
 # the same run time and tests for x86-64 Linux, on the x86-64 machine (X64_SSH, X64_DIR)
 test-x64-cuda: x64 cuda
 	@GPU=$(GPU) sh tests/x64cuda.sh build/stage$(STAGE)
-# mcuda-smi (cuda/nvrm/smi.c) against this machine's GPUs, and nvidia-smi where it runs (tests/smi.sh)
+# mcuda-smi (nvrm/smi.c) against this machine's GPUs, and nvidia-smi where it runs (tests/smi.sh)
 test-smi: $(MCC)
 	@sh tests/smi.sh build/stage$(STAGE)/mcc
 # a driver older than the PTX: one message naming the CUDA it needs (an sm_120 GPU, x86-64 Linux)

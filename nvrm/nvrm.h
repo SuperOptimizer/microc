@@ -38,6 +38,8 @@ enum {
 /* memory kinds: also 3 for host memory registered (nvrm_range) */
 /* The device of ordinal i (0 when it opens, -1 with why, 256 bytes). */
 int nvrm_open(int i, struct nvrm_dev **d, char *why);
+int nvrm_ident(int i, struct nvrm_dev **d, char *why);  /* (nvrm_open = nvrm_ident + nvrm_start) */
+int nvrm_start(struct nvrm_dev *d, char *why);
 void nvrm_close(struct nvrm_dev *d);
 /* what the device is: "sm_120 (0xa04) GB20x, compute 0xcec0, gpfifo 0xca6f, copy 0xcab5, driver 595.99.02" */
 const char *nvrm_desc(struct nvrm_dev *d);
@@ -64,6 +66,9 @@ void nvrm_uuid(struct nvrm_dev *d, unsigned char uuid[16]);
 const char *nvrm_name(struct nvrm_dev *d);
 int nvrm_pstate(struct nvrm_dev *d); /* the GPU's performance state now: 0 (P0), 2 (P2), ..., -1 */
 int nvrm_count(void);
+/* 1 when nvrm knows the loaded kernel driver's version (580 to 621; NVRM_ANY_DRIVER=1: any), else 0 and why: read from
+   sysfs, no RM client - for choosing libcuda instead before opening anything */
+int nvrm_driver_ok(char *why, int n);
 /* after fork, in the child: forget the parent's devices (they are not usable here) and start again */
 void nvrm_forget(void); /* the GPUs this process can open */
 void nvrm_cc(struct nvrm_dev *d, int *major, int *minor);

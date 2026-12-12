@@ -188,15 +188,15 @@ static int fbinfo(gpu *g, const u32 *idx, u32 *val, int k)
 
 static void rm_query(gpu *g)
 {
-    struct { u32 flags; char name[64]; } nm;
+    struct { u32 flags; char name[128]; } nm; /* (580, 590: the name a union with 64 UTF-16 units, 132 bytes; 595 on: 68) */
     static util_params up;
     u32 ps = 0, idx[3] = {FB_TOTAL, FB_HEAP, FB_HEAP_FREE}, v[3];
     int i;
     memset(&nm, 0, sizeof nm);
-    if (!rm_control(g->subdevice, C_NAME, &nm, sizeof nm))
+    if (!rm_control(g->subdevice, C_NAME, &nm, 68) || (memset(&nm, 0, sizeof nm), !rm_control(g->subdevice, C_NAME, &nm, 132)))
         memcpy(g->name, nm.name, 63);
     /* (as nvidia-smi: total is TOTAL_RAM_SIZE, reserved the part of it outside the heap RM manages, free the heap's
-       free part, used the rest of the heap; checked against nvidia-smi on forlindesk2's 5060 Tis, 595.99.02) */
+       free part, used the rest of the heap; checked against nvidia-smi on a dev desktop's 5060 Tis, 595.99.02) */
     if (!fbinfo(g, idx, v, 3)) {
         g->total = (u64)v[0] << 10, g->free = (u64)v[2] << 10;
         g->reserved = v[0] > v[1] ? (u64)(v[0] - v[1]) << 10 : 0;

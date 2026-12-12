@@ -14,3 +14,4 @@ __pycache__/
 /sass/sasstool
 /sass/pxreduce
 /sass/pxdiff
+/deps.local

@@ -87,7 +87,13 @@ static int open_driver(void)
     {
         /* MCUDA_DRIVER=nvrm: NVIDIA's kernel driver directly (nv.c), our own code for the kernels */
         const char *drv = getenv("MCUDA_DRIVER");
-        if (drv && !strcmp(drv, "nvrm")) {
+        int nvrm_driver_ok(char *, int);
+        char nw[200];
+        if (drv && !strcmp(drv, "nvrm") && !nvrm_driver_ok(nw, sizeof nw)) {
+            /* a kernel driver whose RM interface nvrm does not know (nvrm/nvrm.c: 580 to 621): libcuda, said once */
+            fprintf(stderr, "mcuda: MCUDA_DRIVER=nvrm: %s; libcuda instead (NVRM_ANY_DRIVER=1: nvrm anyway)\n", nw);
+            setenv("MCUDA_DRIVER", "libcuda", 1);
+        } else if (drv && !strcmp(drv, "nvrm")) {
             int hw_nvrm_fill(struct HwDriver *);
             setenv("MCUDA_SASS", "own", 0);
             if (hw_nvrm_fill(&hw))

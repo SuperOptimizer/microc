@@ -55,6 +55,8 @@ if [ -f $D/linux-x64/cuda/lib/libmcuda.a ]; then
     cp $D/linux-x64/cuda/lib/libcudart.a $D/linux-x64/cuda/lib/libcublasLt.a $D/linux-x64/cuda/lib/libstdc++.a "$DEST/cuda/lib64/"
 fi
 echo "$REV" > "$DEST/VERSION"
+# the dependencies' pins (mkdeps.sh): caches key on them beside mcc's cksum (mkdeps.sh --hash of this copy)
+cp "$(dirname "$0")/deps.lock" "$DEST/deps.lock"
 # it works: a static program by default, a dynamic one when asked, each run
 T="$DEST/.check"; mkdir -p "$T"
 printf '#include <stdio.h>\nint main(void) { printf("%%d\\n", 6 * 7); return 0; }\n' > "$T/t.c"
@@ -66,7 +68,7 @@ if [ "$(uname -sm)" = "Linux x86_64" ]; then
     fi
 fi
 rm -f "$T/t.c" "$T/s" "$T/d"; rmdir "$T"
-# mcuda-smi: the GPUs' memory, utilisation and processes on the driver's RM API, no NVML or nvidia-smi (cuda/nvrm/smi.c;
+# mcuda-smi: the GPUs' memory, utilisation and processes on the driver's RM API, no NVML or nvidia-smi (nvrm/smi.c;
 # nwc's scripts look for it beside mcc)
-"$DEST/mcc" -static -O2 -o "$DEST/mcuda-smi" "$(dirname "$0")/cuda/nvrm/smi.c" || { echo "mkinstall: mcuda-smi does not build" >&2; exit 1; }
+"$DEST/mcc" -static -O2 -o "$DEST/mcuda-smi" "$(dirname "$0")/nvrm/smi.c" || { echo "mkinstall: mcuda-smi does not build" >&2; exit 1; }
 echo "mkinstall: $DEST (mcc $REV; $(wc -c < "$DEST/mcc") bytes)"

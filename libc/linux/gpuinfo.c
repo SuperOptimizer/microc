@@ -4,7 +4,7 @@
    load with our dlopen (src/dl.c; dlcheck says what one imports that it lacks). Each GPU that CUDA sees, by
    the driver API: name, compute capability, multiprocessors, memory (total and free), clocks, PCI bus, UUID;
    (NVML is not used: memory, utilisation and processes as nvidia-smi gives them come from mcuda-smi, on the driver's
-   RM API, cuda/nvrm/smi.c). CUDA_VISIBLE_DEVICES applies to the CUDA part as to any CUDA program.
+   RM API, nvrm/smi.c). CUDA_VISIBLE_DEVICES applies to the CUDA part as to any CUDA program.
        gpuinfo        the report
        gpuinfo -L     one line per CUDA device, as nvidia-smi -L
        gpuinfo -V     the revision it was built from (GPUINFO_REV; mkhostfs.sh gives the tree's)

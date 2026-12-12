@@ -876,7 +876,7 @@ static char *inline_calls(const char *text)
 }
 
 /* MCUDA_DRIVER=nvrm: no driver's vprintf. A call appends a record to a buffer of pinned host memory at a fixed
-   address (cuda/nvrm/nvrm.h: NVRM_PRINTF_VA; the first 64 bytes: the next free offset, the capacity), which nv.c
+   address (nvrm/nvrm.h: NVRM_PRINTF_VA; the first 64 bytes: the next free offset, the capacity), which nv.c
    prints after a synchronisation: a record is its length (written last), 0, the format's address, the arguments. */
 static int nvrm_printf(void)
 {

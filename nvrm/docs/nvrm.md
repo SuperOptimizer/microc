@@ -34,7 +34,7 @@ compiler).
 | 2. mcuda on nvrm | done for sm_120: tests/x64cuda.sh GPU=1 61 of 63 (RTX 5060 Ti), nwc suite (main ff6762b, RTX PRO 4500 pod, -j 2): 77 of 95 pass. 13 of the 18 failures are own-SASS gaps (atom.shared.add.u64, atom.add.u64, ldmatrix x2), 3 are freeze_* (CPU mode, same with libcuda: environment), jit_gpu has 4 wrong results (unary, conv3d_s, unfold, pool; not yet split between nvrm and own SASS), and 2 hang when run beside another test (act_quant_tp, conv_variants_fp8: a submission never completes, 'not done in 10 minutes'; the same tests alone do not hang) |
 | 3. one client per process | done: one RM client, one UVM VA space, one VA allocator for all GPUs; tests/cuda multidev passes on 2x 5060 Ti |
 | 4. QMD V03 (Ampere, Ada) | written (fields from tinygrad's V03_00 table, sm_8x bank 0 as our SASS reads it), not yet run on such a GPU |
-| 5. MIG | done: attaches to the B300 1g.34gb slice of pod b300a (GPU and compute instance from the capability nodes, C637/C638, UVM by the instance UUID): open 38 ms, 18 SMs, a semaphore round trip 4.9 µs. Kernels there need sm_100 SASS, which we do not make |
+| 5. MIG | done: attaches to the B300 1g.34gb slice of a cloud B300 pod (GPU and compute instance from the capability nodes, C637/C638, UVM by the instance UUID): open 38 ms, 18 SMs, a semaphore round trip 4.9 µs. Kernels there need sm_100 SASS, which we do not make |
 | 6. P2 memory clock | not measured: nvrmtool `info` (CE bandwidth + pstate) and `NVRM_CUDALIMIT` (NV0080 PERF_CUDA_LIMIT_SET_CONTROL) are in, the pod run was not done |
 
 How mcuda runs on it (`nv.c`):
@@ -64,7 +64,7 @@ a `trap` does not stop the channel (tests/cuda trap: libcuda has a trap handler,
 
 ## 1. What works
 
-On forlindesk2's RTX 5060 Ti (GB206, sm_120; driver 595.99.02, the open kernel module; native Linux, as the user,
+On a dev desktop's RTX 5060 Ti (GB206, sm_120; driver 595.99.02, the open kernel module; native Linux, as the user,
 existing device nodes only):
 
 - **Open**: root client, `NV_ESC_CARD_INFO`, the GPU's fd registered, device `0x80`, subdevice `0x2080`,
@@ -86,7 +86,7 @@ existing device nodes only):
   releases its own semaphore.
 - **Checked**: vadd over 1M floats is exact with buffers in CPU-mapped VRAM, in pinned host memory, and in VRAM
   filled and read back by the copy engine.
-- **In a RunPod container** (pod b300a: B300 MIG slice, driver **595.112.13**, only `/dev/nvidia5`, uvm and ctl
+- **In a cloud container** (a cloud B300 pod: B300 MIG slice, driver **595.112.13**, only `/dev/nvidia5`, uvm and ctl
   nodes): the same static binary gets through the client, device, subdevice, virtual memory, class list and usermode
   steps. It then stops at `NV2080_CTRL_CMD_GR_GET_INFO` with 0x57 (OBJECT_NOT_FOUND). A MIG slice needs its GPU
   instance and compute instance subscribed first (`AMPERE_SMC_PARTITION_REF` 0xc637, `AMPERE_SMC_EXEC_PARTITION_REF`
@@ -109,7 +109,7 @@ Lessons (the AMD spike had its own: VM-idle ordering, executable EOP buffer):
 ### Stock libcuda against nvrm on the same cubin
 
 Measured on an idle RTX 5060 Ti with `cubench` and `nvrmtool run`, N = 1000 launches of `empty` (1 block of 32).
-forlindesk2 is shared: its load average was 11-55 and the other GPU was busy, so host numbers vary by about 30%
+a dev desktop is shared: its load average was 11-55 and the other GPU was busy, so host numbers vary by about 30%
 between runs. Each cell gives the range over runs.
 
 | | libcuda 595.99.02 | nvrm (ours) |
@@ -132,8 +132,8 @@ Reading libcuda's QMDs from a mapped pushbuffer (a debugger-style dump) is the n
 
 ### What nwc spends on submission
 
-Measured on forlindesk2's GPU 0 under NWC_HOSTTIME=1, at steady state. The run used mcc 253a20d, because
-forlindesk2's default mcc is too old for nwc's jit.c.
+Measured on a dev desktop's GPU 0 under NWC_HOSTTIME=1, at steady state. The run used mcc 253a20d, because
+a dev desktop's default mcc is too old for nwc's jit.c.
 
 | | hecate96 train | ssl_heads infer | dinovol infer |
 |---|---|---|---|
@@ -163,13 +163,13 @@ nwc already replays each step as a CUDA graph (`src/jit.c`, `graphs_on()`), so i
     ~250 µs stalls libcuda showed. That makes NWC_GRAPH=0, the first captures, and changing buffers cheap.
   - **Memory clock**: libcuda issues `NV0080_CTRL_CMD_PERF_CUDA_LIMIT_SET_CONTROL` (0x801909, payload 1) once at
     context creation. This is the CUDA P2 memory-clock limit, said to cost about 3% of VRAM bandwidth on an RTX 4060
-    (nvdriver's notes; not measured here). nvrm does not issue it. It could not be measured on forlindesk2, because
+    (nvdriver's notes; not measured here). nvrm does not issue it. It could not be measured on a dev desktop, because
     the clock is per GPU and other agents' libcuda contexts were holding both GPUs in P1. It needs a GPU with no
     other CUDA process.
 
 ## 3. Driver versions
 
-- forlindesk2: **595.99.02** (open kernel module). RunPod b300a: **595.112.13**. Other pods: not reachable today.
+- a dev desktop: **595.99.02** (open kernel module). a cloud B300 pod: **595.112.13**. Other pods: not reachable today.
 - Every RM parameter struct is copied by its exact size for the driver at hand. Some grew between branches
   (checklist sections 12-13 below, from tinygrad's autogen of 570/580/610/615 and the 595 headers): NVOS46, VASPACE alloc,
   channel group (20 → 28 at 615), channel alloc (368 → 376 at 610, fields after offset 32 move), GPFIFO_SCHEDULE
@@ -208,13 +208,13 @@ the default becomes `rm` where it is complete. The work, in order, with sizes in
    GPFIFO entry and the doorbell (tinygrad's HCQ design, checklist section 14). Close the 0.41 against 0.6-1.4 µs chained rate first:
    dump libcuda's graph QMDs to see what it sets.
 8. **P2P and multi-GPU** (~200): `UVM_ENABLE_PEER_ACCESS`, peer mappings of each other's VRAM, copy-engine peer
-   copies. forlindesk2's 2x 5060 Ti are PCIe PHB, so measure P2P against bounce.
+   copies. a dev desktop's 2x 5060 Ti are PCIe PHB, so measure P2P against bounce.
 9. **MIG** (~150): subscribe to the GPU instance and compute instance (0xc637 / 0xc638) and pass `hSmcPartRef` to
    UVM. B300 is sm_103, so its slice needs libcuda for code anyway. MIG matters for code on sm_12x PRO 6000 MIG pods.
 10. **Version tables** (~300 + generator): section 3.
 
 That is about 3,000 lines in all, with the ioctlspy traces as the test oracle. Testing: run mcuda's own GPU test suite
-(`tests/x64cuda.sh`) and nwc's tests with MCUDA_DRIVER=rm against MCUDA_DRIVER=nvidia on forlindesk2 and one pod
+(`tests/x64cuda.sh`) and nwc's tests with MCUDA_DRIVER=rm against MCUDA_DRIVER=nvidia on a dev desktop and one pod
 per driver version.
 
 **What we lose** on the RM back end: compute-sanitizer, Nsight Systems / Compute, cuda-gdb and CUPTI (they hook
@@ -232,14 +232,14 @@ Status: **spike** = `cuda/nvrm/nvrm.c` already does it; **known** = fully specif
 **unknown** = what is missing and how to get it. *(inf)* marks something inferred rather than read.
 
 Sources (all read-only):
-- MC = `~/trex-deps/microc-wt-nvrm` (spike `d85f67f`: `cuda/nvrm/nvrm.c`, `cuda/hw/{hw.h,drv.c,rt.c,mod.c}`)
+- MC = `MICROC` (spike `d85f67f`: `cuda/nvrm/nvrm.c`, `cuda/hw/{hw.h,drv.c,rt.c,mod.c}`)
 - TG = tinygrad `04e2fe5` (2026-12-09): `tinygrad/runtime/ops_nv.py`, `tinygrad/codegen/hcq2.py` (the HCQ layer now
   lives here; no `graph/hcq.py` any more), `tinygrad/engine/realize.py`, `tinygrad/device.py`,
   `tinygrad/runtime/support/elf.py`, `tinygrad/runtime/autogen/{__init__,nv_570,nv_580,nv_610,nv_615}.py`,
   `extra/nv_gpu_driver/{clc6c0qmd.h,clcec0qmd.h}`
 - OGKM = open-gpu-kernel-modules tag `595.99.02` (`src/common/sdk/nvidia/inc/...` is shortened to `sdk/`)
 - OGD = open-gpu-doc `9fdf5c4` (`classes/compute`, `classes/dma-copy`, `classes/host`)
-- NWC = `~/nwc/src`
+- NWC = `NWC/src`
 
 Other ways to settle an unknown: `cuda/nvrm/ioctlspy.c` (LD_PRELOAD logger of libcuda's RM/UVM ioctls) on the
 driver in question. The numbers in "unknown" rows are what such a trace would give.

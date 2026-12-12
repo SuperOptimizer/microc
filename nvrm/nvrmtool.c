@@ -9,8 +9,16 @@
         schedtab,schedtab89,schedtab86,pxpass,px_parse,px_isel,px_ra,px_asm,px_cc,px_elf,px_sm8x,px_super}.c */
 #define _GNU_SOURCE
 #include "nvrm.h"
-#include "../../sass/px_elf.h"
-#include "../../sass/sass.h"
+#ifndef NVRM_SASS_DIR /* (sassy's sources: see nvrm.c's NVRM_CUBIN_H) */
+#include "../sass/px_elf.h"
+#include "../sass/sass.h"
+#else
+#define NVRM_STR_(x) #x
+#define NVRM_STR(x) NVRM_STR_(x)
+#include NVRM_STR(NVRM_SASS_DIR/px_elf.h)
+#include NVRM_STR(NVRM_SASS_DIR/sass.h)
+#endif
+int perf_remark_mcc(void) { return 0; } /* (sassy asks: 0 outside mcc, as in the run time) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

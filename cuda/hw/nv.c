@@ -6,7 +6,7 @@
    engine's channel would need ordering of its own), so a graph holds them too. Host memory the GPU does not see
    (malloc's) goes through a staging buffer. No peer access, no driver compiler (no PTX JIT: no cuLink). */
 #include "hw.h"
-#include "../nvrm/nvrm.h"
+#include "../../nvrm/nvrm.h"
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>

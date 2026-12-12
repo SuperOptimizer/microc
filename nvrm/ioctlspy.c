@@ -69,6 +69,7 @@ void *mmap(void *a, size_t n, int prot, int flags, int fd, off_t off)
         reg_add(p, n, 0);
     return p;
 }
+#undef mmap64 /* (a libc whose headers make mmap64 mmap) */
 void *mmap64(void *a, size_t n, int prot, int flags, int fd, off_t off) { return mmap(a, n, prot, flags, fd, off); }
 int munmap(void *p, size_t n)
 {

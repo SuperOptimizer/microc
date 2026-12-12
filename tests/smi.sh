@@ -1,11 +1,11 @@
 #!/bin/sh
-# tests/smi.sh MCC: mcuda-smi (cuda/nvrm/smi.c) built by MCC and checked on this machine's GPUs: it answers through the RM
+# tests/smi.sh MCC: mcuda-smi (nvrm/smi.c) built by MCC and checked on this machine's GPUs: it answers through the RM
 # API (not libcuda's fallback); every query field parses; and where nvidia-smi runs, the same memory.total and
 # memory.reserved, and memory.used within 64 MiB (nvidia-smi's read between two of ours: other processes move it)
 MCC=${1:?usage: tests/smi.sh MCC}
 T=$(mktemp -d) || exit 1
 trap 'rm -rf "$T"' EXIT
-"$MCC" -static -O2 -o "$T/mcuda-smi" "$(dirname "$0")/../cuda/nvrm/smi.c" || { echo "FAIL smi: does not build"; exit 1; }
+"$MCC" -static -O2 -o "$T/mcuda-smi" "$(dirname "$0")/../nvrm/smi.c" || { echo "FAIL smi: does not build"; exit 1; }
 S=$T/mcuda-smi
 [ -e /dev/nvidiactl ] || { echo "skip smi: no NVIDIA GPU"; exit 0; }
 bad=0

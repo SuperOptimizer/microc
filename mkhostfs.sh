@@ -79,8 +79,8 @@ $CC $LINK -Ilibc/linux -o $R/usr/bin/dlcheck libc/linux/dlcheck.c
 # program and does not run here (libc/linux/gpuinfo.c)
 # (with this tree's revision in it: each image's gpuinfo is a different file, tests/hostfs/gpukill.md)
 $CC $LINK -DGPUINFO_REV="\"$REV\"" -o $R/usr/bin/gpuinfo libc/linux/gpuinfo.c
-# mcuda-smi: memory, utilisation and processes per GPU on the driver's RM API (cuda/nvrm/smi.c): no NVML, no nvidia-smi
-$CC $LINK -o $R/usr/bin/mcuda-smi cuda/nvrm/smi.c
+# mcuda-smi: memory, utilisation and processes per GPU on the driver's RM API (nvrm/smi.c): no NVML, no nvidia-smi
+$CC $LINK -o $R/usr/bin/mcuda-smi nvrm/smi.c
 
 # every tool by name. The applet list is the host mbox's: the same source.
 for a in $($D/mbox --list); do

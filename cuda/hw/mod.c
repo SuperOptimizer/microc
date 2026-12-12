@@ -2004,16 +2004,30 @@ static void job_path(Job *J)
     dn[0] = 0;
     hw.DeviceGetName(dn, 255, hw_dev);
     hw.DriverGetVersion(&ver);
-    h1 = fnv(h1, dn, strlen(dn));
-    h2 = fnv(h2, (const char *)&ver, sizeof ver);
-    if (hw_amd_on) /* (an AMD GPU: our compiler's code, of this build) */
-        h2 = fnv(h2, hw_amd_stamp, strlen(hw_amd_stamp));
     if (job_own(J)) { /* (our code, and of this build of it) */
+        /* Our code depends on the compute capability and, of the driver, only on whether it is older than CUDA 13 (the
+           ELF header, hw_sass_cubin) - not on the GPU's name or the driver's exact version: keyed by those alone, so a
+           cache made on one sm_120 card (or a dry run on it) serves every sm_120 card under any driver. Keyed by the name
+           and the version, an RTX 5090 pod found nothing of an RTX 5060 Ti's warm cache and compiled every kernel again
+           on the GPU's clock. (A kernel our code refuses is made by the driver's compiler and kept under this key too:
+           a driver that cannot load another's code gets an error from ModuleLoadData, and the file is made again.) */
+        int maj = 0, min = 0;
+        char ak[64];
         /* (PX_FAST, and under it PX_FAST_NOPICK: other code for the same PTX, px_cc.c px_compile1) */
         const char *mo = !(getenv("PX_FAST") && atoi(getenv("PX_FAST")) > 0) ? "sass own" : getenv("PX_FAST_NOPICK") ? "sass own fast nopick" : "sass own fast";
+        hw.DeviceGetAttribute(&maj, 75, hw_dev);
+        hw.DeviceGetAttribute(&min, 76, hw_dev);
+        sprintf(ak, "sm_%d%d%s", maj, min, ver > 0 && ver < 13000 ? " abi7" : "");
+        h1 = fnv(h1, ak, strlen(ak));
+        h2 = fnv(h2, ak, strlen(ak));
         h1 = fnv(h1, mo, strlen(mo));
         h2 = fnv(h2, hw_sass_stamp, strlen(hw_sass_stamp));
+    } else {
+        h1 = fnv(h1, dn, strlen(dn));
+        h2 = fnv(h2, (const char *)&ver, sizeof ver);
     }
+    if (hw_amd_on) /* (an AMD GPU: our compiler's code, of this build) */
+        h2 = fnv(h2, hw_amd_stamp, strlen(hw_amd_stamp));
     knob_hash(&h1, &h2); /* (whoever's code: what the knobs make is not the plain key's) */
     J->have_path = cache_path(J->path, sizeof J->path, h1, h2);
 }

@@ -197,3 +197,105 @@ void hw_dry_fill(struct HwDriver *h)
 }
 /* the device's memory, for MemGetInfo (asked of the driver while it still answers: after Init, before the table is dry) */
 void hw_dry_total(size_t t) { dev_total = t; }
+
+/* ---- MCUDA_DRY_AS=FILE: a dry run for another GPU ----
+   The device queries answered from FILE, a GPU's description as MCUDA_DRY_SAVE=FILE writes it in a dry run on that GPU:
+   its name, memory, driver version, count and every attribute. No driver is opened, so it runs
+   on any machine, with or without a GPU: a program's kernels for an RTX 5090 (its SMs, memory and limits decide tiles,
+   plans and fusion, so the same kernels as there) compiled on a CPU box before the GPU is rented. Our own code is keyed by
+   the compute capability alone (mod.c job_path), so what it caches is what the GPU would load. MCUDA_DRY_SAVE=FILE on a
+   dry run on the GPU writes its FILE. A file:
+     mcuda-dry-device 1
+     name NVIDIA GeForce RTX 5090
+     mem 34190917632
+     driver 13000
+     count 1
+     attr 1 1024        (one line an attribute, cuDeviceGetAttribute's number and value; one not listed is 0) */
+enum { DRY_NATTR = 256 };
+static struct {
+    char name[256];
+    size_t mem;
+    int ver, count, attr[DRY_NATTR];
+} as;
+static CUresult AsInit(unsigned f) { (void)f; return 0; }
+static CUresult AsDriverGetVersion(int *v) { *v = as.ver; return 0; }
+static CUresult AsDeviceGetCount(int *n) { *n = as.count; return 0; }
+static CUresult AsDeviceGet(CUdevice *d, int i) { *d = (CUdevice)i; return i >= 0 && i < as.count ? 0 : 101; }
+static CUresult AsDeviceGetName(char *b, int n, CUdevice d)
+{
+    (void)d;
+    if (n > 0)
+        snprintf(b, (size_t)n, "%s", as.name);
+    return 0;
+}
+static CUresult AsDeviceGetUuid(void *u, CUdevice d) { memset(u, 0, 16); ((unsigned char *)u)[15] = (unsigned char)d; return 0; }
+static CUresult AsDeviceTotalMem(size_t *t, CUdevice d) { (void)d; *t = as.mem; return 0; }
+static CUresult AsDeviceGetAttribute(int *v, int a, CUdevice d)
+{
+    (void)d;
+    *v = a >= 0 && a < DRY_NATTR ? as.attr[a] : 0;
+    return 0;
+}
+/* FILE read into the driver's table's device queries: 0, or -1 with why (200 bytes) */
+int hw_dry_as(struct HwDriver *h, const char *path, char *why)
+{
+    FILE *f = fopen(path, "r");
+    char line[512];
+    int n = 0, a, v;
+    if (!f) {
+        snprintf(why, 200, "MCUDA_DRY_AS=%.150s: cannot read it", path);
+        return -1;
+    }
+    memset(&as, 0, sizeof as);
+    as.count = 1;
+    while (fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\n")] = 0;
+        if (!strncmp(line, "mcuda-dry-device ", 17))
+            n++;
+        else if (!strncmp(line, "name ", 5))
+            snprintf(as.name, sizeof as.name, "%s", line + 5);
+        else if (!strncmp(line, "mem ", 4))
+            as.mem = (size_t)strtoull(line + 4, 0, 10);
+        else if (!strncmp(line, "driver ", 7))
+            as.ver = atoi(line + 7);
+        else if (!strncmp(line, "count ", 6))
+            as.count = atoi(line + 6);
+        else if (sscanf(line, "attr %d %d", &a, &v) == 2 && a >= 0 && a < DRY_NATTR)
+            as.attr[a] = v;
+    }
+    fclose(f);
+    if (!n || !as.name[0] || !as.mem || !as.attr[75] || as.count < 1) {
+        snprintf(why, 200, "MCUDA_DRY_AS=%.120s: not a GPU's description (MCUDA_DRY_SAVE's)", path);
+        return -1;
+    }
+    h->Init = AsInit;
+    h->DriverGetVersion = AsDriverGetVersion;
+    h->DeviceGetCount = AsDeviceGetCount;
+    h->DeviceGet = AsDeviceGet;
+    h->DeviceGetName = AsDeviceGetName;
+    h->DeviceGetUuid = AsDeviceGetUuid;
+    h->DeviceTotalMem = AsDeviceTotalMem;
+    h->DeviceGetAttribute = AsDeviceGetAttribute;
+    h->lib = 0;
+    return 0;
+}
+/* MCUDA_DRY_SAVE=FILE: device 0 described into FILE as MCUDA_DRY_AS reads it (the driver's answers, before a dry run's
+   table replaces them) */
+void hw_dry_save(const struct HwDriver *h, const char *path, int ndev, CUdevice d)
+{
+    FILE *f = fopen(path, "w");
+    char name[256];
+    size_t mem = 0;
+    int ver = 0, a, v;
+    if (!f)
+        return;
+    name[0] = 0;
+    h->DeviceGetName(name, 255, d);
+    h->DeviceTotalMem(&mem, d);
+    h->DriverGetVersion(&ver);
+    fprintf(f, "mcuda-dry-device 1\nname %s\nmem %zu\ndriver %d\ncount %d\n", name, mem, ver, ndev);
+    for (a = 1; a < DRY_NATTR; a++)
+        if (!h->DeviceGetAttribute(&v, a, d) && v)
+            fprintf(f, "attr %d %d\n", a, v);
+    fclose(f);
+}

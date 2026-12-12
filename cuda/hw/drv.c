@@ -85,6 +85,16 @@ static int open_driver(void)
     size_t ml, nl;
     name = path && path[0] ? path : "libcuda.so.1";
     {
+        /* MCUDA_DRY=1 MCUDA_DRY_AS=FILE: a dry run for the GPU FILE describes (dry.c) - no driver opened */
+        const char *dry = getenv("MCUDA_DRY"), *as = getenv("MCUDA_DRY_AS");
+        if (dry && dry[0] && dry[0] != '0' && as && as[0]) {
+            int hw_dry_as(struct HwDriver *, const char *, char *);
+            if (hw_dry_as(&hw, as, why))
+                return 35;
+            goto opened;
+        }
+    }
+    {
         /* MCUDA_DRIVER=nvrm: NVIDIA's kernel driver directly (nv.c), our own code for the kernels */
         const char *drv = getenv("MCUDA_DRIVER");
         int nvrm_driver_ok(char *, int);
@@ -186,7 +196,10 @@ counted:
         if (!r && dry && dry[0] && dry[0] != '0') {
             void hw_dry_fill(struct HwDriver *);
             void hw_dry_total(size_t);
+            void hw_dry_save(const struct HwDriver *, const char *, int, CUdevice);
             size_t t = 0;
+            if (getenv("MCUDA_DRY_SAVE") && getenv("MCUDA_DRY_SAVE")[0])
+                hw_dry_save(&hw, getenv("MCUDA_DRY_SAVE"), hw_ndev, hw_devs[0]);
             hw.DeviceTotalMem(&t, hw_devs[0]);
             hw_dry_total(t);
             hw_dry_fill(&hw);

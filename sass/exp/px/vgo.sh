@@ -2,15 +2,18 @@
 # vgo.sh SCRATCH DIR: DIR/v.ptx + v.names: ptxas -O3 on the pod, our code into its cubin here, both run there;
 # DIR/v.res: kernel, same / DIFF / kept, shape
 SP=$1; D=$2
-S="scp -q -P 27381 -i $HOME/.ssh/id_ed25519"
-$S $D/v.ptx $D/v.names /home/forrest/microc/sass/exp/px/vrun.c root@213.173.104.72:/root/px/ || exit 1
+# (the pod from the environment: PX_REMOTE=user@host: as scp names it, PX_SCP the scp command with its port and key,
+#  PX_SRC this source tree)
+: "${PX_REMOTE:?PX_REMOTE=user@host: the pod}"; PX_SRC=${PX_SRC:-$(cd "$(dirname "$0")/../../.." && pwd)}
+S=${PX_SCP:-scp -q}
+$S $D/v.ptx $D/v.names $PX_SRC/sass/exp/px/vrun.c $PX_REMOTE/root/px/ || exit 1
 $SP/pod "export PATH=/usr/local/cuda/bin:\$PATH; cd /root/px && rm -f v.O3.cubin; ptxas -arch=sm_120a -O3 -o v.O3.cubin v.ptx 2>&1 | head -5; gcc -O1 -w -I/usr/local/cuda/include -o vrun vrun.c -lcuda" || exit 1
-rm -f $D/v.O3.cubin; $S root@213.173.104.72:/root/px/v.O3.cubin $D/ || { echo "ptxas made no cubin"; exit 1; }
+rm -f $D/v.O3.cubin; $S $PX_REMOTE/root/px/v.O3.cubin $D/ || { echo "ptxas made no cubin"; exit 1; }
 $SP/px/pxtool cc $D/v.O3.cubin $D/v.ptx $D/v.ours.cubin > $D/v.cc.log || { tail -3 $D/v.cc.log; exit 1; }
 tail -1 $D/v.cc.log
-$S $D/v.ours.cubin root@213.173.104.72:/root/px/ || exit 1
+$S $D/v.ours.cubin $PX_REMOTE/root/px/ || exit 1
 $SP/pod "cd /root/px && ./vrun v.O3.cubin v.names > v.ref.out; ./vrun v.ours.cubin v.names > v.ours.out; tail -1 v.ours.out"
-$S root@213.173.104.72:/root/px/v.ref.out root@213.173.104.72:/root/px/v.ours.out $D/ || exit 1
+$S $PX_REMOTE/root/px/v.ref.out $PX_REMOTE/root/px/v.ours.out $D/ || exit 1
 python3 -I - $D <<'PY'
 import sys
 D=sys.argv[1]

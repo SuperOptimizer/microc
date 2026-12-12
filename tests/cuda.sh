@@ -11,7 +11,7 @@
 # The g_*.ptx and their .exp were written by tests/cuda/gen.py from reference semantics, not by the engine;
 # x_*.ptx are second modules that other tests load.
 D=$1; shift
-K=${KERNEL:-/Users/forrest/mcc/linux/mb10}
+K=${KERNEL:-linux/mb10}
 T=build/test/cuda/run
 S=tests/cuda
 mkdir -p $T

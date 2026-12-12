@@ -6,7 +6,7 @@ nwc (~/nwc) is built only by mcc and JITs through it; a bug that nwc hits is fix
 
 ## Machines
 - Laptop (WSL): build and CPU tests. **No GPU jobs on the laptop.**
-- forlindesk2 (ssh; 32 cores, 2x RTX 5060 Ti sm_120): GPU tests, nwc gates. Pods only when the user asks.
+- The GPU desk machine (ssh; its name in your local notes; 32 cores, 2x RTX 5060 Ti sm_120): GPU tests. Pods only when the user asks.
 - AMD gfx1036 (64 KB LDS): GPU tests must fit the device's opt-in limits; don't hard-code NVIDIA's 96+ KB smem.
 
 ## Build, test, install
@@ -17,7 +17,7 @@ nwc (~/nwc) is built only by mcc and JITs through it; a bug that nwc hits is fix
     make desk-install DEST=~/.local/mcc-<rev>   # a self-contained install for nwc
 - An install for nwc also needs `linux-x64/ext` (blosc, zstd, lz4, z). Copy it from the previous install if
   desk-install did not produce it.
-- New mcc for nwc: install to ~/.local/mcc-<rev> (laptop and forlindesk2), point ~/.local/mcc at it, and update nwc's
+- New mcc for nwc: install to ~/.local/mcc-<rev> (laptop and the GPU desk machine), point ~/.local/mcc at it, and update nwc's
   README tested rev in the same round.
 
 ## SASS

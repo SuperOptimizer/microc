@@ -1,5 +1,5 @@
 /* x86-64 kernels for comparing mcc's code with gcc's and clang's (bench/x64/cmp.sh): the shapes found slow in ultra
-   (/home/forrest/ultra, the customer whose host code this compiler builds) and the usual suspects beside them. Each
+   (ultra, the customer whose host code this compiler builds) and the usual suspects beside them. Each
    kernel is out of line, run REPS times, and the least time per element of five runs is printed with a checksum
    that must be the same for every compiler:  name ns-per-element checksum
    Add a kernel with K(name, elements per call, call). */

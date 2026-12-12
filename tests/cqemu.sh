@@ -9,7 +9,7 @@ T=build/cqemu
 Q=${QEMU:-qemu-aarch64}
 CC="$D/mcc --target=aarch64-linux-gnu"
 command -v $Q > /dev/null || { echo "tests/cqemu.sh: no $Q"; exit 1; }
-[ -d $D/linux/lib ] || { echo "tests/cqemu.sh: no $D/linux/lib (sh mklxlibc.sh $D/mcc $D)"; exit 1; }
+[ -d $D/linux/lib ] || { echo "tests/cqemu.sh: no $D/linux/lib (sh libc/mklxlibc.sh $D/mcc $D)"; exit 1; }
 rm -rf $T; mkdir -p $T
 if [ $# -gt 0 ]; then tests="$*"; else
     tests=$(for f in tests/c/*.expect; do basename $f .expect; done)

@@ -19,12 +19,12 @@ $D/mcc --target=x86_64-linux-gnu -o $T/stage1/mcc src/*.c || { echo "FAIL: cross
 cat > $T/run.sh <<'XEOF'
 set -e
 LC_ALL=C; export LC_ALL
-sh mklxlibc.sh stage1/mcc stage1 x86_64
+sh libc/mklxlibc.sh stage1/mcc stage1 x86_64
 for n in 2 3; do
     p=$((n - 1))
     mkdir -p stage$n
     stage$p/mcc -o stage$n/mcc src/*.c
-    sh mklxlibc.sh stage$n/mcc stage$n x86_64
+    sh libc/mklxlibc.sh stage$n/mcc stage$n x86_64
 done
 if cmp -s stage2/mcc stage3/mcc; then echo "bootstrap: stage2 and stage3 are identical"; else echo "FAIL: stage2 and stage3 differ"; fi
 if cmp -s stage1/mcc stage2/mcc; then echo "the cross-built stage1 is identical too"; else echo "FAIL: the cross-built stage1 differs from stage2"; fi
@@ -36,14 +36,14 @@ else
     stage2/mcc -fprofile-generate -o pg/mcc src/*.c
     MCC_PROFILE=$PWD/pg/mcc.prof pg/mcc -j1 -o pg/out.bin src/*.c
     stage2/mcc -fprofile-use=pg/mcc.prof -o pgo/mcc src/*.c
-    sh mklxlibc.sh pgo/mcc pgo x86_64
+    sh libc/mklxlibc.sh pgo/mcc pgo x86_64
     pgo/mcc -o pgo/again/mcc src/*.c
     if cmp -s pgo/mcc stage2/mcc; then echo "FAIL: the profile changed nothing"; fi
     if cmp -s pgo/again/mcc stage2/mcc; then echo "profile: mcc built with it builds the same stage2"; else echo "FAIL: mcc built with a profile builds another stage2"; fi
     X64_SSH=local sh tests/x64.sh pgo | sed 's/^/native tests: /'
 fi
 XEOF
-tar cf $T/src.tar src libc/src libc/linux libc/glibc mklxlibc.sh tests/c tests/x64.sh 2>/dev/null
+tar cf $T/src.tar src libc/src libc/linux libc/glibc libc/mklxlibc.sh tests/c tests/x64.sh 2>/dev/null
 (cd $T && tar cf - src.tar run.sh stage1/mcc) | $X64_SSH "rm -rf $R && mkdir -p $R && cd $R && tar xf - 2>/dev/null && tar xf src.tar 2>/dev/null && PGO=$PGO sh run.sh 2>&1" > $T/out
 cat $T/out | tail -20
 grep -q "stage2 and stage3 are identical" $T/out && grep -q "stage1 is identical too" $T/out && grep -q "native tests: [0-9]* passed, 0 failed" $T/out && ! grep -q "^FAIL" $T/out

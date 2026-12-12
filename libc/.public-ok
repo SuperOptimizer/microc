@@ -1,0 +1,7 @@
+# check-public.sh: patterns that look like an address and are not
+# libjpeg-turbo's version
+2\.1\.5\.1
+# a section of the C standard
+C23 7\.[0-9.]+
+# QEMU's user-mode network: the DNS server it provides
+10\.0\.2\.3

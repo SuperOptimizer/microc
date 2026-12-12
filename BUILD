@@ -1,5 +1,5 @@
 # microc, built by microbuild (github.com/SuperOptimizer/microbuild): stage 0 (mcc by the host compiler, then the C library
-# by that mcc), the same commands as the Makefile's and mklibc.sh's, so the same bytes. mcc is compiled one source per
+# by that mcc), the same commands as the Makefile's and libc/mklibc.sh's, so the same bytes. mcc is compiled one source per
 # action and then linked (the Makefile compiles and links in one command: the same binary, in parallel).
 #   microbuild              build/stage0/mcc and build/stage0/lib/libc.a
 # CC may carry flags (podmcc.sh: CC="cc -w"); FPFLAGS as the Makefile's (FP=strict: FPFLAGS= for IEEE throughout).

@@ -2,7 +2,7 @@
 # cudaqemu.sh DIR [test...]: tests/cuda.sh's Linux half on an x86-64 Linux without mvm: mcuda and the tests built for
 # aarch64 Linux by DIR/mcc and run under qemu-aarch64 (binfmt_misc, or named: QEMU=qemu-aarch64 runs each test
 # as "qemu-aarch64 TEST", for a container without binfmt_misc). DIR is made by
-#   sh mklxlibc.sh DIR/mcc DIR && sh mkcuda.sh DIR/mcc DIR        (DIR/mcc: a copy of the compiler under test)
+#   sh libc/mklxlibc.sh DIR/mcc DIR && sh mkcuda.sh DIR/mcc DIR        (DIR/mcc: a copy of the compiler under test)
 D=$1; shift
 T=$D/run; S=tests/cuda; mkdir -p $T
 if [ $# -gt 0 ]; then tests="$*"; else

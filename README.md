@@ -221,7 +221,7 @@ SHF_EXCLUDE); `ld -r` keeps the IR for a later mcc link. Functions with inline
 assembly and weak definitions are compiled at once, not kept as IR
 (tests/ltoglibc.sh, `make test-lto`). An archive member compiled with `-flto` is always loaded
 (its unused functions are still dropped). The C library can be built this
-way too (`mklibc.sh` with `-flto -c`); `make` does not do so by default.
+way too (`libc/mklibc.sh` with `-flto -c`); `make` does not do so by default.
 
 ## Assumptions
 
@@ -822,7 +822,7 @@ On an M4 (`LINUX=0 sh tests/cuda.sh build/stage0`: 87 of 90, the three that fail
 launch that does next to nothing 0.04 ms; `cublasLtMatmul` of halves 1.5 to 2.7 TFLOP/s on products of a ViT's
 size; `bench/gpu/vitblock.cu`, one ViT block of 1024 tokens, 768 wide, 12 heads, 12.5 ms (the CPU engine at a
 sixteenth of the size: 963 ms against 2.8). `make tools` does not build on macOS yet (mbox and desk want headers
-Darwin's C library lacks): `sh mkhostlibc.sh`, `sh mkcuda.sh` and the tests are run directly.
+Darwin's C library lacks): `sh libc/mkhostlibc.sh`, `sh mkcuda.sh` and the tests are run directly.
 
 ### On a real GPU
 
@@ -1133,7 +1133,7 @@ About 12 MB. Nothing in it comes from a distribution. Two things in it are not t
 certificate authorities, which is data, and ssh, which is Dropbear built here by mcc from its source (both below).
 It builds on macOS and, since 2026-11-28, natively on an x86-64 Linux machine too: there `mcc --hosted` (the build machine's own
 tools, mbox) is an x86-64 Linux program against our Linux C library, static (`MCC_HOSTED_DARWIN=1`: the Darwin flavour as before),
-`mkhostlibc.sh` builds `linux-x64` instead of the Darwin library, mvm (macOS only) is left out, and the third-party libraries are
+`libc/mkhostlibc.sh` builds `linux-x64` instead of the Darwin library, mvm (macOS only) is left out, and the third-party libraries are
 built with `-mno-glibc` (an mcc that runs on glibc would otherwise build them against glibc). The image's `pkg-config` answers
 CMake's FindPkgConfig too (`--libs-only-l`, `--cflags-only-I`, `--variable=`, ...) and finds its prefix from where it is, so an
 unpacked rootfs serves as a build sysroot on another machine (ufsm's `cmake --preset hostfs`).

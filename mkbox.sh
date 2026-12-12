@@ -8,7 +8,7 @@ mkdir -p $T $D/bin
 objs=
 for f in box/*.c; do
     o=$T/$(basename ${f%.*}).o
-    $MCC --hosted ${FPFLAGS--ffast-math} -c $f -o $o   # (FPFLAGS: see mklxlibc.sh)
+    $MCC --hosted ${FPFLAGS--ffast-math} -c $f -o $o   # (FPFLAGS: see libc/mklxlibc.sh)
     objs="$objs $o"
 done
 $MCC --hosted -o $D/mbox $objs

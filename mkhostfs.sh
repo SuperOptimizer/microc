@@ -52,7 +52,7 @@ if [ ! -f $D/linux-x64/ssh/dropbearmulti ] && [ -n "$SSH" ]; then
     echo "mkhostfs: SSH=$SSH, and there is no ssh to put in: $D/linux-x64/ssh/dropbearmulti is not built (mkssh.sh; it wants Dropbear's source unpacked under build/ext: README, \"ssh\")" >&2
     exit 1
 fi
-CC="$MCC --target=x86_64-linux-gnu -mno-glibc ${FPFLAGS--ffast-math}"   # (FPFLAGS: see mklxlibc.sh)
+CC="$MCC --target=x86_64-linux-gnu -mno-glibc ${FPFLAGS--ffast-math}"   # (FPFLAGS: see libc/mklxlibc.sh)
 LOADER=/usr/lib/ld-mcc-x86_64.so.1
 LINK=-static
 if [ -z "$STATIC" ]; then

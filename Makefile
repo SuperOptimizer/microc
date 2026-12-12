@@ -36,8 +36,8 @@ $(MCC): $(SRC) $(HDR) $(wildcard sass/*.c) $(wildcard sass/*.h)
 	@mkdir -p build/stage0
 	$(CC) $(CFLAGS) $(FPFLAGS) -o $@ $(SRC)
 
-$(LIBC): $(MCC) $(LIBC_SRC) mklibc.sh
-	@sh mklibc.sh $(MCC) build/stage0
+$(LIBC): $(MCC) $(LIBC_SRC) libc/mklibc.sh
+	@sh libc/mklibc.sh $(MCC) build/stage0
 endif
 
 # The tests: tests/run.sh and tests/std.sh run theirs J at a time (default the CPUs; make test J=1: one at a time), 35 s
@@ -67,8 +67,8 @@ test: $(MCC) $(LIBC)
 # machine, and mbox (the shell and the Unix tools a build needs). build/stage$(STAGE)/bin then holds every
 # tool by name, and a build run with only that directory on PATH uses nothing of the system's.
 tools: $(MCC) $(LIBC)
-	@sh mklxlibc.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
-	@sh mkhostlibc.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
+	@sh libc/mklxlibc.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
+	@sh libc/mkhostlibc.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
 	@sh mkbox.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
 	@sh mkvm.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
 	@sh mkdesk.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
@@ -84,7 +84,7 @@ test-threads: tools
 # x86-64 Linux: the C library for it, and the tests on an x86-64 machine (X64_SSH says how to reach one, see
 # tests/x64.sh): the C tests, the thread tests, and the calling convention against that machine's C compiler.
 x64: $(MCC) $(LIBC)
-	@sh mklxlibc.sh build/stage$(STAGE)/mcc build/stage$(STAGE) x86_64
+	@sh libc/mklxlibc.sh build/stage$(STAGE)/mcc build/stage$(STAGE) x86_64
 test-x64: x64
 	@sh tests/x64.sh build/stage$(STAGE)
 	@SUITE=thr sh tests/x64.sh build/stage$(STAGE)
@@ -258,7 +258,7 @@ else
 bootstrap: $(MCC) $(LIBC)
 	@for n in 1 2 3; do \
 		prev=build/stage$$((n - 1)); cur=build/stage$$n; \
-		mkdir -p $$cur && $$prev/mcc $(FPFLAGS) -o $$cur/mcc $(SRC) && sh mklibc.sh $$cur/mcc $$cur || exit 1; \
+		mkdir -p $$cur && $$prev/mcc $(FPFLAGS) -o $$cur/mcc $(SRC) && sh libc/mklibc.sh $$cur/mcc $$cur || exit 1; \
 	done
 	@cmp build/stage2/mcc build/stage3/mcc && cmp build/stage2/lib/libc.a build/stage3/lib/libc.a \
 		&& echo "bootstrap: stage2 and stage3 are identical"

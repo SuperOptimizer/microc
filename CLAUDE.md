@@ -23,6 +23,8 @@ nwc (~/nwc) is built only by mcc and JITs through it; a bug that nwc hits is fix
 ## SASS
 - sass/ is sassy (github.com/SuperOptimizer/sassy), vendored at the pin in deps.lock: don't edit it here. Change sassy,
   run its `make test` (tests/golden.sh's sums move with any change to a kernel's code), then `sh mkdeps.sh sassy <sha>`.
+- libc/ is microlibc (github.com/SuperOptimizer/microlibc), vendored the same way, its build scripts with it (`sh libc/mklxlibc.sh`
+  ...): change microlibc, run its `make test MCC=...` and this make test, then `sh mkdeps.sh microlibc <sha>`.
 - Own SASS is the default for nwc (`MCUDA_SASS=own`); ptxas only as a reference. A kernel the assembler refuses falls
   back to the driver and is logged: treat each fallback as a bug.
 - `MCUDA_SASS_BISECT=MASK:VALUE` (+ `MCUDA_VERBOSE`, `MCUDA_SASS_BISECT_DUMP=DIR`) halves the kernels made by own SASS

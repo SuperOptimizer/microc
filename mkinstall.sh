@@ -32,7 +32,7 @@ REV=$(git rev-parse --short=7 HEAD 2>/dev/null || echo unknown)
 [ "$REV" = unknown ] || git diff --quiet HEAD 2>/dev/null || REV="$REV+"
 LC_ALL=C; export LC_ALL
 mkdir -p "$DEST/linux-x64/lib"
-$MCC --target=x86_64-linux-gnu -mno-glibc -static ${FPFLAGS--ffast-math} -o "$DEST/mcc" src/*.c   # (FPFLAGS: see mklxlibc.sh)
+$MCC --target=x86_64-linux-gnu -mno-glibc -static ${FPFLAGS--ffast-math} -o "$DEST/mcc" src/*.c   # (FPFLAGS: see libc/mklxlibc.sh)
 cp -R $D/linux-x64/include "$DEST/linux-x64/include"
 cp $D/linux-x64/lib/crt1.o $D/linux-x64/lib/libc.a $D/linux-x64/lib/libc.so "$DEST/linux-x64/lib/"
 ln -s libc.so "$DEST/linux-x64/lib/ld-mcc-x86_64.so.1"

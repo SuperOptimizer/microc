@@ -13,11 +13,11 @@ fi
 LC_ALL=C; export LC_ALL # src/*.c in one order
 rm -rf $T; mkdir -p $T/stage1
 $D/mcc --target=x86_64-linux-gnu -mno-glibc -static -o $T/stage1/mcc src/*.c || { echo "FAIL: stage 1"; exit 1; }
-sh mklxlibc.sh $T/stage1/mcc $T/stage1 x86_64 > $T/stage1/libc.log 2>&1 || { echo "FAIL: the C library by stage 1"; exit 1; }
+sh libc/mklxlibc.sh $T/stage1/mcc $T/stage1 x86_64 > $T/stage1/libc.log 2>&1 || { echo "FAIL: the C library by stage 1"; exit 1; }
 for n in 2 3; do
     p=$((n - 1)); mkdir -p $T/stage$n
     $T/stage$p/mcc -mno-glibc -static -o $T/stage$n/mcc src/*.c || { echo "FAIL: stage $n"; exit 1; }
-    sh mklxlibc.sh $T/stage$n/mcc $T/stage$n x86_64 > $T/stage$n/libc.log 2>&1 || { echo "FAIL: the C library by stage $n"; exit 1; }
+    sh libc/mklxlibc.sh $T/stage$n/mcc $T/stage$n x86_64 > $T/stage$n/libc.log 2>&1 || { echo "FAIL: the C library by stage $n"; exit 1; }
 done
 st=0
 if cmp -s $T/stage2/mcc $T/stage3/mcc && cmp -s $T/stage2/linux-x64/lib/libc.a $T/stage3/linux-x64/lib/libc.a &&

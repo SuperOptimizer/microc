@@ -1,6 +1,9 @@
 #!/bin/sh
 # Builds the C library with the given compiler. usage: mklibc.sh path/to/mcc stage-dir
 set -e
+# (the globs below in byte order, whatever the locale: the order of the archive's members)
+LC_ALL=C
+export LC_ALL
 # (the library for arm64 macOS: named, so that an mcc built on another machine cross-builds it rather than
 # compiling it against that machine's headers)
 # FPFLAGS: the floating-point options everything here is compiled with; -ffast-math unless set (FPFLAGS= for IEEE throughout).

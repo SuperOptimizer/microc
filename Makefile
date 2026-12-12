@@ -8,11 +8,13 @@ CFLAGS = -std=c89 -pedantic -Wall -Wextra -Werror -O2
 FP = fast
 FPFLAGS = $(if $(filter strict,$(FP)),,-ffast-math)
 export FPFLAGS
-SRC = $(wildcard src/*.c)
-HDR = $(wildcard src/*.h)
+# ($(sort): byte order. $(wildcard) sorts by the locale (glob(3)), and the link order with it: under en_US.UTF-8
+# src/arm64_asm.c came before src/arm64.c and stage 0 differed from a C-locale build of the same tree)
+SRC = $(sort $(wildcard src/*.c))
+HDR = $(sort $(wildcard src/*.h))
 MCC = build/stage0/mcc
 LIBC = build/stage0/lib/libc.a
-LIBC_SRC = $(wildcard libc/src/*.c) $(wildcard libc/sys/*.s) $(wildcard libc/include/*.h) $(wildcard libc/include/sys/*.h)
+LIBC_SRC = $(sort $(wildcard libc/src/*.c) $(wildcard libc/sys/*.s) $(wildcard libc/include/*.h) $(wildcard libc/include/sys/*.h))
 
 all: $(MCC) $(LIBC)
 

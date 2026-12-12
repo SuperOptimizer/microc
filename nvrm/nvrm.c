@@ -191,7 +191,12 @@ struct chan {
     u64 semva, value;
 };
 
+struct prof_rec;
 struct nvrm_dev {
+    u8 *pts;              /* NVRM_PROF: the launches' timestamps (16 bytes each: payload, GPU ns), in host memory */
+    u64 ptsva, plast;     /* (their GPU address; the last record's semaphore value) */
+    unsigned pslot;       /* (the next free one) */
+    struct prof_rec *prec; /* (the launches they belong to) */
     int fd_ctl, fd_uvm, fd_uvm2, fd_dev, minor;
     u32 root, device, subdevice, virtmem, vaspace, usermode, group, ctxshare;
     u32 compute_class, gpfifo_class, dma_class, usermode_class;
@@ -245,6 +250,7 @@ struct nvrm_kernel {
     u8 cb0init[QMD_SLOT - 512]; /* .nv.constant0's bytes, if any (the driver's part and the parameters are set at launch) */
     int ncb;
     struct { int idx; u64 off, size; } cb[8]; /* other constant banks in the image */
+    char name[160]; /* (the profiler's: NVRM_PROF) */
 };
 
 struct nvrm_module {
@@ -1580,6 +1586,8 @@ struct nvrm_kernel *nvrm_module_kernel(struct nvrm_module *m, const char *name, 
     if (text < 0 || kidx < 0)
         return fail("no kernel %s in the module", name), (struct nvrm_kernel *)0;
     k = calloc(1, sizeof *k);
+    if (k)
+        snprintf(k->name, sizeof k->name, "%s", name);
     k->image_va = m->va;
     k->image = m->cpu;
     k->prog_off = m->secoff[text];
@@ -1795,8 +1803,8 @@ static u64 build_v03(struct nvrm_dev *d, struct nvrm_kernel *k, u8 *q, u32 *cb, 
     return cbsize;
 }
 
-int nvrm_launch_dyn(struct nvrm_dev *d, struct nvrm_kernel *k, const unsigned grid[3], const unsigned block[3],
-                    unsigned dyn, const void *params, unsigned psize)
+static int launch_dyn(struct nvrm_dev *d, struct nvrm_kernel *k, const unsigned grid[3], const unsigned block[3],
+                      unsigned dyn, const void *params, unsigned psize)
 {
     u32 shmem = (k->shmem + dyn + 127) & ~127u;
     struct chan *c = &d->cc;
@@ -2038,7 +2046,7 @@ int nvrm_graph_end(struct nvrm_dev *d, struct nvrm_graph *g)
     return 0;
 }
 
-nvrm_u64 nvrm_graph_launch(struct nvrm_dev *d, struct nvrm_graph *g)
+static nvrm_u64 graph_launch(struct nvrm_dev *d, struct nvrm_graph *g)
 {
     struct chan *c = &d->cc;
     if (d->prev_qmd)
@@ -2107,6 +2115,124 @@ nvrm_u64 nvrm_record(struct nvrm_dev *d, nvrm_u64 tsva)
         return 0;
     }
     return nvrm_submit(d);
+}
+
+/* ---- NVRM_PROF=FILE: each launch's GPU time ----
+   A launch outside a graph is bracketed by two semaphore releases that write the GPU's ns timer (RELEASE_TIMESTAMP, after
+   WFI: the work before is done), so it runs alone, in a submission of its own - as a profiler's kernels do. A replayed
+   graph is one record (its launches are not split). Lines of FILE ("%p": the pid), tab-separated: device, kernel, grid,
+   block, dynamic shared bytes, registers, static shared bytes, start (ns from the process's first), duration (ns).
+   nvrmtool prof FILE sums them by kernel. */
+enum { PROF_SLOTS = 65536 };
+struct prof_rec {
+    struct nvrm_kernel *k;
+    const char *what; /* (a record that is not a kernel: "graph") */
+    unsigned g[3], b[3], dyn;
+};
+static struct {
+    int on; /* -1 not looked at yet */
+    FILE *f;
+    u64 t0;
+    int ndev;
+    struct nvrm_dev *devs[16];
+} prof = {-1};
+static void prof_flush(struct nvrm_dev *d)
+{
+    unsigned i;
+    if (!d->pslot)
+        return;
+    if (d->plast)
+        wait_sem(d, d->cc.sem, d->plast, 600000);
+    for (i = 0; i + 1 < d->pslot; i += 2) {
+        struct prof_rec *r = &d->prec[i / 2];
+        u64 a, b;
+        memcpy(&a, d->pts + 16 * i + 8, 8);
+        memcpy(&b, d->pts + 16 * (i + 1) + 8, 8);
+        if (!prof.t0 || a < prof.t0)
+            prof.t0 = a;
+        fprintf(prof.f, "%d\t%s\t%u,%u,%u\t%u,%u,%u\t%u\t%u\t%u\t%llu\t%llu\n", d->minor, r->k ? r->k->name : r->what, r->g[0], r->g[1],
+                r->g[2], r->b[0], r->b[1], r->b[2], r->dyn, r->k ? r->k->regs : 0, r->k ? r->k->shmem : 0,
+                (unsigned long long)(a - prof.t0), (unsigned long long)(b > a ? b - a : 0));
+    }
+    fflush(prof.f);
+    d->pslot = 0;
+}
+static void prof_exit(void)
+{
+    int i;
+    for (i = 0; i < prof.ndev; i++)
+        prof_flush(prof.devs[i]);
+    if (prof.f)
+        fclose(prof.f), prof.f = 0;
+}
+static int prof_on(struct nvrm_dev *d)
+{
+    if (prof.on < 0) {
+        const char *e = getenv("NVRM_PROF");
+        prof.on = 0;
+        if (e && e[0]) {
+            char path[600], *p;
+            snprintf(path, sizeof path, "%s", e);
+            if ((p = strstr(path, "%p")) && strlen(path) < 560) {
+                char rest[600];
+                snprintf(rest, sizeof rest, "%s", p + 2);
+                snprintf(p, sizeof path - (p - path), "%d%s", (int)getpid(), rest);
+            }
+            if ((prof.f = fopen(path, "w"))) {
+                fprintf(prof.f, "dev\tkernel\tgrid\tblock\tdyn_shared\tregs\tshared\tstart_ns\tns\n");
+                prof.on = 1;
+                atexit(prof_exit);
+            } else
+                fprintf(stderr, "nvrm: NVRM_PROF=%s: %s\n", path, strerror(errno));
+        }
+    }
+    if (!prof.on || d->cap)
+        return 0;
+    if (!d->pts) {
+        if (!(d->pts = nvrm_alloc(d, 16 * PROF_SLOTS, NVRM_HOST, &d->ptsva)) || !(d->prec = calloc(PROF_SLOTS / 2, sizeof *d->prec)))
+            return 0;
+        if (prof.ndev < 16)
+            prof.devs[prof.ndev++] = d;
+    }
+    if (d->pslot + 2 > PROF_SLOTS)
+        prof_flush(d);
+    return 1;
+}
+static void prof_mark(struct nvrm_dev *d, struct nvrm_kernel *k, const char *what, const unsigned *grid, const unsigned *block, unsigned dyn,
+                      int end)
+{
+    struct prof_rec *r = &d->prec[d->pslot / 2];
+    if (!end) {
+        memset(r, 0, sizeof *r);
+        r->k = k, r->what = what, r->dyn = dyn;
+        if (grid)
+            memcpy(r->g, grid, sizeof r->g), memcpy(r->b, block, sizeof r->b);
+    }
+    d->plast = nvrm_record(d, d->ptsva + 16ull * d->pslot);
+    d->pslot++;
+}
+
+int nvrm_launch_dyn(struct nvrm_dev *d, struct nvrm_kernel *k, const unsigned grid[3], const unsigned block[3],
+                    unsigned dyn, const void *params, unsigned psize)
+{
+    int r;
+    if (!prof_on(d))
+        return launch_dyn(d, k, grid, block, dyn, params, psize);
+    prof_mark(d, k, 0, grid, block, dyn, 0);
+    r = launch_dyn(d, k, grid, block, dyn, params, psize);
+    prof_mark(d, k, 0, grid, block, dyn, 1);
+    return r;
+}
+
+nvrm_u64 nvrm_graph_launch(struct nvrm_dev *d, struct nvrm_graph *g)
+{
+    nvrm_u64 v;
+    if (!prof_on(d))
+        return graph_launch(d, g);
+    prof_mark(d, 0, "graph", 0, 0, 0, 0);
+    v = graph_launch(d, g);
+    prof_mark(d, 0, "graph", 0, 0, 0, 1);
+    return d->plast > v ? d->plast : v;
 }
 
 struct nvrm_graph *nvrm_graph_pause(struct nvrm_dev *d)

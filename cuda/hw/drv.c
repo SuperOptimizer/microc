@@ -116,6 +116,13 @@ static int open_driver(void)
             }
             drv = conf[0] ? conf : "nvrm";
             dflt = !conf[0];
+            {
+                /* (NVIDIA's assembler asked for - MCUDA_SASS ptxas/driver, or auto's per-kernel choice among it - is
+                   libcuda's: under nvrm the gate's ref suite, NWC_SASS=ptxas, failed 109 of 158 tests in 24 s) */
+                const char *ms = getenv("MCUDA_SASS");
+                if (dflt && ms && (!strcmp(ms, "ptxas") || !strcmp(ms, "driver") || !strcmp(ms, "auto")))
+                    drv = "libcuda";
+            }
             if (dflt && !nvrm_driver_ok(nw, sizeof nw))
                 drv = "libcuda"; /* (not asked for: quietly) */
         }

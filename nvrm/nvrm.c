@@ -494,18 +494,25 @@ static void gpu_holders(struct nvrm_dev *d, char *out, size_t cap)
     } pi;
     size_t o = 0;
     u32 i, n;
+    char *wsave = why_buf; /* (its own failures are not the caller's reason: in a container the query is refused) */
     out[0] = 0;
+    why_buf = 0;
     memset(&pp, 0, sizeof pp);
     pp.idType = 0, pp.id = 0x2080; /* (the subdevice's class: every process with anything on it) */
-    if (rm_control(d, d->subdevice, 0x2080018d, &pp, sizeof pp))
+    if (rm_control(d, d->subdevice, 0x2080018d, &pp, sizeof pp)) {
+        why_buf = wsave;
         return;
+    }
     n = pp.count < 64 ? pp.count : 64;
     memset(&pi, 0, sizeof pi);
     pi.n = n;
     for (i = 0; i < n; i++)
         pi.l[i].pid = pp.pid[i];
-    if (n && rm_control(d, d->subdevice, 0x2080018e, &pi, sizeof pi))
+    if (n && rm_control(d, d->subdevice, 0x2080018e, &pi, sizeof pi)) {
+        why_buf = wsave;
         return;
+    }
+    why_buf = wsave;
     for (i = 0; i < n && o + 32 < cap; i++)
         o += (size_t)snprintf(out + o, cap - o, "%s%u %llu MiB", i ? ", " : "", pi.l[i].pid,
                               (unsigned long long)((pi.l[i].result ? 0 : pi.l[i].mem.priv + pi.l[i].mem.sharedOwned) >> 20));

@@ -4961,6 +4961,8 @@ static int cl_width(int kind)
 
 /* An instruction that only computes, and whose every register name is one 32-bit register (or a predicate). */
 static int plain_wide; /* (set: the ones of 64 bits and the wide products too) */
+static signed char byl[26][16];
+static int byl_made;
 static int plain(const struct px_minsn *mi)
 {
     static const char *const ok[] = {"MOV", "SEL", "LOP3", "IADD", "SHF", "IMAD", "PRMT", "LEA", "ISETP", "FSETP", "FADD", "FMUL", "FFMA",
@@ -4980,10 +4982,30 @@ static int plain(const struct px_minsn *mi)
        were 5% of own SASS's time) */
     for (k = 0; m[k] && m[k] != '.'; k++)
         ;
-    for (n = 0; ok[n]; n++)
-        if (m[0] == ok[n][0] && !strncmp(m, ok[n], (size_t)k) && !ok[n][k])
+    /* (the names by their first letter, each list ending in -1: the strncmp over the whole list was 2% of own SASS's
+       time) */
+    if (!byl_made) {
+        int c_, f_[26];
+        memset(f_, 0, sizeof f_);
+        for (n = 0; ok[n]; n++) {
+            c_ = ok[n][0] - 'A';
+            byl[c_][f_[c_]++] = (signed char)n;
+        }
+        for (c_ = 0; c_ < 26; c_++)
+            byl[c_][f_[c_]] = -1;
+        byl_made = 1;
+    }
+    if (m[0] < 'A' || m[0] > 'Z')
+        return 0;
+    for (n = 0; byl[m[0] - 'A'][n] >= 0; n++) {
+        const char *w_ = ok[byl[m[0] - 'A'][n]];
+        int x_;
+        for (x_ = 0; x_ < k && w_[x_] == m[x_]; x_++)
+            ;
+        if (x_ == k && !w_[k])
             break;
-    if (!ok[n])
+    }
+    if (byl[m[0] - 'A'][n] < 0)
         return 0;
     for (p = mi->text; *p; p++)
         if (*p == '%' || *p == '[' || (*p == 'U' && p[1] == 'R' && p[2] >= '0' && p[2] <= '9'))

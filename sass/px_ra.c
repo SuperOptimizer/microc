@@ -47,8 +47,14 @@ static int ra_op64(const struct px_minsn *mi)
     while (*p && *p != ' ' && n < 39)
         m[n++] = *p++;
     m[n] = 0;
-    return strstr(m, "64") || strstr(m, "WIDE") || strstr(m, "128") || strstr(m, "MMA") || strstr(m, "LDSM") || m[0] == 'D' ||
-           !strncmp(m, "CS2R", 4);
+    if (m[0] == 'D' || !strncmp(m, "CS2R", 4))
+        return 1;
+    /* (strstr of each in one pass: five strstr were 1% of own SASS's time) */
+    for (p = m; *p; p++)
+        if ((p[0] == '6' && p[1] == '4') || (p[0] == 'W' && p[1] == 'I' && p[2] == 'D' && p[3] == 'E') || (p[0] == '1' && p[1] == '2' && p[2] == '8') ||
+            (p[0] == 'M' && p[1] == 'M' && p[2] == 'A') || (p[0] == 'L' && p[1] == 'D' && p[2] == 'S' && p[3] == 'M'))
+            return 1;
+    return 0;
 }
 
 /* A 32-bit instruction writing the low half of a 64-bit register (def 1, half 0) keeps the upper half where that is
@@ -237,6 +243,32 @@ static int cmp_ord(const void *x, const void *y)
     return p->s != q->s ? (p->s < q->s ? -1 : 1) : (p->v < q->v ? -1 : p->v > q->v);
 }
 
+/* ord by cmp_ord: made in the order of v, each v once, so a stable counting sort by s gives it (qsort was 1% of own
+   SASS's time); where an s is out of 0 .. npl - 1, or v is not rising, qsort */
+static void ord_sort(struct ord *ord, int nord, int npl)
+{
+    int i, *cnt;
+    struct ord *t;
+    for (i = 0; i < nord; i++)
+        if (ord[i].s < 0 || ord[i].s >= npl || (i && ord[i].v <= ord[i - 1].v))
+            break;
+    if (i < nord || nord < 2) {
+        qsort(ord, (size_t)nord, sizeof *ord, cmp_ord);
+        return;
+    }
+    cnt = (int *)calloc((size_t)npl + 1, sizeof(int));
+    t = (struct ord *)malloc((size_t)nord * sizeof *t);
+    for (i = 0; i < nord; i++)
+        cnt[ord[i].s + 1]++;
+    for (i = 0; i < npl; i++)
+        cnt[i + 1] += cnt[i];
+    for (i = 0; i < nord; i++)
+        t[cnt[ord[i].s]++] = ord[i];
+    memcpy(ord, t, (size_t)nord * sizeof *t);
+    free(t);
+    free(cnt);
+}
+
 /* How many registers the function may name. A kernel says how many threads a block has at most (.maxntid) and
    how many blocks must fit a multiprocessor at once (.minnctapersm): the multiprocessor's 65536 registers are
    shared out among those threads, whole warps of them, and the count the cubin states is two more than are
@@ -417,7 +449,8 @@ static int upred_at(const struct px_mfunc *o, const unsigned char *u, int at, in
 static unsigned char *uniform(const struct px_mfunc *o)
 {
     int nv = o->nv, i, k, ch, chl, unb = 0;
-    int *ublk = 0, *ulv = 0, *uin = 0, *ul2b = 0, *ubs = 0;
+    int *ublk = 0, *ulv = 0, *uin = 0, *ul2b = 0, *ubs = 0, *ucn = 0;
+    unsigned char *ucls = 0;
     unsigned char *u = (unsigned char *)calloc((size_t)nv + 1, 1), *nd = (unsigned char *)calloc((size_t)nv + 1, 1);
     int *di = (int *)malloc((size_t)(nv + 1) * sizeof(int));
     unsigned char *part = (unsigned char *)calloc((size_t)nv + 1, 1); /* written in part somewhere, or of a pack */
@@ -486,6 +519,20 @@ static unsigned char *uniform(const struct px_mfunc *o)
             ubs = (int *)malloc((size_t)(unb + 1) * sizeof(int));
             for (i = o->ni - 1; i >= 0; i--)
                 ubs[ublk[i]] = i;
+            /* (what each instruction is to the regions, once: the string tests were made in every round below) */
+            ucls = (unsigned char *)malloc((size_t)o->ni + 1);
+            ucn = (int *)malloc(((size_t)o->ni + 1) * sizeof(int));
+            for (i = 0; i < o->ni; i++) {
+                const char *tx = o->i[i].text;
+                ucls[i] = 0, ucn[i] = 0;
+                if (!strncmp(tx, "BSSY.RECONVERGENT B", 19))
+                    ucls[i] = 1, ucn[i] = atoi(tx + 19);
+                else if (!strncmp(tx, "BSYNC.RECONVERGENT B", 20))
+                    ucls[i] = 2, ucn[i] = atoi(tx + 20);
+                else if (!strncmp(tx, "BRX", 3) || !strncmp(tx, "CALL", 4) || !strncmp(tx, "JMX", 3) || !strncmp(tx, "BREAK", 5) ||
+                         !strncmp(tx, "BSSY", 4) || !strncmp(tx, "BSYNC", 5))
+                    ucls[i] = 3;
+            }
             (void)b_, (void)t;
         }
         {
@@ -502,15 +549,14 @@ static unsigned char *uniform(const struct px_mfunc *o)
                     for (i = ubs[b_]; i < e; i++) {
                         const struct px_minsn *mi = &o->i[i];
                         ulv[i] = lv;
-                        if (!strncmp(mi->text, "BSSY.RECONVERGENT B", 19))
-                            in = atoi(mi->text + 19);
-                        else if (!strncmp(mi->text, "BSYNC.RECONVERGENT B", 20)) {
-                            int n = atoi(mi->text + 20);
+                        if (ucls[i] == 1)
+                            in = ucn[i];
+                        else if (ucls[i] == 2) {
+                            int n = ucn[i];
                             if (lv != 99 && lv >= n)
                                 lv = 99;
                             in = n - 1;
-                        } else if (!strncmp(mi->text, "BRX", 3) || !strncmp(mi->text, "CALL", 4) || !strncmp(mi->text, "JMX", 3) || !strncmp(mi->text, "BREAK", 5) ||
-                                   !strncmp(mi->text, "BSSY", 4) || !strncmp(mi->text, "BSYNC", 5))
+                        } else if (ucls[i] == 3)
                             lv = -1;
                         else if (mi->guard >= 0 && mi->target >= 0 && !u[mi->guard] && !upred_at(o, u, i, mi->guard, 0) && in < lv)
                             lv = in;
@@ -625,7 +671,7 @@ static unsigned char *uniform(const struct px_mfunc *o)
     if (getenv("PX_ULDSLOG"))
         fprintf(stderr, "umd: %d registers with more than one write are uniform\n", numd);
     (void)uin;
-    free(ublk), free(ul2b), free(ubs);
+    free(ublk), free(ul2b), free(ubs), free(ucls), free(ucn);
     free(nd);
     free(part);
     free(pure);
@@ -772,7 +818,8 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
     struct iv *ivs;
     double *cost;
     int *labpos, *depth;
-    unsigned char *cnd = 0;
+    unsigned char *cnd = 0, *bunc;
+    int *bsucc;
     int cndmax = getenv("PX_RACNDMAX") ? atoi(getenv("PX_RACNDMAX")) : 8;
     double cndf = getenv("PX_RACNDF") ? atoi(getenv("PX_RACNDF")) / 100.0 : 0.5;
     unsigned char usedr[NREG + 1], usedp[NPRED];
@@ -823,17 +870,29 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
             if (mi->op[k].def && (mi->guard < 0 || mi->op[k].def == 4))
                 SET(kill, b, mi->op[k].v);
     }
-    do {
-        ch = 0;
-        for (b = nb; b-- > 0;) {
+    /* (each block's ways on, once - bsucc the branch's block or -1, bunc no way to the next one: they were worked out
+       in every round of the loop below, a string test and a getenv for each block each time) */
+    {
+        int bssyedge = getenv("PX_BSSYEDGE") != 0;
+        bsucc = (int *)malloc(((size_t)nb + 1) * sizeof(int));
+        bunc = (unsigned char *)malloc((size_t)nb + 1);
+        for (b = 0; b < nb; b++) {
             const struct px_minsn *mi = &o->i[last[b]];
             int uncond = (mi->target >= 0 || !strcmp(mi->text, "EXIT")) && mi->guard < 0 && !mi->fall, t = mi->target >= 0 ? lab2blk[mi->target] : -1;
             /* (BSSY names where the paths meet again and goes on to the next instruction: nothing gets
                from it to there but by those paths. Taken for a way on, it made every register written on
                both sides of a branch alive from the function's first instruction - 158 of them in the fp4
                wgrad kernel, with 94 to be had. PX_BSSYEDGE: as it was) */
-            if (t >= 0 && !strncmp(mi->text, "BSSY", 4) && !getenv("PX_BSSYEDGE"))
+            if (t >= 0 && !strncmp(mi->text, "BSSY", 4) && !bssyedge)
                 t = -1, uncond = 0;
+            bsucc[b] = t;
+            bunc[b] = (unsigned char)uncond;
+        }
+    }
+    do {
+        ch = 0;
+        for (b = nb; b-- > 0;) {
+            int uncond = bunc[b], t = bsucc[b];
             if (!uncond && b + 1 < nb)
                 for (k = 0; k < w; k++)
                     out[(size_t)b * w + k] |= in[(size_t)(b + 1) * w + k];
@@ -849,6 +908,8 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
             }
         }
     } while (ch);
+    free(bsucc);
+    free(bunc);
     /* intervals */
     lo = (int *)malloc((size_t)(2 * nv + 2) * sizeof(int));
     hi = lo + nv + 1;
@@ -1282,7 +1343,7 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
                 free(pr);
             }
         }
-        qsort(ord, (size_t)nord, sizeof *ord, cmp_ord);
+        ord_sort(ord, nord, npl);
         bm_put(occ + W, 0, npl - 1, 1); /* (R1: the stack pointer) */
 #define OCC(r_) (occ + (size_t)(r_) * W)
 #define DN(v_) (cost[v_] * RA_CHEAP(v_) / ra_lenw((double)(len[v_] > 0 ? len[v_] : 1)))
@@ -1330,7 +1391,7 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
                 continue;
             }
             {
-                int src = map[v] == v && ord[i].s / 2 < ni ? copy_of(&o->i[ord[i].s / 2], v) : -1, step = wd == 1 ? 1 : wd, from = wd == 4 ? 4 : wd == 2 ? 2 : 0;
+                int src = map[v] == v && ord[i].s / 2 < ni ? copy_of(&o->i[ord[i].s / 2], v) : -1, step = wd == 1 ? 1 : wd, from = wd == 4 ? 4 : wd == 2 ? 2 : 0, jfrom = from;
                 if (src >= 0 && o->phys[src] >= 0 && width(o->vkind[src]) == wd && o->phys[src] + wd <= nreg) {
                     for (q = 0; q < wd && !VBUSY(o->phys[src] + q); q++)
                         ;
@@ -1360,7 +1421,7 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
                    again right after its last reader makes the scheduler wait for that reader (a matrix
                    product reads late: it drained, 15 cycles each). PX_RAGAP=0: the lowest free one. */
                 if (r < 0 && ragap > 0) {
-                    int bj = -1, bg = -1;
+                    int bj = -1, bg = -1, fsk = -1;
                     for (j = from; j + wd <= rhi && j + wd <= nreg; j += step) {
                         int gp = 1 << 30;
                         /* (the gap first, from rlast alone: a place that could neither end the search nor beat the best
@@ -1368,8 +1429,11 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
                         for (q = 0; q < wd; q++)
                             if (g2[0].s - rlast[j + q] < gp)
                                 gp = g2[0].s - rlast[j + q];
-                        if (gp < 2 * ragap && gp <= bg)
+                        if (gp < 2 * ragap && gp <= bg) {
+                            if (bg < 0 && fsk < 0)
+                                fsk = j;
                             continue;
+                        }
                         for (q = 0; q < wd && !VBUSY(j + q); q++)
                             ;
                         if (q < wd)
@@ -1382,8 +1446,12 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
                             bg = gp, bj = j;
                     }
                     r = bj;
+                    /* (none found: every place before j was looked at and is taken, but those passed over unlooked - the
+                       lowest free one is from there on) */
+                    if (r < 0)
+                        jfrom = fsk >= 0 ? fsk : j;
                 }
-                for (j = from; j + wd <= nreg && r < 0; j += step) {
+                for (j = jfrom; j + wd <= nreg && r < 0; j += step) {
                     for (q = 0; q < wd && !VBUSY(j + q); q++)
                         ;
                     if (q == wd)

@@ -1838,8 +1838,16 @@ struct nvrm_kernel *nvrm_module_kernel(struct nvrm_module *m, const char *name, 
     }
     k->slm = (k->slm + 15) & ~15u;
     /* (the stack starts 0x240 below the top of a thread's local memory: c[0x0][0x37c] = 0xfffdc0) */
-    if (k->slm + 0x240 > m->d->lmem_slm && lmem_grow(m->d, k->slm + 0x240))
-        return 0;
+    if (k->slm + 0x240 > m->d->lmem_slm) {
+        u64 was = m->d->lmem_size;
+        if (lmem_grow(m->d, k->slm + 0x240))
+            return fail("local memory for %s (%u bytes a thread, for every warp the GPU holds: %.1f MB) refused", name,
+                        k->slm + 0x240, (double)((k->slm + 0x240 + 0x3ff) & ~0x3ffu) * 32 * m->d->warps_per_sm * m->d->sm_per_tpc *
+                        m->d->tpc_per_gpc * m->d->gpcs / 1e6), (struct nvrm_kernel *)0;
+        if (getenv("NVRM_LMEM_LOG") || m->d->lmem_size >= (1ull << 30))
+            fprintf(stderr, "mcuda: nvrm: local memory %.0f -> %.0f MB for %s (%u bytes a thread, %u registers)\n", was / 1e6,
+                    m->d->lmem_size / 1e6, name, k->slm + 0x240, k->regs);
+    }
     if (!k->regs)
         k->regs = 32;
     k->regs = (k->regs + 7) & ~7u; /* (as libcuda's QMDs: in eights) */

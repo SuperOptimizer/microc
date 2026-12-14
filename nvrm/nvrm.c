@@ -1898,8 +1898,18 @@ struct nvrm_kernel *nvrm_module_kernel(struct nvrm_module *m, const char *name, 
     /* (the stack starts 0x240 below the top of a thread's local memory: c[0x0][0x37c] = 0xfffdc0) */
     if (k->slm + 0x240 > m->d->lmem_slm) {
         u64 was = m->d->lmem_size;
-        if (lmem_grow(m->d, k->slm + 0x240))
-            return fail("local memory for %s (%u bytes a thread, for every warp the GPU holds: %.1f MB) refused", name,
+        long waited = 0;
+        /* (refused: memory another process is about to give back, or this one's own - wait, quietly, up to NVRM_OOM_WAIT_MS
+           as at start-up; then a clear refusal, which mcuda reports as out of memory) */
+        static long wait_ms = -1;
+        if (wait_ms < 0)
+            wait_ms = getenv("NVRM_OOM_WAIT_MS") ? atol(getenv("NVRM_OOM_WAIT_MS")) : 15000;
+        alloc_quiet = 1;
+        while (lmem_grow(m->d, k->slm + 0x240) && waited < wait_ms)
+            usleep(200000), waited += 200;
+        alloc_quiet = 0;
+        if (k->slm + 0x240 > m->d->lmem_slm)
+            return fail("local memory for %s (%u bytes a thread, for every warp the GPU holds: %.1f MB) refused: out of device memory", name,
                         k->slm + 0x240, (double)((k->slm + 0x240 + 0x3ff) & ~0x3ffu) * 32 * m->d->warps_per_sm * m->d->sm_per_tpc *
                         m->d->tpc_per_gpc * m->d->gpcs / 1e6), (struct nvrm_kernel *)0;
         if (getenv("NVRM_LMEM_LOG") || m->d->lmem_size >= (1ull << 30))

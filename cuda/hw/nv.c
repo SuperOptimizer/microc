@@ -718,7 +718,7 @@ static CUresult nv_ModuleGetFunction(CUhandle *fh, CUhandle mh, const char *name
     LOCK();
     if (!(k = nvrm_module_kernel(m->m, name, why))) {
         fprintf(stderr, "mcuda: nvrm: %s\n", why);
-        RET(ENOTFOUND_);
+        RET(strstr(why, "out of device memory") ? ENOMEM_ : ENOTFOUND_); /* (its local memory refused: out of memory, not "no such kernel") */
     }
     f = calloc(1, sizeof *f);
     f->dev = m->dev;

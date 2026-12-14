@@ -788,8 +788,20 @@ int nvrm_host_register(struct nvrm_dev *d, void *p, size_t size)
         int i, there = 0;
         for (i = 0; i < nallocs; i++)
             there |= allocs[i].d != d && allocs[i].va == a && allocs[i].size == e - a;
-        if (gpu_map_r(d, m.p.hObjectNew, e - a, a, !there))
-            return -1;
+        if (gpu_map_r(d, m.p.hObjectNew, e - a, a, !there)) {
+            /* (refused - the RM maps about 34 GB of 4 KB-page host memory a process: the descriptor, which holds the pages
+               pinned, and the range go, or a caller falling back to cudaMallocHost holds the memory twice) */
+            u64 f[3] = {a, client.major < 590 ? e - a : 0, 0};
+            NVOS00 o;
+            char t[256];
+            snprintf(t, sizeof t, "%s", why_buf ? why_buf : "");
+            if (!there)
+                ioctl(d->fd_uvm, 34 /* UVM_FREE */, f);
+            memset(&o, 0, sizeof o);
+            o.hRoot = d->root, o.hObjectParent = d->device, o.hObjectOld = m.p.hObjectNew;
+            nv_ioctl(d->fd_ctl, NV_ESC_RM_FREE, &o, sizeof o);
+            return fail("%s", t);
+        }
     }
     track(d, a, e - a, m.p.hObjectNew, 3);
     return 0;

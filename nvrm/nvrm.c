@@ -671,8 +671,53 @@ static void *alloc_h(struct nvrm_dev *d, size_t size, int kind, u64 *va, u32 *h,
             return cpu;
         }
     } else {
-        if (!(*h = alloc_obj(d, sz, 0, page, mapflags != 0)))
+        static int vpieces = -1; /* NVRM_VRAM_PIECES=1: device memory over 4 GB always in pieces (the fallback, tested) */
+        if (vpieces < 0)
+            vpieces = getenv("NVRM_VRAM_PIECES") && atoi(getenv("NVRM_VRAM_PIECES"));
+        if ((vpieces && kind == NVRM_VRAM && sz > (4ull << 30)) || !(*h = alloc_obj(d, sz, 0, page, mapflags != 0))) {
+            /* (device memory over 4 GB in one object refused: the same in 1 GB pieces, back to back in one UVM range - an
+               address range is all a caller needs to be one; nwc's mednext arena of 15.2 GB failed on some cards, and
+               libcuda gave it) */
+            if (kind == NVRM_VRAM && sz > (4ull << 30)) {
+                const u64 ch = 1ull << 30;
+                u64 off;
+                int ok = 1, k;
+                UVM_CREATE_EXTERNAL_RANGE_PARAMS r;
+                memset(&r, 0, sizeof r);
+                r.base = v, r.length = sz;
+                if (uvm(d, d->fd_uvm, UVM_CREATE_EXTERNAL_RANGE, &r, &r.rmStatus))
+                    return 0;
+                npiece = 0;
+                for (off = 0; off < sz && ok; off += ch) {
+                    const u64 n = sz - off < ch ? sz - off : ch;
+                    u32 hh = npiece < (int)(sizeof piece_h / sizeof *piece_h) ? alloc_obj(d, n, 0, page, 0) : 0;
+                    if (!hh) {
+                        ok = 0;
+                        break;
+                    }
+                    piece_h[npiece++] = hh;
+                    if (gpu_map_r(d, hh, n, v + off, 0))
+                        ok = 0;
+                }
+                if (ok) {
+                    *h = piece_h[0];
+                    *va = v;
+                    return 0; /* (device memory: no CPU mapping; *va says it is made) */
+                }
+                {
+                    u64 f[3] = {v, client.major < 590 ? sz : 0, 0};
+                    NVOS00 o;
+                    ioctl(d->fd_uvm, 34 /* UVM_FREE */, f);
+                    for (k = 0; k < npiece; k++) {
+                        memset(&o, 0, sizeof o);
+                        o.hRoot = d->root, o.hObjectParent = d->device, o.hObjectOld = piece_h[k];
+                        nv_ioctl(d->fd_ctl, NV_ESC_RM_FREE, &o, sizeof o);
+                    }
+                    npiece = 0;
+                }
+            }
             return 0;
+        }
         if (kind == NVRM_VRAM_MAPPED && !(cpu = cpu_map(d, *h, sz, v, mapflags, 0))) {
             NVOS00 o; /* (the VRAM back: the caller may take host memory instead) */
             memset(&o, 0, sizeof o);
@@ -681,8 +726,21 @@ static void *alloc_h(struct nvrm_dev *d, size_t size, int kind, u64 *va, u32 *h,
             return 0;
         }
     }
-    if (gpu_map(d, *h, sz, v))
+    if (gpu_map(d, *h, sz, v)) {
+        /* (the object goes with its refused mapping, or it is held for nothing: a failed allocation leaked its memory) */
+        NVOS00 o;
+        char t[256];
+        snprintf(t, sizeof t, "%s", why_buf ? why_buf : "");
+        if (cpu && kind != NVRM_HOST)
+            munmap(cpu, sz);
+        memset(&o, 0, sizeof o);
+        o.hRoot = d->root, o.hObjectParent = d->device, o.hObjectOld = *h;
+        nv_ioctl(d->fd_ctl, NV_ESC_RM_FREE, &o, sizeof o);
+        if (kind == NVRM_HOST && cpu)
+            munmap(cpu, sz);
+        fail("%s", t);
         return 0;
+    }
     *va = v;
     return cpu;
 }
@@ -762,7 +820,7 @@ void *nvrm_alloc(struct nvrm_dev *d, size_t size, int kind, nvrm_u64 *va)
     if (*va) {
         u64 page = alloc_page(size, kind);
         track(d, *va, (size + page - 1) & ~(page - 1), h, kind);
-        if (kind == NVRM_HOST && npiece > 0) {
+        if (npiece > 0) { /* (made of pieces: host memory over 4 GB, or device memory one object of which was refused) */
             allocs[nallocs - 1].ph = malloc(npiece * sizeof *piece_h);
             memcpy(allocs[nallocs - 1].ph, piece_h, npiece * sizeof *piece_h);
             allocs[nallocs - 1].nph = npiece;

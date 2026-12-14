@@ -157,22 +157,37 @@ static int px_codelocal(const struct px_code *c)
 }
 
 static int px_compile1p(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err);
+/* (px_pickcost of the code px_compile1p kept: px_compile1 weighs it again where it has frame operations) */
+static const void *k1_in;
+static int k1_n;
+static const struct px_func *k1_f;
+static double k1_cost;
 
 /* Where what px_compile1p made reads or writes the frame, the kernel is made in the PTX's order (PX_SCHEDV=0) and
    in order 1 as well, and the one px_pickcost weighs least is kept: the orders that move loads up (3) or schedule
    lists (4) keep more alive at once. winding's Winograd bf16 dconv q44b6c1415ef18e5a: order 4 126 registers and
    131 loads / 71 stores of the frame, order 0 102 and none (ptxas 128, 15 loads); its bf16 dgrad 116 loads in
    order 4, 3 in order 1. PX_NOSVTRY: not; not under PX_SCHEDV. */
+static int px_compile1k(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err);
 static int px_compile1(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err)
+{
+    int r;
+    px_isel_keep(1);
+    r = px_compile1k(m, f, out, err);
+    px_isel_keep(0);
+    return r;
+}
+static int px_compile1k(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err)
 {
     struct px_code c2;
     const char *e2 = 0;
     int r, r2, sv, nl, ldl, s2r;
     double k1, k2, wfr;
+    k1_in = 0;
     r = px_compile1p(m, f, out, err);
     if (!r || getenv("PX_SCHEDV") || getenv("PX_NOSVTRY") || !(nl = px_codelocal(out)))
         return r;
-    k1 = px_pickcost(f, out);
+    k1 = k1_in && k1_in == (const void *)out->in && k1_n == out->n && k1_f == f ? k1_cost : px_pickcost(f, out);
     ldl = cc_ldl, s2r = cc_s2r, wfr = cc_wfr; /* (what the callers ask of the one kept) */
     for (sv = 0; sv <= 1; sv++) {
         px_cc_forcesv = sv;
@@ -196,6 +211,32 @@ static int px_compile1(const struct px_module *m, const struct px_func *f, struc
     return r;
 }
 
+/* The PTX order's selection and registers (order 3) that px_compile1d makes first, for the list scheduler's register
+   limit, kept while px_compile1p makes the kernel in both orders: its order-3 making selects and allocates the same
+   again, under the same switches (p3_flags), and takes the one kept instead (a sixth of own SASS's time, the cubins as
+   before). p3_keep: px_compile1p is making both. */
+#define P3_NFL 17
+static struct {
+    struct px_mfunc *o;
+    const struct px_func *f;
+    int fl[P3_NFL], lsused;
+} p3;
+static int p3_keep;
+static void p3_flags(int *v)
+{
+    v[0] = px_isel_nopweb, v[1] = px_isel_noweb, v[2] = px_isel_noldhoist, v[3] = px_isel_nols, v[4] = px_isel_lsrmax;
+    v[5] = px_isel_loopm0, v[6] = px_isel_nopack, v[7] = px_isel_safe, v[8] = px_isel_forcesv, v[9] = px_isel_reach;
+    v[10] = px_ra_nomincta, v[11] = px_ra_noregion, v[12] = px_ra_maxreg, v[13] = px_ra_s2r, v[14] = px_isel_nocoal;
+    v[15] = px_env_gen, v[16] = sass_sm;
+}
+static void p3_drop(void)
+{
+    if (p3.o)
+        px_mfree(p3.o);
+    p3.o = 0;
+    p3.f = 0;
+}
+
 static int px_compile1p(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err)
 {
     struct px_code c3;
@@ -205,16 +246,26 @@ static int px_compile1p(const struct px_module *m, const struct px_func *f, stru
     int r, r3, pick = getenv("PX_LS_PICK") ? atoi(getenv("PX_LS_PICK")) : 110;
     if (getenv("PX_SCHEDV") || px_isel_schedv(f) != 4 || pick <= 0 || (px_fast() && getenv("PX_FAST_NOPICK")))
         return px_compile1c(m, f, out, err);
+    p3_keep = 1;
     r = px_compile1c(m, f, out, err);
-    if (!r)
+    p3_keep = 0;
+    if (!r) {
+        p3_drop();
         return 0;
+    }
     px_cc_force3 = 1;
     r3 = px_compile1c(m, f, &c3, &err3);
     px_cc_force3 = 0;
+    p3_drop();
+    k1_in = 0;
     if (!r3)
         return r;
-    s4 = px_stallsum(out);
-    s3 = px_stallsum(&c3);
+    /* (the stall sums only where they are read: each schedules the code once more, as px_pickcost does) */
+    s4 = s3 = 0;
+    if (getenv("PX_PICKOLD") || getenv("PX_LSLOG")) {
+        s4 = px_stallsum(out);
+        s3 = px_stallsum(&c3);
+    }
     k4 = px_pickcost(f, out);
     k3 = px_pickcost(f, &c3);
     if (getenv("PX_LSLOG"))
@@ -227,8 +278,11 @@ static int px_compile1p(const struct px_module *m, const struct px_func *f, stru
                         "order is used; fix: nothing in the source - the scheduler's own weighing (own SASS)", s4, s3);
         px_code_free(out);
         *out = c3;
-    } else
+        k1_in = out->in, k1_n = out->n, k1_f = f, k1_cost = k3;
+    } else {
         px_code_free(&c3);
+        k1_in = out->in, k1_n = out->n, k1_f = f, k1_cost = k4;
+    }
     return r;
 }
 
@@ -308,8 +362,12 @@ static int px_compile1d(const struct px_module *m, const struct px_func *f, stru
         long thr = (long)f->maxntid[0] * (f->maxntid[1] ? f->maxntid[1] : 1) * (f->maxntid[2] ? f->maxntid[2] : 1), nb;
         thr = (thr + 63) / 64 * 64; /* (as reg_limit counts them) */
         px_isel_nols = 1;
+        p3_drop();
+        p3.f = f;
+        p3_flags(p3.fl);
         if ((o = px_isel(m, f, err)) != 0) {
-            if (px_ra(o, err) && o->nregs > 0) {
+            const int ok3 = px_ra(o, err);
+            if (ok3 && o->nregs > 0) {
                 nls3 = px_nlocal(o);
                 nb = 65536 / (thr * ((o->nregs + 2 + 7) / 8 * 8));
                 if (nb > 0)
@@ -317,13 +375,31 @@ static int px_compile1d(const struct px_module *m, const struct px_func *f, stru
                 if (getenv("PX_LSLOG"))
                     fprintf(stderr, "px: %s: order 3 %d registers, %ld blocks: at most %d\n", f->name, o->nregs, nb, px_isel_lsrmax);
             }
-            px_mfree(o);
+            if (p3_keep && ok3) {
+                p3.o = o;
+                p3.lsused = px_isel_lsused;
+            } else
+                px_mfree(o);
         }
+        if (!p3.o)
+            p3.f = 0;
         px_isel_nols = 0;
     }
-    if (!(o = px_isel(m, f, err)))
-        return 0;
-    raok = px_ra(o, err);
+    {
+        int fl[P3_NFL];
+        p3_flags(fl);
+        if (px_cc_force3 && p3.o && p3.f == f && !memcmp(fl, p3.fl, sizeof fl)) {
+            o = p3.o;
+            p3.o = 0;
+            p3.f = 0;
+            px_isel_lsused = p3.lsused;
+            raok = 1;
+        } else {
+            if (!(o = px_isel(m, f, err)))
+                return 0;
+            raok = px_ra(o, err);
+        }
+    }
     if (raok && px_isel_lsused && px_nlocal(o) > 8 && !getenv("PX_LS_LOOPM") && !getenv("PX_LS_MARGIN") && !getenv("PX_LOOPMGUARD_OFF")) {
         /* (the list order without its margin in loops (2e525cf) spills where the registers were already short: in
            nwc's corpus 55 modules gained local accesses, from 7 to 131 in two 864-product kernels. Where this

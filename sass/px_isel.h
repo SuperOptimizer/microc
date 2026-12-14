@@ -77,6 +77,10 @@ int px_isel_ffma(const struct px_func *f);   /* an f32 multiply-add product from
    the guarded loads of its staging steps go ahead of each other only so); PX_NOPWEB: not */
 int px_pweb_on(void);
 extern int px_isel_noweb;  /* 1: the registers as selected, not one for every value (see cl_web) */
+/* On (nested: on and off in pairs): px_isel keeps the function as selected and cleaned up to its order, and a selection
+   of the same function under the same switches but the order's goes on from a copy of it (px_compile, per function).
+   PX_PRECHECK=1: each such selection is made in full as well and compared (abort where they differ) */
+void px_isel_keep(int on);
 /* How far cleanup looks ahead when it orders a straight line (0: 3, or PX_SCHEDVW). px_compile tries a kernel
    with 16 too and keeps that when it puts no more in the frame. */
 extern int px_isel_reach;

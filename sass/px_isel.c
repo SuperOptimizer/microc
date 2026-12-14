@@ -7194,6 +7194,12 @@ static int cl_lsched(struct px_mfunc *o, const struct cl *c, int a, int b, const
     return mxr;
 }
 
+static int cmp_int_asc(const void *x, const void *y)
+{
+    int p = *(const int *)x, q = *(const int *)y;
+    return p < q ? -1 : p > q;
+}
+
 static void cl_reorder(struct px_mfunc *o, const struct cl *c)
 {
     int cl_latg = getenv("PX_LATG") ? atoi(getenv("PX_LATG")) : 20;
@@ -7228,6 +7234,7 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
     unsigned char *inlp = 0; /* (mode 4: the instruction is within a loop - from a label to a branch back to it) */
     unsigned char *far_ = 0, *msp = 0;
     int *cdnp = 0, *cdsh = 0, *cdsl = 0;
+    int *rdh = 0, *rdp = 0, *rdj = 0, caprd = 0, nofarld = getenv("PX_NOFARLD") != 0;
     /* (PX_LDREGS=n: a load from global memory, and what makes its address, goes ahead of its turn only while the
        registers alive stay within n - or within the most the stretch needs in the order it came, if more. 128 by
        default; 0: any number, as before. nwc's fp4 weight gradient kernels went from 72 to 110 registers and got
@@ -7511,8 +7518,26 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                 for (k = 0; k <= c->nu; k++)
                     wby[k] = -1;
             }
+            /* (the readers of each unit after i, nearest first - rdh the first, a list in rdp - kept as i goes back: the
+               readers of what i writes are those of its units, and not a look at each of the 80 after it, or at the
+               whole stretch after a load: that search was 4% of own SASS's time) */
+            if (!rdh) {
+                rdh = (int *)malloc(((size_t)c->nu + 1) * sizeof(int));
+                for (k = 0; k <= c->nu; k++)
+                    rdh[k] = -1;
+            }
+            {
+                int nrd = 0;
+                for (i = a; i < b; i++)
+                    nrd += ru[i].n;
+                if (nrd + 1 > caprd) {
+                    caprd = 2 * nrd + 1;
+                    rdp = (int *)realloc(rdp, (size_t)caprd * 2 * sizeof(int));
+                    rdj = (int *)realloc(rdj, (size_t)caprd * sizeof(int));
+                }
+                nrd = 0;
             for (i = b - 1; i >= a; i--) {
-                int h = 1, nw = 0, odd = 0;
+                int h = 1, nw = 0, odd = 0, jlim = kind[i] == 2 && !nofarld ? b : i + 81 < b ? i + 81 : b, ncj = 0, q = 0;
                 e0[i] = ne;
                 wst++;
                 /* (what i writes marked in wby, so that a reader is found in one pass over j's units and not one for
@@ -7526,14 +7551,34 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                         else
                             odd = 1;
                     }
-                for (j = i + 1; nw && j < b && (j - i <= 80 || (kind[i] == 2 && !getenv("PX_NOFARLD"))); j++) {
+                if (nw && !odd) {
+                    for (k = 0; k < ru[i].n; k++)
+                        if (ru[i].d[k] & 2) {
+                            int p_;
+                            for (p_ = rdh[ru[i].u[k]]; p_ >= 0 && rdp[2 * p_] < jlim; p_ = rdp[2 * p_ + 1])
+                                rdj[ncj++] = rdp[2 * p_];
+                        }
+                    if (ncj > 32)
+                        qsort(rdj, (size_t)ncj, sizeof(int), cmp_int_asc);
+                    if (ncj > 1) {
+                        int x_, y_, z_;
+                        for (x_ = 1; x_ < ncj; x_++) {
+                            z_ = rdj[x_];
+                            for (y_ = x_; y_ > 0 && rdj[y_ - 1] > z_; y_--)
+                                rdj[y_] = rdj[y_ - 1];
+                            rdj[y_] = z_;
+                        }
+                        for (x_ = 1, y_ = 1; x_ < ncj; x_++)
+                            if (rdj[x_] != rdj[y_ - 1])
+                                rdj[y_++] = rdj[x_];
+                        ncj = y_;
+                    }
+                }
+                for (j = i + 1; nw && (odd ? j < jlim : q < ncj); j++) {
                     int x, y, hit = 0, w = 5, kd = 0;
                     if (!odd) {
-                        for (y = 0; y < ru[j].n; y++)
-                            if ((ru[j].d[y] & 1) && ru[j].u[y] >= 0 && ru[j].u[y] < c->nu && wby[ru[j].u[y]] == wst) {
-                                hit = 1;
-                                break;
-                            }
+                        j = rdj[q++];
+                        hit = 1;
                     } else
                         for (x = 0; x < ru[i].n && !hit; x++)
                             if (ru[i].d[x] & 2)
@@ -7574,6 +7619,17 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                 hgt[i] = h;
                 if (ldhoist && msp[i] == 3)
                     far_[i] = 1;
+                for (k = 0; k < ru[i].n; k++)
+                    if ((ru[i].d[k] & 1) && ru[i].u[k] >= 0 && ru[i].u[k] < c->nu) {
+                        rdp[2 * nrd] = i;
+                        rdp[2 * nrd + 1] = rdh[ru[i].u[k]];
+                        rdh[ru[i].u[k]] = nrd++;
+                    }
+            }
+                for (i = a; i < b; i++)
+                    for (k = 0; k < ru[i].n; k++)
+                        if (ru[i].u[k] >= 0 && ru[i].u[k] < c->nu)
+                            rdh[ru[i].u[k]] = -1;
             }
             /* (e0[i] .. e0[i - 1] or ne for the first: the edges were made from the back) */
             /* (PX_SCHEDVTRY: the order is made for several reaches ahead - none, 3, 8, 20, 40 - and the one
@@ -7775,6 +7831,19 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
             }
             continue;
         }
+        /* (cl_clash against each one before it not placed, as the clash graph's count of predecessors not placed: the
+           pairwise test was 4% of own SASS's time. Only where every unit is one the graph takes - all are) */
+        if (cdnp)
+            free(cdnp), free(cdsh), free(cdsl), cdnp = 0;
+        if (!getenv("PX_NOCLASHDAG")) {
+            int odd = 0, x;
+            for (i = a; i < b && !odd; i++)
+                for (x = 0; x < ru[i].n; x++)
+                    if (ru[i].u[x] < 0)
+                        odd = 1;
+            if (!odd)
+                cl_clashdag(ru, a, b, &cdnp, &cdsh, &cdsl);
+        }
         for (t = 0; t < n; t++) {
             int best = -1, mem1 = -1;
             while (lo < b && done[lo])
@@ -7788,9 +7857,12 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                 int ok = 1;
                 if (done[i] || (kind[i] == 2 && i != mem1))
                     continue;
-                for (j = lo; j < i && ok; j++)
-                    if (!done[j] && cl_clash(&ru[j], &ru[i]))
-                        ok = 0;
+                if (cdnp)
+                    ok = !cdnp[i - a];
+                else
+                    for (j = lo; j < i && ok; j++)
+                        if (!done[j] && cl_clash(&ru[j], &ru[i]))
+                            ok = 0;
                 if (!ok)
                     continue;
                 if (best < 0 || (est[i] > t ? est[i] : t) < (est[best] > t ? est[best] : t))
@@ -7799,6 +7871,9 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
             if (best < 0)
                 best = lo;
             done[best] = 1;
+            if (cdnp)
+                for (k = cdsh[best - a]; k < cdsh[best - a + 1]; k++)
+                    cdnp[cdsl[k] - a]--;
             out[a + t] = o->i[best];
             /* (what reads its result should come 5 places later, 8 after a load) */
             for (i = lo; i < b && i - lo <= 80; i++)
@@ -7826,6 +7901,7 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
         fprintf(stderr, "reorder: stretches left as selected %d, with reach 3: %d, 8: %d, 20: %d, 40: %d\n", nwin[0], nwin[3], nwin[8], nwin[20], nwin[40]);
     free(lin);
     free(cdnp), free(cdsh), free(cdsl);
+    free(rdh), free(rdp), free(rdj);
     free(prem), free(plive), free(plv), free(pli), free(pcnt);
     free(lblk);
     free(liveo);
@@ -12435,6 +12511,108 @@ static void cl_iadd3(struct px_mfunc *o)
     free(nrd);
 }
 
+/* What follows cleanup's steps: the order (cl_reorder, the only step that px_isel_nols, px_isel_lsrmax, px_isel_loopm0
+   and px_isel_schedv change) and what is done again after it. */
+static void cleanup_tail(struct px_mfunc *o, struct cl *c)
+{
+    cl_reorder(o, c);
+    free(c->ub);
+    cl_layout(o); /* (again: for what the steps between have left) */
+    cl_coalesce(o);
+    cl_cp64(o);
+    cl_packcp(o); /* (again: the copies cl_gvn's work leaves are there now) */
+    cl_brnext(o); /* (again: an arm the rounds emptied) */
+}
+
+/* The function as cleanup leaves it before the order (pre_save), kept while px_isel_keep is on: px_compile selects a
+   kernel in order 3 and in the list order, and both are the same up to cl_reorder - the second takes a copy of the
+   first and goes on from there (px_isel's selection and cleanup were two thirds of own SASS's time, twice per kernel;
+   the code as before). Kept for the module, function and switches it was made with (pre_flags). */
+#define PRE_NFL 11
+static struct {
+    struct px_mfunc *o;
+    int *ub, nu, w;
+    const struct px_module *m;
+    const struct px_func *f;
+    int fl[PRE_NFL];
+} pre;
+static int pre_depth;
+static void pre_flags(int *v, const struct px_func *f)
+{
+    v[0] = px_isel_nopweb, v[1] = px_isel_noweb, v[2] = px_isel_noldhoist, v[3] = px_isel_nopack, v[4] = px_isel_safe;
+    v[5] = px_isel_reach, v[6] = px_isel_nocoal, v[7] = px_env_gen, v[8] = sass_sm;
+    /* (cl_sinkinv, before the order, asks px_ra_limit, which reads these two: px_compile1c tries without
+       .minnctapersm, and px_cc's tries set a limit of their own) */
+    v[9] = f->minnctapersm ? px_ra_nomincta : 0, v[10] = getenv("PX_LS_TIGHT") ? px_ra_maxreg : 0;
+}
+static struct px_mfunc *mf_dup(const struct px_mfunc *a)
+{
+    struct px_mfunc *o = (struct px_mfunc *)malloc(sizeof *o);
+    *o = *a;
+    o->i = (struct px_minsn *)malloc(((size_t)a->ni + 16) * sizeof *o->i);
+    memcpy(o->i, a->i, (size_t)a->ni * sizeof *o->i);
+    o->vkind = (unsigned char *)calloc((size_t)a->nv + 16, 1);
+    memcpy(o->vkind, a->vkind, (size_t)a->nv);
+    o->pack = 0;
+    if (a->pack) {
+        o->pack = (struct px_pack *)malloc(((size_t)a->npack + 1) * sizeof *o->pack);
+        memcpy(o->pack, a->pack, (size_t)a->npack * sizeof *o->pack);
+    }
+    o->phys = 0;
+    if (a->phys) {
+        o->phys = (int *)malloc(((size_t)a->nv + 16) * sizeof(int));
+        memcpy(o->phys, a->phys, (size_t)a->nv * sizeof(int));
+    }
+    return o;
+}
+static void pre_drop(void)
+{
+    if (pre.o)
+        px_mfree(pre.o);
+    free(pre.ub);
+    memset(&pre, 0, sizeof pre);
+}
+void px_isel_keep(int on)
+{
+    pre_depth += on ? 1 : -1;
+    if (pre_depth <= 0) {
+        pre_depth = 0;
+        pre_drop();
+    }
+}
+static const struct px_module *pre_m;
+static void pre_save(const struct px_mfunc *o, const struct cl *c)
+{
+    if (!pre_depth || getenv("PX_NOPRE"))
+        return;
+    pre_drop();
+    pre.o = mf_dup(o);
+    pre.ub = (int *)malloc(((size_t)o->nv + 1) * sizeof(int));
+    memcpy(pre.ub, c->ub, ((size_t)o->nv + 1) * sizeof(int));
+    pre.nu = c->nu, pre.w = c->w;
+    pre.m = pre_m;
+    pre.f = o->f;
+    pre_flags(pre.fl, o->f);
+}
+static struct px_mfunc *pre_take(const struct px_module *m, const struct px_func *f)
+{
+    int fl[PRE_NFL];
+    struct px_mfunc *o;
+    struct cl c;
+    if (!pre_depth || !pre.o || pre.m != m || pre.f != f)
+        return 0;
+    pre_flags(fl, f);
+    if (memcmp(fl, pre.fl, sizeof fl))
+        return 0;
+    o = mf_dup(pre.o);
+    c.o = o;
+    c.ub = (int *)malloc(((size_t)o->nv + 1) * sizeof(int));
+    memcpy(c.ub, pre.ub, ((size_t)o->nv + 1) * sizeof(int));
+    c.nu = pre.nu, c.w = pre.w;
+    cleanup_tail(o, &c);
+    return o;
+}
+
 static void cleanup(struct px_mfunc *o)
 {
     int navmax = getenv("PX_CSEWIN") ? atoi(getenv("PX_CSEWIN")) : 200;
@@ -12443,6 +12621,7 @@ static void cleanup(struct px_mfunc *o)
     int *blk, *first, *last, *lab2blk, *cp, *act, nact = 0, *refs;
     unsigned *in, *out, *live;
     unsigned char *gone;
+    signed char *plc = 0; /* plain() of each instruction in the liveness rounds, -1 not yet asked */
     if (getenv("PX_NOOPT") || ni < 2)
         return;
     if (navmax > CL_NAV)
@@ -12684,7 +12863,8 @@ static void cleanup(struct px_mfunc *o)
 #define CL_STEP(del) \
     for (i = last[b]; i >= first[b]; i--) { \
         struct px_minsn *mi = &o->i[i]; \
-        int pl = plain(mi), u0, n, use, def, u, dead = (pl || cl_cmp64(mi)) && mi->nop > 0, any = 0; \
+        int pl = (del) == 0 ? (plc[i] >= 0 ? plc[i] : (plc[i] = (signed char)plain(mi))) : plain(mi), u0, n, use, def, u; \
+        int dead = (del) == 1 && (pl || cl_cmp64(mi)) && mi->nop > 0, any = 0; \
         if ((del) == 2) { \
             /* (a write of one half of a register of two, the other half not read after as it is: the \
                register's value begins here, nothing of the old one is kept. And the other way: where the \
@@ -12750,6 +12930,10 @@ static void cleanup(struct px_mfunc *o)
             live[u >> 5] |= 1u << (u & 31); \
         } \
     }
+        /* (plain() of each instruction, kept while the liveness goes round: nothing is changed there - it was a twentieth
+           of own SASS's time, every instruction asked again in every round) */
+        plc = (signed char *)realloc(plc, (size_t)ni + 1);
+        memset(plc, -1, (size_t)ni + 1);
         do {
             ch = 0;
             for (b = nb; b-- > 0;) {
@@ -13149,20 +13333,16 @@ static void cleanup(struct px_mfunc *o)
             c.w = (c.nu + 31) / 32 + 1;
         }
     }
-    cl_reorder(o, &c);
+    pre_save(o, &c);
     free(gone);
+    free(plc);
     free(refs);
     free(in);
     free(lab2blk);
     free(first);
     free(cp);
     free(blk);
-    free(c.ub);
-    cl_layout(o); /* (again: for what the steps between have left) */
-    cl_coalesce(o);
-    cl_cp64(o);
-    cl_packcp(o); /* (again: the copies cl_gvn's work leaves are there now) */
-    cl_brnext(o); /* (again: an arm the rounds emptied) */
+    cleanup_tail(o, &c);
 }
 
 /* A register that holds zero, written once by "MOV r, RZ" without a guard, is the zero register where a plain
@@ -13382,14 +13562,79 @@ static void cl_rzprop(struct px_mfunc *o)
     free(zero);
 }
 
+/* (PX_PRECHECK: the same function - the instructions as text, their labels, branches and guards, the registers' kinds
+   and the packs) */
+static int mf_same(const struct px_mfunc *a, const struct px_mfunc *b)
+{
+    char la[PX_MTEXT + 80], lb[PX_MTEXT + 80];
+    int i;
+    if (getenv("PX_PRECHECKLOG"))
+        fprintf(stderr, "precheck: ni %d %d nv %d %d npack %d %d nlab %d %d frame %ld %ld vkind %d\n", a->ni, b->ni, a->nv, b->nv, a->npack, b->npack,
+                a->nlab, b->nlab, a->frame, b->frame, a->nv == b->nv ? memcmp(a->vkind, b->vkind, (size_t)a->nv) : -9);
+    if (a->ni != b->ni || a->nv != b->nv || a->npack != b->npack || a->nlab != b->nlab || a->frame != b->frame ||
+        a->uses_desc != b->uses_desc || a->nselur != b->nselur || memcmp(a->selur, b->selur, sizeof a->selur) ||
+        memcmp(a->vkind, b->vkind, (size_t)a->nv))
+        return 0;
+    for (i = 0; i < a->npack; i++) {   /* (a pack's v past its n is not set) */
+        int k;
+        if (a->pack[i].g != b->pack[i].g || a->pack[i].n != b->pack[i].n)
+            return 0;
+        for (k = 0; k < a->pack[i].n && k < 4; k++)
+            if (a->pack[i].v[k] != b->pack[i].v[k])
+                return 0;
+    }
+    for (i = 0; i < a->ni; i++) {
+        const struct px_minsn *x = &a->i[i], *y = &b->i[i];
+        int k;
+        if (x->label != y->label || x->target != y->target || x->fall != y->fall || x->stmt != y->stmt || x->nop != y->nop) {
+            if (getenv("PX_PRECHECKLOG"))
+                fprintf(stderr, "precheck: %d: label %d %d target %d %d stmt %d %d nop %d %d\n", i, x->label, y->label, x->target, y->target, x->stmt, y->stmt, x->nop, y->nop);
+            return 0;
+        }
+        for (k = 0; k < x->nop; k++)
+            if (x->op[k].def != y->op[k].def)
+                return 0;
+        px_mprint(a, x, la);
+        px_mprint(b, y, lb);
+        if (strcmp(la, lb)) {
+            if (getenv("PX_PRECHECKLOG"))
+                fprintf(stderr, "precheck: %d: %s | %s\n", i, la, lb);
+            return 0;
+        }
+    }
+    return 1;
+}
+static struct px_mfunc *px_isel_full(const struct px_module *m, const struct px_func *f, const char **err);
+
 struct px_mfunc *px_isel(const struct px_module *m, const struct px_func *f, const char **err)
+{
+    px_isel_forget();
+    px_isel_lsused = 0;
+    {
+        struct px_mfunc *o = pre_take(m, f);
+        if (o && getenv("PX_PRECHECK")) {
+            const int lsu = px_isel_lsused, nc = px_isel_ncoal;
+            struct px_mfunc *o2 = px_isel_full(m, f, err);
+            if (!o2 || !mf_same(o, o2)) {
+                fprintf(stderr, "px: %s: PX_PRECHECK: the selection resumed after cleanup differs from the one made in full\n", f->name);
+                abort();
+            }
+            px_mfree(o2);
+            px_isel_lsused = lsu, px_isel_ncoal = nc;
+        }
+        if (o)
+            return o;
+    }
+    return px_isel_full(m, f, err);
+}
+
+static struct px_mfunc *px_isel_full(const struct px_module *m, const struct px_func *f, const char **err)
 {
     static char errbuf[400];
     static struct is s;
     int i;
     long tot;
-    px_isel_forget();
-    px_isel_lsused = 0;
+    pre_m = m;
     memset(&s, 0, sizeof s);
     s.selmax = getenv("PX_NOSELUR") ? 0 : 12;
     s.m = m;

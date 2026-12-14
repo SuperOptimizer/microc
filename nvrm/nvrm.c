@@ -479,6 +479,38 @@ static u64 va_take(struct nvrm_dev *d, u64 size, u64 align, int region)
     return v;
 }
 
+/* the processes with memory on the GPU and how much, "pid MiB, ..." into out (GPU_GET_PIDS / GPU_GET_PID_INFO, as mcuda-smi
+   -p): said with a refusal of device memory, so the one that filled the card is named */
+static void gpu_holders(struct nvrm_dev *d, char *out, size_t cap)
+{
+    static struct { u32 idType, id, count; u32 pid[950]; } pp;
+    static struct {
+        u32 n;
+        struct {
+            u32 pid, index, result;
+            struct { u64 priv, sharedOwned, sharedDuped, pPriv, pSharedOwned, pSharedDuped; } mem __attribute__((aligned(8)));
+            u32 ci, gi;
+        } l[64] __attribute__((aligned(8)));
+    } pi;
+    size_t o = 0;
+    u32 i, n;
+    out[0] = 0;
+    memset(&pp, 0, sizeof pp);
+    pp.idType = 0, pp.id = 0x2080; /* (the subdevice's class: every process with anything on it) */
+    if (rm_control(d, d->subdevice, 0x2080018d, &pp, sizeof pp))
+        return;
+    n = pp.count < 64 ? pp.count : 64;
+    memset(&pi, 0, sizeof pi);
+    pi.n = n;
+    for (i = 0; i < n; i++)
+        pi.l[i].pid = pp.pid[i];
+    if (n && rm_control(d, d->subdevice, 0x2080018e, &pi, sizeof pi))
+        return;
+    for (i = 0; i < n && o + 32 < cap; i++)
+        o += (size_t)snprintf(out + o, cap - o, "%s%u %llu MiB", i ? ", " : "", pi.l[i].pid,
+                              (unsigned long long)((pi.l[i].result ? 0 : pi.l[i].mem.priv + pi.l[i].mem.sharedOwned) >> 20));
+}
+
 static u32 alloc_obj(struct nvrm_dev *d, u64 size, int sysmem, u64 page, int contig)
 {
     NV_MEMORY_ALLOCATION_PARAMS p;
@@ -718,9 +750,12 @@ void *nvrm_alloc(struct nvrm_dev *d, size_t size, int kind, nvrm_u64 *va)
             if (allocs[i].d == d && allocs[i].kind >= 0 && allocs[i].kind < 4)
                 b[allocs[i].kind] += allocs[i].size, n[allocs[i].kind]++;
         nvrm_mem_info(d, &tot, &fr);
+        char who[700];
+        gpu_holders(d, who, sizeof who);
         fprintf(stderr, "mcuda: nvrm: %zu bytes of device memory%s refused: held %d device allocations (%.1f MB), %d mapped "
-                "(modules, QMDs: %.1f MB), %d host (%.1f MB); the device: %.1f MB free of %.1f MB\n", size,
-                kind == NVRM_VRAM_MAPPED ? " (mapped)" : "", n[0], b[0] / 1e6, n[1], b[1] / 1e6, n[2], b[2] / 1e6, fr / 1e6, tot / 1e6);
+                "(modules, QMDs: %.1f MB), %d host (%.1f MB); the device: %.1f MB free of %.1f MB; its processes (pid, memory): %s\n", size,
+                kind == NVRM_VRAM_MAPPED ? " (mapped)" : "", n[0], b[0] / 1e6, n[1], b[1] / 1e6, n[2], b[2] / 1e6, fr / 1e6, tot / 1e6,
+                who[0] ? who : "?");
     }
     return p;
 }
@@ -1478,8 +1513,12 @@ int nvrm_start(struct nvrm_dev *d, char *why)
                 wait_ms = getenv("NVRM_OOM_WAIT_MS") ? atol(getenv("NVRM_OOM_WAIT_MS")) : 15000;
             alloc_quiet = 1;
             while (!nvrm_alloc(d, d->lmem_size, NVRM_VRAM, &d->lmem_va) && !d->lmem_va) {
-                if (waited == 0)
-                    fprintf(stderr, "mcuda: nvrm: the device is full; waiting up to %ld ms for its memory\n", wait_ms);
+                if (waited == 0) {
+                    char who[700];
+                    gpu_holders(d, who, sizeof who);
+                    fprintf(stderr, "mcuda: nvrm: the device is full (its processes, pid and memory: %s); waiting up to %ld ms for its memory\n",
+                            who[0] ? who : "?", wait_ms);
+                }
                 if (waited >= wait_ms) {
                     alloc_quiet = 0;
                     return fail("%llu bytes of device memory for local memory refused for %ld ms (the device full)",

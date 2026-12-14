@@ -15,7 +15,8 @@
                                           nvidia-smi --query-gpu=F --format=csv,noheader,nounits: index, name, pstate,
                                           memory.total, memory.used, memory.free, memory.reserved (MiB),
                                           utilization.gpu, utilization.memory (%)
-       mcuda-smi [-i N] -p                processes: gpu, pid, MiB, command
+       mcuda-smi [-i N] -p                processes: gpu, pid, MiB, graphics-engine %, command
+       mcuda-smi [-i N] --query-compute-apps=pid,used_memory,name[,utilization.gpu]   as nvidia-smi's, CSV
        mcuda-smi --raw [-i N]             the FB info values RM gives (KiB), for checking
    N is the driver's order (PCI bus order, nvidia-smi's -i), not CUDA_VISIBLE_DEVICES'. Exit 0 if a GPU answered,
    1 if none did, 2 for a bad argument. */
@@ -90,6 +91,10 @@ typedef struct {
     char name[128];
     u64 total, free, reserved; /* bytes */
     int pstate, util_gr, util_fb;
+    char bus[32];        /* (nvidia-smi's pci.bus_id: 00000000:01:00.0) */
+    int np;              /* the processes' graphics-engine utilisation of the last second, from the samples' process ids */
+    u32 ppid[64];
+    int putil[64];
 } gpu;
 
 static int fd_ctl = -1;
@@ -151,6 +156,7 @@ static int rm_gpus(gpu *g, int max)
             continue;
         memset(&g[n], 0, sizeof g[n]);
         g[n].minor = (int)cards[i].minor_number, g[n].pstate = -1, g[n].util_gr = g[n].util_fb = -1;
+        snprintf(g[n].bus, sizeof g[n].bus, "%08X:%02X:%02X.%X", cards[i].pci.domain, cards[i].pci.bus, cards[i].pci.slot, cards[i].pci.function);
         n++;
         if ((fd = open(node, O_RDWR | O_CLOEXEC)) < 0)
             continue;
@@ -220,6 +226,25 @@ static void rm_query(gpu *g)
                 sg += up.s[i].gr.util, sf += up.s[i].fb.util, n++;
         if (n)
             g->util_gr = (int)((sg / n + 50) / 100), g->util_fb = (int)((sf / n + 50) / 100);
+        /* (each process's: the graphics engine's samples it was named in, as nvidia-smi pmon's sm %) */
+        {
+            long tot[64] = {0};
+            int j;
+            g->np = 0;
+            for (i = 0; i < NUTIL; i++) {
+                u32 pid = up.s[i].gr.procId;
+                if (!up.s[i].ts || up.s[i].ts + win <= last || !pid)
+                    continue;
+                for (j = 0; j < g->np && g->ppid[j] != pid; j++)
+                    ;
+                if (j == g->np && g->np < 64)
+                    g->ppid[g->np++] = pid;
+                if (j < 64)
+                    tot[j] += up.s[i].gr.util;
+            }
+            for (j = 0; j < g->np; j++)
+                g->putil[j] = n ? (int)((tot[j] / n + 50) / 100) : 0;
+        }
     }
 }
 
@@ -306,9 +331,22 @@ static const char *comm(u32 pid, char *b, size_t n)
 
 #define MIB(x) ((unsigned long long)(((x) + (1ull << 20) - 1) >> 20)) /* (rounded up, as nvidia-smi's MiB) */
 
+static int putil(const gpu *g, u32 pid)
+{
+    int j;
+    for (j = 0; j < g->np; j++)
+        if (g->ppid[j] == pid)
+            return g->putil[j];
+    return 0;
+}
+
 static int field(gpu *g, int idx, const char *f, char *out, size_t n)
 {
     if (!strcmp(f, "index")) snprintf(out, n, "%d", idx);
+    else if (!strcmp(f, "pci.bus_id")) snprintf(out, n, "%s", g->bus[0] ? g->bus : "[N/A]");
+    /* (not read from the driver yet: as nvidia-smi where a GPU does not say) */
+    else if (!strcmp(f, "temperature.gpu") || !strcmp(f, "power.draw") || !strcmp(f, "power.limit") || !strcmp(f, "clocks.sm") ||
+             !strcmp(f, "clocks.mem") || !strcmp(f, "fan.speed")) snprintf(out, n, "[N/A]");
     else if (!strcmp(f, "name")) snprintf(out, n, "%s", g->name);
     else if (!strcmp(f, "pstate")) g->pstate < 0 ? snprintf(out, n, "[N/A]") : snprintf(out, n, "P%d", g->pstate);
     else if (!strcmp(f, "memory.total")) snprintf(out, n, "%llu", MIB(g->total));
@@ -324,19 +362,20 @@ static int field(gpu *g, int idx, const char *f, char *out, size_t n)
 int main(int argc, char **argv)
 {
     static gpu g[64];
-    const char *query = 0;
+    const char *query = 0, *apps = 0;
     int only = -1, list = 0, procs = 0, raw = 0, n, i, rm = 1, any = 0;
     for (i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-i") && i + 1 < argc) only = atoi(argv[++i]);
         else if (!strncmp(argv[i], "--id=", 5)) only = atoi(argv[i] + 5);
         else if (!strcmp(argv[i], "--query") && i + 1 < argc) query = argv[++i];
         else if (!strncmp(argv[i], "--query-gpu=", 12)) query = argv[i] + 12;
+        else if (!strncmp(argv[i], "--query-compute-apps=", 21)) apps = argv[i] + 21;
         else if (!strcmp(argv[i], "-L")) list = 1;
         else if (!strcmp(argv[i], "-p")) procs = 1;
         else if (!strcmp(argv[i], "--raw")) raw = 1;
         else if (!strncmp(argv[i], "--format", 8)) ; /* (nvidia-smi's: CSV without header or units is all there is) */
         else {
-            fprintf(stderr, "usage: mcuda-smi [-L] [-p] [-i N] [--query F[,F...]] [--raw]\n");
+            fprintf(stderr, "usage: mcuda-smi [-L] [-p] [-i N] [--query-gpu=F[,F...]] [--query-compute-apps=pid,used_memory,name,utilization.gpu] [--raw]\n");
             return 2;
         }
     }
@@ -349,8 +388,9 @@ int main(int argc, char **argv)
             while (*s == ' ')
                 s++;
             if (field(&z, 0, s, out, sizeof out)) {
-                fprintf(stderr, "mcuda-smi: no field %s (index name pstate memory.total memory.used memory.free "
-                                "memory.reserved utilization.gpu utilization.memory)\n", s);
+                fprintf(stderr, "mcuda-smi: no field %s (index name pci.bus_id pstate memory.total memory.used memory.free "
+                                "memory.reserved utilization.gpu utilization.memory; [N/A] for now: temperature.gpu power.draw "
+                                "power.limit clocks.sm clocks.mem fan.speed)\n", s);
                 return 2;
             }
         }
@@ -382,6 +422,34 @@ int main(int argc, char **argv)
                 printf("gpu %d: RAM_SIZE %u TOTAL_RAM_SIZE %u HEAP_SIZE %u HEAP_FREE %u USABLE_RAM_SIZE %u (KiB)\n", i, v[0], v[1], v[2], v[3], v[4]);
             continue;
         }
+        if (apps) { /* (nvidia-smi --query-compute-apps: a line a process with memory on the GPU; utilization.gpu, ours: its share
+                       of the graphics engine in the last second) */
+            u32 pid[200];
+            u64 b[200];
+            int k = rm ? rm_procs(&g[i], pid, b, 200) : 0, j;
+            for (j = 0; j < k; j++) {
+                char q[256], *s, *t;
+                int first = 1;
+                if (pid[j] == (u32)getpid() || !b[j])
+                    continue;
+                snprintf(q, sizeof q, "%s", apps);
+                for (s = strtok_r(q, ",", &t); s; s = strtok_r(0, ",", &t)) {
+                    while (*s == ' ')
+                        s++;
+                    if (!strcmp(s, "pid")) snprintf(out, sizeof out, "%u", pid[j]);
+                    else if (!strcmp(s, "used_memory") || !strcmp(s, "used_gpu_memory")) snprintf(out, sizeof out, "%llu", MIB(b[j]));
+                    else if (!strcmp(s, "name") || !strcmp(s, "process_name")) comm(pid[j], out, sizeof out);
+                    else if (!strcmp(s, "utilization.gpu")) snprintf(out, sizeof out, "%d", putil(&g[i], pid[j]));
+                    else if (!strcmp(s, "gpu_bus_id")) snprintf(out, sizeof out, "%s", g[i].bus);
+                    else if (!strcmp(s, "gpu_index")) snprintf(out, sizeof out, "%d", i);
+                    else snprintf(out, sizeof out, "[N/A]");
+                    printf("%s%s", first ? "" : ", ", out);
+                    first = 0;
+                }
+                printf("\n");
+            }
+            continue;
+        }
         if (query) {
             char q[512], *s, *t;
             int first = 1;
@@ -409,7 +477,7 @@ int main(int argc, char **argv)
             int k = rm_procs(&g[i], pid, b, 200), j;
             for (j = 0; j < k; j++)
                 if (pid[j] != (u32)getpid() && b[j]) /* (as nvidia-smi: the processes holding memory there) */
-                    printf("  %d %8u %6llu MiB  %s\n", i, pid[j], MIB(b[j]), comm(pid[j], c, sizeof c));
+                    printf("  %d %8u %6llu MiB %3d%%  %s\n", i, pid[j], MIB(b[j]), putil(&g[i], pid[j]), comm(pid[j], c, sizeof c));
         }
     }
     return any ? 0 : 1;

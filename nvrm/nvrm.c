@@ -562,7 +562,10 @@ static void *alloc_h(struct nvrm_dev *d, size_t size, int kind, u64 *va, u32 *h,
     void *cpu = 0;
     *va = 0;
     v = fixed_va && kind == NVRM_HOST ? fixed_va : va_take(d, sz, page, va_code ? VA_CODE : kind != NVRM_VRAM ? VA_LOW : VA_HIGH);
-    if (kind == NVRM_HOST && !fixed_va && sz > host_chunk()) {
+    static int host2m = -1; /* NVRM_HOST2M=0: large host memory of 4 KB pages only (the fallback, tested) */
+    if (host2m < 0)
+        host2m = !(getenv("NVRM_HOST2M") && !atoi(getenv("NVRM_HOST2M")));
+    if (kind == NVRM_HOST && !fixed_va && sz > host_chunk() && host2m) {
         /* Over 4 GB: the RM's own system memory in 2 MB pages, in 1 GB pieces, CPU-mapped and GPU-mapped back to back in one
            UVM range. With 4 KB GPU pages the RM mapped about 34 GB of host memory a process and refused the rest (status
            0x51; OS descriptors or its own memory alike, in 1 or 4 GB pieces); with 2 MB pages 64 GB went (job 141). One
@@ -572,29 +575,52 @@ static void *alloc_h(struct nvrm_dev *d, size_t size, int kind, u64 *va, u32 *h,
         static u64 ch;
         if (!ch)
             ch = getenv("NVRM_HOSTPIECE") && atoll(getenv("NVRM_HOSTPIECE")) > 0 ? ((u64)atoll(getenv("NVRM_HOSTPIECE")) + (2u << 20) - 1) & ~((2ull << 20) - 1) : 1ull << 30;
-        u64 off;
+        u64 off, mapped = 0;
+        int ok = 1;
         UVM_CREATE_EXTERNAL_RANGE_PARAMS r;
         memset(&r, 0, sizeof r);
         r.base = v, r.length = sz;
         if (uvm(d, d->fd_uvm, UVM_CREATE_EXTERNAL_RANGE, &r, &r.rmStatus))
             return 0;
         npiece = 0;
-        for (off = 0; off < sz; off += ch) {
+        for (off = 0; off < sz && ok; off += ch) {
             const u64 n = sz - off < ch ? sz - off : ch;
             u32 hh = alloc_obj(d, n, 1, page, 0);
-            if (!hh || npiece == (int)(sizeof piece_h / sizeof *piece_h))
-                return 0;
-            piece_h[npiece++] = hh;
-            if (!cpu_map(d, hh, n, v + off, 0, 1) || gpu_map_r(d, hh, n, v + off, 0)) {
-                char t[256];
-                snprintf(t, sizeof t, "%s", why_buf ? why_buf : "");
-                fail("%s (host memory: the piece at +%llu MB of %llu MB)", t, (unsigned long long)(off >> 20), (unsigned long long)(sz >> 20));
-                return 0;
+            if (!hh || npiece == (int)(sizeof piece_h / sizeof *piece_h)) {
+                ok = 0;
+                break;
             }
+            piece_h[npiece++] = hh;
+            if (!cpu_map(d, hh, n, v + off, 0, 1)) {
+                ok = 0;
+                break;
+            }
+            mapped = off + n;
+            if (gpu_map_r(d, hh, n, v + off, 0))
+                ok = 0;
         }
-        *h = piece_h[0];
-        *va = v;
-        return (void *)(size_t)v;
+        if (ok) {
+            *h = piece_h[0];
+            *va = v;
+            return (void *)(size_t)v;
+        }
+        /* (refused - the RM finds no 2 MB pages free on a host whose memory is fragmented: an 8.7 GB output stage of nwc's
+           conv_wide_gpu on one 5060 Ti pod, status 0x51 - so undone, and made of 4 KB pages below: the 34 GB a process
+           they are mapped for is plenty for most) */
+        {
+            u64 f[3] = {v, client.major < 590 ? sz : 0, 0};
+            NVOS00 o;
+            int k;
+            ioctl(d->fd_uvm, 34 /* UVM_FREE */, f);
+            if (mapped)
+                munmap((void *)(size_t)v, mapped);
+            for (k = 0; k < npiece; k++) {
+                memset(&o, 0, sizeof o);
+                o.hRoot = d->root, o.hObjectParent = d->device, o.hObjectOld = piece_h[k];
+                nv_ioctl(d->fd_ctl, NV_ESC_RM_FREE, &o, sizeof o);
+            }
+            npiece = 0;
+        }
     }
     if (kind == NVRM_HOST) {
         static u32 next_h = 0xcf000000; /* (the handle of an OS descriptor is the client's choice) */

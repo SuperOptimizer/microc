@@ -2,5 +2,5 @@
 #   name  url  sha  path      (sorted by name; the tree at path is exactly git archive of url at sha)
 microcuda https://github.com/SuperOptimizer/microcuda b7923bda5243857c2c41f30b73bae34509f99f36 cuda
 microlibc https://github.com/SuperOptimizer/microlibc 0a2ee10852483ad38159cb7f8f90fee6ee11f40b libc
-nvrm https://github.com/SuperOptimizer/nvrm 9a7e911e5bce2fc6e1a4d66ad1419ae31ffe4e12 nvrm
+nvrm https://github.com/SuperOptimizer/nvrm 688c7f2daa3343b24fffff18646f6dd290dcce33 nvrm
 sassy https://github.com/SuperOptimizer/sassy 04bada2732d0f7d09a110ebcfa5a9c59fcbdd34d sass

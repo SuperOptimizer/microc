@@ -513,6 +513,7 @@ static u64 host_chunk(void)
     return c;
 }
 
+static int alloc_quiet; /* (a refusal that will be retried: not said) */
 static u32 piece_h[1024]; /* (a large host allocation's pieces: alloc_h to nvrm_alloc) */
 static int npiece;
 static u64 alloc_page(size_t size, int kind)
@@ -710,7 +711,7 @@ void *nvrm_alloc(struct nvrm_dev *d, size_t size, int kind, nvrm_u64 *va)
         }
     } else if (kind == NVRM_HOST) /* (pinned host memory: the mmap or the RM's descriptor of it - its pages pinned) */
         fprintf(stderr, "mcuda: nvrm: %zu bytes of host memory refused: %s\n", size, w[0] ? w : "?");
-    else { /* (out of device memory: what this process holds, by kind) */
+    else if (!alloc_quiet) { /* (out of device memory: what this process holds, by kind) */
         u64 b[4] = {0}, tot = 0, fr = 0;
         int n[4] = {0}, i;
         for (i = 0; i < nallocs; i++)
@@ -1467,8 +1468,27 @@ int nvrm_start(struct nvrm_dev *d, char *why)
         d->lmem_per_tpc = ((slm * 32 + 0x1ff) & ~0x1ffull) * d->warps_per_sm * d->sm_per_tpc;
         d->lmem_per_tpc = (d->lmem_per_tpc + 0x7fff) & ~0x7fffull;
         d->lmem_size = d->lmem_per_tpc * d->tpc_per_gpc * d->gpcs;
-        if (!nvrm_alloc(d, d->lmem_size, NVRM_VRAM, &d->lmem_va) && !d->lmem_va)
-            return -1;
+        /* (refused: the card can be full for a moment - a process that just ended, its memory not yet back, while the next
+           ones start: nwc's mode suites, 8 tests at once, had 4 refused at start-up with 50 MB free in one gate - so wait
+           for it, up to NVRM_OOM_WAIT_MS (15000), before the device fails to open) */
+        {
+            static long wait_ms = -1;
+            long waited = 0;
+            if (wait_ms < 0)
+                wait_ms = getenv("NVRM_OOM_WAIT_MS") ? atol(getenv("NVRM_OOM_WAIT_MS")) : 15000;
+            alloc_quiet = 1;
+            while (!nvrm_alloc(d, d->lmem_size, NVRM_VRAM, &d->lmem_va) && !d->lmem_va) {
+                if (waited == 0)
+                    fprintf(stderr, "mcuda: nvrm: the device is full; waiting up to %ld ms for its memory\n", wait_ms);
+                if (waited >= wait_ms) {
+                    alloc_quiet = 0;
+                    return fail("%llu bytes of device memory for local memory refused for %ld ms (the device full)",
+                                (unsigned long long)d->lmem_size, waited);
+                }
+                usleep(200000), waited += 200;
+            }
+            alloc_quiet = 0;
+        }
     }
     /* QMDs and constant banks in VRAM (written through the CPU's write-combined mapping): the GPU fetches a chained
        QMD after the previous one is done, and from host memory that is a PCIe round trip a launch (measured: 1.86

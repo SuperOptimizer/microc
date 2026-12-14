@@ -62,14 +62,14 @@ header() {
     # (the arch as a float constant of the sum: 800.0 = 0f44480000 ...)
     grep -q "$4" $T/$1.ptx && ok || bad "$1: __CUDA_ARCH__ is not $4's"
 }
-for a in "800 sm_80 8.5 0f44480000" "860 sm_86 8.5 0f44570000" "890 sm_89 8.5 0f445E8000" "1200a sm_120a 9.1 0f44960000"; do
+for a in "800 sm_80 8.5 0f44480000" "860 sm_86 8.5 0f44570000" "890 sm_89 8.5 0f445E8000" "1200a sm_120a 9.0 0f44960000"; do
     set -- $a
     cc base base$1 --cuda-arch=$1 && header base$1 $2 $3 $4 || bad "base $1: $(head -2 $T/base$1.log)"
 done
 # MCUDA_ARCH: the GPU when no flag names one, nvcc's spelling too; a flag wins
 MCUDA_ARCH=sm_89 cc base env89 && header env89 sm_89 8.5 0f445E8000 || bad "MCUDA_ARCH=sm_89: $(head -2 $T/env89.log)"
 MCUDA_ARCH=890 cc base envfl --cuda-arch=860 && header envfl sm_86 8.5 0f44570000 || bad "MCUDA_ARCH with --cuda-arch: $(head -2 $T/envfl.log)"
-MCUDA_ARCH=sm_120a cc base env120 && header env120 sm_120a 9.1 0f44960000 || bad "MCUDA_ARCH=sm_120a: $(head -2 $T/env120.log)"
+MCUDA_ARCH=sm_120a cc base env120 && header env120 sm_120a 9.0 0f44960000 || bad "MCUDA_ARCH=sm_120a: $(head -2 $T/env120.log)"
 MCUDA_ARCH=bogus cc base envbad && bad "MCUDA_ARCH=bogus compiled" || { grep -q "MCUDA_ARCH=bogus" $T/envbad.log && ok || bad "MCUDA_ARCH=bogus: $(head -1 $T/envbad.log)"; }
 # refuse SRC ARCH NEEDS: --cuda-arch=ARCH fails naming NEEDS; accept SRC ARCH: compiles
 refuse() { cc $1 r$1$2 --cuda-arch=$2 && bad "$1 at $2 compiled" || { grep -q "needs $3" $T/r$1$2.log && ok || bad "$1 at $2: $(head -1 $T/r$1$2.log)"; }; }

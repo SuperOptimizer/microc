@@ -28,10 +28,13 @@ check() { # NAME WANT_STATUS WANT_TEXT, after a run into $T/out / $T/err
 }
 export MCUDA_BACKEND=gpu MCUDA_CACHE=$PWD/$T/cache
 ./$T/k > $T/out 2> $T/err; st=$?; check native 0 '^1 1$'
-MCUDA_PTXVER=9.0 ./$T/k > $T/out 2> $T/err; st=$?; check cap90 1 'reads PTX up to 9.0, the kernels are PTX 9.1: they need a driver of CUDA 13.1 or newer'
-[ $(grep -c 'mcuda' $T/err) = 1 ] && pass=$((pass + 1)) || { fail=$((fail + 1)); echo "FAIL: ptxcap cap90 (more than the one message)"; }
-MCUDA_PTXVER=9.0 MCUDA_LOAD_SOFT=1 ./$T/k > $T/out 2> $T/err; st=$?; check soft 0 'reads PTX up to 9.0'
-MCUDA_PTXVER=9.0 MCUDA_PTXDOWN=1 ./$T/k > $T/out 2> $T/err; st=$?; check down 0 '^1 1$'
+# (mcc writes .version 9.0 where a unit needs nothing of 9.1 - this one: a 13.0-class driver runs it as it is; the message
+# is a 12.9-class driver's, which reads up to 8.8)
+MCUDA_PTXVER=9.0 ./$T/k > $T/out 2> $T/err; st=$?; check cap90 0 '^1 1$'
+MCUDA_PTXVER=8.8 ./$T/k > $T/out 2> $T/err; st=$?; check cap88 1 'reads PTX up to 8.8, the kernels are PTX 9.0: they need a driver of CUDA 13.0 or newer'
+[ $(grep -c 'mcuda' $T/err) = 1 ] && pass=$((pass + 1)) || { fail=$((fail + 1)); echo "FAIL: ptxcap cap88 (more than the one message)"; }
+MCUDA_PTXVER=8.8 MCUDA_LOAD_SOFT=1 ./$T/k > $T/out 2> $T/err; st=$?; check soft 0 'reads PTX up to 8.8'
+MCUDA_PTXVER=8.8 MCUDA_PTXDOWN=1 ./$T/k > $T/out 2> $T/err; st=$?; check down 0 '^1 1$'
 [ $(grep -c 'mcuda' $T/err) = 0 ] && pass=$((pass + 1)) || { fail=$((fail + 1)); echo "FAIL: ptxcap down (a message)"; }
 MCUDA_PTXVER=9.1 ./$T/k > $T/out 2> $T/err; st=$?; check cap91 0 '^1 1$'
 echo "ptxcap: $pass passed, $fail failed"

@@ -1,6 +1,6 @@
 /* cublasLtMatmul on numbers that do not come out exact: every way the run times support it (operand and result
    types, transposed operands, alpha and beta, in place, bias, relu, a batch, rows longer than the matrix), and of
-   each result a sum of its bits. tests/hostfs/gpu.sh runs this on the CPU's run time and on the GPU's (our kernel,
+   each result a sum of its bits. rootfs/tests/hostfs/gpu.sh runs this on the CPU's run time and on the GPU's (our kernel,
    cuda/hw/ltk.cu): the two must print the same, bit for bit. */
 #include <stdio.h>
 #include <stdlib.h>

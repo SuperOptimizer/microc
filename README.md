@@ -401,7 +401,7 @@ mcc is also a complete toolchain for building the Linux kernel (arm64) and a
 user space for it, with no tool from the system involved:
 
     make tools                    the Linux and host C libraries, mbox and mvm, all compiled by mcc
-    make test-tools               tests of the shell and the tools (tests/box) and of the virtual machine (tests/vm)
+    make test-tools               tests of the shell and the tools (rootfs/tests/box) and of the virtual machine (tests/vm)
     build/stage0/bin/             every tool by name; put only this on PATH
 
 | needed by the build            | provided by                                                     |
@@ -412,12 +412,12 @@ user space for it, with no tool from the system involved:
 | make                           | `mcc make` (src/make.c): GNU make 4.3 work-alike with a job server |
 | lex, yacc                      | `mcc lex`, `mcc yacc` (src/mlex.c, src/myacc.c): flex and bison work-alikes |
 | host compiler (fixdep, kconfig, modpost, dtc, ...) | `mcc --hosted`: a POSIX C library over raw Darwin system calls |
-| sh                             | `mbox sh` (box/sh.c): a POSIX shell                             |
+| sh                             | `mbox sh` (rootfs/box/sh.c): a POSIX shell                             |
 | a machine to boot the result   | `mvm` (vm/): an arm64 virtual machine, see below                |
-| awk, sed, grep, find, bc, expr, xargs, sort, tr, cut, od, dd, cmp, diff, comm, sha1sum, sha256sum, install, rm, mkdir, mv, cp, ln, cat, ... | `mbox` (box/): about eighty tools in one binary |
+| awk, sed, grep, find, bc, expr, xargs, sort, tr, cut, od, dd, cmp, diff, comm, sha1sum, sha256sum, install, rm, mkdir, mv, cp, ln, cat, ... | `mbox` (rootfs/box/): about eighty tools in one binary |
 | tar, gzip, bzip2, zstd, xz, zip, unzip | `mbox` too, each written here from the format's description (below) |
 
-`mbox` is built by `mcc --hosted` from the strict C89 sources in `box/`. Its
+`mbox` is built by `mcc --hosted` from the strict C89 sources in `rootfs/box/`. Its
 shell runs the tools in the same process image after `fork` (no `exec`), runs
 `#!/bin/sh` and `#!/usr/bin/awk -f` scripts itself, and takes `/bin/NAME` and
 `/usr/bin/NAME` to mean its own tool when it has one. `mcc make` uses the `sh`
@@ -472,10 +472,10 @@ with ours on both sides, with OpenSSH's scp on the far side, and with OpenSSH's 
 
 `patch` applies unified diffs (`diff -u`, `git diff`): `-pN`, `-R`, `-N`, `-d`, `-i`, `-o`, `--dry-run`; a hunk is looked
 for where it says, then farther away, then with one or two outer context lines left out; new and removed files, a
-patch that is in already, and hunks that fit nowhere (`FILE.rej`, status 1) are handled (`tests/box/patch.sh`).
+patch that is in already, and hunks that fit nowhere (`FILE.rej`, status 1) are handled (`rootfs/tests/box/patch.sh`).
 
-Beyond what a build needs, mbox has the tools one types in the first hour on a machine just reached (`box/more.c`,
-`box/net.c`, `box/sums.c`, `box/sys.c`), each with the options people use with the usual tool of its name: `stty`,
+Beyond what a build needs, mbox has the tools one types in the first hour on a machine just reached (`rootfs/box/more.c`,
+`rootfs/box/net.c`, `rootfs/box/sums.c`, `rootfs/box/sys.c`), each with the options people use with the usual tool of its name: `stty`,
 `clear`, `reset`, `tput`, `tty`; `top` (`-b -n -d`, `M` / `P` / `q` at a terminal), `uptime`, `lscpu`, `pidof`, `killall`;
 `chown`, `chgrp`, `mkfifo`, `sync`, `time`, `watch`, `tree`; `hexdump`, `xxd` (with `-r`), `strings`, `file`, `base64`,
 `cksum`, `md5sum` / `sha1sum` / `sha224sum` / `sha256sum` / `sha384sum` / `sha512sum` with `-c`; `printenv`, `yes`,
@@ -496,7 +496,7 @@ through it and through this machine's GNU grep and wants the same output and sta
 size that are the same, or that differ when only that is asked (`cmp -s`, `diff -q`, `diff -r` over equal trees),
 are never loaded. `tests/tools/gnu.sh` runs these beside GNU coreutils and diffutils (some 500 command lines).
 
-`less` is a pager of our own (`box/less.c`; `view` is `vi` read only): the input is read as far as the screen needs,
+`less` is a pager of our own (`rootfs/box/less.c`; `view` is `vi` read only): the input is read as far as the screen needs,
 so the head of a long pipe shows at once; `-F` (what fits one screen is printed and that is all), `-R` (colour
 sequences go through), `-X`, `-S`, `-N`, `-i` / `-I`, `+G`, `+N`, `+/PATTERN`, the options in `LESS` (git's `FRX`),
 several files (`:n`, `:p`); searches with `/`, `?`, `n`, `N` (extended regular expressions, matches shown reversed);
@@ -572,7 +572,7 @@ The devices are virtio ones behind the MMIO transport (vm/virtio.c):
   as a BMP at the end, and `-play FILE` feeds a script of key presses,
   pointer movements and screenshots, which is how the screen is tested.
 
-On that screen Linux shows its console (`console=tty0`), or `mdesk` (desk/,
+On that screen Linux shows its console (`console=tty0`), or `mdesk` (rootfs/desk/,
 700 lines of C89 built by mcc for Linux): a desktop that draws on /dev/fb0
 with the kernel's console font, with windows to drag, raise and close, a
 terminal running the shell on a pseudo-terminal, and a system monitor.
@@ -654,7 +654,7 @@ process-shared objects; `strtok`, `asctime` and their kind keep static state.
 
 ## Third-party libraries for Linux programs
 
-`mkulibs.sh MCC DIR` (or `make ulibs`) builds, with mcc and the tools in `DIR/bin` only, the libraries a
+`rootfs/mkulibs.sh MCC DIR` (or `make ulibs`) builds, with mcc and the tools in `DIR/bin` only, the libraries a
 larger Linux program such as ufsm links, and installs them in `DIR/linux/ext/include` and `DIR/linux/ext/lib`:
 
 | library | from | notes |
@@ -1024,7 +1024,7 @@ times slower than gcc -O2's.
 
 The linker, the C library and the compiler do dynamic linking, all of it ours: no GNU C library and no `ld.so` is
 linked, loaded or needed (x86-64 Linux only). **What `mcc` links when nothing is said** follows the system: where our
-loader is installed at its fixed place, `/usr/lib/ld-mcc-x86_64.so.1` (the root file system of `mkhostfs.sh`, below:
+loader is installed at its fixed place, `/usr/lib/ld-mcc-x86_64.so.1` (the root file system of `rootfs/mkhostfs.sh`, below:
 every program in it is dynamically linked), and the compiler has its `libc.so`, programs are linked dynamically;
 anywhere else (a build tree, a compiler installed under a home directory, a cross build) statically: one file, no
 loader, nothing to find at run time. `-static` and `-dynamic` say it either way, `MCC_DYNAMIC=1` / `0` in the
@@ -1047,9 +1047,9 @@ there; else the loader beside the compiler's own `libc.so`, by its full path. So
 in a build tree, or by a compiler installed as `~/.local/mcc/mcc` (which has `linux-x64/lib/libc.so` and the loader
 link beside it: nothing in a system directory, no root), runs on that machine as long as that directory is there; it
 is not a program to copy elsewhere, which is why such a compiler links statically unless asked. A program built
-outside the root file system for it gets the fixed name when it is put there (`mcc elf interp`; `mkhostfs.sh` does
+outside the root file system for it gets the fixed name when it is put there (`mcc elf interp`; `rootfs/mkhostfs.sh` does
 it): the linker leaves 256 bytes for the name, so the file is then byte for byte what a link with the fixed name gives,
-and the image does not depend on the directory it was built in. `make desk-install DEST=DIR` (`mkinstall.sh MCC DIR`, a
+and the image does not depend on the directory it was built in. `make desk-install DEST=DIR` (`rootfs/mkinstall.sh MCC DIR`, a
 new directory) installs such a compiler: `DIR/mcc` statically linked, `DIR/linux-x64` with `libc.a`, `libc.so` and
 the loader link, `DIR/cuda`, `DIR/VERSION`; it checks that what it links is static by default, that `-dynamic` works,
 and that both programs run. (The root file system's own `/usr/mcc` is dynamically linked and names the fixed loader:
@@ -1112,14 +1112,14 @@ library is mapped and relocates itself and the program: about 950 relocations, t
 thread's area), which was 0.21 against 0.35 ms of processor time per `exec` on a busy 32-thread desk. A build does
 not show it: `make -j12` of ultra (41 compilations and a link, by the image's make, sh and mcc) took 1.7 to 2.3 s
 with the static tools and 1.7 to 1.9 s with the dynamic ones, three runs each. Tests in dynamic mode: `make test-dyn`
-(above); `tests/hostfs.sh` on the default image 75 checks (62 on the `STATIC=1` one), where the image's mcc builds
-shared objects and itself, to its own bytes; mbox, curl, git, bash and Dropbear linked dynamically pass `tests/box.sh`
+(above); `rootfs/tests/hostfs.sh` on the default image 75 checks (62 on the `STATIC=1` one), where the image's mcc builds
+shared objects and itself, to its own bytes; mbox, curl, git, bash and Dropbear linked dynamically pass `rootfs/tests/box.sh`
 (12) and `tests/tools.sh` (ssh included) as the static ones do; ultra built in the image with its default flags
 passes its tests there, the ones on the GPU through NVIDIA's libraries included.
 
 ## hostfs: a container root file system
 
-`mkhostfs.sh MCC OUTDIR` (or `make hostfs`, into `build/hostfs`) makes a root file system for x86-64 Linux
+`rootfs/mkhostfs.sh MCC OUTDIR` (or `make hostfs`, into `build/hostfs`) makes a root file system for x86-64 Linux
 containers in which every program is built by mcc from this tree and linked dynamically against our own C library:
 `/usr/lib/libc.so`, which is also the loader, `/usr/lib/ld-mcc-x86_64.so.1` (a link to it: the interpreter every
 program names) and `/usr/linux-x64/lib/libc.so` (a link: what the image's compiler links against, by default; see
@@ -1140,17 +1140,17 @@ unpacked rootfs serves as a build sysroot on another machine (ufsm's `cmake --pr
 
 | path | what |
 | --- | --- |
-| `/usr/mbox` | the shell and the tools (`box/`); `init` and `tar` were added for this |
+| `/usr/mbox` | the shell and the tools (`rootfs/box/`); `init` and `tar` were added for this |
 | `/usr/mcc` | the compiler, assembler, linker, binutils, make, lex, yacc |
 | `/usr/bin` | every tool by name (links to the two programs); `gcc`, `ld`, `ar`, `nm`, `nvcc`, ... and `pkg-config` are two-line scripts; `/bin` and `/sbin` are links to it |
 | `/usr/linux-x64` | the C library (`include`, `lib/crt1.o`, `lib/libc.a`) and the third-party libraries (`ext`) |
 | `/usr/cuda` | `include`: what a `.cu` file includes; `lib64/libcudart.a`: the CUDA run time, which runs kernels on the GPU when NVIDIA's driver is there and on the CPU otherwise (with a `libcublasLt.a` and a `libstdc++.a` that hold nothing) |
 | `/usr/dropbearmulti` | ssh: Dropbear's server, client, `dropbearkey` and `scp` (not ours, built here from source: below), and `/usr/bin/start-ssh` |
-| `/usr/bin/curl` | the curl command-line tool, 8.11.0 as the libcurl in `ext` (not ours: built here by mcc from its source, `mkcurl.sh`, nothing patched; `make hostfs` builds it when `build/ext/curl-8.11.0` is there): HTTP and HTTPS through BearSSL, checked against the certificate file below; `-L`, `-C -`, `-r`, `-O`, `-w` ... as upstream, no HTTP/2, no built-in manual. `tests/tools/curl.sh` (`make test-rootfs-tools [NET=1]`, on an x86-64 Linux machine): 14 checks against `tests/ulibs/tls_server.c` on the loopback (wrong authority, wrong name, redirect, range and resume) and 6 against public servers |
-| `/usr/bin/git`, `/usr/libexec/git-core`, `/usr/share/git-core`, `/etc/gitconfig` | git 2.56.1 (not ours: built here by mcc from its source, `mkgit.sh`, nothing patched; `make hostfs` builds it when `build/ext/git-2.56.1` is there, which `libc/ext/fetch.sh` fetches). Its own Makefile is run, by `mcc make` and mbox's `sh` with only our tools on `PATH`; no Perl, Python, Tcl, gettext, expat, OpenSSL or Rust. HTTPS is `git-remote-https` over the libcurl in `ext` (smart HTTP fetch and push; the certificate file below); ssh goes through the image's `ssh` (Dropbear's client: `/etc/gitconfig` says `ssh.variant = ssh`, so `ssh://host:port/` works, and `core.sshCommand = /usr/libexec/git-core/git-ssh`, a few lines of shell that leave out the `-o SendEnv=GIT_PROTOCOL` that client does not know) and the far side's `git-upload-pack` / `git-receive-pack`, which are here too. Not in it: `git send-email`, `svn`, `p4`, `cvs*`, `instaweb`, `daemon`, `http-backend`, `imap-send`, `shell`, `scalar`, gitk and git-gui; the pager and the editor are mbox's `less` and `vi`. 19 MB. Tests: `tests/tools/git.sh` (34 checks: a repository's daily work, clone / fetch / push over `file://`, over ssh between Dropbear's client and server on the loopback, and with `NET=1` over HTTPS from a public server, with a wrong authority refused); of git's own suite, run by mbox's `sh` with mbox's tools, `t0*` to `t14*` (156 scripts, 10 of them skipped whole for want of Perl and the like): every test passes that is not marked a known breakage upstream (8,923 pass, 69 known breakages) |
+| `/usr/bin/curl` | the curl command-line tool, 8.11.0 as the libcurl in `ext` (not ours: built here by mcc from its source, `rootfs/mkcurl.sh`, nothing patched; `make hostfs` builds it when `build/ext/curl-8.11.0` is there): HTTP and HTTPS through BearSSL, checked against the certificate file below; `-L`, `-C -`, `-r`, `-O`, `-w` ... as upstream, no HTTP/2, no built-in manual. `tests/tools/curl.sh` (`make test-rootfs-tools [NET=1]`, on an x86-64 Linux machine): 14 checks against `tests/ulibs/tls_server.c` on the loopback (wrong authority, wrong name, redirect, range and resume) and 6 against public servers |
+| `/usr/bin/git`, `/usr/libexec/git-core`, `/usr/share/git-core`, `/etc/gitconfig` | git 2.56.1 (not ours: built here by mcc from its source, `rootfs/mkgit.sh`, nothing patched; `make hostfs` builds it when `build/ext/git-2.56.1` is there, which `libc/ext/fetch.sh` fetches). Its own Makefile is run, by `mcc make` and mbox's `sh` with only our tools on `PATH`; no Perl, Python, Tcl, gettext, expat, OpenSSL or Rust. HTTPS is `git-remote-https` over the libcurl in `ext` (smart HTTP fetch and push; the certificate file below); ssh goes through the image's `ssh` (Dropbear's client: `/etc/gitconfig` says `ssh.variant = ssh`, so `ssh://host:port/` works, and `core.sshCommand = /usr/libexec/git-core/git-ssh`, a few lines of shell that leave out the `-o SendEnv=GIT_PROTOCOL` that client does not know) and the far side's `git-upload-pack` / `git-receive-pack`, which are here too. Not in it: `git send-email`, `svn`, `p4`, `cvs*`, `instaweb`, `daemon`, `http-backend`, `imap-send`, `shell`, `scalar`, gitk and git-gui; the pager and the editor are mbox's `less` and `vi`. 19 MB. Tests: `tests/tools/git.sh` (34 checks: a repository's daily work, clone / fetch / push over `file://`, over ssh between Dropbear's client and server on the loopback, and with `NET=1` over HTTPS from a public server, with a wrong authority refused); of git's own suite, run by mbox's `sh` with mbox's tools, `t0*` to `t14*` (156 scripts, 10 of them skipped whole for want of Perl and the like): every test passes that is not marked a known breakage upstream (8,923 pass, 69 known breakages) |
 | `/usr/bin/dlcheck` | what a driver's libraries import that our `dlopen` has not (below) |
 | `/etc/passwd`, `group`, `hosts` | root alone; `/tmp`, `/root`, `/proc`, `/sys`, `/dev` are empty |
-| `/etc/ssl/certs/ca-certificates.crt` | the certificate authorities HTTPS trusts (libcurl's default file; `/etc/ssl/cert.pem` is a link to it). **The one file that is data from outside this tree**: a copy of `CACERTS=file` (PEM), by default the build machine's own `/etc/ssl/certs/ca-certificates.crt` (Linux) or `/etc/ssl/cert.pem` (macOS: 128 certificates, readable by anyone; the keychain's list, `security find-certificate -a -p /System/Library/Keychains/SystemRootCertificates.keychain > roots.pem`, also needs no rights and can be given as `CACERTS=roots.pem`). `CACERTS=none` leaves it out. Nothing is downloaded; `mkhostfs.sh` prints the file's SHA-256, and the same file gives the same archive |
+| `/etc/ssl/certs/ca-certificates.crt` | the certificate authorities HTTPS trusts (libcurl's default file; `/etc/ssl/cert.pem` is a link to it). **The one file that is data from outside this tree**: a copy of `CACERTS=file` (PEM), by default the build machine's own `/etc/ssl/certs/ca-certificates.crt` (Linux) or `/etc/ssl/cert.pem` (macOS: 128 certificates, readable by anyone; the keychain's list, `security find-certificate -a -p /System/Library/Keychains/SystemRootCertificates.keychain > roots.pem`, also needs no rights and can be given as `CACERTS=roots.pem`). `CACERTS=none` leaves it out. Nothing is downloaded; `rootfs/mkhostfs.sh` prints the file's SHA-256, and the same file gives the same archive |
 
 `init [COMMAND...]` is the image's entry point: it runs the command (default `/bin/sh`), waits for every
 orphan a process 1 inherits, passes TERM, INT, HUP and QUIT on to the command and leaves with its status.
@@ -1160,14 +1160,14 @@ orphan a process 1 inherits, passes TERM, INT, HUP and QUIT on to the command an
     docker import build/hostfs/hostfs.tar mcc-hostfs     # or: docker build -t mcc-hostfs build/hostfs
     X64_SSH="ssh user@host" X64_DIR=dir make test-hostfs [UFSM=path/to/ufsm] [GPU=1 [UFSM_GPU_TESTS=test_nn]]
 
-`tests/hostfs.sh` needs no Docker and no root: on the x86-64 machine it unpacks the archive, checks with that
+`rootfs/tests/hostfs.sh` needs no Docker and no root: on the x86-64 machine it unpacks the archive, checks with that
 machine's `readelf` that every ELF file in it is a static executable or a relocatable object (no interpreter,
 no dynamic section) or a program whose interpreter is our loader and that needs only our `libc.so`, or that
-library, and runs `tests/hostfs/smoke.sh` inside it through bubblewrap (`bwrap --bind rootfs /
+library, and runs `rootfs/tests/hostfs/smoke.sh` inside it through bubblewrap (`bwrap --bind rootfs /
 --unshare-all --as-pid-1`), started by the image's `init`: the tools, a C program, one with threads, make with
 `ar` and `ld -r`, a program linking every third-party library through `pkg-config`, a CUDA unit compiled,
 linked with `-lcudart` and its kernel run, and mcc building itself to the bytes of the installed `/usr/mcc`. With `UFSM=dir`, ufsm's tests
-that need no GPU are built there by ufsm's own Makefile and run (`tests/hostfs/ufsm.sh`).
+that need no GPU are built there by ufsm's own Makefile and run (`rootfs/tests/hostfs/ufsm.sh`).
 
 mcuda on x86-64 (`make x64 cuda` builds it into `DIR/linux-x64/cuda`; `make test-x64-cuda` runs the tests of
 `cuda/tests/cuda.sh` on the x86-64 machine) is the interpreter alone: what is assembly on arm64 is C over the C
@@ -1221,7 +1221,7 @@ brings the driver's libraries and device nodes, as it does for any image.
   in `~/.cache/mcudahw` (`MCUDA_CACHE`).
   `cublasLtMatmul` is a kernel of our own (`cuda/hw/ltk.cu`: 16 x 16 tiles through shared memory), not
   NVIDIA's cuBLAS: it supports what the CPU's does (`cuda/include/cublasLt.h`) and rounds the same way, so
-  the two give the same bits (`tests/hostfs/ltcmp.cu`: 20 products of fp32, fp16 and bf16 matrices,
+  the two give the same bits (`rootfs/tests/hostfs/ltcmp.cu`: 20 products of fp32, fp16 and bf16 matrices,
   transposed, batched, with bias and relu). It is a plain kernel, far from cuBLAS in speed on large matrices.
 - **One `libcudart.a` with both run times** (`cuda/mux`): every global name of the CPU's run time gets `mcpu_`
   before it and of the GPU's `mgpu_` (`symprefix.c` rewrites the objects' symbol tables), and each public
@@ -1238,8 +1238,8 @@ brings the driver's libraries and device nodes, as it does for any image.
   never calls CUDA loads nothing. The driver API by name (`cuMemAlloc`, ...) is the CPU run time's alone;
   on the GPU a program gets the driver's functions from `cudaGetDriverEntryPointByVersion`, as ufsm does.
 
-`GPU=1` makes `tests/hostfs.sh` bind the machine's two driver libraries (read-only) and `/dev/nvidia*` into the
-image the way NVIDIA's container run time does and run `tests/hostfs/gpu.sh` there: `cuInit` and the devices'
+`GPU=1` makes `rootfs/tests/hostfs.sh` bind the machine's two driver libraries (read-only) and `/dev/nvidia*` into the
+image the way NVIDIA's container run time does and run `rootfs/tests/hostfs/gpu.sh` there: `cuInit` and the devices'
 names through `dlopen`, a kernel on the GPU and the same program on the CPU, the cublasLt comparison, and
 with `UFSM_GPU_TESTS` tests of ufsm. On two RTX 3090 (drivers 615.71 and 620.70, under bubblewrap) all 65 checks pass
 (with ufsm's and ssh's), and again under Docker (below);
@@ -1251,7 +1251,7 @@ that is a multiple of 4 but not of 8, which `ld.global.nc.v2.u32` does not take 
 
 The image's ssh is **Dropbear, which is not ours** (Matt Johnston's, MIT licence): the second thing in the
 image, after the certificate authorities, that this tree did not write. It is built from its source by mcc
-against our C library like everything else (`mkssh.sh MCC DIR`; `make hostfs` runs it when
+against our C library like everything else (`rootfs/mkssh.sh MCC DIR`; `make hostfs` runs it when
 `build/ext/dropbear-2026.90` is there, and otherwise builds an image without ssh and says so in its last
 line; `make hostfs SSH=1` makes that an error): `/usr/dropbearmulti`, one program that is `dropbear` (the server),
 `dbclient` / `ssh` (the client), `dropbearkey` and `scp`. Its `configure` and makefiles are not run:
@@ -1275,7 +1275,7 @@ to start without one, takes the host's keys from `/etc/dropbear` if any are moun
 an ed25519 one at this first start, and returns; so a container that should be reachable runs
 `start-ssh && exec its-command`. (`PUBLIC_KEY` is the name RunPod's own images read, from memory: not checked.)
 
-`tests/hostfs/ssh.sh` runs in a second bubblewrap container whose network is its own and empty, so the server
+`rootfs/tests/hostfs/ssh.sh` runs in a second bubblewrap container whose network is its own and empty, so the server
 listens on a loopback nobody else can reach: a key pair is made, the server started by `start-ssh`, and the
 client logs in by `dbclient` and by `ssh`, runs a command, gets its status, copies a file with `scp`; another
 key is refused and no password is asked for. It runs as a user that is not root, because in a user namespace
@@ -1286,7 +1286,7 @@ did not know itself under the name `-sh`, which is how a server starts a login s
 
 ### Under Docker
 
-`DOCKER=1` makes `tests/hostfs.sh` (`make test-hostfs DOCKER=1 GPU=1 ...`) build the image from its
+`DOCKER=1` makes `rootfs/tests/hostfs.sh` (`make test-hostfs DOCKER=1 GPU=1 ...`) build the image from its
 `Dockerfile` on the machine and run the same scripts in real containers as well: `init` is process 1 and
 passes the command's status on; the smoke test; with `GPU=1` the GPU checks under `docker run --gpus all`,
 with nothing bound by hand; ssh as root in a container with `--network none`. Images and containers are named

@@ -1,0 +1,3 @@
+#!/bin/sh
+# site details stay out of this public repo (scripts/precommit.sh; `make hooks` installs this)
+exec sh "$(git rev-parse --show-toplevel)/scripts/precommit.sh"

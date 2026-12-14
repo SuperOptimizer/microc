@@ -1,4 +1,4 @@
-/* Process and file-system tools for the pod scripts that run in the hostfs image (mkhostfs.sh): timeout, flock, nice, du, df,
+/* Process and file-system tools for the pod scripts that run in the hostfs image (rootfs/mkhostfs.sh): timeout, flock, nice, du, df,
    ps, pgrep, md5sum. The forms the ufsm pod scripts use, as coreutils / util-linux / procps write them:
      timeout [-k DUR] [-s SIG] [--foreground] DUR CMD...   exit 124 on time out (128 + 9 when -k had to kill), else CMD's status
      flock [-s|-x|-e] [-n] [-w SECS] [-E CODE] [-o] FILE|DIR CMD... | FILE -c CMD | FD     (-u FD: unlock)

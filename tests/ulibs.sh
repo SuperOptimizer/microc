@@ -1,5 +1,5 @@
 #!/bin/sh
-# ulibs.sh DIR: test the libraries that mkulibs.sh installed in DIR/linux/ext. Each tests/ulibs/t_*.c is built
+# ulibs.sh DIR: test the libraries that rootfs/mkulibs.sh installed in DIR/linux/ext. Each tests/ulibs/t_*.c is built
 # with DIR/mcc for aarch64 Linux, and all of them run inside one boot of mvm (kernel linux/mb10, busybox
 # linux/bb10) with the test directory shared; every check prints "ok NAME" or "FAIL NAME". The reference
 # data in tests/ulibs/data was made on the Mac by tests/ulibs/gen.py. Prints "ulibs: N pass".

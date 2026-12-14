@@ -1,23 +1,23 @@
 #!/bin/sh
-# mkgit.sh MCC DIR: build git (git-scm.com, GPL v2; not ours) from its source with MCC for x86-64 Linux against mcc's own
-# C library, statically: DIR/linux-x64/git/{bin/git, libexec/git-core, share/git-core/templates}. mkhostfs.sh puts that
+# rootfs/mkgit.sh MCC DIR: build git (git-scm.com, GPL v2; not ours) from its source with MCC for x86-64 Linux against mcc's own
+# C library, statically: DIR/linux-x64/git/{bin/git, libexec/git-core, share/git-core/templates}. rootfs/mkhostfs.sh puts that
 # under /usr in the image when it is there.
 #   EXT=dir   where the unpacked release is: EXT/git-$VERSION (default: build/ext; libc/ext/fetch.sh fetches and checks it)
 # git has no configure step that must run: its Makefile is the configuration, and it is run here, by mcc's make and
 # mbox's sh with nothing but DIR/bin on PATH, in a copy of the tree. No Perl, Python, Tcl, gettext, expat, OpenSSL or
 # Rust: the commands that are C (all the usual ones) and the few that are shell scripts; HTTPS through the libcurl of
-# mkulibs.sh (git-remote-http, with its BearSSL), ssh through the image's ssh client; SHA-1 and SHA-256 are git's own.
+# rootfs/mkulibs.sh (git-remote-http, with its BearSSL), ssh through the image's ssh client; SHA-1 and SHA-256 are git's own.
 set -e
 MCC=$1; D=$2
 VERSION=${GIT_VERSION:-2.56.1}
 E=${EXT:-build/ext}
 Z=$E/git-$VERSION
-[ -n "$MCC" ] && [ -n "$D" ] || { echo "usage: mkgit.sh MCC DIR" >&2; exit 2; }
+[ -n "$MCC" ] && [ -n "$D" ] || { echo "usage: rootfs/mkgit.sh MCC DIR" >&2; exit 2; }
 [ -f $Z/git.c ] || { echo "mkgit: no $Z (the unpacked release of git $VERSION)" >&2; exit 1; }
 case $MCC in /*) ;; *) MCC=$(pwd)/$MCC;; esac
 mkdir -p $D/linux-x64; D=$(cd $D && pwd)
 X=$D/linux-x64/ext
-[ -f $X/lib/libcurl.a ] && [ -f $X/lib/libz.a ] || { echo "mkgit: no libcurl.a and libz.a in $X/lib (ARCH=x86_64 mkulibs.sh)" >&2; exit 1; }
+[ -f $X/lib/libcurl.a ] && [ -f $X/lib/libz.a ] || { echo "mkgit: no libcurl.a and libz.a in $X/lib (ARCH=x86_64 rootfs/mkulibs.sh)" >&2; exit 1; }
 O=$D/linux-x64/obj/git
 PATH=$D/bin; LC_ALL=C; export PATH LC_ALL
 rm -rf $O $D/linux-x64/git
@@ -25,7 +25,7 @@ mkdir -p $O $D/linux-x64/git
 (cd $Z && tar cf - .) | (cd $O && tar xf -)
 cd $O
 # Linked dynamically against our own libc.so (the third-party libraries stay the static archives); the interpreter it
-# names is the loader beside the compiler's libc.so, so that it runs where it is built (the tests), and mkhostfs.sh
+# names is the loader beside the compiler's libc.so, so that it runs where it is built (the tests), and rootfs/mkhostfs.sh
 # gives it the image's when it puts it there. STATIC=1: linked statically, as it used to be.
 LINK=-dynamic; [ -z "$STATIC" ] || LINK=-static
 cat > config.mak <<XEOF

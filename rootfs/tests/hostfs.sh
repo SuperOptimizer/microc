@@ -1,22 +1,22 @@
 #!/bin/sh
-# hostfs.sh OUTDIR: test the root file system of `mkhostfs.sh MCC OUTDIR` on an x86-64 Linux machine, without
+# hostfs.sh OUTDIR: test the root file system of `rootfs/mkhostfs.sh MCC OUTDIR` on an x86-64 Linux machine, without
 # Docker: OUTDIR/hostfs.tar is unpacked there and
 #   - every file in it is examined (readelf of that machine): an ELF file must be a static executable or a
 #     relocatable object of ours - nothing with an interpreter or a dynamic section, except, in an image made with
 #     DYNAMIC=1, programs whose interpreter is our own loader and which need only our libc.so, and that library;
-#   - tests/hostfs/smoke.sh runs inside it as root of a user namespace, through bubblewrap (`bwrap --bind
+#   - rootfs/tests/hostfs/smoke.sh runs inside it as root of a user namespace, through bubblewrap (`bwrap --bind
 #     rootfs / --unshare-all`: no network, nothing of the machine visible but /proc and a /dev of its own),
 #     started by the image's own init as the Dockerfile's ENTRYPOINT would;
-#   - when the image has ssh, tests/hostfs/ssh.sh runs in a second such container: server and client over the
+#   - when the image has ssh, rootfs/tests/hostfs/ssh.sh runs in a second such container: server and client over the
 #     loopback of its empty network, as a user that is not root (see below).
 #   X64_SSH="ssh user@host"   how to reach the machine (it must have bwrap; no root needed); "local": this one
 #   X64_DIR=dir               a directory there that this may use (default /root/x64); it works in DIR/hostfs
 #   UFSM=dir                  a clone of ufsm: its tests that need no GPU are built HERE by its `cmake --preset hostfs-verify`
 #                             (against OUTDIR/rootfs: static, the image's compiler and libraries) and run in the image
-#                             (tests/hostfs/ufsm.sh; UFSM_TESTS="test_x ..." names others)
+#                             (rootfs/tests/hostfs/ufsm.sh; UFSM_TESTS="test_x ..." names others)
 #   GPU=1                     the machine has NVIDIA's driver: its libcuda and libnvidia-ptxjitcompiler
 #                             (read-only) and the /dev/nvidia* nodes are bound into the image, where and under
-#                             the names NVIDIA's container run time puts them, and tests/hostfs/gpu.sh runs too
+#                             the names NVIDIA's container run time puts them, and rootfs/tests/hostfs/gpu.sh runs too
 #                             (UFSM_GPU_TESTS="test_nn ...": tests of ufsm to run on the GPU, timed)
 #   GPU_ONLY=N                with GPU=1: of the GPUs only /dev/nvidiaN goes in (a machine whose other GPUs are busy)
 #   DOCKER=1                  the machine has Docker and this user may use it: the image is built from its
@@ -26,22 +26,22 @@
 #                             mcc-hostfs-test* and removed.
 O=$1
 W=build/hostfstest
-[ -f "$O/hostfs.tar" ] || { echo "usage: tests/hostfs.sh OUTDIR (of mkhostfs.sh)"; exit 1; }
+[ -f "$O/hostfs.tar" ] || { echo "usage: rootfs/tests/hostfs.sh OUTDIR (of rootfs/mkhostfs.sh)"; exit 1; }
 if [ "$X64_SSH" = local ]; then
     # this machine is the x86-64 Linux machine: the same commands, run by its shell, in a directory of the build
-    [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ] || { echo "tests/hostfs.sh: X64_SSH=local is for an x86-64 Linux machine"; exit 1; }
-    command -v bwrap > /dev/null || { echo "tests/hostfs.sh: no bwrap (bubblewrap) on this machine"; exit 1; }
+    [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ] || { echo "rootfs/tests/hostfs.sh: X64_SSH=local is for an x86-64 Linux machine"; exit 1; }
+    command -v bwrap > /dev/null || { echo "rootfs/tests/hostfs.sh: no bwrap (bubblewrap) on this machine"; exit 1; }
     X64_SSH="sh -c"
     X64_DIR=${X64_DIR:-$(pwd)/build/hostfsrun}
 fi
 R=${X64_DIR:-/root/x64}/hostfs
 if [ -z "$X64_SSH" ]; then
-    echo "tests/hostfs.sh: set X64_SSH (how to reach an x86-64 Linux machine, or \"local\")"; exit 1
+    echo "rootfs/tests/hostfs.sh: set X64_SSH (how to reach an x86-64 Linux machine, or \"local\")"; exit 1
 fi
 rm -rf $W; mkdir -p $W/in/work
 cp $O/hostfs.tar $O/Dockerfile $W/in/
-cp tests/hostfs/smoke.sh tests/hostfs/ssh.sh $W/in/work/
-if [ -n "$GPU" ]; then cp tests/hostfs/gpu.sh tests/hostfs/ltcmp.cu tests/hostfs/poison.c $W/in/work/; fi
+cp rootfs/tests/hostfs/smoke.sh rootfs/tests/hostfs/ssh.sh $W/in/work/
+if [ -n "$GPU" ]; then cp rootfs/tests/hostfs/gpu.sh rootfs/tests/hostfs/ltcmp.cu rootfs/tests/hostfs/poison.c $W/in/work/; fi
 if [ -n "$UFSM" ]; then
     # ufsm's tests, built here (the image has no CMake) by ufsm's own preset against this image's unpacked rootfs: static programs
     # of the image's compiler and libraries (cmake/hostfs.cmake), run inside it by ufsm.sh
@@ -54,7 +54,7 @@ if [ -n "$UFSM" ]; then
     else
         echo "FAIL ufsm-build"; grep -i -m 12 'error\|undefined' $W/ufsm-cmake.log $W/ufsm-build.log | cut -c1-300
     fi
-    cp tests/hostfs/ufsm.sh $W/in/work/
+    cp rootfs/tests/hostfs/ufsm.sh $W/in/work/
     (cd $UFSM && LC_ALL=C tar cf - src tests 2>/dev/null) > $W/in/work/ufsm.tar
     (cd $ub && LC_ALL=C tar cf - $UFSM_TESTS $UFSM_GPU_TESTS 2>/dev/null) > $W/in/work/ufsm-bin.tar
 fi

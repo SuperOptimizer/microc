@@ -1,7 +1,7 @@
-# curl.sh: the curl tool of mkcurl.sh against tests/ulibs/tls_server.c (HTTP and HTTPS with the test's own certificate
+# curl.sh: the curl tool of rootfs/mkcurl.sh against tests/ulibs/tls_server.c (HTTP and HTTPS with the test's own certificate
 # authority) on this machine's loopback, and with NET=1 against public servers with the machine's authorities.
 C=$D/linux-x64/curl/curl
-[ -x $C ] || { echo "skip: no $C (mkcurl.sh)"; exit 0; }
+[ -x $C ] || { echo "skip: no $C (rootfs/mkcurl.sh)"; exit 0; }
 ok() { echo "ok $1"; }
 bad() { echo "FAIL $1"; }
 is() { if [ "$2" = "$3" ]; then ok $1; else bad "$1: got '$2', want '$3'"; fi; }

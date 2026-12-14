@@ -1,11 +1,11 @@
-# sshd.inc: for the tests that need an ssh server: sshd_start PORT starts a Dropbear server of ours (mkssh.sh) on this
+# sshd.inc: for the tests that need an ssh server: sshd_start PORT starts a Dropbear server of ours (rootfs/mkssh.sh) on this
 # machine's loopback, with a host key and an authorized key made on the spot, and puts `ssh` (Dropbear's client, with
 # that key as $HOME/.ssh/id_dropbear) first on PATH; the far side's commands see the PATH of the test (-e). $me is the
 # user to log in as. Dropbear takes authorized keys only from a directory that, with every directory above it, nobody
 # else can write: one made under XDG_RUNTIME_DIR, removed by sshd_stop. Without the server or such a place: skipped.
 sshd_start() {
     DB=$D/linux-x64/ssh/dropbearmulti
-    [ -x $DB ] && [ -z "$NOSSH" ] || { echo "skip: ssh (no $DB: mkssh.sh)"; return 1; }
+    [ -x $DB ] && [ -z "$NOSSH" ] || { echo "skip: ssh (no $DB: rootfs/mkssh.sh)"; return 1; }
     [ -n "$XDG_RUNTIME_DIR" ] && [ -d "$XDG_RUNTIME_DIR" ] || { echo "skip: ssh (no XDG_RUNTIME_DIR for the server's keys)"; return 1; }
     SSHD_PORT=$1; SSHD_W=$(pwd)
     SSHD_DIR=$(mktemp -d $XDG_RUNTIME_DIR/mcc-sshd-XXXXXX) || return 1

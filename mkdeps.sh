@@ -8,7 +8,7 @@
 #     sh mkdeps.sh NAME         re-vendor NAME at its pinned sha
 #     sh mkdeps.sh --check      every row's tree equals its pin, the rows sorted and apart, no deps.local (make test)
 #     sh mkdeps.sh --hash       sha256 of deps.lock without comments and blanks, whitespace normalised: the lock hash
-#                               (mkinstall.sh writes it to deps.lock beside mcc; caches key on it with mcc's cksum)
+#                               (rootfs/mkinstall.sh writes it to deps.lock beside mcc; caches key on it with mcc's cksum)
 # deps.local (git ignores it: `name dir` lines) points microbuild at local checkouts while developing; --check refuses it.
 # Fetched revisions are kept in MKDEPS_CACHE (~/.cache/mkdeps): --check runs offline once a pin has been seen.
 set -u

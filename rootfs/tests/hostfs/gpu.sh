@@ -1,4 +1,4 @@
-# gpu.sh: run inside the root file system when tests/hostfs.sh was given GPU=1, on a machine with NVIDIA's
+# gpu.sh: run inside the root file system when rootfs/tests/hostfs.sh was given GPU=1, on a machine with NVIDIA's
 # driver: its libcuda.so.1 and libnvidia-ptxjitcompiler.so.1 and the device nodes are bound in, as NVIDIA's
 # container run time does it. Nothing else of the machine is there: no glibc, no ld.so. Prints ok / FAIL lines.
 #   - a C program opens the driver with the C library's dlopen and asks it for its devices;
@@ -52,7 +52,7 @@ EOF
 if cc -o cuinit cuinit.c 2> cuinit.err && ./cuinit > cuinit.out 2>> cuinit.err && grep -q '^cuInit: 0' cuinit.out && grep -q '^device 0: ' cuinit.out; then
     ok "gpu-cuinit ($(grep -c '^device' cuinit.out) devices; $(sed -n 's/^device 0: //p' cuinit.out))"
 else bad gpu-cuinit; cat cuinit.out cuinit.err | head -5; fi
-# gpuinfo answers (a SIGKILL from outside the container was seen on RunPod: tests/hostfs/gpukill.md)
+# gpuinfo answers (a SIGKILL from outside the container was seen on RunPod: rootfs/tests/hostfs/gpukill.md)
 if gpuinfo -L > gpuinfo.out 2>&1 && grep -q '^GPU 0: ' gpuinfo.out; then ok "gpu-gpuinfo ($(head -1 gpuinfo.out | cut -c1-70))"; else bad "gpu-gpuinfo (status $?)"; head -3 gpuinfo.out; fi
 # the driver with dirty memory under it: 0xA5 on the stack and in malloc's blocks before every call (poison.c)
 if cc -O2 -o poison /work/poison.c 2> poison.err && ./poison > poison.out 2>&1 && grep -q '^poison: ok' poison.out; then ok "gpu-poison ($(sed 's/^poison: ok //' poison.out | cut -c1-90))"; else bad gpu-poison; cat poison.err poison.out | head -4; fi

@@ -1,4 +1,4 @@
-# ssh.sh: run inside the root file system when it has ssh (mkssh.sh), as the user "tester" (tests/hostfs.sh adds
+# ssh.sh: run inside the root file system when it has ssh (rootfs/mkssh.sh), as the user "tester" (rootfs/tests/hostfs.sh adds
 # the account to its copy of the image). The network is the container's own and empty (only its loopback
 # exists), so the server started here listens where nobody else is. A key pair is made, the server started by
 # start-ssh with the public key as the platform would pass it, and the client logs in over loopback: a

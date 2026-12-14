@@ -1,5 +1,5 @@
-# ufsm.sh: run inside the root file system after smoke.sh when tests/hostfs.sh was given UFSM=dir (a clone of ufsm). The image has
-# no CMake, so tests/hostfs.sh builds ufsm's tests beforehand, on its own machine, with ufsm's `cmake --preset hostfs-verify`
+# ufsm.sh: run inside the root file system after smoke.sh when rootfs/tests/hostfs.sh was given UFSM=dir (a clone of ufsm). The image has
+# no CMake, so rootfs/tests/hostfs.sh builds ufsm's tests beforehand, on its own machine, with ufsm's `cmake --preset hostfs-verify`
 # (cmake/hostfs.cmake: this image's mcc, C library and libraries from the unpacked rootfs, static); here they only run.
 # /work/ufsm.tar is the clone's tests/ and src/ (what the tests read), /work/ufsm-bin.tar the static binaries (into /work/out).
 mkdir -p /work/ufsm /work/out && tar -xf /work/ufsm.tar -C /work/ufsm && tar -xf /work/ufsm-bin.tar -C /work/out && cd /work/ufsm || exit 1

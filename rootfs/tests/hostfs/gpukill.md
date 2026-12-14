@@ -33,9 +33,9 @@ bytes: any change, even one byte past the end, and the program runs.
 **Cause: not established.** A pod cannot see its host. Hypotheses, none confirmed: process control on the host by
 executable identity (fits the gpuinfo observations, not the CPU loop); process control by behaviour; the host's
 virtualisation trapping or emulating vector state (would fit the slowness). Nothing in microc was found wrong, and the
-imitation layer was left as it was. The only remedy taken: `mkhostfs.sh` compiles the tree's revision into gpuinfo
-(`gpuinfo -V`, an ordinary version report), so each image's gpuinfo is its own file. `tests/hostfs/smoke.sh` checks the
-revision, and `tests/hostfs/gpu.sh` checks that `gpuinfo -L` answers. ultra's `docs/POD.md` says to prefer the
+imitation layer was left as it was. The only remedy taken: `rootfs/mkhostfs.sh` compiles the tree's revision into gpuinfo
+(`gpuinfo -V`, an ordinary version report), so each image's gpuinfo is its own file. `rootfs/tests/hostfs/smoke.sh` checks the
+revision, and `rootfs/tests/hostfs/gpu.sh` checks that `gpuinfo -L` answers. ultra's `docs/POD.md` says to prefer the
 EPYC 9554 (MIG) hosts. If a later gpuinfo is killed the same way, report it; do not work around it further.
 
 **Reproduce.** On a pod of `ufsm-hostfs:v5` (gpuinfo a50d353b...): `gpuinfo -L; echo $?` gives 137;

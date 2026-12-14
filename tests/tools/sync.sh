@@ -1,5 +1,5 @@
 # sync.sh: mbox's msync and scp. msync between two directories of this machine (the two sides are two processes that
-# talk as they would between machines) and, when Dropbear is built (mkssh.sh), through its client and a server of
+# talk as they would between machines) and, when Dropbear is built (rootfs/mkssh.sh), through its client and a server of
 # ours on the loopback, both ways. scp through the same server: with our scp on the far side, with this machine's
 # OpenSSH scp on the far side, and with OpenSSH's scp as the near side and ours as the far one.
 B=$D/bin

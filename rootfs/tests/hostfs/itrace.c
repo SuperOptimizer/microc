@@ -2,7 +2,7 @@
    ioctl its fd's path, request, _IOC size and argument bytes before the call (NVIDIA RM control 0x2a and alloc 0x2b: the
    nested parameters too); at each thread's end (a SIGKILL included: PTRACE_O_TRACEEXIT) its registers, 128 bytes at %fs,
    64 at the stack pointer and the mappings these are in. A strace for the hostfs image, which has none; written for
-   tests/hostfs/gpukill.md. microc's C library has no sys/ptrace.h: the numbers are spelt out. */
+   rootfs/tests/hostfs/gpukill.md. microc's C library has no sys/ptrace.h: the numbers are spelt out. */
 #include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>

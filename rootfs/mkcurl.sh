@@ -1,7 +1,7 @@
 #!/bin/sh
-# mkcurl.sh MCC DIR: build the curl command-line tool (curl.se, the curl licence; not ours) from the same release as the
-# libcurl of mkulibs.sh, with MCC for x86-64 Linux against mcc's own C library and that libcurl (HTTP and HTTPS through
-# BearSSL), statically: DIR/linux-x64/curl/curl. mkhostfs.sh puts it into the image as /usr/bin/curl when it is there.
+# rootfs/mkcurl.sh MCC DIR: build the curl command-line tool (curl.se, the curl licence; not ours) from the same release as the
+# libcurl of rootfs/mkulibs.sh, with MCC for x86-64 Linux against mcc's own C library and that libcurl (HTTP and HTTPS through
+# BearSSL), statically: DIR/linux-x64/curl/curl. rootfs/mkhostfs.sh puts it into the image as /usr/bin/curl when it is there.
 #   EXT=dir   where the unpacked release is: EXT/curl-$VERSION (default: build/ext; libc/ext/fetch.sh fetches and checks it)
 # Its configure script and makefiles are not run: the config header is the library's (libc/ext/curl/curl_config.h), the
 # sources are the CURL_CFILES that src/Makefile.inc lists, read here as text, and lib/dynbuf.c and lib/base64.c once more
@@ -12,17 +12,17 @@ MCC=$1; D=$2
 VERSION=${CURL_VERSION:-8.11.0}
 E=${EXT:-build/ext}
 Z=$E/curl-$VERSION
-[ -n "$MCC" ] && [ -n "$D" ] || { echo "usage: mkcurl.sh MCC DIR" >&2; exit 2; }
+[ -n "$MCC" ] && [ -n "$D" ] || { echo "usage: rootfs/mkcurl.sh MCC DIR" >&2; exit 2; }
 [ -f $Z/src/tool_main.c ] || { echo "mkcurl: no $Z (the unpacked release of curl $VERSION)" >&2; exit 1; }
 X=$D/linux-x64/ext
-[ -f $X/lib/libcurl.a ] || { echo "mkcurl: no $X/lib/libcurl.a (ARCH=x86_64 mkulibs.sh)" >&2; exit 1; }
+[ -f $X/lib/libcurl.a ] || { echo "mkcurl: no $X/lib/libcurl.a (ARCH=x86_64 rootfs/mkulibs.sh)" >&2; exit 1; }
 PATH=$D/bin; LC_ALL=C; export PATH LC_ALL
 P=libc/ext/curl
 O=$D/linux-x64/obj/curl
 rm -rf $O $D/linux-x64/curl
 mkdir -p $O $D/linux-x64/curl
 # Linked dynamically against our own libc.so (the third-party libraries stay the static archives); the interpreter it
-# names is the loader beside the compiler's libc.so, so that it runs where it is built (the tests), and mkhostfs.sh
+# names is the loader beside the compiler's libc.so, so that it runs where it is built (the tests), and rootfs/mkhostfs.sh
 # gives it the image's when it puts it there. STATIC=1: linked statically, as it used to be.
 LINK=-dynamic; [ -z "$STATIC" ] || LINK=-static
 CC="$MCC --target=x86_64-linux-gnu -mno-glibc -O2"

@@ -56,11 +56,11 @@ gen(
 # mdesk. (mkhostlibc.sh rebuilds linux-x64 only when it is missing or older than libc/: never here, :x64 is an input)
 gen(
     name = "tools",
-    srcs = STAGE0 + [":x64"] + LIBC_TREE + glob(["box/**", "vm/**", "desk/**"]) + ["mkbox.sh", "mkvm.sh", "mkdesk.sh"],
+    srcs = STAGE0 + [":x64"] + LIBC_TREE + glob(["rootfs/box/**", "vm/**", "rootfs/desk/**"]) + ["rootfs/mkbox.sh", "mkvm.sh", "rootfs/mkdesk.sh"],
     outs = ["stage0/mbox", "stage0/linux/mdesk"] + select({"darwin-arm64": ["stage0/mvm"], "default": []}),
     out_dirs = ["stage0/linux/include", "stage0/linux/lib", "stage0/linux/obj", "stage0/host/include", "stage0/host/lib",
                 "stage0/host/obj", "stage0/bin"],
-    cmd = "set -e; for s in libc/mklxlibc.sh libc/mkhostlibc.sh mkbox.sh mkvm.sh mkdesk.sh; do sh $s build/stage0/mcc build/stage0; done",
+    cmd = "set -e; for s in libc/mklxlibc.sh libc/mkhostlibc.sh rootfs/mkbox.sh mkvm.sh rootfs/mkdesk.sh; do sh $s build/stage0/mcc build/stage0; done",
     env = FP,
 )
 
@@ -74,17 +74,17 @@ gen(
     env = FP,
 )
 
-# The x86-64 Linux container image (make hostfs): mkhostfs.sh's root file system as a tar, then an OCI image layout
+# The x86-64 Linux container image (make hostfs): rootfs/mkhostfs.sh's root file system as a tar, then an OCI image layout
 # of it with a zstd layer, the lockfile's hash in its manifest (microbuild's rootfs_image). The builder reads only this
 # tree and the built toolchain, and one file of the machine: the certificate authorities (CACERTS; none: left out),
-# an input like the rest. SOURCE_DATE_EPOCH: mkhostfs.sh's own default, so the tar is make's.
+# an input like the rest. SOURCE_DATE_EPOCH: rootfs/mkhostfs.sh's own default, so the tar is make's.
 CACERTS = env("CACERTS", "/etc/ssl/certs/ca-certificates.crt")
 rootfs_image(
     name = "hostfs",
-    srcs = STAGE0 + [":x64", ":tools", ":cuda", "mkhostfs.sh", "deps.lock"] + LIBC_TREE + glob(["box/**", "desk/**"]),
+    srcs = STAGE0 + [":x64", ":tools", ":cuda", "rootfs/mkhostfs.sh", "deps.lock"] + LIBC_TREE + glob(["rootfs/box/**", "rootfs/desk/**"]),
     tools = [CACERTS] if exists(CACERTS) else [],
     lock = "deps.lock",
     epoch = "1700000000",
     env = {"FPFLAGS": env("FPFLAGS", "-ffast-math"), "CACERTS": CACERTS if exists(CACERTS) else "none"},
-    cmd = "build/stage0/bin/sh mkhostfs.sh build/stage0/mcc build/hostfs && mv build/hostfs/hostfs.tar $(TAR)",
+    cmd = "build/stage0/bin/sh rootfs/mkhostfs.sh build/stage0/mcc build/hostfs && mv build/hostfs/hostfs.tar $(TAR)",
 )

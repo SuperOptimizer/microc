@@ -34,7 +34,7 @@ ps -eo pid,etime,comm | awk -v p=$p '$1 == p { print "in -e:", $3 }'
 ps -eo pid= -o comm= | awk -v p=$p '$1 == p { print "no header:", $2 }'
 pgrep -x sleep | awk -v p=$p '$1 == p { print "pgrep -x" }'
 pgrep -x slee; echo "pgrep -x part $?"
-pgrep -f 'tests/box/sys[.]sh' | awk -v p=$$ '$1 == p { print "pgrep -f" }'
+pgrep -f 'rootfs/tests/box/sys[.]sh' | awk -v p=$$ '$1 == p { print "pgrep -f" }'
 pgrep -l -x sleep | awk -v p=$p '$1 == p { print "pgrep -l:", $2 }'
 pgrep -f 'pgrep -f nomatch'; echo "pgrep self $?"
 kill $p

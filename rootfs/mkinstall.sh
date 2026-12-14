@@ -1,7 +1,7 @@
 #!/bin/sh
-# mkinstall.sh MCC DEST: install the toolchain for x86-64 Linux into a directory of its own on a machine that is not the
-# root file system of mkhostfs.sh (a desk: ~/.local/mcc-REV, no root needed), from MCC's directory as `make tools x64
-# cuda` (and mkulibs.sh) left it:
+# rootfs/mkinstall.sh MCC DEST: install the toolchain for x86-64 Linux into a directory of its own on a machine that is not the
+# root file system of rootfs/mkhostfs.sh (a desk: ~/.local/mcc-REV, no root needed), from MCC's directory as `make tools x64
+# cuda` (and rootfs/mkulibs.sh) left it:
 #   DEST/mcc                   the compiler, built here by MCC from src/, statically linked: it runs wherever it is copied
 #   DEST/linux-x64             the C library: include, lib/crt1.o, lib/libc.a, lib/libc.so and lib/ld-mcc-x86_64.so.1
 #                              (a link to libc.so: the loader), ext/{include,lib}: the third-party libraries, built (from
@@ -13,14 +13,14 @@
 # as DEST is there. DEST must not exist yet: nothing is replaced (make a new directory and switch to it).
 set -e
 MCC=$1; DEST=$2
-[ -n "$MCC" ] && [ -n "$DEST" ] || { echo "usage: mkinstall.sh MCC DEST" >&2; exit 2; }
+[ -n "$MCC" ] && [ -n "$DEST" ] || { echo "usage: rootfs/mkinstall.sh MCC DEST" >&2; exit 2; }
 case $MCC in /*) ;; *) MCC=$PWD/$MCC;; esac
 case $DEST in /*) ;; *) DEST=$PWD/$DEST;; esac
 D=${MCC%/*}
 [ ! -e "$DEST" ] || { echo "mkinstall: $DEST is there already (give a new directory)" >&2; exit 1; }
 [ -f $D/linux-x64/lib/libc.a ] && [ -f $D/linux-x64/lib/libc.so ] || { echo "mkinstall: no x86-64 Linux C library in $D/linux-x64 (make x64)" >&2; exit 1; }
 # (the third-party libraries, ext: what nwc links (zstd, blosc, lz4, ...). Built here only from sources in build/ext
-# (mkulibs.sh); without them an install had none and nwc's frozen programs failed to build, twice a gate. EXTFROM=an
+# (rootfs/mkulibs.sh); without them an install had none and nwc's frozen programs failed to build, twice a gate. EXTFROM=an
 # earlier install: its ext is copied; NOEXT=1: an install without it, said)
 if [ ! -d $D/linux-x64/ext/lib ] && [ -z "$NOEXT" ] && ! { [ -n "$EXTFROM" ] && [ -d "$EXTFROM/linux-x64/ext/lib" ]; }; then
     echo "mkinstall: no third-party libraries (linux-x64/ext) in $D: nwc needs them. Put their sources in build/ext" >&2

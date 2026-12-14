@@ -73,12 +73,12 @@ tools: $(MCC) $(LIBC)
 	$(if $(MBT),@$(MBRUN) :tools)
 	@$(if $(MBT),:,sh libc/mklxlibc.sh build/stage$(STAGE)/mcc build/stage$(STAGE))
 	@$(if $(MBT),:,sh libc/mkhostlibc.sh build/stage$(STAGE)/mcc build/stage$(STAGE))
-	@$(if $(MBT),:,sh mkbox.sh build/stage$(STAGE)/mcc build/stage$(STAGE))
+	@$(if $(MBT),:,sh rootfs/mkbox.sh build/stage$(STAGE)/mcc build/stage$(STAGE))
 	@$(if $(MBT),:,sh mkvm.sh build/stage$(STAGE)/mcc build/stage$(STAGE))
-	@$(if $(MBT),:,sh mkdesk.sh build/stage$(STAGE)/mcc build/stage$(STAGE))
+	@$(if $(MBT),:,sh rootfs/mkdesk.sh build/stage$(STAGE)/mcc build/stage$(STAGE))
 
 test-tools: tools
-	@sh tests/box.sh build/stage$(STAGE)
+	@sh rootfs/tests/box.sh build/stage$(STAGE)
 	@sh tests/vm.sh build/stage$(STAGE)
 
 # Atomics, thread-local storage and threads, in Linux programs run in mvm (needs a built kernel, see tests/thr.sh).
@@ -103,35 +103,35 @@ SELF =
 ORACLE =
 # The third-party libraries (see ulibs) for x86-64 Linux, and their tests on the x86-64 machine
 ulibs-x64: tools x64
-	@ARCH=x86_64 THREADS=$(THREADS) build/stage$(STAGE)/bin/sh mkulibs.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
+	@ARCH=x86_64 THREADS=$(THREADS) build/stage$(STAGE)/bin/sh rootfs/mkulibs.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
 test-ulibs-x64: ulibs-x64
 	@sh tests/x64ulibs.sh build/stage$(STAGE)
 # hostfs: a root file system for x86-64 Linux containers (build/hostfs/rootfs, hostfs.tar and a Dockerfile, see
-# mkhostfs.sh) in which every program is built by mcc from this tree: the shell and tools, the compiler, the C
+# rootfs/mkhostfs.sh) in which every program is built by mcc from this tree: the shell and tools, the compiler, the C
 # library, the CUDA headers and, when their sources are under build/ext (libc/ext/fetch.sh), the third-party
-# libraries. test-hostfs runs tests/hostfs/smoke.sh inside it on the x86-64 machine (X64_SSH, X64_DIR; X64_SSH=local:
+# libraries. test-hostfs runs rootfs/tests/hostfs/smoke.sh inside it on the x86-64 machine (X64_SSH, X64_DIR; X64_SSH=local:
 # on this machine, 10 s once the image is built; it
 # needs bubblewrap there, not Docker and not root; DOCKER=1: in Docker as well); with UFSM=dir also ufsm's tests that need no GPU.
 hostfs: tools x64 cuda
-	@[ ! -d $(EXT)/zlib-1.4 ] || EXT=$(EXT) ARCH=x86_64 THREADS=$(THREADS) build/stage$(STAGE)/bin/sh mkulibs.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
-	@[ ! -d $(EXT)/dropbear-$(DROPBEAR_VERSION) ] || EXT=$(EXT) DROPBEAR_VERSION=$(DROPBEAR_VERSION) STATIC=$(STATIC) build/stage$(STAGE)/bin/sh mkssh.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
-	@[ ! -d $(EXT)/bash-$(BASH_SRC_VERSION) ] || EXT=$(EXT) BASH_SRC_VERSION=$(BASH_SRC_VERSION) STATIC=$(STATIC) build/stage$(STAGE)/bin/sh mkbash.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
-	@[ ! -d $(EXT)/git-$(GIT_VERSION) ] || [ ! -d $(EXT)/curl-8.11.0 ] || EXT=$(EXT) GIT_VERSION=$(GIT_VERSION) STATIC=$(STATIC) build/stage$(STAGE)/bin/sh mkgit.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
-	@[ ! -d $(EXT)/curl-8.11.0 ] || EXT=$(EXT) STATIC=$(STATIC) build/stage$(STAGE)/bin/sh mkcurl.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
-	@SSH=$(SSH) STATIC=$(STATIC) build/stage$(STAGE)/bin/sh mkhostfs.sh build/stage$(STAGE)/mcc build/hostfs
-# desk-install: the toolchain for x86-64 Linux in a directory of its own on a machine that is not the image (mkinstall.sh):
+	@[ ! -d $(EXT)/zlib-1.4 ] || EXT=$(EXT) ARCH=x86_64 THREADS=$(THREADS) build/stage$(STAGE)/bin/sh rootfs/mkulibs.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
+	@[ ! -d $(EXT)/dropbear-$(DROPBEAR_VERSION) ] || EXT=$(EXT) DROPBEAR_VERSION=$(DROPBEAR_VERSION) STATIC=$(STATIC) build/stage$(STAGE)/bin/sh rootfs/mkssh.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
+	@[ ! -d $(EXT)/bash-$(BASH_SRC_VERSION) ] || EXT=$(EXT) BASH_SRC_VERSION=$(BASH_SRC_VERSION) STATIC=$(STATIC) build/stage$(STAGE)/bin/sh rootfs/mkbash.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
+	@[ ! -d $(EXT)/git-$(GIT_VERSION) ] || [ ! -d $(EXT)/curl-8.11.0 ] || EXT=$(EXT) GIT_VERSION=$(GIT_VERSION) STATIC=$(STATIC) build/stage$(STAGE)/bin/sh rootfs/mkgit.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
+	@[ ! -d $(EXT)/curl-8.11.0 ] || EXT=$(EXT) STATIC=$(STATIC) build/stage$(STAGE)/bin/sh rootfs/mkcurl.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
+	@SSH=$(SSH) STATIC=$(STATIC) build/stage$(STAGE)/bin/sh rootfs/mkhostfs.sh build/stage$(STAGE)/mcc build/hostfs
+# desk-install: the toolchain for x86-64 Linux in a directory of its own on a machine that is not the image (rootfs/mkinstall.sh):
 # make desk-install DEST=$$HOME/.local/mcc-REV (a new directory; EXTFROM=an earlier install where build/ext has no sources). A static mcc, linux-x64 with libc.a, libc.so and the
 # loader, cuda, VERSION; what it links is static unless -dynamic is said.
 desk-install: tools x64 cuda
 	@[ -n "$(DEST)" ] || { echo "make desk-install DEST=<new directory>"; exit 2; }
-	@[ ! -d $(EXT)/zlib-1.4 ] || [ -f build/stage$(STAGE)/linux-x64/ext/lib/libz.a ] || EXT=$(EXT) ARCH=x86_64 THREADS=$(THREADS) build/stage$(STAGE)/bin/sh mkulibs.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
-	@EXTFROM=$(EXTFROM) NOEXT=$(NOEXT) sh mkinstall.sh build/stage$(STAGE)/mcc $(DEST)
+	@[ ! -d $(EXT)/zlib-1.4 ] || [ -f build/stage$(STAGE)/linux-x64/ext/lib/libz.a ] || EXT=$(EXT) ARCH=x86_64 THREADS=$(THREADS) build/stage$(STAGE)/bin/sh rootfs/mkulibs.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
+	@EXTFROM=$(EXTFROM) NOEXT=$(NOEXT) sh rootfs/mkinstall.sh build/stage$(STAGE)/mcc $(DEST)
 DEST =
 # dlcheck: the same check on this machine (build/dlcheck FILE.so ...: copies of a driver's libraries)
 dlcheck: $(MCC)
 	@build/stage$(STAGE)/mcc -Ilibc/linux -o build/dlcheck libc/linux/dlcheck.c && echo "build/dlcheck"
 test-hostfs: hostfs
-	@UFSM=$(UFSM) GPU=$(GPU) DOCKER=$(DOCKER) UFSM_GPU_TESTS="$(UFSM_GPU_TESTS)" sh tests/hostfs.sh build/hostfs
+	@UFSM=$(UFSM) GPU=$(GPU) DOCKER=$(DOCKER) UFSM_GPU_TESTS="$(UFSM_GPU_TESTS)" sh rootfs/tests/hostfs.sh build/hostfs
 # The programs of the image that are built apart from mbox (curl, git) and mbox's archivers, msync and scp against this
 # machine's tools, on this machine if it is x86-64 Linux (tests/tools.sh; NET=1: also what needs the Internet)
 test-rootfs-tools:
@@ -176,7 +176,7 @@ GLIBC_SYSROOT = $(CURDIR)/build/x64glibc/sysroot
 test-x64-glibc: x64
 	@sh tests/x64glibc.sh build/stage$(STAGE)
 ulibs-x64-glibc: tools x64
-	@ARCH=x86_64 GLIBC=$(GLIBC_SYSROOT) THREADS=$(THREADS) build/stage$(STAGE)/bin/sh mkulibs.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
+	@ARCH=x86_64 GLIBC=$(GLIBC_SYSROOT) THREADS=$(THREADS) build/stage$(STAGE)/bin/sh rootfs/mkulibs.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
 test-ulibs-x64-glibc: ulibs-x64-glibc
 	@GLIBC=$(GLIBC_SYSROOT) sh tests/x64ulibs.sh build/stage$(STAGE)
 # Random programs compared with the C compiler of the x86-64 machine (FUZZ_FIRST, FUZZ_COUNT: seeds)
@@ -186,7 +186,7 @@ fuzz-x64: x64
 # The third-party libraries that ufsm links (zlib, zstd, blosc, libjpeg-turbo, libcurl + BearSSL, ...) for aarch64
 # Linux, from the sources under build/ext (libc/ext/fetch.sh gets them), and their tests in mvm. THREADS=0: without pthreads.
 ulibs: tools
-	@THREADS=$(THREADS) build/stage$(STAGE)/bin/sh mkulibs.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
+	@THREADS=$(THREADS) build/stage$(STAGE)/bin/sh rootfs/mkulibs.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
 test-ulibs: ulibs
 	@build/stage$(STAGE)/bin/sh tests/ulibs.sh build/stage$(STAGE)
 

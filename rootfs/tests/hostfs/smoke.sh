@@ -1,4 +1,4 @@
-# smoke.sh: run inside the root file system of mkhostfs.sh, as process 1's command (tests/hostfs.sh does that),
+# smoke.sh: run inside the root file system of rootfs/mkhostfs.sh, as process 1's command (rootfs/tests/hostfs.sh does that),
 # in a writable directory that holds src.tar (mcc's sources). Each check prints "ok NAME" or "FAIL NAME".
 ok() { echo "ok $1"; }
 bad() { echo "FAIL $1"; }
@@ -10,7 +10,7 @@ is init-pid1 "$(tr '\0' ' ' < /proc/1/cmdline | cut -d' ' -f1)" /usr/bin/init
 is uid "$(id -u)" 0
 is whoami "$(whoami)" root
 is uname "$(uname -sm)" "Linux x86_64"
-# gpuinfo carries the image's revision (each image's is a different file: tests/hostfs/gpukill.md)
+# gpuinfo carries the image's revision (each image's is a different file: rootfs/tests/hostfs/gpukill.md)
 is gpuinfo-rev "$(gpuinfo -V)" "gpuinfo $(cat /usr/VERSION)"
 
 # every name in /usr/bin leads somewhere
@@ -186,7 +186,7 @@ EOF
 1"
         is cuda-broken-driver-cpu "$(MCUDA_BACKEND=cpu MCUDA_LIBCUDA=$PWD/broken.so ./kmain 2>&1)" "kernel 1000"
         is cuda-no-driver-quiet "$(MCUDA_LIBCUDA=/nowhere/libcuda.so.1 ./kmain 2>&1)" "kernel 1000"
-        # a shared object that imports a name our C library has not (tests/hostfs.sh makes it with the
+        # a shared object that imports a name our C library has not (rootfs/tests/hostfs.sh makes it with the
         # machine's gcc, when it has one): the line names the symbol, and dlcheck tells it beforehand
         if [ -f /work/stub/libcuda.so.1 ]; then
             is cuda-undefined-runs "$(MCUDA_LIBCUDA=/work/stub/libcuda.so.1 ./kmain 2> un.err)" "kernel 1000"
@@ -201,7 +201,7 @@ EOF
     fi
 fi
 
-# bash (mkbash.sh), when the image has it: -c, and a script with what ufsm's test runner leans on (arrays, associative arrays,
+# bash (rootfs/mkbash.sh), when the image has it: -c, and a script with what ufsm's test runner leans on (arrays, associative arrays,
 # [[ ]], process substitution, mapfile, namerefs, pipefail, here-strings)
 if [ -x /usr/bin/bash ]; then
     is bash-c "$(bash -c 'echo $((6 * 7))')" 42
@@ -263,7 +263,7 @@ fi
 # the compiler builds itself here, to the bytes of the one that is installed
 if [ -f src.tar ]; then
     tar -xf src.tar
-    # (with the floating-point flags mkhostfs.sh built it with: -ffast-math unless FPFLAGS said otherwise there)
+    # (with the floating-point flags rootfs/mkhostfs.sh built it with: -ffast-math unless FPFLAGS said otherwise there)
     check self-build mcc ${FPFLAGS--ffast-math} -o mcc2 src/*.c
     cmp -s mcc2 /usr/mcc && ok self-identical || bad self-identical
 fi

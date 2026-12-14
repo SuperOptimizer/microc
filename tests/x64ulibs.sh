@@ -1,11 +1,11 @@
 #!/bin/sh
-# x64ulibs.sh DIR: test the libraries that `ARCH=x86_64 mkulibs.sh` installed in DIR/linux-x64/ext: the
+# x64ulibs.sh DIR: test the libraries that `ARCH=x86_64 rootfs/mkulibs.sh` installed in DIR/linux-x64/ext: the
 # programs of tests/ulibs.sh (tests/ulibs/t_*.c), built for x86-64 Linux and run on an x86-64 machine
 # instead of in mvm. The servers they talk to listen on 127.0.0.1 ports 18080 (python3's http.server in
 # place of busybox httpd), 18081 and 18443 there: the sources name 8080, 8081 and 8443, which a shared
 # machine may have in use, so t_curl.c is compiled from a copy with the ports changed.
 #   X64_SSH, X64_DIR as in tests/x64.sh
-#   GLIBC=DIR: the libraries of `GLIBC=DIR mkulibs.sh` (DIR/glibc/ext, against the GNU C library whose headers
+#   GLIBC=DIR: the libraries of `GLIBC=DIR rootfs/mkulibs.sh` (DIR/glibc/ext, against the GNU C library whose headers
 #   are under DIR/usr/include) instead; the programs are linked on the machine by its gcc
 D=$1
 S=tests/ulibs; W=build/x64ulibs; X=$D/linux-x64/ext

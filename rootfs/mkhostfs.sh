@@ -1,11 +1,11 @@
 #!/bin/sh
-# mkhostfs.sh MCC OUTDIR: a root file system for x86-64 Linux containers in which every program is built by
+# rootfs/mkhostfs.sh MCC OUTDIR: a root file system for x86-64 Linux containers in which every program is built by
 # MCC from this tree, against our own C library, statically: OUTDIR/rootfs, the same as OUTDIR/hostfs.tar
 # (for `docker import`, or the `FROM scratch` Dockerfile written beside it). Nothing of a distribution is in it.
-# MCC's directory must hold the tools (mkbox.sh: bin/, used here instead of the system's) and the x86-64
+# MCC's directory must hold the tools (rootfs/mkbox.sh: bin/, used here instead of the system's) and the x86-64
 # Linux C library (mklxlibc.sh MCC DIR x86_64). What it also holds goes in when it is there: the third-party
-# libraries (ARCH=x86_64 mkulibs.sh: linux-x64/ext), the CUDA headers and run time (cuda/mkcuda.sh: cuda/include,
-# linux-x64/cuda/lib), ssh (mkssh.sh: linux-x64/ssh).
+# libraries (ARCH=x86_64 rootfs/mkulibs.sh: linux-x64/ext), the CUDA headers and run time (cuda/mkcuda.sh: cuda/include,
+# linux-x64/cuda/lib), ssh (rootfs/mkssh.sh: linux-x64/ssh).
 #
 #   /usr/mcc, /usr/mbox          the compiler (make, lex, yacc, linker, binutils) and the shell + tools
 #   /usr/bin                     every tool by name; /bin and /sbin are links to it
@@ -13,7 +13,7 @@
 #   /usr/cuda                    include: what a .cu file includes; lib64/libcudart.a: the CUDA run time, on the
 #                                GPU when NVIDIA's driver is there (libcuda.so.1, which the container run time
 #                                brings in) and on the CPU otherwise (cuda/mux)
-#   /usr/dropbearmulti           ssh (mkssh.sh: Dropbear, not ours, built by mcc from its source): dropbear the
+#   /usr/dropbearmulti           ssh (rootfs/mkssh.sh: Dropbear, not ours, built by mcc from its source): dropbear the
 #                                server, dbclient / ssh the client, dropbearkey (scp is mbox's); /usr/bin/start-ssh
 #   /usr/bin/dlcheck             says what a driver's libraries import that our dlopen has not (libc/linux/dlcheck.c)
 #   /etc/passwd, group, hosts    root alone; /tmp, /root, /proc, /sys, /dev: empty
@@ -36,7 +36,7 @@
 # certificates, gives the same archive).
 set -e
 MCC=$1; OUT=$2
-[ -n "$MCC" ] && [ -n "$OUT" ] || { echo "usage: mkhostfs.sh MCC OUTDIR" >&2; exit 2; }
+[ -n "$MCC" ] && [ -n "$OUT" ] || { echo "usage: rootfs/mkhostfs.sh MCC OUTDIR" >&2; exit 2; }
 case $MCC in /*) ;; *) MCC=$PWD/$MCC;; esac
 case $OUT in /*) ;; *) OUT=$PWD/$OUT;; esac
 D=${MCC%/*}
@@ -47,9 +47,9 @@ REV=$(git rev-parse --short=7 HEAD 2>/dev/null || echo unknown)
 [ "$REV" = unknown ] || git diff --quiet HEAD 2>/dev/null || REV="$REV+"
 PATH=$D/bin; LC_ALL=C; export PATH LC_ALL # (LC_ALL: src/*.c in the order the image itself will see them)
 R=$OUT/rootfs; T=$OUT/obj
-# ssh is in the image only when mkssh.sh has built it (SSH=1: and it is an error when it has not)
+# ssh is in the image only when rootfs/mkssh.sh has built it (SSH=1: and it is an error when it has not)
 if [ ! -f $D/linux-x64/ssh/dropbearmulti ] && [ -n "$SSH" ]; then
-    echo "mkhostfs: SSH=$SSH, and there is no ssh to put in: $D/linux-x64/ssh/dropbearmulti is not built (mkssh.sh; it wants Dropbear's source unpacked under build/ext: README, \"ssh\")" >&2
+    echo "mkhostfs: SSH=$SSH, and there is no ssh to put in: $D/linux-x64/ssh/dropbearmulti is not built (rootfs/mkssh.sh; it wants Dropbear's source unpacked under build/ext: README, \"ssh\")" >&2
     exit 1
 fi
 CC="$MCC --target=x86_64-linux-gnu -mno-glibc ${FPFLAGS--ffast-math}"   # (FPFLAGS: see libc/mklxlibc.sh)
@@ -66,7 +66,7 @@ mkdir -p $T/box $R/usr/bin $R/usr/linux-x64/lib $R/etc $R/tmp $R/root $R/proc $R
 # the two programs
 $CC $LINK -o $R/usr/mcc src/*.c
 objs=
-for f in box/*.c; do
+for f in rootfs/box/*.c; do
     o=$T/box/$(basename ${f%.*}).o
     $CC -c $f -o $o
     objs="$objs $o"
@@ -77,7 +77,7 @@ $CC $LINK -o $R/usr/mbox $objs
 $CC $LINK -Ilibc/linux -o $R/usr/bin/dlcheck libc/linux/dlcheck.c
 # gpuinfo: the GPUs by the CUDA driver API, from a static program: nvidia-smi is a glibc
 # program and does not run here (libc/linux/gpuinfo.c)
-# (with this tree's revision in it: each image's gpuinfo is a different file, tests/hostfs/gpukill.md)
+# (with this tree's revision in it: each image's gpuinfo is a different file, rootfs/tests/hostfs/gpukill.md)
 $CC $LINK -DGPUINFO_REV="\"$REV\"" -o $R/usr/bin/gpuinfo libc/linux/gpuinfo.c
 # mcuda-smi: memory, utilisation and processes per GPU on the driver's RM API (nvrm/smi.c): no NVML, no nvidia-smi
 $CC $LINK -o $R/usr/bin/mcuda-smi nvrm/smi.c
@@ -138,19 +138,19 @@ esac
 exit 0
 XEOF
 chmod 755 $R/usr/bin/pkg-config
-# bash: GNU bash, built by mcc from its source (mkbash.sh); not ours (GPL v3). /bin/sh stays mbox's sh.
+# bash: GNU bash, built by mcc from its source (rootfs/mkbash.sh); not ours (GPL v3). /bin/sh stays mbox's sh.
 if [ -f $D/linux-x64/bash/bash ]; then
     cp $D/linux-x64/bash/bash $R/usr/bin/bash
 fi
-# curl: the command-line tool of the libcurl in ext, built by mcc from its source (mkcurl.sh); not ours.
+# curl: the command-line tool of the libcurl in ext, built by mcc from its source (rootfs/mkcurl.sh); not ours.
 if [ -f $D/linux-x64/curl/curl ]; then
     cp $D/linux-x64/curl/curl $R/usr/bin/curl
 fi
-# git: built by mcc from its source (mkgit.sh); not ours. /usr/bin/git, /usr/libexec/git-core, /usr/share/git-core, /etc/gitconfig
+# git: built by mcc from its source (rootfs/mkgit.sh); not ours. /usr/bin/git, /usr/libexec/git-core, /usr/share/git-core, /etc/gitconfig
 if [ -x $D/linux-x64/git/usr/bin/git ]; then
     (cd $D/linux-x64/git && tar cf - usr etc) | (cd $R && tar xf -)
 fi
-# ssh: Dropbear, built by mcc from its source (mkssh.sh); not ours. Keys only; no key is in the image.
+# ssh: Dropbear, built by mcc from its source (rootfs/mkssh.sh); not ours. Keys only; no key is in the image.
 if [ -f $D/linux-x64/ssh/dropbearmulti ]; then
     cp $D/linux-x64/ssh/dropbearmulti $R/usr/dropbearmulti
     for a in dropbear dbclient ssh dropbearkey; do   # (scp is mbox's own)
@@ -309,5 +309,5 @@ echo "hostfs: $OUT/hostfs.tar ($(wc -c < $OUT/hostfs.tar) bytes, $(tar -tf $OUT/
 if [ -f $D/linux-x64/ssh/dropbearmulti ]; then
     echo "hostfs: with ssh (Dropbear: dropbear, dbclient, start-ssh; scp is mbox's)"
 else
-    echo "hostfs: WITHOUT ssh: no server, no client in this image (Dropbear's source is not under build/ext, so mkssh.sh did not build it: README, \"ssh\"; SSH=1 makes this an error)"
+    echo "hostfs: WITHOUT ssh: no server, no client in this image (Dropbear's source is not under build/ext, so rootfs/mkssh.sh did not build it: README, \"ssh\"; SSH=1 makes this an error)"
 fi

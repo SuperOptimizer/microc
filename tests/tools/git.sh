@@ -1,8 +1,8 @@
-# git.sh: the git of mkgit.sh, run from where it was built (GIT_EXEC_PATH), with only mbox's tools beside it: a
+# git.sh: the git of rootfs/mkgit.sh, run from where it was built (GIT_EXEC_PATH), with only mbox's tools beside it: a
 # repository's daily work, a clone and push between two of them, the ssh transport through Dropbear's client against
-# a Dropbear server on this machine's loopback (mkssh.sh; skipped without it), and with NET=1 HTTPS to a public server.
+# a Dropbear server on this machine's loopback (rootfs/mkssh.sh; skipped without it), and with NET=1 HTTPS to a public server.
 G=$D/linux-x64/git
-[ -x $G/usr/bin/git ] || { echo "skip: no $G (mkgit.sh)"; exit 0; }
+[ -x $G/usr/bin/git ] || { echo "skip: no $G (rootfs/mkgit.sh)"; exit 0; }
 ok() { echo "ok $1"; }
 bad() { echo "FAIL $1"; }
 is() { if [ "$2" = "$3" ]; then ok $1; else bad "$1: got '$2', want '$3'"; fi; }

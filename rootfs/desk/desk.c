@@ -2,7 +2,7 @@
    and the pointer from /dev/input/event*, and takes its letters from the kernel's own console font. There
    are windows to drag, raise and close, a bar to open them from, a terminal that runs the shell on a
    pseudo-terminal, a system monitor and a note about the machine. Strict C89 like the rest of mcc;
-   built by mcc against its Linux C library (mkdesk.sh). */
+   built by mcc against its Linux C library (rootfs/mkdesk.sh). */
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>

@@ -1,5 +1,5 @@
 #!/bin/sh
-# mkulibs.sh MCC DIR: build the third-party libraries that ufsm links (zlib, zstd, lz4 + c-blosc, libjpeg-turbo,
+# rootfs/mkulibs.sh MCC DIR: build the third-party libraries that ufsm links (zlib, zstd, lz4 + c-blosc, libjpeg-turbo,
 # libcurl with BearSSL, a small libcrypto, the xxhash header) with MCC for aarch64 Linux and install them in
 # DIR/linux/ext/include and DIR/linux/ext/lib. The sources are the release tarballs listed in
 # libc/ext/SOURCES.txt, unpacked under build/ext by libc/ext/fetch.sh (EXT=dir names another place); nothing of theirs is run:
@@ -8,7 +8,7 @@
 # LIBS="z zstd ..." builds a subset. ARCH=x86_64 builds for x86-64 Linux instead, into DIR/linux-x64/ext.
 set -e
 MCC=$1; D=$2
-[ -n "$MCC" ] && [ -d "$D/bin" ] || { echo "usage: mkulibs.sh MCC DIR" >&2; exit 2; }
+[ -n "$MCC" ] && [ -d "$D/bin" ] || { echo "usage: rootfs/mkulibs.sh MCC DIR" >&2; exit 2; }
 case $MCC in /*) ;; *) MCC=$PWD/$MCC;; esac
 case $D in /*) ;; *) D=$PWD/$D;; esac
 PATH=$D/bin; export PATH

@@ -1,12 +1,12 @@
 #!/bin/sh
-# mkbox.sh MCC DIR: build mbox (the shell and the Unix tools a build needs) with `mcc --hosted` and install
+# rootfs/mkbox.sh MCC DIR: build mbox (the shell and the Unix tools a build needs) with `mcc --hosted` and install
 # DIR/bin, a directory that holds the whole toolchain by name: the shell, the tools, make, lex, yacc, the
 # compiler and the cross binutils. A build run with PATH=DIR/bin uses nothing else.
 set -e
 MCC=$1; D=$2; T=$D/host/obj/box
 mkdir -p $T $D/bin
 objs=
-for f in box/*.c; do
+for f in rootfs/box/*.c; do
     o=$T/$(basename ${f%.*}).o
     $MCC --hosted ${FPFLAGS--ffast-math} -c $f -o $o   # (FPFLAGS: see libc/mklxlibc.sh)
     objs="$objs $o"

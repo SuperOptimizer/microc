@@ -1,9 +1,9 @@
 #!/bin/sh
-# mkbash.sh MCC DIR: build GNU bash (gnu.org/software/bash, GPL v3; not ours) from its source with MCC for x86-64 Linux
-# against mcc's own C library, statically: DIR/linux-x64/bash/bash. mkhostfs.sh puts it into the image as /usr/bin/bash when
+# rootfs/mkbash.sh MCC DIR: build GNU bash (gnu.org/software/bash, GPL v3; not ours) from its source with MCC for x86-64 Linux
+# against mcc's own C library, statically: DIR/linux-x64/bash/bash. rootfs/mkhostfs.sh puts it into the image as /usr/bin/bash when
 # it is there (ufsm's test runner and its tests are bash scripts).
 #   EXT=dir   where the unpacked release is: EXT/bash-$VERSION (default: build/ext; libc/ext/fetch.sh fetches and checks it)
-# Its configure script and makefiles are not run (as mkssh.sh does for Dropbear): libc/ext/bash holds what configure wrote
+# Its configure script and makefiles are not run (as rootfs/mkssh.sh does for Dropbear): libc/ext/bash holds what configure wrote
 # for this C library (config.h, buildconf.h, pathnames.h; signames.h = the Linux signal table its mksignames prints, and
 # builtins/pipesize.h, which configure measures by running a program), once, with bash's configure inside the hostfs image
 # (CC=mcc --without-bash-malloc --disable-nls --enable-static-link --without-curses). The generated sources are made here:
@@ -14,7 +14,7 @@ MCC=$1; D=$2
 VERSION=${BASH_SRC_VERSION:-5.3}
 E=${EXT:-build/ext}
 Z=$E/bash-$VERSION
-[ -n "$MCC" ] && [ -n "$D" ] || { echo "usage: mkbash.sh MCC DIR" >&2; exit 2; }
+[ -n "$MCC" ] && [ -n "$D" ] || { echo "usage: rootfs/mkbash.sh MCC DIR" >&2; exit 2; }
 [ -f $Z/shell.c ] || { echo "mkbash: no $Z (the unpacked release of bash $VERSION)" >&2; exit 1; }
 case $MCC in /*) ;; *) MCC=$(pwd)/$MCC;; esac
 mkdir -p $D/linux-x64; D=$(cd $D && pwd)
@@ -30,7 +30,7 @@ cp $P/config.h $P/buildconf.h $P/pathnames.h $P/signames.h $O/
 cp $P/pipesize.h $O/builtins/
 cp $O/include/stdckdint.in.h $O/stdckdint.h
 # Linked dynamically against our own libc.so (the third-party libraries stay the static archives); the interpreter it
-# names is the loader beside the compiler's libc.so, so that it runs where it is built (the tests), and mkhostfs.sh
+# names is the loader beside the compiler's libc.so, so that it runs where it is built (the tests), and rootfs/mkhostfs.sh
 # gives it the image's when it puts it there. STATIC=1: linked statically, as it used to be.
 LINK=-dynamic; [ -z "$STATIC" ] || LINK=-static
 # (-Wno-discarded-qualifiers: bash assigns pointers to const to pointers to non-const (builtins/common.c and others):

@@ -1,7 +1,7 @@
 #!/bin/sh
-# box.sh DIR: test the shell and tools installed in DIR/bin (see mkbox.sh). Each tests/box/*.sh is run by that
+# box.sh DIR: test the shell and tools installed in DIR/bin (see rootfs/mkbox.sh). Each rootfs/tests/box/*.sh is run by that
 # shell with nothing else on PATH, in an empty directory $W; its output must match the .expect file.
-D=$(cd "$1" && pwd); S=$(cd tests/box && pwd); OUT=$(pwd)/build/test/boxrun
+D=$(cd "$1" && pwd); S=$(cd rootfs/tests/box && pwd); OUT=$(pwd)/build/test/boxrun
 pass=0; fail=0
 for t in $S/*.sh; do
     name=$(basename $t .sh)
@@ -11,7 +11,7 @@ for t in $S/*.sh; do
     if cmp -s $OUT/$name.out $S/$name.expect; then
         pass=$((pass + 1))
     else
-        fail=$((fail + 1)); echo "FAIL: box/$name (diff $OUT/$name.out $S/$name.expect)"
+        fail=$((fail + 1)); echo "FAIL: rootfs/box/$name (diff $OUT/$name.out $S/$name.expect)"
     fi
 done
 echo "box: $pass passed, $fail failed"

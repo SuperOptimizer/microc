@@ -1,4 +1,4 @@
-# pod.sh: the tools of a first hour on a machine just reached (box/more.c, box/sys.c): the terminal ones through a
+# pod.sh: the tools of a first hour on a machine just reached (rootfs/box/more.c, rootfs/box/sys.c): the terminal ones through a
 # pseudo-terminal (this machine's python3, tests/tools/term.py), the others as they are.
 B=$D/bin
 ok() { echo "ok $1"; }
@@ -108,7 +108,7 @@ if [ -x $D/linux-x64/curl/curl ]; then
         wget -q -O page https://example.com/ && grep -q -i 'example domain' page && ok wget-https || bad wget-https
     fi
 else
-    echo "skip: wget (no curl: mkcurl.sh)"
+    echo "skip: wget (no curl: rootfs/mkcurl.sh)"
 fi
 PATH=$B; wget -q http://127.0.0.1:1/x 2> err; is wget-no-curl "$? $(grep -c 'curl is not on' err)" "127 1"
 # ---- the network and the kernel

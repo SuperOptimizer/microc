@@ -9,7 +9,7 @@
      :        :w [FILE], :w!, :q, :q!, :wq, :x, :N (line N), :$, :e! (read the file again)
    Tabs show to the next multiple of 8, control characters as ^X, bytes of UTF-8 after the first take no column.
    view FILE: the same, read only: what changes the text is refused; q leaves, Space / f and b page (less is
-   box/less.c). */
+   rootfs/box/less.c). */
 #include "box.h"
 #include <poll.h>
 #include <sys/ioctl.h>

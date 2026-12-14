@@ -1,5 +1,5 @@
 #!/bin/sh
-# tools.sh DIR [NAME...]: test the programs for the root file system that are built apart from mbox (mkcurl.sh, mkgit.sh)
+# tools.sh DIR [NAME...]: test the programs for the root file system that are built apart from mbox (rootfs/mkcurl.sh, rootfs/mkgit.sh)
 # and the tools of mbox that talk to other programs (archives made by this machine's tar, zstd, xz, zip; msync and scp
 # through ssh), on this machine, which must be x86-64 Linux: they are static programs of our own C library and run as
 # they are. Each tests/tools/NAME.sh runs in an empty directory with D (DIR), S (tests/tools), M (the mcc) set, and prints

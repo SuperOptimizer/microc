@@ -33,7 +33,7 @@ enum { OK = 0, EINVAL_ = 1, ENOMEM_ = 2, ENODEV_ = 100, EBADDEV_ = 101, EIMAGE_ 
 
 struct dev {
     struct nvrm_dev *d;
-    int open;
+    int open, live; /* (opened: the GPU known; live: ready for work, dev_live) */
     struct nvrm_kernel *cp16, *cp1, *set16, *set1; /* copies and memsets */
     u8 *stage;
     u64 stageva, stagev[2];
@@ -305,10 +305,6 @@ static void pf_exit(void)
 static int dev_open(int i)
 {
     struct dev *v;
-    unsigned char *cubin = 0;
-    size_t len = 0;
-    struct nvrm_module *m;
-    const char *tx[1];
     if (i < 0 || i >= count())
         return EBADDEV_;
     v = &devs[i];
@@ -321,6 +317,27 @@ static int dev_open(int i)
     }
     nvrm_set_eager(v->d, getenv("NVRM_EAGER") ? atoi(getenv("NVRM_EAGER")) : 1); /* (NVRM_EAGER=0: submitted only when asked) */
     v->open = 1; /* (the code generator asks for the device's attributes) */
+    return OK;
+}
+
+/* the device made ready for work (D(): every call that allocates, copies, loads or launches): nvrm starts its channels
+   and local memory, the copy kernels are loaded, the staging and timestamp buffers made. Not at open: a process that only
+   asks about the GPU (nwc's precompile workers, 27 at once in a cold run) takes none of its memory */
+static int dev_live(int i)
+{
+    struct dev *v = &devs[i];
+    unsigned char *cubin = 0;
+    size_t len = 0;
+    struct nvrm_module *m;
+    const char *tx[1];
+    while (v->live == 2) { /* (another thread making it ready: its result) */
+        UNLOCK();
+        usleep(1000);
+        LOCK();
+    }
+    if (v->live)
+        return v->live > 0 ? OK : EUNKNOWN_;
+    v->live = 2;
     {
         static char text[sizeof copy_ptx + 64];
         int maj, min;
@@ -332,7 +349,7 @@ static int dev_open(int i)
     if (hw_sass_cubin(tx, 1, &cubin, &len, why) < 0) {
         LOCK();
         fprintf(stderr, "mcuda: nvrm: the copy kernels: %s\n", why);
-        v->open = -1;
+        v->live = -1;
         return EUNKNOWN_;
     }
     LOCK();
@@ -340,7 +357,7 @@ static int dev_open(int i)
         !(v->cp1 = nvrm_module_kernel(m, "__nvrm_cp1", why)) || !(v->set16 = nvrm_module_kernel(m, "__nvrm_set16", why)) ||
         !(v->set1 = nvrm_module_kernel(m, "__nvrm_set1", why))) {
         fprintf(stderr, "mcuda: nvrm: the copy kernels: %s\n", why);
-        v->open = -1;
+        v->live = -1;
         return EUNKNOWN_;
     }
     free(cubin);
@@ -355,9 +372,10 @@ static int dev_open(int i)
     if (!(v->stage = nvrm_alloc(v->d, 2 * STAGE, NVRM_HOST, &v->stageva)) ||
         !(v->ts = nvrm_alloc(v->d, 4096 * 16, NVRM_HOST, &v->tsva))) {
         fprintf(stderr, "mcuda: nvrm: GPU %d: %s\n", i, why);
-        v->open = -1;
+        v->live = -1;
         return ENOMEM_;
     }
+    v->live = 1;
     return OK;
 }
 
@@ -378,7 +396,7 @@ static struct dev *D(void)
 {
     int i = cur();
     count(); /* (after a fork: starts again) */
-    if (dev_open(i))
+    if (dev_open(i) || dev_live(i))
         return 0;
     return &devs[i];
 }

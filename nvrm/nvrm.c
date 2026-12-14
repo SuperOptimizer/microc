@@ -193,6 +193,7 @@ struct chan {
 
 struct prof_rec;
 struct nvrm_dev {
+    int started;          /* nvrm_start's done (nvrm_open leaves it to the first use that needs a channel: NVRM_LAZY=0, at once) */
     u8 *pts;              /* NVRM_PROF: the launches' timestamps (16 bytes each: payload, GPU ns), in host memory */
     u64 ptsva, plast;     /* (their GPU address; the last record's semaphore value) */
     unsigned pslot;       /* (the next free one) */
@@ -805,8 +806,22 @@ int nvrm_range(nvrm_u64 p, nvrm_u64 *base, nvrm_u64 *size, int *kind, struct nvr
     return 0;
 }
 
+int nvrm_start(struct nvrm_dev *d, char *why);
+/* the device started, if it is not yet: its address space, channels, local memory and QMD ring are made at the first use
+   that needs them, not at open - a process that only asks about the GPU (nwc's precompile workers: 27 of them at once
+   in a cold run, each 290 MB for nothing, took a 10.5 GB arena's room) costs it nothing */
+static int live(struct nvrm_dev *d)
+{
+    static char w[256];
+    if (d->started)
+        return 0;
+    return nvrm_start(d, why_buf ? why_buf : w);
+}
+
 void *nvrm_alloc(struct nvrm_dev *d, size_t size, int kind, nvrm_u64 *va)
 {
+    if (live(d))
+        return *va = 0, (void *)0;
     u32 h;
     char w[256] = "", *wsave = why_buf; /* (why a host allocation failed: said below) */
     npiece = 0;
@@ -853,6 +868,8 @@ void *nvrm_alloc(struct nvrm_dev *d, size_t size, int kind, nvrm_u64 *va)
 
 void *nvrm_alloc_host_at(struct nvrm_dev *d, nvrm_u64 va, size_t size)
 {
+    if (live(d))
+        return 0;
     nvrm_u64 got;
     void *p;
     fixed_va = va;
@@ -896,6 +913,8 @@ int nvrm_free(struct nvrm_dev *d, nvrm_u64 va)
 /* the caller's host memory [p, p + size) (page-aligned outward), for the GPU at the same address */
 int nvrm_host_register(struct nvrm_dev *d, void *p, size_t size)
 {
+    if (live(d))
+        return -1;
     static u32 next_h = 0xce000000;
     u64 a = (u64)(size_t)p & ~4095ull, e = ((u64)(size_t)p + size + 4095) & ~4095ull;
     NVOS02_FD m;
@@ -1513,6 +1532,9 @@ cards:
 /* The device started (nvrm_ident's): its address space, the channels, local memory, the QMD ring. 0 or -1 (why). */
 int nvrm_start(struct nvrm_dev *d, char *why)
 {
+    if (d->started)
+        return 0;
+    d->started = 1; /* (before its own allocations, which would start it again) */
     why_buf = why;
     {
         NV_VASPACE_ALLOC vp;
@@ -1672,7 +1694,9 @@ int nvrm_open(int ordinal, struct nvrm_dev **out, char *why)
 {
     struct nvrm_dev *d;
     *out = 0;
-    if (nvrm_ident(ordinal, &d, why) || nvrm_start(d, why))
+    if (nvrm_ident(ordinal, &d, why))
+        return -1;
+    if (getenv("NVRM_LAZY") && !atoi(getenv("NVRM_LAZY")) && nvrm_start(d, why))
         return -1;
     *out = d;
     return 0;
@@ -1694,6 +1718,9 @@ void nvrm_close(struct nvrm_dev *d)
    space) laid out in one VRAM image, each 128-aligned, its relocations applied. */
 struct nvrm_module *nvrm_module_load(struct nvrm_dev *d, const void *img, size_t len, char *why)
 {
+    why_buf = why;
+    if (live(d))
+        return 0;
     struct nvrm_module *m = calloc(1, sizeof *m);
     char err[256];
     int i, symtab = -1;
@@ -2292,6 +2319,8 @@ chain:;
 
 nvrm_u64 nvrm_submit(struct nvrm_dev *d)
 {
+    if (!d->started)
+        return 0;
     struct chan *c = &d->cc;
     d->pending = 0;
     pb_room(d, c, 16);
@@ -2306,6 +2335,8 @@ nvrm_u64 nvrm_submit(struct nvrm_dev *d)
    patches the semaphore value and sends that buffer as one GPFIFO entry with one doorbell, nothing else ---- */
 struct nvrm_graph *nvrm_graph_begin(struct nvrm_dev *d, int max_launches)
 {
+    if (live(d))
+        return 0;
     struct nvrm_graph *g = calloc(1, sizeof *g);
     if (!g)
         return 0;
@@ -2370,6 +2401,8 @@ void nvrm_set_eager(struct nvrm_dev *d, int on) { d->eager = on; }
 
 int nvrm_busy(struct nvrm_dev *d)
 {
+    if (!d->started)
+        return 0;
     if (!d->cap && (d->prev_qmd || d->cc.pbpos != d->cc.pbstart))
         nvrm_submit(d);
     return *d->cc.sem < d->cc.value;
@@ -2377,6 +2410,8 @@ int nvrm_busy(struct nvrm_dev *d)
 
 nvrm_u64 nvrm_record(struct nvrm_dev *d, nvrm_u64 tsva)
 {
+    if (live(d))
+        return 0;
     struct chan *c = d->cap ? &d->cap->ch : &d->cc;
     if (!d->cap)
         pb_room(d, c, 32);
@@ -2498,6 +2533,8 @@ static void prof_mark(struct nvrm_dev *d, struct nvrm_kernel *k, const char *wha
 int nvrm_launch_dyn(struct nvrm_dev *d, struct nvrm_kernel *k, const unsigned grid[3], const unsigned block[3],
                     unsigned dyn, const void *params, unsigned psize)
 {
+    if (live(d))
+        return -1;
     int r;
     if (!prof_on(d))
         return launch_dyn(d, k, grid, block, dyn, params, psize);
@@ -2509,6 +2546,8 @@ int nvrm_launch_dyn(struct nvrm_dev *d, struct nvrm_kernel *k, const unsigned gr
 
 nvrm_u64 nvrm_graph_launch(struct nvrm_dev *d, struct nvrm_graph *g)
 {
+    if (live(d))
+        return 0;
     nvrm_u64 v;
     if (!prof_on(d))
         return graph_launch(d, g);
@@ -2541,6 +2580,8 @@ void nvrm_graph_resume(struct nvrm_dev *d, struct nvrm_graph *g)
 
 int nvrm_sync(struct nvrm_dev *d)
 {
+    if (!d->started)
+        return 0;
     struct nvrm_graph *g = nvrm_graph_pause(d);
     int r = 0;
     if (d->prev_qmd || d->cc.pbpos != d->cc.pbstart)
@@ -2565,7 +2606,7 @@ static int faulted(struct nvrm_dev *d)
     return 1;
 }
 
-int nvrm_fault(struct nvrm_dev *d) { return faulted(d); }
+int nvrm_fault(struct nvrm_dev *d) { return d->started ? faulted(d) : 0; }
 
 static int wait_sem(struct nvrm_dev *d, volatile u64 *s, u64 v, unsigned ms)
 {
@@ -2592,12 +2633,14 @@ static int wait_sem(struct nvrm_dev *d, volatile u64 *s, u64 v, unsigned ms)
     return 0;
 }
 
-int nvrm_wait(struct nvrm_dev *d, nvrm_u64 v, unsigned ms) { return wait_sem(d, d->cc.sem, v, ms); }
-nvrm_u64 nvrm_done(struct nvrm_dev *d) { return *d->cc.sem; }
+int nvrm_wait(struct nvrm_dev *d, nvrm_u64 v, unsigned ms) { return d->started ? wait_sem(d, d->cc.sem, v, ms) : 0; }
+nvrm_u64 nvrm_done(struct nvrm_dev *d) { return d->started ? *d->cc.sem : 0; }
 int nvrm_copy_wait(struct nvrm_dev *d, nvrm_u64 v, unsigned ms) { return d->dc.sem ? wait_sem(d, d->dc.sem, v, ms) : -1; }
 
 nvrm_u64 nvrm_copy(struct nvrm_dev *d, nvrm_u64 dst, nvrm_u64 src, nvrm_u64 n)
 {
+    if (live(d))
+        return 0;
     struct chan *c = &d->dc;
     if (!c->sem)
         return fail("no copy channel"), 0;

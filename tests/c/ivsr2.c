@@ -1,6 +1,6 @@
 /* strength reduction (opt.c iv_reduce) with two roots in one loop, the second made from the first: libc's fflush(0) walks its FILE
    table (48-byte records) by &files[i], and &files[i] - files was the second root. Its first value was worked out in front of the loop
-   from the first root's new counter, a phi of the loop header, so the pointers were garbage (11-27: every tests/cuda program of the
+   from the first root's new counter, a phi of the loop header, so the pointers were garbage (11-27: every cuda/tests/cuda program of the
    CPU's run time that flushed at exit segfaulted). Also two counters in one loop, each with its roots. */
 #include <stdio.h>
 

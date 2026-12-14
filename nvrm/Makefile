@@ -12,10 +12,19 @@ B ?= build
 CFLAGS ?= -O2
 NVCFLAGS = $(CFLAGS) -I. -I$(SASS) -DNVRM_CUBIN_H='"$(abspath $(SASS))/cubin.h"'
 SASSMAIN = pxdiff.c sasstool.c pxreduce.c pxtool.c remark_tool.c hazard.c   # (programs, and hazard.c, which sched.c includes)
-SASSSRC = $(filter-out $(addprefix $(SASS)/,$(SASSMAIN)),$(wildcard $(SASS)/*.c))
+SASSSRC = $(filter-out $(addprefix $(SASS)/,$(SASSMAIN)),$(sort $(wildcard $(SASS)/*.c)))   # (sorted: wildcard's order is the locale's)
 
 all: $(B)/libnvrm.a $(B)/nvrmtool $(B)/mcuda-smi $(B)/ioctlspy.so $(B)/cubench
 
+# With microbuild on PATH or in ~/.local/bin (github.com/SuperOptimizer/microbuild; or MB=path) and B=build, the
+# targets come from BUILD (the same commands and bytes, cached by content); without it (MB=) from the rules below.
+MB ?= $(firstword $(shell command -v microbuild 2>/dev/null) $(wildcard $(HOME)/.local/bin/microbuild))
+ifneq ($(and $(strip $(MB)),$(filter build,$(B))),)
+$(B)/libnvrm.a $(B)/nvrmtool $(B)/mcuda-smi $(B)/ioctlspy.so $(B)/cubench $(B)/t_cpu: mb ;
+mb:
+	@MCC='$(MCC)' SASS='$(SASS)' CFLAGS='$(CFLAGS)' $(MB) $(if $(findstring s,$(firstword -$(MAKEFLAGS))),-s) $(patsubst -j,,$(filter -j%,$(MAKEFLAGS))) :default :t_cpu_bin
+.PHONY: mb
+else
 $(B)/nvrm.o: nvrm.c nvrm.h | $(B)
 	$(MCC) $(NVCFLAGS) -c -o $@ nvrm.c
 $(B)/cubin.o: $(SASS)/cubin.c | $(B)
@@ -35,6 +44,8 @@ $(B):
 
 $(B)/t_cpu: tests/t_cpu.c nvrm.c nvrm.h $(SASS)/cubin.c | $(B)
 	$(MCC) $(NVCFLAGS) -o $@ tests/t_cpu.c $(SASS)/cubin.c
+endif
+
 test: $(B)/t_cpu $(B)/mcuda-smi
 	$(B)/t_cpu
 	sh scripts/precommit.sh --all

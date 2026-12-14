@@ -1,0 +1,33 @@
+# microcuda
+
+microcuda (mcuda) is the CUDA run time of [microc](https://github.com/SuperOptimizer/microc)'s `mcc`: the CUDA driver and
+runtime APIs, cuBLASLt, and a PTX engine that runs kernels on the CPU (parse, exec, ops, a JIT to C and to x86-64). It
+also runs kernels on GPUs:
+- `hw/`: NVIDIA GPUs, on [nvrm](https://github.com/SuperOptimizer/nvrm) or on NVIDIA's libcuda, with
+  [sassy](https://github.com/SuperOptimizer/sassy)'s own SASS;
+- `amd/` and `hw/amd.c`: AMD GPUs, on the KFD;
+- `metal.c` and `msl.c`: Apple GPUs.
+
+`mux/` builds the library that chooses between the CPU run time and the GPU's when the program runs.
+
+microc vendors microcuda at `cuda/`, pinned in its `deps.lock` (`mkdeps.sh`), next to `sass/` (sassy), `nvrm/` and
+`libc/`. The sources include those as `../../sass/...` and `../../nvrm/...`. The scripts run from microc's root:
+
+    sh cuda/mkcuda.sh MCC DIR [hw]        # build and install mcuda (and mcudahw) with MCC into DIR
+    sh cuda/tests/cuda.sh DIR             # the CPU run time's tests; tests/*.sh for the rest (GPU ones skip without one)
+
+| path | what |
+|---|---|
+| `driver.c`, `rt.c`, `cublaslt.c`, `algo.c` | driver and runtime APIs, cuBLASLt, algorithms |
+| `ptxparse.c`, `ptxexec.c`, `ptxops.c`, `jit.c`, `jitx64.c` | the PTX engine |
+| `include/`, `devinc/` | the CUDA headers mcc reads `.cu` files with |
+| `hw/` | mcudahw: NVIDIA GPUs (nv.c on nvrm, drv.c on libcuda), own SASS (sass.c), AMD (amd.c) |
+| `amd/` | the AMD back end: PTX to GCN/RDNA, the KFD |
+| `mux/` | the CPU/GPU choosing library |
+| `tests/` | the run time's tests |
+
+Site settings stay out of this public repo. `scripts/precommit.sh` (`git config core.hooksPath .githooks`) refuses
+host names, addresses, keys and home paths. Words to refuse beyond its patterns go in `.precommit.local`, which git
+ignores.
+
+License: MIT.

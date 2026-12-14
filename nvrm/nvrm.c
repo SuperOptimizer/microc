@@ -191,7 +191,12 @@ struct chan {
     u64 semva, value;
 };
 
+struct prof_rec;
 struct nvrm_dev {
+    u8 *pts;              /* NVRM_PROF: the launches' timestamps (16 bytes each: payload, GPU ns), in host memory */
+    u64 ptsva, plast;     /* (their GPU address; the last record's semaphore value) */
+    unsigned pslot;       /* (the next free one) */
+    struct prof_rec *prec; /* (the launches they belong to) */
     int fd_ctl, fd_uvm, fd_uvm2, fd_dev, minor;
     u32 root, device, subdevice, virtmem, vaspace, usermode, group, ctxshare;
     u32 compute_class, gpfifo_class, dma_class, usermode_class;
@@ -245,6 +250,7 @@ struct nvrm_kernel {
     u8 cb0init[QMD_SLOT - 512]; /* .nv.constant0's bytes, if any (the driver's part and the parameters are set at launch) */
     int ncb;
     struct { int idx; u64 off, size; } cb[8]; /* other constant banks in the image */
+    char name[160]; /* (the profiler's: NVRM_PROF) */
 };
 
 struct nvrm_module {
@@ -494,13 +500,69 @@ static u32 alloc_obj(struct nvrm_dev *d, u64 size, int sysmem, u64 page, int con
 static u64 fixed_va; /* (nvrm_alloc_host_at) */
 
 /* memory with its object handle (*h) */
+/* Host memory goes to the GPU in pieces of at most this many bytes (NVRM_HOSTCHUNK, default 4 GB), each an OS descriptor of
+   its own (consecutive handles) mapped at its place in one UVM range: one 46.8 GB descriptor's DMA mapping was refused
+   (status 0x51, NO_MEMORY) where libcuda's cudaMallocHost of it worked (winding train untuned at NWC_VRAM=7936M) */
+static u64 host_chunk(void)
+{
+    static u64 c;
+    if (!c) {
+        const char *e = getenv("NVRM_HOSTCHUNK");
+        c = e && atoll(e) > 0 ? ((u64)atoll(e) + 4095) & ~4095ull : 4ull << 30;
+    }
+    return c;
+}
+
+static u32 piece_h[1024]; /* (a large host allocation's pieces: alloc_h to nvrm_alloc) */
+static int npiece;
+static u64 alloc_page(size_t size, int kind)
+{
+    if (kind == NVRM_HOST && !fixed_va && (u64)size > host_chunk())
+        return 2u << 20; /* (a large one: the RM's system memory in 2 MB pages, in pieces - alloc_h) */
+    return kind == NVRM_HOST ? 4096 : size >= (8u << 20) ? (2u << 20) : 4096;
+}
+
 static void *alloc_h(struct nvrm_dev *d, size_t size, int kind, u64 *va, u32 *h, u32 mapflags)
 {
-    u64 page = kind == NVRM_HOST ? 4096 : size >= (8u << 20) ? (2u << 20) : 4096;
+    u64 page = alloc_page(size, kind);
     u64 sz = (size + page - 1) & ~(page - 1), v;
     void *cpu = 0;
     *va = 0;
     v = fixed_va && kind == NVRM_HOST ? fixed_va : va_take(d, sz, page, va_code ? VA_CODE : kind != NVRM_VRAM ? VA_LOW : VA_HIGH);
+    if (kind == NVRM_HOST && !fixed_va && sz > host_chunk()) {
+        /* Over 4 GB: the RM's own system memory in 2 MB pages, in 1 GB pieces, CPU-mapped and GPU-mapped back to back in one
+           UVM range. With 4 KB GPU pages the RM mapped about 34 GB of host memory a process and refused the rest (status
+           0x51; OS descriptors or its own memory alike, in 1 or 4 GB pieces); with 2 MB pages 64 GB went (job 141). One
+           46.8 GB object of 2 MB pages was refused too (status 0xffff): pieces. The handles: piece_h (nvrm_alloc keeps them). */
+        /* (pieces of 1 GB, NVRM_HOSTPIECE: one of 4 or 8 GB of 2 MB pages was refused at its mapping, status 0xffff; 64 of
+           1 GB went) */
+        static u64 ch;
+        if (!ch)
+            ch = getenv("NVRM_HOSTPIECE") && atoll(getenv("NVRM_HOSTPIECE")) > 0 ? ((u64)atoll(getenv("NVRM_HOSTPIECE")) + (2u << 20) - 1) & ~((2ull << 20) - 1) : 1ull << 30;
+        u64 off;
+        UVM_CREATE_EXTERNAL_RANGE_PARAMS r;
+        memset(&r, 0, sizeof r);
+        r.base = v, r.length = sz;
+        if (uvm(d, d->fd_uvm, UVM_CREATE_EXTERNAL_RANGE, &r, &r.rmStatus))
+            return 0;
+        npiece = 0;
+        for (off = 0; off < sz; off += ch) {
+            const u64 n = sz - off < ch ? sz - off : ch;
+            u32 hh = alloc_obj(d, n, 1, page, 0);
+            if (!hh || npiece == (int)(sizeof piece_h / sizeof *piece_h))
+                return 0;
+            piece_h[npiece++] = hh;
+            if (!cpu_map(d, hh, n, v + off, 0, 1) || gpu_map_r(d, hh, n, v + off, 0)) {
+                char t[256];
+                snprintf(t, sizeof t, "%s", why_buf ? why_buf : "");
+                fail("%s (host memory: the piece at +%llu MB of %llu MB)", t, (unsigned long long)(off >> 20), (unsigned long long)(sz >> 20));
+                return 0;
+            }
+        }
+        *h = piece_h[0];
+        *va = v;
+        return (void *)(size_t)v;
+    }
     if (kind == NVRM_HOST) {
         static u32 next_h = 0xcf000000; /* (the handle of an OS descriptor is the client's choice) */
         NVOS02_FD m;
@@ -509,20 +571,46 @@ static void *alloc_h(struct nvrm_dev *d, size_t size, int kind, u64 *va, u32 *h,
             fail("host mmap at 0x%llx: %s", v, strerror(errno));
             return 0;
         }
-        memset(&m, 0, sizeof m);
-        m.p.hRoot = d->root;
-        m.p.hObjectParent = d->device;
-        m.p.hObjectNew = ++next_h;
-        m.p.hClass = NV01_MEMORY_SYSTEM_OS_DESCRIPTOR;
-        m.p.flags = (1u << 4) /* NONCONTIGUOUS */ | (1u << 12) /* COHERENCY_CACHED */ | (1u << 30) /* MAPPING_NO_MAP */;
-        m.p.pMemory = v;
-        m.p.limit = sz - 1;
-        m.fd = -1;
-        if (nv_ioctl(d->fd_dev, NV_ESC_RM_ALLOC_MEMORY, &m, sizeof m) < 0 || m.p.status) {
-            fail("host memory descriptor: status 0x%x errno %d", m.p.status, errno);
-            return 0;
+        const u64 ch = host_chunk();
+        u64 off;
+        if (sz > ch) { /* (in pieces: one UVM range, each piece's descriptor mapped in it) */
+            UVM_CREATE_EXTERNAL_RANGE_PARAMS r;
+            memset(&r, 0, sizeof r);
+            r.base = v, r.length = sz;
+            if (uvm(d, d->fd_uvm, UVM_CREATE_EXTERNAL_RANGE, &r, &r.rmStatus)) {
+                munmap(cpu, sz);
+                return 0;
+            }
         }
-        *h = m.p.hObjectNew;
+        for (off = 0; off < sz; off += ch) {
+            const u64 n = sz - off < ch ? sz - off : ch;
+            memset(&m, 0, sizeof m);
+            m.p.hRoot = d->root;
+            m.p.hObjectParent = d->device;
+            m.p.hObjectNew = ++next_h;
+            m.p.hClass = NV01_MEMORY_SYSTEM_OS_DESCRIPTOR;
+            m.p.flags = (1u << 4) /* NONCONTIGUOUS */ | (1u << 12) /* COHERENCY_CACHED */ | (1u << 30) /* MAPPING_NO_MAP */;
+            m.p.pMemory = v + off;
+            m.p.limit = n - 1;
+            m.fd = -1;
+            if (nv_ioctl(d->fd_dev, NV_ESC_RM_ALLOC_MEMORY, &m, sizeof m) < 0 || m.p.status) {
+                fail("host memory descriptor of %llu bytes at +%llu: status 0x%x errno %d", (unsigned long long)n,
+                     (unsigned long long)off, m.p.status, errno);
+                return 0;
+            }
+            if (!off)
+                *h = m.p.hObjectNew;
+            if (sz > ch && gpu_map_r(d, m.p.hObjectNew, n, v + off, 0)) {
+                char t[256];
+                snprintf(t, sizeof t, "%s", why_buf ? why_buf : "");
+                fail("%s (the piece at +%llu MB of %llu MB)", t, (unsigned long long)(off >> 20), (unsigned long long)(sz >> 20));
+                return 0;
+            }
+        }
+        if (sz > ch) {
+            *va = v;
+            return cpu;
+        }
     } else {
         if (!(*h = alloc_obj(d, sz, 0, page, mapflags != 0)))
             return 0;
@@ -546,6 +634,8 @@ struct alloc {
     u32 h;
     int kind; /* NVRM_*, or 3: host memory registered (the caller's) */
     struct nvrm_dev *d;
+    u32 *ph;  /* (host memory in pieces: their handles) */
+    int nph;
 };
 static struct alloc *allocs;
 static int nallocs, capallocs;
@@ -558,6 +648,7 @@ static void track(struct nvrm_dev *d, u64 va, u64 size, u32 h, int kind)
     }
     allocs[nallocs].va = va, allocs[nallocs].size = size, allocs[nallocs].h = h, allocs[nallocs].kind = kind;
     allocs[nallocs].d = d;
+    allocs[nallocs].ph = 0, allocs[nallocs].nph = 0;
     nallocs++;
 }
 
@@ -593,7 +684,11 @@ int nvrm_range(nvrm_u64 p, nvrm_u64 *base, nvrm_u64 *size, int *kind, struct nvr
 void *nvrm_alloc(struct nvrm_dev *d, size_t size, int kind, nvrm_u64 *va)
 {
     u32 h;
+    char w[256] = "", *wsave = why_buf; /* (why a host allocation failed: said below) */
+    npiece = 0;
+    why_buf = w;
     void *p = alloc_h(d, size, kind, va, &h, kind == NVRM_VRAM_MAPPED ? 2u << 23 /* WRITECOMBINED */ : 0);
+    why_buf = wsave;
     if (!*va && kind == NVRM_VRAM_MAPPED) { /* (BAR1 full - 256 MB shared by every process without resizable BAR -
                                                or VRAM: what the CPU writes and the GPU reads goes to host memory) */
         static int said;
@@ -601,12 +696,21 @@ void *nvrm_alloc(struct nvrm_dev *d, size_t size, int kind, nvrm_u64 *va)
             fprintf(stderr, "mcuda: nvrm: CPU-mapped VRAM refused (BAR1 %llu MB): modules and QMDs in host memory\n",
                     (unsigned long long)(d->bar1 >> 20));
         kind = NVRM_HOST;
+        why_buf = w;
         p = alloc_h(d, size, kind, va, &h, 0);
+        why_buf = wsave;
     }
     if (*va) {
-        u64 page = kind == NVRM_HOST ? 4096 : size >= (8u << 20) ? (2u << 20) : 4096;
+        u64 page = alloc_page(size, kind);
         track(d, *va, (size + page - 1) & ~(page - 1), h, kind);
-    } else if (kind != NVRM_HOST) { /* (out of device memory: what this process holds, by kind) */
+        if (kind == NVRM_HOST && npiece > 0) {
+            allocs[nallocs - 1].ph = malloc(npiece * sizeof *piece_h);
+            memcpy(allocs[nallocs - 1].ph, piece_h, npiece * sizeof *piece_h);
+            allocs[nallocs - 1].nph = npiece;
+        }
+    } else if (kind == NVRM_HOST) /* (pinned host memory: the mmap or the RM's descriptor of it - its pages pinned) */
+        fprintf(stderr, "mcuda: nvrm: %zu bytes of host memory refused: %s\n", size, w[0] ? w : "?");
+    else { /* (out of device memory: what this process holds, by kind) */
         u64 b[4] = {0}, tot = 0, fr = 0;
         int n[4] = {0}, i;
         for (i = 0; i < nallocs; i++)
@@ -645,11 +749,16 @@ int nvrm_free(struct nvrm_dev *d, nvrm_u64 va)
         f[1] = allocs[i].size;
     ioctl(d->fd_uvm, 34 /* UVM_FREE */, f);
     if (allocs[i].kind != 3) {
-        memset(&o, 0, sizeof o);
-        o.hRoot = d->root;
-        o.hObjectParent = d->device;
-        o.hObjectOld = allocs[i].h;
-        nv_ioctl(d->fd_ctl, NV_ESC_RM_FREE, &o, sizeof o);
+        /* (host memory in pieces: their descriptors' consecutive handles) */
+        u64 k, nch = allocs[i].nph ? (u64)allocs[i].nph : allocs[i].kind == NVRM_HOST ? (allocs[i].size + host_chunk() - 1) / host_chunk() : 1;
+        for (k = 0; k < nch; k++) {
+            memset(&o, 0, sizeof o);
+            o.hRoot = d->root;
+            o.hObjectParent = d->device;
+            o.hObjectOld = allocs[i].nph ? allocs[i].ph[k] : allocs[i].h + (u32)k;
+            nv_ioctl(d->fd_ctl, NV_ESC_RM_FREE, &o, sizeof o);
+        }
+        free(allocs[i].ph);
         if (allocs[i].kind != NVRM_VRAM)
             munmap((void *)(size_t)va, allocs[i].size);
     }
@@ -1580,6 +1689,8 @@ struct nvrm_kernel *nvrm_module_kernel(struct nvrm_module *m, const char *name, 
     if (text < 0 || kidx < 0)
         return fail("no kernel %s in the module", name), (struct nvrm_kernel *)0;
     k = calloc(1, sizeof *k);
+    if (k)
+        snprintf(k->name, sizeof k->name, "%s", name);
     k->image_va = m->va;
     k->image = m->cpu;
     k->prog_off = m->secoff[text];
@@ -1795,8 +1906,8 @@ static u64 build_v03(struct nvrm_dev *d, struct nvrm_kernel *k, u8 *q, u32 *cb, 
     return cbsize;
 }
 
-int nvrm_launch_dyn(struct nvrm_dev *d, struct nvrm_kernel *k, const unsigned grid[3], const unsigned block[3],
-                    unsigned dyn, const void *params, unsigned psize)
+static int launch_dyn(struct nvrm_dev *d, struct nvrm_kernel *k, const unsigned grid[3], const unsigned block[3],
+                      unsigned dyn, const void *params, unsigned psize)
 {
     u32 shmem = (k->shmem + dyn + 127) & ~127u;
     struct chan *c = &d->cc;
@@ -2038,7 +2149,7 @@ int nvrm_graph_end(struct nvrm_dev *d, struct nvrm_graph *g)
     return 0;
 }
 
-nvrm_u64 nvrm_graph_launch(struct nvrm_dev *d, struct nvrm_graph *g)
+static nvrm_u64 graph_launch(struct nvrm_dev *d, struct nvrm_graph *g)
 {
     struct chan *c = &d->cc;
     if (d->prev_qmd)
@@ -2107,6 +2218,124 @@ nvrm_u64 nvrm_record(struct nvrm_dev *d, nvrm_u64 tsva)
         return 0;
     }
     return nvrm_submit(d);
+}
+
+/* ---- NVRM_PROF=FILE: each launch's GPU time ----
+   A launch outside a graph is bracketed by two semaphore releases that write the GPU's ns timer (RELEASE_TIMESTAMP, after
+   WFI: the work before is done), so it runs alone, in a submission of its own - as a profiler's kernels do. A replayed
+   graph is one record (its launches are not split). Lines of FILE ("%p": the pid), tab-separated: device, kernel, grid,
+   block, dynamic shared bytes, registers, static shared bytes, start (ns from the process's first), duration (ns).
+   nvrmtool prof FILE sums them by kernel. */
+enum { PROF_SLOTS = 65536 };
+struct prof_rec {
+    struct nvrm_kernel *k;
+    const char *what; /* (a record that is not a kernel: "graph") */
+    unsigned g[3], b[3], dyn;
+};
+static struct {
+    int on; /* -1 not looked at yet */
+    FILE *f;
+    u64 t0;
+    int ndev;
+    struct nvrm_dev *devs[16];
+} prof = {-1};
+static void prof_flush(struct nvrm_dev *d)
+{
+    unsigned i;
+    if (!d->pslot)
+        return;
+    if (d->plast)
+        wait_sem(d, d->cc.sem, d->plast, 600000);
+    for (i = 0; i + 1 < d->pslot; i += 2) {
+        struct prof_rec *r = &d->prec[i / 2];
+        u64 a, b;
+        memcpy(&a, d->pts + 16 * i + 8, 8);
+        memcpy(&b, d->pts + 16 * (i + 1) + 8, 8);
+        if (!prof.t0 || a < prof.t0)
+            prof.t0 = a;
+        fprintf(prof.f, "%d\t%s\t%u,%u,%u\t%u,%u,%u\t%u\t%u\t%u\t%llu\t%llu\n", d->minor, r->k ? r->k->name : r->what, r->g[0], r->g[1],
+                r->g[2], r->b[0], r->b[1], r->b[2], r->dyn, r->k ? r->k->regs : 0, r->k ? r->k->shmem : 0,
+                (unsigned long long)(a - prof.t0), (unsigned long long)(b > a ? b - a : 0));
+    }
+    fflush(prof.f);
+    d->pslot = 0;
+}
+static void prof_exit(void)
+{
+    int i;
+    for (i = 0; i < prof.ndev; i++)
+        prof_flush(prof.devs[i]);
+    if (prof.f)
+        fclose(prof.f), prof.f = 0;
+}
+static int prof_on(struct nvrm_dev *d)
+{
+    if (prof.on < 0) {
+        const char *e = getenv("NVRM_PROF");
+        prof.on = 0;
+        if (e && e[0]) {
+            char path[600], *p;
+            snprintf(path, sizeof path, "%s", e);
+            if ((p = strstr(path, "%p")) && strlen(path) < 560) {
+                char rest[600];
+                snprintf(rest, sizeof rest, "%s", p + 2);
+                snprintf(p, sizeof path - (p - path), "%d%s", (int)getpid(), rest);
+            }
+            if ((prof.f = fopen(path, "w"))) {
+                fprintf(prof.f, "dev\tkernel\tgrid\tblock\tdyn_shared\tregs\tshared\tstart_ns\tns\n");
+                prof.on = 1;
+                atexit(prof_exit);
+            } else
+                fprintf(stderr, "nvrm: NVRM_PROF=%s: %s\n", path, strerror(errno));
+        }
+    }
+    if (!prof.on || d->cap)
+        return 0;
+    if (!d->pts) {
+        if (!(d->pts = nvrm_alloc(d, 16 * PROF_SLOTS, NVRM_HOST, &d->ptsva)) || !(d->prec = calloc(PROF_SLOTS / 2, sizeof *d->prec)))
+            return 0;
+        if (prof.ndev < 16)
+            prof.devs[prof.ndev++] = d;
+    }
+    if (d->pslot + 2 > PROF_SLOTS)
+        prof_flush(d);
+    return 1;
+}
+static void prof_mark(struct nvrm_dev *d, struct nvrm_kernel *k, const char *what, const unsigned *grid, const unsigned *block, unsigned dyn,
+                      int end)
+{
+    struct prof_rec *r = &d->prec[d->pslot / 2];
+    if (!end) {
+        memset(r, 0, sizeof *r);
+        r->k = k, r->what = what, r->dyn = dyn;
+        if (grid)
+            memcpy(r->g, grid, sizeof r->g), memcpy(r->b, block, sizeof r->b);
+    }
+    d->plast = nvrm_record(d, d->ptsva + 16ull * d->pslot);
+    d->pslot++;
+}
+
+int nvrm_launch_dyn(struct nvrm_dev *d, struct nvrm_kernel *k, const unsigned grid[3], const unsigned block[3],
+                    unsigned dyn, const void *params, unsigned psize)
+{
+    int r;
+    if (!prof_on(d))
+        return launch_dyn(d, k, grid, block, dyn, params, psize);
+    prof_mark(d, k, 0, grid, block, dyn, 0);
+    r = launch_dyn(d, k, grid, block, dyn, params, psize);
+    prof_mark(d, k, 0, grid, block, dyn, 1);
+    return r;
+}
+
+nvrm_u64 nvrm_graph_launch(struct nvrm_dev *d, struct nvrm_graph *g)
+{
+    nvrm_u64 v;
+    if (!prof_on(d))
+        return graph_launch(d, g);
+    prof_mark(d, 0, "graph", 0, 0, 0, 0);
+    v = graph_launch(d, g);
+    prof_mark(d, 0, "graph", 0, 0, 0, 1);
+    return d->plast > v ? d->plast : v;
 }
 
 struct nvrm_graph *nvrm_graph_pause(struct nvrm_dev *d)

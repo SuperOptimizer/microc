@@ -61,9 +61,9 @@ test: $(MCC) $(LIBC)
 	@cd sass && sh tests/pxhazard.sh
 	@cd sass && sh tests/golden.sh
 	@if [ "$(TEST_GPU)" = 1 ]; then cd sass && sh tests/pxdiff.sh; fi
-	@sh tests/cuarch.sh build/stage$(STAGE)
-	@sh tests/tc5.sh build/stage$(STAGE)
-	@if [ "$(TEST_GPU)" = 1 ]; then sh tests/hwpre.sh build/stage$(STAGE); fi
+	@sh cuda/tests/cuarch.sh build/stage$(STAGE)
+	@sh cuda/tests/tc5.sh build/stage$(STAGE)
+	@if [ "$(TEST_GPU)" = 1 ]; then sh cuda/tests/hwpre.sh build/stage$(STAGE); fi
 	@if command -v python3 > /dev/null 2>&1; then python3 sass/tests/evalorder.py sass/*.c; fi
 
 # The rest of the toolchain, all built by mcc: the C libraries for Linux programs and for programs of this
@@ -193,18 +193,18 @@ test-ulibs: ulibs
 # mcuda: the CUDA runtime that runs the PTX mcc writes for device code on the CPU (cuda/)
 cuda: tools
 	$(if $(MBT),@$(MBRUN) :cuda)
-	@$(if $(MBT),:,build/stage$(STAGE)/bin/sh mkcuda.sh build/stage$(STAGE)/mcc build/stage$(STAGE))
+	@$(if $(MBT),:,build/stage$(STAGE)/bin/sh cuda/mkcuda.sh build/stage$(STAGE)/mcc build/stage$(STAGE))
 test-cuda: cuda
-	@build/stage$(STAGE)/bin/sh tests/cuda.sh build/stage$(STAGE)
+	@build/stage$(STAGE)/bin/sh cuda/tests/cuda.sh build/stage$(STAGE)
 # the same run time and tests for x86-64 Linux, on the x86-64 machine (X64_SSH, X64_DIR)
 test-x64-cuda: x64 cuda
-	@GPU=$(GPU) sh tests/x64cuda.sh build/stage$(STAGE)
+	@GPU=$(GPU) sh cuda/tests/x64cuda.sh build/stage$(STAGE)
 # mcuda-smi (nvrm/smi.c) against this machine's GPUs, and nvidia-smi where it runs (tests/smi.sh)
 test-smi: $(MCC)
 	@sh tests/smi.sh build/stage$(STAGE)/mcc
 # a driver older than the PTX: one message naming the CUDA it needs (an sm_120 GPU, x86-64 Linux)
 test-ptxcap: x64 cuda
-	@sh tests/ptxcap.sh build/stage$(STAGE)
+	@sh cuda/tests/ptxcap.sh build/stage$(STAGE)
 
 # Other compilers' test suites (gcc.c-torture, llvm-test-suite, c-testsuite, tcc, chibicc, 8cc, lcc) against mcc on x86-64 Linux:
 # tests/torture/fetch.sh DIR gets them (they are not kept here), tests/torture.sh runs them and compares with the lists in
@@ -222,31 +222,31 @@ test-lto: $(MCC) $(LIBC)
 test-cerr: $(MCC) $(LIBC)
 	@sh tests/cerr.sh build/stage$(STAGE)
 
-# mcudahw's device library: every C library function mcuda_device.h declares is defined on the device (tests/devlib.sh); sinpi / cospi
+# mcudahw's device library: every C library function mcuda_device.h declares is defined on the device (cuda/tests/devlib.sh); sinpi / cospi
 # against a long double reference (tests/sinpi.sh)
-# (needs mcudahw built: HWCC="build/stage$(STAGE)/mcc -mglibc" sh mkcuda.sh build/stage$(STAGE)/mcc build/stage$(STAGE) hw, as install_mcc.sh)
+# (needs mcudahw built: HWCC="build/stage$(STAGE)/mcc -mglibc" sh cuda/mkcuda.sh build/stage$(STAGE)/mcc build/stage$(STAGE) hw, as install_mcc.sh)
 test-devlib: $(MCC)
-	@sh tests/devlib.sh build/stage$(STAGE)
+	@sh cuda/tests/devlib.sh build/stage$(STAGE)
 test-sinpi: $(MCC) $(LIBC)
 	@sh tests/sinpi.sh build/stage$(STAGE)
 
-# CUDA / C++ diagnostics and C++17 inline variables (tests/cuerr.sh)
+# CUDA / C++ diagnostics and C++17 inline variables (cuda/tests/cuerr.sh)
 test-cuerr: $(MCC) $(LIBC)
-	@sh tests/cuerr.sh build/stage$(STAGE)
+	@sh cuda/tests/cuerr.sh build/stage$(STAGE)
 
-# mcudahw on a card (tests/hwflags.sh; opt-in, not in `test`: it needs a GPU and the machine's GPU lock): cudaSetDeviceFlags reaches
+# mcudahw on a card (cuda/tests/hwflags.sh; opt-in, not in `test`: it needs a GPU and the machine's GPU lock): cudaSetDeviceFlags reaches
 # the primary context, a blocking-sync wait sleeps
 test-hwflags: cuda
-	@sh tests/hwflags.sh build/stage$(STAGE)
+	@sh cuda/tests/hwflags.sh build/stage$(STAGE)
 
-# stream capture and CUDA graphs on a card (tests/hwgraph.sh; opt-in like test-hwflags)
+# stream capture and CUDA graphs on a card (cuda/tests/hwgraph.sh; opt-in like test-hwflags)
 test-hwgraph: cuda
-	@sh tests/hwgraph.sh build/stage$(STAGE)
+	@sh cuda/tests/hwgraph.sh build/stage$(STAGE)
 
-# __mcuda_precompile and __mcuda_load of a module made at run time, on a card (tests/hwpre.sh; in `make test TEST_GPU=1`, on the
+# __mcuda_precompile and __mcuda_load of a module made at run time, on a card (cuda/tests/hwpre.sh; in `make test TEST_GPU=1`, on the
 # GPU machine under its GPU lock, not on the laptop; GPU=1 is tc5's, for an sm_100 / sm_103 device)
 test-hwpre: cuda
-	@sh tests/hwpre.sh build/stage$(STAGE)
+	@sh cuda/tests/hwpre.sh build/stage$(STAGE)
 
 # kernel names (tests/mangle.sh): the Itanium C++ ABI's, as nvcc writes them, so profiles of mcc and nvcc builds match
 test-mangle: cuda
@@ -281,9 +281,9 @@ bootstrap-linux: x64
 test-asan:
 	@sh tests/asan.sh
 # mcuda (the CUDA run time on the CPU, cuda/) built by the system's compiler with the same sanitizers, against
-# tests/cuda (tests/asanrt.sh; x86-64 Linux with the GNU C library; half a minute). Part of test-asan.
+# cuda/tests/cuda (cuda/tests/asanrt.sh; x86-64 Linux with the GNU C library; half a minute). Part of test-asan.
 test-asan-rt:
-	@sh tests/asanrt.sh build/stage$(STAGE)
+	@sh cuda/tests/asanrt.sh build/stage$(STAGE)
 
 STAGE = 0
 clean:

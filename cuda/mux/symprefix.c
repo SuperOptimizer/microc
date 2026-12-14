@@ -1,5 +1,5 @@
 /* symprefix PREFIX NAMES IN.o OUT.o: a copy of the ELF64 object IN.o in which every global symbol whose name is a
-   line of the file NAMES, defined or only referred to, has PREFIX before its name. mkcuda.sh makes the two CUDA
+   line of the file NAMES, defined or only referred to, has PREFIX before its name. cuda/mkcuda.sh makes the two CUDA
    run times (the CPU's and the GPU's, which define the same names) fit into one library with it; mcc's objcopy
    does not rename. Little-endian objects; the new names go into a copy of the string table at the end of the
    file, so nothing else moves. */

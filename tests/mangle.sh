@@ -1,5 +1,5 @@
 #!/bin/sh
-# mangle.sh DIR: the kernel names mcc (DIR/mcc, as mklxlibc.sh / mkcuda.sh installed it) writes for tests/mangle/mangle.cu must be
+# mangle.sh DIR: the kernel names mcc (DIR/mcc, as mklxlibc.sh / cuda/mkcuda.sh installed it) writes for tests/mangle/mangle.cu must be
 # the Itanium C++ ABI's, which are nvcc's: tests/mangle/mangle.exp (written by clang++ from the same declarations). On a
 # difference the names that differ are printed. MCC_FLAGS: how the headers are found (default -mglibc).
 D=${1:?DIR}; T=build/test/mangle

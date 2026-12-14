@@ -1,13 +1,13 @@
 /* amd.c: mcudahw on an AMD GPU - the driver's functions (hw.h's table) made of our own: the GPU through the kernel's
-   KFD (amd/kfd.c), the kernels' PTX compiled by amd/pg_*.c. drv.c takes these instead of NVIDIA's driver with
+   KFD (cuda/amd/kfd.c), the kernels' PTX compiled by cuda/amd/pg_*.c. drv.c takes these instead of NVIDIA's driver with
    MCUDA_BACKEND=amd, or when there is no NVIDIA driver and the KFD has a GPU.
 
    What the driver API calls a cubin is here an HSA code object (pg_save): cuLinkComplete makes it of the PTX texts,
    cuModuleLoadData loads it (or PTX text, compiled first). Every allocation is one the CPU sees too (an APU's memory,
    coherent; a dGPU's when its BAR shows it), so copies and memsets are the CPU's, after the work before them is done:
    streams are one queue, run in order (each dispatch waits for the one before). */
-#include "../../amd/kfd.h"
-#include "../../amd/pg.h"
+#include "../amd/kfd.h"
+#include "../amd/pg.h"
 #include "hw.h"
 #include <pthread.h>
 #include <stdio.h>
@@ -616,7 +616,7 @@ static int load(struct module *m)
     return 0;
 }
 
-/* (one compile at a time: the AMD compiler (amd/pg_*.c) keeps state in statics - register-name rings, the statement
+/* (one compile at a time: the AMD compiler (cuda/amd/pg_*.c) keeps state in statics - register-name rings, the statement
    being lowered, the block sort's keys - and a program that loads modules from several threads (nwc) had kernels
    compiled with another's state: wrong code, GPU faults far outside every allocation) */
 static pthread_mutex_t compile_lock = PTHREAD_MUTEX_INITIALIZER;

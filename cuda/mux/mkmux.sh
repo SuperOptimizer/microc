@@ -1,6 +1,6 @@
 #!/bin/sh
 # mkmux.sh MCC DIR: for x86-64 Linux and mcc's own C library, the GPU's run time (cuda/hw: mcudahw) and the
-# library that holds it and the CPU's and chooses when the program runs (cuda/mux/mux.c). mkcuda.sh calls it
+# library that holds it and the CPU's and chooses when the program runs (cuda/mux/mux.c). cuda/mkcuda.sh calls it
 # after it has made DIR/linux-x64/cuda/lib/libmcuda.a, whose objects are in DIR/linux-x64/obj/cuda. Makes, in
 # DIR/linux-x64/cuda/lib:
 #   libmcudahw.a   the GPU's run time alone: NVIDIA's driver is loaded by the C library's dlopen

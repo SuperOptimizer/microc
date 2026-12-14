@@ -1,8 +1,8 @@
 /* One CUDA run-time library that holds two: mcuda, which runs the kernels' PTX on the CPU (cuda/), and mcudahw,
-   which gives it to NVIDIA's driver (cuda/hw). mkcuda.sh puts both into libcudart.a for x86-64 Linux, every
+   which gives it to NVIDIA's driver (cuda/hw). cuda/mkcuda.sh puts both into libcudart.a for x86-64 Linux, every
    global name of the first with mcpu_ before it and of the second with mgpu_ (cuda/mux/symprefix.c), and makes
    of each public name (cuda*, cublas*, cu*, __mcuda_*) a few instructions that jump through a slot (stubs.S,
-   written by mkcuda.sh; first.S). The slots are filled at the first call of any of them, here:
+   written by cuda/mkcuda.sh; first.S). The slots are filled at the first call of any of them, here:
      the GPU's run time, when the driver (libcuda.so.1) can be loaded and finds a device;
      the CPU's otherwise.
    MCUDA_BACKEND=cpu or gpu in the environment decides instead (gpu: without a driver or a device every call

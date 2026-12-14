@@ -2239,7 +2239,7 @@ static void jit_leave(void) { pthread_mutex_unlock(&jit_mu); }
 /* A driver older than the PTX: one message naming the CUDA version needed, then stop (MCUDA_LOAD_SOFT=1: go on, the
    driver's errors follow). A 13.0-driver pod (11-29) gave 2198 JIT errors for mcc's .version 9.1 instead; lowering the
    version does not help, the fp4 block-scaled MMA (scale_vec::4X, ue8m0) needs 9.1. MCUDA_PTXVER=M.m: as a driver that
-   reads up to PTX M.m (tests/ptxcap.sh). */
+   reads up to PTX M.m (cuda/tests/ptxcap.sh). */
 static void job_check_version(Job *J)
 {
     static const struct {
@@ -3736,7 +3736,7 @@ static void spec_report(void)
    or mcuda's, as a precompile does); the launch after that loads it from there, which is quick. Without it a
    launch stood still for
    the compile, 0.1 to 20 s a kernel the first time a program ran. MCUDA_SPEC_SYNC=1: compiled in the launch, as
-   before (and what a program that wants its copies at once sets: tests/cuda/spec). */
+   before (and what a program that wants its copies at once sets: cuda/tests/cuda/spec). */
 #define SPEC_Q 256
 static struct {
     SpecSt *S;

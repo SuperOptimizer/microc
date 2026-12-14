@@ -67,10 +67,10 @@ gen(
 # mcuda for each flavour whose C library is built, NVIDIA-toolkit-shaped lib64, x86-64 Linux's mcudahw and mux
 gen(
     name = "cuda",
-    srcs = STAGE0 + [":x64", ":tools"] + glob(["cuda/**", "sass/**"]) + ["mkcuda.sh", "libc/src/f16.c"],
+    srcs = STAGE0 + [":x64", ":tools"] + glob(["cuda/**", "sass/**"]) + ["cuda/mkcuda.sh", "libc/src/f16.c"],
     out_dirs = ["stage0/cuda", "stage0/host/cuda", "stage0/host/obj/cuda", "stage0/linux/cuda", "stage0/linux/obj/cuda",
                 "stage0/linux-x64/cuda", "stage0/linux-x64/obj/cuda", "stage0/linux-x64/obj/cudahw"],
-    cmd = "build/stage0/bin/sh mkcuda.sh build/stage0/mcc build/stage0",
+    cmd = "build/stage0/bin/sh cuda/mkcuda.sh build/stage0/mcc build/stage0",
     env = FP,
 )
 

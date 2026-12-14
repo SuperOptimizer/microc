@@ -4,7 +4,7 @@
 # sanitizers and -DMCC_MOVE_TABLES (mcc.h: every table that grows moves each time something is added, so a pointer
 # into it held across the addition is a use after free that is seen wherever the tests go). Then `make TARGETS` there
 # (default: all x64 test test-x64 test-asan-rt, test-x64 with X64_SSH=local; the last is the CUDA run time on the
-# CPU built with the sanitizers too, tests/asanrt.sh): any complaint of a sanitizer ends that compilation
+# CPU built with the sanitizers too, cuda/tests/asanrt.sh): any complaint of a sanitizer ends that compilation
 # with an error, which the tests count as a failure. Not in `make test`: it takes several times as long.
 #   CC=cc   the system's compiler (gcc or clang with -fsanitize=address,undefined)
 #   ASAN_SURVEY=1   a complaint does not end the compilation (to see all of them in one run of a large build, say

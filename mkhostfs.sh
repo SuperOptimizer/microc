@@ -4,7 +4,7 @@
 # (for `docker import`, or the `FROM scratch` Dockerfile written beside it). Nothing of a distribution is in it.
 # MCC's directory must hold the tools (mkbox.sh: bin/, used here instead of the system's) and the x86-64
 # Linux C library (mklxlibc.sh MCC DIR x86_64). What it also holds goes in when it is there: the third-party
-# libraries (ARCH=x86_64 mkulibs.sh: linux-x64/ext), the CUDA headers and run time (mkcuda.sh: cuda/include,
+# libraries (ARCH=x86_64 mkulibs.sh: linux-x64/ext), the CUDA headers and run time (cuda/mkcuda.sh: cuda/include,
 # linux-x64/cuda/lib), ssh (mkssh.sh: linux-x64/ssh).
 #
 #   /usr/mcc, /usr/mbox          the compiler (make, lex, yacc, linker, binutils) and the shell + tools
@@ -227,7 +227,7 @@ if [ -d $D/cuda/include ]; then
     mkdir -p $R/usr/cuda
     cp -R $D/cuda/include $R/usr/cuda/include
 fi
-# the CUDA run time (mkcuda.sh), as the libcudart.a that a Makefile written for NVIDIA's toolkit links
+# the CUDA run time (cuda/mkcuda.sh), as the libcudart.a that a Makefile written for NVIDIA's toolkit links
 if [ -f $D/linux-x64/cuda/lib/libmcuda.a ]; then
     mkdir -p $R/usr/cuda/lib64
     cp $D/linux-x64/cuda/lib/libcudart.a $D/linux-x64/cuda/lib/libcublasLt.a $D/linux-x64/cuda/lib/libstdc++.a $R/usr/cuda/lib64/

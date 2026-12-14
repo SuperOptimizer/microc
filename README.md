@@ -687,7 +687,7 @@ PTX, which is kept as text inside the object file. No NVIDIA software is involve
 been given to NVIDIA's assembler or a real GPU: what runs it is our own, `cuda/`, **mcuda**, a replacement
 for `libcudart` and `libcublasLt` whose one device is the CPU, interpreting the PTX.
 
-    make cuda && make test-cuda              # mkcuda.sh: headers to DIR/cuda/include, libraries to DIR/cuda/lib64
+    make cuda && make test-cuda              # cuda/mkcuda.sh: headers to DIR/cuda/include, libraries to DIR/cuda/lib64
     mcc elf nvcc -O3 -c kernels.cu -o kernels.o      # the driver under nvcc's name: nvcc's own options are accepted
     mcc elf gcc main.o kernels.o -L DIR/cuda/lib64 -lcudart -lcublasLt -lstdc++ -lm -lpthread
     mcc --hosted -isystem DIR/cuda/include -include DIR/cuda/include/mcuda_device.h k.cu DIR/host/cuda/lib/libmcuda.a   # on the Mac
@@ -727,7 +727,7 @@ A product and the sum it feeds become one `fma` (nvcc's `-fmad`, on unless `-fma
 real GPU was found to follow (NVIDIA's PTX compiler fuses too, so its PTX does not tell): a product is
 fused when every use of it is an addition or subtraction in its own block, straight or negated; of two
 products in one sum, the one LLVM's reassociation ranks lower; and a sum of floats made in double and
-narrowed at once is a float sum. `tests/cuda/fmad.cu` has 36 shapes of this, bit for bit as the GPU has
+narrowed at once is a float sum. `cuda/tests/cuda/fmad.cu` has 36 shapes of this, bit for bit as the GPU has
 them. A product and its sum in different blocks (nvcc first turns small branches into selects) are not fused.
 
 **The run time** (`cuda/`, strict C89 like the rest): `ptxparse.c` reads PTX into a compact code,
@@ -744,20 +744,20 @@ cuts differs between its generations, so portable programs cannot depend on thos
 `MCUDA_MMA_HW=1` in the environment (or `mc_mma_hw(1)` of `cuda/mc.h`) the engine makes them bit for bit as
 an sm_120 device does, in every floating-point shape: f16, bf16 and tf32 operands, f32 and f16 sums, e4m3,
 e5m2, and the block-scaled kinds (mxf8f6f4 with e4m3, e5m2, e2m3, e3m2 and e2m1 elements, mxf4, mxf4nvf4).
-`tests/cuda/mmahw.py` states the model, `tests/cuda/hw/mma.txt` holds the 18688 words of the device it
+`cuda/tests/cuda/mmahw.py` states the model, `cuda/tests/cuda/hw/mma.txt` holds the 18688 words of the device it
 was found from, and `h_mma.ptx` runs them all. It costs time: a loop that is all m16n8k16 of f16 runs 2.2
 times as long (the other shapes, rare in practice, go through C and are slower still). Without the switch
 only what costs nothing is the hardware's: a NaN is 0x7fffffff and a zero sum is +0. Sums with an infinity
 or a NaN among the terms are the same in both modes. (`MCUDA_MMA=0` is something else: it turns off the
 assembly routines for these sums, for testing.)
 
-**Tests.** `tests/cuda.sh DIR`: PTX files run by the engine against expected output (`g_*.ptx` were
-generated from reference semantics by `tests/cuda/gen.py`), the run time's C interface, a whole CUDA
+**Tests.** `cuda/tests/cuda.sh DIR`: PTX files run by the engine against expected output (`g_*.ptx` were
+generated from reference semantics by `cuda/tests/cuda/gen.py`), the run time's C interface, a whole CUDA
 program, and `diff.cu`, in which the same functions (integer and floating arithmetic of every width,
 conversions, NaNs, halves, control flow, structures, arrays, bit operations) run as device code and as host
 code and must agree, with warp operations and atomics checked against their definitions; on the Mac and in
 a Linux guest.
-The programs that are plain CUDA have their expected output from hardware: `tests/cuda/gpu.sh` builds them
+The programs that are plain CUDA have their expected output from hardware: `cuda/tests/cuda/gpu.sh` builds them
 with NVIDIA's nvcc on a machine with a GPU (`CUDA_SSH="ssh ..."`) and compares, or with `UPDATE=1` writes
 the `.exp` files; mcc's build of the same source on mcuda must then print the same. Each is small and aimed
 at one thing programs need: `fmad` (fusing), `tc` (tensor cores as inline PTX: `mma` of fp16, bf16, tf32 and
@@ -783,7 +783,7 @@ the GNU library's sequence, which tests with fixed seeds depend on.
 
 ### On the GPU of a Mac
 
-On macOS the run time uses the Mac's own GPU through Metal (`cuda/metal.c`, `cuda/msl.c`; `mkcuda.sh` builds the
+On macOS the run time uses the Mac's own GPU through Metal (`cuda/metal.c`, `cuda/msl.c`; `cuda/mkcuda.sh` builds the
 host library with `-DMC_METAL`). It is not a second run time: the same `libmcuda.a`, in which
 
 - device memory comes from one arena that Metal sees without a copy (`cudaMalloc`, `cudaMallocManaged`, module
@@ -817,12 +817,12 @@ The Neural Engine is not used: it runs whole networks that Core ML has compiled,
     MCUDA_METAL_STRUCT=0      every function with the switch in a loop
     MCUDA_BLAS=exact|accelerate|mps, MCUDA_MPS_MIN=n   which library multiplies, and from how many multiplications the GPU
 
-On an M4 (`LINUX=0 sh tests/cuda.sh build/stage0`: 87 of 90, the three that fail fail on the CPU of a Mac too:
+On an M4 (`LINUX=0 sh cuda/tests/cuda.sh build/stage0`: 87 of 90, the three that fail fail on the CPU of a Mac too:
 `h16rt`, `lfacts`, `lfbad`): a 256^3 stencil kernel 2.6 to 2.9 ms a launch (at 128^3 the CPU engine took 496 ms a launch, the GPU 2.7); a
 launch that does next to nothing 0.04 ms; `cublasLtMatmul` of halves 1.5 to 2.7 TFLOP/s on products of a ViT's
 size; `bench/gpu/vitblock.cu`, one ViT block of 1024 tokens, 768 wide, 12 heads, 12.5 ms (the CPU engine at a
 sixteenth of the size: 963 ms against 2.8). `make tools` does not build on macOS yet (mbox and desk want headers
-Darwin's C library lacks): `sh libc/mkhostlibc.sh`, `sh mkcuda.sh` and the tests are run directly.
+Darwin's C library lacks): `sh libc/mkhostlibc.sh`, `sh cuda/mkcuda.sh` and the tests are run directly.
 
 ### On a real GPU
 
@@ -856,7 +856,7 @@ is byte for byte that of the nvcc build, and with the input built on the host (`
 losses of the first training steps. Where it is not identical: the choice of which of two products a sum is
 fused with follows nvcc in the cases the tests cover, not in all (one voxel in 4096 of an augmentation
 kernel differs by one unit of a half float), and the device's mathematical functions are mcc's own, not
-NVIDIA's. `tests/cuda/gpumcc.sh` runs the tests of `tests/cuda` this way.
+NVIDIA's. `cuda/tests/cuda/gpumcc.sh` runs the tests of `cuda/tests/cuda` this way.
 
 **Speed of device code.** What a kernel costs on the GPU is decided by how many registers each thread needs
 and how much of its state stays in memory, so device code is treated differently from host code:
@@ -867,23 +867,23 @@ and how much of its state stays in memory, so device code is treated differently
   (at most 32 times, and 600 instructions as measured by reading the body once into blocks that are never
   run), as nvcc does; a loop that starts at `threadIdx` is unrolled as guarded copies whether or not the pragma stands before it (with the
   pragma it used to stay a loop, silently: ultra's `mm_k`), and device code is told when a `#pragma unroll` leaves a loop
-  (`tests/cuda/tidunroll.cu`);
+  (`cuda/tests/cuda/tidunroll.cu`);
 - the launch facts of a `[[mcc::static]]` kernel's instance (what the front end finds to be the same number at
   every launch of it: grid x y z, block x y z, shared bytes) are used by the PTX back end: `gridDim` / `blockDim`
   members that are facts are those numbers before the kernel is optimised (a division by `blockDim.x` is a shift),
   `threadIdx` / `blockIdx` are known to be below them, `.maxntid` is the block when all three are facts, and the
-  entry carries the line `// mcuda-facts MASK: grid X Y Z block X Y Z shared N` (`tests/cuda/lfacts.cu`;
+  entry carries the line `// mcuda-facts MASK: grid X Y Z block X Y Z shared N` (`cuda/tests/cuda/lfacts.cu`;
   `MCC_NOLAUNCHFACTS`: off). Both run times read that line (`cuda/facts.h`) and stop the program at a launch that
-  differs, naming the kernel and the numbers (`tests/cuda/lfbad.cu`: a row read twice at the launch with two answers);
+  differs, naming the kernel and the numbers (`cuda/tests/cuda/lfbad.cu`: a row read twice at the launch with two answers);
 - `__restrict__` on the pointer parameters of kernels and device functions is honoured as on the x86-64 host (the
   optimiser's object roots, `alias_prepare` in `src/opt.c`): a store through another pointer does not make what
-  was read or written through a restrict parameter be read again (`tests/cuda/restrict.cu`; `MCC_NODEVRESTRICT`:
+  was read or written through a restrict parameter be read again (`cuda/tests/cuda/restrict.cu`; `MCC_NODEVRESTRICT`:
   off). On ultra's kernels as they stand it changes next to nothing (conv.cu: 10 instructions of 46,867);
 - `__builtin_assume(e)` is accepted (host C, C++ and device code; `e` is not evaluated, and nothing is concluded
   from it yet), and `__builtin_trap()` in device code is the PTX instruction `trap` (it was a call of `abort`,
   which no device code defines). A trap ends the kernel and with it the context: on a card the launch and every
   later call return error 719 and nothing on the device can be read afterwards, so it is no way to report
-  anything (`tests/cuda/assume.cu`, `tests/cuda/trap.cu`);
+  anything (`cuda/tests/cuda/assume.cu`, `cuda/tests/cuda/trap.cu`);
 - local arrays and structures that are only read and written at constant places are split into one local
   per place (`opt_split` in `src/opt_ssa.c`), which the ordinary promotion then turns into values; a place
   read as a float and written as an integer is converted with a move between register classes (`OP_BITCAST`);
@@ -949,18 +949,18 @@ and how much of its state stays in memory, so device code is treated differently
   memory is 32 bits, so the sum need not be known not to wrap), and the constant then goes out through the shifts, products and
   sums after it. ultra's `mm_k` (fp16 products of its optimiser): the stretch of 32 products 125 -> 100 instructions as ptxas
   makes them, 121 -> 97 as our own assembler does; nvcc's text gives 92; and a shift inside the index meets the one for the
-  element's size (an index times 8 of 2-byte elements: one shift by 4) (`MCC_NOSHIDX`; `tests/cuda/shidx.cu`);
+  element's size (an index times 8 of 2-byte elements: one shift by 4) (`MCC_NOSHIDX`; `cuda/tests/cuda/shidx.cu`);
 - a 16-bit float that is only widened and narrowed again is its bits as they were (`MCC_NOH16`);
 - a loop from threadIdx that the threads run unequally often (`for (e = threadIdx.x; e < 4096; e += 288)` under
   launch_bounds(288): 14 or 15 times) is a loop of 4 or 8 copies taken while a whole round is left, then a guarded copy
   for the threads that have one more, so the copies' loads are in flight together (nwc's weight-gradient staging,
-  RTX 5080 laptop: 1.40 -> 1.30 ms; `tests/cuda/tidpu.cu`; `MCC_NOTIDPU`: off). An early move on a loop's way back no
+  RTX 5080 laptop: 1.40 -> 1.30 ms; `cuda/tests/cuda/tidpu.cu`; `MCC_NOTIDPU`: off). An early move on a loop's way back no
   longer changes a register that a sum made again past the loop's exit reads (`moves_early`);
 - the ranges of the PTX back end (`range_fold`) cover 64-bit values too (a tile counted in `int64_t` and taken apart
   with / and %), remainders by a constant (0 .. c - 1), `x - (x & -2^k)`, multiples of 2^k, a counter whose way back
   is `e + K < N`, and threadIdx below launch_bounds; a comparison they decide is its result and its branch goes one
   way (`opt_dev_cleanup`). nwc's staging tests coordinates that are always inside the tensor: its weight gradient
-  1.30 -> 1.21 ms, nvcc's build 1.24 (`tests/cuda/rangecmp.cu`; `MCC_NORANGECMP`, `MCC_NORANGE64`, `MCC_NORANGE2`: off);
+  1.30 -> 1.21 ms, nvcc's build 1.24 (`cuda/tests/cuda/rangecmp.cu`; `MCC_NORANGECMP`, `MCC_NORANGE64`, `MCC_NORANGE2`: off);
 - `MCC_LICMPHI=N` (an experiment, off by default): loops whose head carries at most N values have their 64-bit values and
   divisions computed before them (`MCC_LICMCOST=0`: every pure value); at 16 one of ufsm's kernels was 31 % slower and none faster;
 
@@ -1170,7 +1170,7 @@ linked with `-lcudart` and its kernel run, and mcc building itself to the bytes 
 that need no GPU are built there by ufsm's own Makefile and run (`tests/hostfs/ufsm.sh`).
 
 mcuda on x86-64 (`make x64 cuda` builds it into `DIR/linux-x64/cuda`; `make test-x64-cuda` runs the tests of
-`tests/cuda.sh` on the x86-64 machine) is the interpreter alone: what is assembly on arm64 is C over the C
+`cuda/tests/cuda.sh` on the x86-64 machine) is the interpreter alone: what is assembly on arm64 is C over the C
 library there (`cuda/fp_c.c`), the sums of `mma` are the plain C ones, and there is no translator to machine
 code, so kernels run slowly.
 
@@ -1244,7 +1244,7 @@ names through `dlopen`, a kernel on the GPU and the same program on the CPU, the
 with `UFSM_GPU_TESTS` tests of ufsm. On two RTX 3090 (drivers 615.71 and 620.70, under bubblewrap) all 65 checks pass
 (with ufsm's and ssh's), and again under Docker (below);
 ufsm's `test_nn` takes 5 s on the GPU (498 s on the CPU's run time). `GPU=1 make test-x64-cuda` runs the
-programs of `tests/cuda` on the GPU: 41 pass; `mx` (for sm_120a) and `ldg` (it reads a `uint2` at an address
+programs of `cuda/tests/cuda` on the GPU: 41 pass; `mx` (for sm_120a) and `ldg` (it reads a `uint2` at an address
 that is a multiple of 4 but not of 8, which `ld.global.nc.v2.u32` does not take on a real device) are left out.
 
 ### ssh

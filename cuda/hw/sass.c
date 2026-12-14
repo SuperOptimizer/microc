@@ -8,7 +8,7 @@
 #include <stdio.h>
 
 /* what a cubin in the cache was made by: the sources of our assembler (MCUDA_SASS_STAMP, a checksum of sass/ and
-   cuda/hw/ that mkcuda.sh / mkmux.sh pass), else the build's time - which mcc fixes at Jan 1 1970: a cache would then
+   cuda/hw/ that cuda/mkcuda.sh / mkmux.sh pass), else the build's time - which mcc fixes at Jan 1 1970: a cache would then
    hand back cubins of an older assembler */
 #define SX_STR2(x) #x
 #define SX_STR(x) SX_STR2(x)

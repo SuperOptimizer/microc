@@ -575,8 +575,8 @@ static int mma_scalar(void)
 #endif
 }
 
-/* MCUDA_MMA_HW=1: the sums of a floating-point mma as the hardware makes them (seen on sm_120; tests/cuda/
-   mmahw.py has the model and tests/cuda/hw/mma.txt the device's words it was found from). The default adds
+/* MCUDA_MMA_HW=1: the sums of a floating-point mma as the hardware makes them (seen on sm_120; cuda/tests/cuda/
+   mmahw.py has the model and cuda/tests/cuda/hw/mma.txt the device's words it was found from). The default adds
    in double precision and rounds once, which is closer to the true sum; the hardware cuts, and how it cuts
    is not the same on every generation of it. All the kinds that are not of integers are covered; a sum that
    has an infinity or a NaN among its terms is made as without the switch. */

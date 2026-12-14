@@ -95,19 +95,49 @@ static int open_driver(void)
         }
     }
     {
-        /* MCUDA_DRIVER=nvrm: NVIDIA's kernel driver directly (nv.c), our own code for the kernels */
+        /* The driver: nvrm (NVIDIA's kernel driver directly, nv.c; our own code for the kernels) by default, libcuda
+           (NVIDIA's user-space driver) as the fallback. MCUDA_DRIVER=nvrm|libcuda chooses; without it, the first word of
+           $MCUDA_DRIVER_FILE (default ~/.config/mcuda/driver), where a machine whose GPUs are shared keeps "libcuda"
+           (nvrm has run alone on its GPU, or beside processes of its own); else nvrm where it knows the kernel driver,
+           libcuda where it does not or cannot open the GPU */
         const char *drv = getenv("MCUDA_DRIVER");
-        int nvrm_driver_ok(char *, int);
-        char nw[200];
+        int nvrm_driver_ok(char *, int), dflt = 0;
+        char nw[200], conf[32] = "";
+        if (!drv || !drv[0]) {
+            const char *f = getenv("MCUDA_DRIVER_FILE"), *home = getenv("HOME");
+            char path[600];
+            FILE *cf;
+            if (!f && home && strlen(home) < 500)
+                snprintf(path, sizeof path, "%s/.config/mcuda/driver", home), f = path;
+            if (f && (cf = fopen(f, "r"))) {
+                if (fscanf(cf, "%31s", conf) != 1)
+                    conf[0] = 0;
+                fclose(cf);
+            }
+            drv = conf[0] ? conf : "nvrm";
+            dflt = !conf[0];
+            if (dflt && !nvrm_driver_ok(nw, sizeof nw))
+                drv = "libcuda"; /* (not asked for: quietly) */
+        }
         if (drv && !strcmp(drv, "nvrm") && !nvrm_driver_ok(nw, sizeof nw)) {
             /* a kernel driver whose RM interface nvrm does not know (nvrm/nvrm.c: 580 to 621): libcuda, said once */
             fprintf(stderr, "mcuda: MCUDA_DRIVER=nvrm: %s; libcuda instead (NVRM_ANY_DRIVER=1: nvrm anyway)\n", nw);
             setenv("MCUDA_DRIVER", "libcuda", 1);
         } else if (drv && !strcmp(drv, "nvrm")) {
             int hw_nvrm_fill(struct HwDriver *);
+            const int had_sass = getenv("MCUDA_SASS") != 0;
             setenv("MCUDA_SASS", "own", 0);
-            if (hw_nvrm_fill(&hw))
-                return 100;
+            if (hw_nvrm_fill(&hw)) {
+                if (!dflt)
+                    return 100;
+                /* (the default, not asked for: the GPU would not open under nvrm - libcuda, said once) */
+                fprintf(stderr, "mcuda: nvrm cannot open the GPU; libcuda instead (MCUDA_DRIVER=nvrm: nvrm or nothing)\n");
+                setenv("MCUDA_DRIVER", "libcuda", 1);
+                if (!had_sass)
+                    unsetenv("MCUDA_SASS");
+                memset(&hw, 0, sizeof hw);
+                goto libcuda;
+            }
             hw.lib = 0;
             goto opened;
         } else if (drv && drv[0] && strcmp(drv, "libcuda")) {
@@ -115,6 +145,7 @@ static int open_driver(void)
             return 35;
         }
     }
+libcuda:
     /* The driver's own cache of compiled programs holds the kernels that are loaded whole (mod.c, job_whole: most):
        beside mcuda's where MCUDA_CACHE names one, and as large as the driver lets it be (its 1 GiB is less than
        ufsm's kernels take; what does not fit is compiled again by every process). The user's own settings stay. */

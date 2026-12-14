@@ -1157,7 +1157,14 @@ static int cap(int g) { return g > GAP_ANY ? GAP_ANY : g; }
 static int any_gap(int key)
 {
     int g = key >= 0 && ss_tab_keys[key].pure ? ss_tab_keys[key].full + 2 : GAP_ANY;
-    if (key >= 0 && kmma[key]) return kmax[key] + 2; /* (the largest gap seen: often a distance, never too little) */
+    /* (a matrix product: the largest gap seen, often a distance, never too little - but no more than 30: of the
+       table's 300 pairs of a product and an arithmetic reader of its result ptxas never left less than 26 (IMMA)
+       or 28 (every HMMA / QMMA / OMMA kind with an F32 result); the largest, 42 to 76, had nwc's attention
+       backward stall 15 three and four times running after each fp8 product whose result a FADD.FTZ read.
+       SASS_SCHED_MMALAT=n: n; 0: the largest, as before) */
+    static int ml = -1;
+    if (ml < 0) ml = getenv("SASS_SCHED_MMALAT") ? atoi(getenv("SASS_SCHED_MMALAT")) : 30;
+    if (key >= 0 && kmma[key]) return ml > 0 && kmax[key] + 2 > ml ? ml : kmax[key] + 2;
     return g > GAP_ANY ? GAP_ANY : g;
 }
 
@@ -1724,6 +1731,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
        looked into; BSSY and the forward BRA are below. */
     const char *ctlstall = getenv("SASS_SCHED_CTL") ? getenv("SASS_SCHED_CTL") : "BRA,BSYNC,WARPSYNC,ENDCOLLECTIVE";
     int mmaanti = getenv("SASS_SCHED_MMAANTI") ? atoi(getenv("SASS_SCHED_MMAANTI")) : 8;
+    const int mmaany = !getenv("SASS_SCHED_MMAANYGAP") || atoi(getenv("SASS_SCHED_MMAANYGAP"));
     int mmaldanti = getenv("SASS_SCHED_MMALDANTI") ? atoi(getenv("SASS_SCHED_MMALDANTI")) : 1;
     int sjoin = getenv("SASS_SCHED_NOJOIN") ? 0 : getenv("SASS_SCHED_JOIN") ? atoi(getenv("SASS_SCHED_JOIN")) : 2; /* (see below) */
     int shb = getenv("SASS_SCHED_NOSHB") == 0, shw = -1, shr = -1; /* (the barriers the loads from shared memory share) */
@@ -2037,7 +2045,12 @@ int ss_schedule(struct sp_func *f, long *nstalled)
                         g = 6; /* (a comparison that ANDs in the predicate another one made: ptxas has ISETP read SEL's
                                   predicate at 5; any_gap is the branch's 13 and 2, and a chain of four bounds checks of
                                   nwc's weight gradient kernel had 15 cycles between each two) */
-                    g = g >= 0 ? g : (isp && !ismma) || nobar || kmma[q->key[i] < 0 ? ss_tab_nkeys : q->key[i]] ? any_gap(q->key[i]) : GAP_ANY;
+                    /* (and a matrix product's operand from counted arithmetic: the producer's full latency and 2, as
+                       for arithmetic - of the table's 1,055 such pairs ptxas left the gap less the producer's full
+                       latency at a median of -3 to 2 by operand; 15 here had nwc's attention backward wait 15 cycles
+                       before each product whose B half or scale a MOV or LEA had just made, and its accumulators'
+                       CS2R. SASS_SCHED_MMAANYGAP=0: 15, as before) */
+                    g = g >= 0 ? g : (isp && (!ismma || mmaany)) || nobar || kmma[q->key[i] < 0 ? ss_tab_nkeys : q->key[i]] ? any_gap(q->key[i]) : GAP_ANY;
                     want(&c, q->t[i], q->key[i] >= 0 && kmma[q->key[i]] ? g : cap(g), q->ix[i]);
                 }
             }

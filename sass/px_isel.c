@@ -10009,6 +10009,10 @@ static void cl_addr(struct px_mfunc *o)
            end writes "add.s64 %rd116, %rd115, 55296" for each of the four weight fragments of nwc's conv
            forward kernel and its 27 taps, 192 IADD.64 where ptxas has [R+0xd800]. PX_NOCADDRG) */
         glb = br && (!strncmp(mi->text, "LDG.", 4) || !strncmp(mi->text, "STG.", 4)) && !strncmp(br + 3, ".64", 3) && !getenv("PX_NOCADDRG");
+        /* (and REDG / ATOMG's: nwc's attention backward adds its dq rows with "add.s64 %rd, %rd, 32; red.global.add.u64
+           [%rd]", 28 of them a tile each an IADD.64 that the reduction waited 12 cycles for, where ptxas has
+           [R20.64+0xc0]. PX_NOCADDRR) */
+        glb |= br && (!strncmp(mi->text, "REDG.", 5) || !strncmp(mi->text, "ATOMG.", 6)) && !strncmp(br + 3, ".64", 3) && !getenv("PX_NOCADDRR");
         /* (and LDSM's: nwc's attention backward kernel added 0x7000, 0x7700, ... to one base for each matrix load,
            179 million IADD more than ptxas's [R+0x7000] in a winding train step's 36 launches. PX_NOCADDRSM) */
         if (br && (ldc || glb || !strncmp(mi->text, "LDS", 3) || !strncmp(mi->text, "STS", 3) || (!strncmp(mi->text, "LDGSTS", 6) && !getenv("PX_NOCADDRGS"))) &&

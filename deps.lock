@@ -1,7 +1,7 @@
 # microc's split-out dependencies, vendored at pinned revisions (mkdeps.sh; the format is microbuild's). One row per dep:
 #   name  url  sha  path      (sorted by name; the tree at path is exactly git archive of url at sha)
 microcuda https://github.com/SuperOptimizer/microcuda 0e397394d5c1685079c5d42ad48bc158b066c81f cuda
-microlibc https://github.com/SuperOptimizer/microlibc 0a2ee10852483ad38159cb7f8f90fee6ee11f40b libc
+microlibc https://github.com/SuperOptimizer/microlibc 973b95b3df57fa16cefa2aa432d9c08b356326ed libc
 microrootfs https://github.com/SuperOptimizer/microrootfs 5831a233b00cf406edcf8b6b7ee4ec334c97e84e rootfs
 nvrm https://github.com/SuperOptimizer/nvrm f6b2674571b8f009d76bdf08c983cea92968b413 nvrm
-sassy https://github.com/SuperOptimizer/sassy 04bada2732d0f7d09a110ebcfa5a9c59fcbdd34d sass
+sassy https://github.com/SuperOptimizer/sassy f5faed8f453c024ae5eaf6a7a967568a06b6b18b sass

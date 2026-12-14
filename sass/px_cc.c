@@ -1018,6 +1018,7 @@ int px_compile(const struct px_module *m, const struct px_func *f, struct px_cod
 {
     int r;
     px_isel_forget(); /* (f can stand where the last function compiled stood) */
+    px_ra_memo_reset();
     r = px_compileK(m, f, out, err);
     if (perf_remark_on()) {
         if (r)

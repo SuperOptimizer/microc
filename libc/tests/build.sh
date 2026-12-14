@@ -4,7 +4,7 @@
 #   mklibc.sh       arm64 macOS (cross-built on any machine)
 #   mklxlibc.sh     aarch64 Linux, and x86-64 Linux (libc.a, libc.so and the loader)
 # then, on an x86-64 Linux, tests/hello.c linked against it (static, and dynamic with the library's own loader) and
-# run: it must print tests/hello.expect.
+# run: it must print tests/hello.expect; and tests/envthreads.c (getenv in threads while one changes the environment).
 MCC=${1:-$(command -v mcc)}
 [ -x "$MCC" ] || { echo "tests/build.sh: no mcc (give its path, or put mcc on PATH)"; exit 1; }
 cd "$(dirname "$0")/.." || exit 1
@@ -23,6 +23,9 @@ if [ $fail = 0 ] && [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ]; the
         if $T/mcc --target=x86_64-linux-gnu -mno-glibc $how -o $T/hello tests/hello.c > $T/log 2>&1 && $T/hello > $T/out 2>&1 &&
            cmp -s $T/out tests/hello.expect; then echo "ok: hello ${how:-dynamic}"
         else echo "FAIL: hello ${how:-dynamic}"; cat $T/log $T/out | head -5; fail=1; fi
+        if $T/mcc --target=x86_64-linux-gnu -mno-glibc $how -o $T/envt tests/envthreads.c -lpthread > $T/log 2>&1 && $T/envt > $T/out 2>&1 &&
+           grep -q '^envthreads: ok$' $T/out; then echo "ok: envthreads ${how:-dynamic}"
+        else echo "FAIL: envthreads ${how:-dynamic}"; cat $T/log $T/out | head -5; fail=1; fi
     done
 fi
 [ $fail = 0 ] && echo "build: ok"

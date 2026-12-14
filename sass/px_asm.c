@@ -154,6 +154,9 @@ static int rd_fp(const char *t, int kind, sass_u64 *v)
 }
 
 static int go(struct st *s, const struct seg *q, const char *t);
+/* (set where a field relative to the instruction's address was read: what px_asm0 made then depends on pc - px_asm's
+   cache keeps the others for any address) */
+static int px_asm_relseen;
 
 /* field idx takes value v (checked against what is known of it), and matching goes on */
 static int with(struct st *s, int idx, sass_u64 v, const struct seg *q, const char *t)
@@ -275,6 +278,7 @@ static int field(struct st *s, int idx, int raw, const struct seg *q, const char
     case SASS_K_REL: {
         int neg = t[0] == '-';
         sass_u64 d;
+        px_asm_relseen = 1;
         if (!(n = rd_hex(t + neg, &v)))
             return 0;
         if (neg)
@@ -746,6 +750,7 @@ static struct ac {
     sass_u64 pc;
     char line[AC_LINE];
     int ok;            /* 0 empty, 1 assembled, 2 refused */
+    int anypc;         /* no field relative to pc was read: the same at any pc */
     const char *err;   /* refused: the error (errbuf: msg) */
     char *msg;
     struct sass_insn in;
@@ -756,16 +761,33 @@ int px_asm(const char *line, sass_u64 pc, struct sass_insn *out, const char **er
     size_t n = strlen(line);
     unsigned long h = 1469598103u;
     const unsigned char *p;
-    struct ac *e;
+    struct ac *e, *e0;
     int r;
     if (n >= AC_LINE || (!ac && !(ac = (struct ac *)calloc(AC_N, sizeof *ac))))
         return px_asm0(line, pc, out, err);
     for (p = (const unsigned char *)line; *p; p++)
         h = (h ^ *p) * 1099511628211u;
+    {
+        /* (first the slot of what read no address-relative field: the same at any address - the most; a line at
+           many addresses was assembled again at each, a tenth of px_asm0's work) */
+        unsigned long h0 = h ^ h >> 29;
+        e = &ac[h0 & (AC_N - 1)];
+        if (e->ok && e->anypc && e->tab == sass_classes && !strcmp(e->line, line)) {
+            if (e->ok == 1) {
+                *out = e->in;
+                return 1;
+            }
+            if (e->err == errbuf)
+                strcpy(errbuf, e->msg);
+            *err = e->err;
+            return 0;
+        }
+        e0 = e;
+    }
     h ^= (unsigned long)pc * 0x9e3779b97f4a7c15UL;
     h ^= h >> 29;
     e = &ac[h & (AC_N - 1)];
-    if (e->ok && e->tab == sass_classes && e->pc == pc && !strcmp(e->line, line)) {
+    if (e->ok && !e->anypc && e->tab == sass_classes && e->pc == pc && !strcmp(e->line, line)) {
         if (e->ok == 1) {
             *out = e->in;
             return 1;
@@ -775,7 +797,10 @@ int px_asm(const char *line, sass_u64 pc, struct sass_insn *out, const char **er
         *err = e->err;
         return 0;
     }
+    px_asm_relseen = 0;
     r = px_asm0(line, pc, out, err);
+    if (!px_asm_relseen)
+        e = e0;
     free(e->msg);
     e->msg = 0;
     e->ok = 0;
@@ -783,6 +808,7 @@ int px_asm(const char *line, sass_u64 pc, struct sass_insn *out, const char **er
         return r;
     e->tab = sass_classes;
     e->pc = pc;
+    e->anypc = !px_asm_relseen;
     memcpy(e->line, line, n + 1);
     if (r) {
         e->ok = 1;

@@ -164,7 +164,14 @@ int daemon(int nochdir, int noclose)
 
 /* ---- environment ---- */
 
+/* The environment changes under __env_lock and is read without it (getenv, stdlib.c): nothing a reader may be walking
+   is freed or moved. An entry is replaced by one store; one is added in the room own_env keeps past its end (the slot
+   after made the end first); otherwise a new array is made and published by one store, and the one before kept (a
+   reader may be in it: setenv and unsetenv are rare, the arrays small). */
 static char **own_env; /* the array, once this library has had to make its own */
+static int own_cap;    /* its room, in entries, the end's 0 counted */
+
+#define ENV_SET(p, v) __atomic_store_n((p), (v), __ATOMIC_RELEASE)
 
 static int env_find(const char *name, size_t n)
 {
@@ -177,32 +184,42 @@ static int env_find(const char *name, size_t n)
     return -1;
 }
 
+/* a new array of room cap with the count entries of environ but entry skip (-1: none), published */
+static int env_new(int count, int cap, int skip)
+{
+    char **e = (char **)malloc((size_t)cap * sizeof(char *));
+    int i, k = 0;
+    if (!e)
+        return -1;
+    for (i = 0; i < count; i++)
+        if (i != skip)
+            e[k++] = environ[i];
+    for (i = k; i < cap; i++)
+        e[i] = 0;
+    own_env = e, own_cap = cap;
+    ENV_SET(&environ, e);
+    return k;
+}
+
 static int env_put(char *s, size_t n, int overwrite)
 {
     int i, count = 0;
-    char **e;
     LOCK(__env_lock);
     i = env_find(s, n);
     if (i >= 0) {
         if (overwrite)
-            environ[i] = s;
+            ENV_SET(&environ[i], s);
         UNLOCK(__env_lock);
         return 0;
     }
     while (environ && environ[count])
         count++;
-    e = (char **)malloc(((size_t)count + 2) * sizeof(char *));
-    if (!e) {
+    if (!(environ == own_env && count + 2 <= own_cap) && env_new(count, (count + 2) * 2 > 16 ? (count + 2) * 2 : 16, -1) < 0) {
         UNLOCK(__env_lock);
         return -1;
     }
-    if (count)
-        memcpy(e, environ, (size_t)count * sizeof(char *));
-    e[count] = s;
-    e[count + 1] = 0;
-    if (environ == own_env)
-        free(own_env);
-    environ = own_env = e;
+    environ[count + 1] = 0; /* (already: own_env's room is zeros) */
+    ENV_SET(&environ[count], s);
     UNLOCK(__env_lock);
     return 0;
 }
@@ -237,11 +254,20 @@ int setenv(const char *name, const char *value, int overwrite)
 int unsetenv(const char *name)
 {
     size_t n = strlen(name);
-    int i;
+    int i, count;
+    if (!n || strchr(name, '=')) {
+        errno = EINVAL;
+        return -1;
+    }
     LOCK(__env_lock);
-    while ((i = env_find(name, n)) >= 0)
-        for (; environ[i]; i++)
-            environ[i] = environ[i + 1];
+    while ((i = env_find(name, n)) >= 0) {
+        for (count = i; environ[count]; count++)
+            ;
+        if (env_new(count, count + 1, i) < 0) {
+            UNLOCK(__env_lock);
+            return -1;
+        }
+    }
     UNLOCK(__env_lock);
     return 0;
 }
@@ -249,8 +275,10 @@ int unsetenv(const char *name)
 int clearenv(void)
 {
     static char *none[1];
-    environ = none;
+    LOCK(__env_lock);
     none[0] = 0;
+    ENV_SET(&environ, none);
+    UNLOCK(__env_lock);
     return 0;
 }
 

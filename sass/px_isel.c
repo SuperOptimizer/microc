@@ -5007,8 +5007,9 @@ static int plain(const struct px_minsn *mi)
     }
     if (byl[m[0] - 'A'][n] < 0)
         return 0;
-    for (p = mi->text; *p; p++)
-        if (*p == '%' || *p == '[' || (*p == 'U' && p[1] == 'R' && p[2] >= '0' && p[2] <= '9'))
+    /* (strpbrk, not a loop of three tests on every character) */
+    for (p = mi->text; (p = strpbrk(p, "%[U")) != 0; p++)
+        if (*p != 'U' || (p[1] == 'R' && p[2] >= '0' && p[2] <= '9'))
             return 0;
     if (!plain_wide && (strstr(m, "WIDE") || (strstr(m, "64") && strncmp(m, "SHF.", 4))))
         return 0;
@@ -6906,7 +6907,8 @@ static int cl_lsched(struct px_mfunc *o, const struct cl *c, int a, int b, const
     int *rd = 0, nrd = 0, caprd = 0, *rdh = (int *)malloc((size_t)(nu + 1) * sizeof(int)), *mem = (int *)malloc((size_t)(n + 1) * sizeof(int)), nmem = 0;
     int *acc, *acs, *ust, nacc = 0, *pst, *pls, *cone, *pfr, nld = 0, ild = 0, tgt = -1, *stk, rsoft, lsk = getenv("PX_LS_K") ? atoi(getenv("PX_LS_K")) : 8, lsrc = !getenv("PX_LS_HGT");
     unsigned char *done = (unsigned char *)calloc((size_t)n + 1, 1), *isp = (unsigned char *)calloc((size_t)nu + 1, 1);
-    unsigned char *a0v = (unsigned char *)malloc((size_t)nu + 1);
+    unsigned char *a0v = (unsigned char *)malloc((size_t)nu + 1), *dcv = (unsigned char *)calloc((size_t)n + 1, 1);
+    int *dcr = (int *)malloc(((size_t)n + 1) * 2 * sizeof(int)), *dcp = dcr + n + 1;
     int *a0s = (int *)calloc((size_t)nu + 1, sizeof(int)), lstrace = getenv("PX_LSTRACE") != 0;
     int v;
     for (v = 0; v < o->nv; v++)
@@ -7104,6 +7106,12 @@ static int cl_lsched(struct px_mfunc *o, const struct cl *c, int a, int b, const
             i = rdy[ri];
             if (done[i] || npred[i])
                 continue;
+            /* (what placing i opens, dr and dp, kept until a unit of i changes: only placing an instruction that names one
+               of its units does - ls_alive reads that unit's accesses, its ust and their done alone) */
+            if (dcv[i]) {
+                dr = dcr[i], dp = dcp[i];
+                goto have_d;
+            }
             for (x = 0; x < ru[a + i].n; x++) {
                 int u = ru[a + i].u[x], y, dup = 0, d0, d1;
                 for (y = 0; y < x; y++)
@@ -7125,6 +7133,8 @@ static int cl_lsched(struct px_mfunc *o, const struct cl *c, int a, int b, const
                 else
                     dr += d1 - d0;
             }
+            dcr[i] = dr, dcp[i] = dp, dcv[i] = 1;
+        have_d:
             over = (dr > 0 && pr + dr > rlim) || (dp > 0 && pp + dp > plimp);
             now = est[i] <= clk;
             /* (at the limit: what opens least, then the order selected - which closes what it opened before it
@@ -7192,9 +7202,11 @@ static int cl_lsched(struct px_mfunc *o, const struct cl *c, int a, int b, const
         if (pp > mxp)
             mxp = pp;
         for (x = 0; x < ru[a + best].n; x++) {
-            int u = ru[a + best].u[x];
+            int u = ru[a + best].u[x], q_;
             while (ust[u] < ucnt[u] && done[acc[ust[u]] >> 2])
                 ust[u]++;
+            for (q_ = acs[u]; q_ < ucnt[u]; q_++)
+                dcv[acc[q_] >> 2] = 0;
         }
         if (est[best] > clk)
             clk = est[best];
@@ -7221,7 +7233,7 @@ static int cl_lsched(struct px_mfunc *o, const struct cl *c, int a, int b, const
 #undef LS_ALIVE
     free(e), free(head), free(lastw), free(rd), free(rdh), free(mem), free(acs), free(acc), free(done), free(isp), free(pst), free(pfr);
     free(rdy);
-    free(a0v), free(a0s);
+    free(a0v), free(a0s), free(dcv), free(dcr);
     cl_ls_pover = mxp > plimp;
     return mxr;
 }
@@ -8869,13 +8881,19 @@ static int cp64_blk(const struct px_mfunc *o, const int *blk, int a, int b, int 
 static void cl_cp64(struct px_mfunc *o)
 {
     int ni = o->ni, nv = o->nv, i, j, k, n = 0, n32 = 0, n2;
-    int *nuse, *blk = 0;
+    int *nuse, *blk = 0, *fu, *fg;
     unsigned char *inl = 0;
     struct cp64_d *d;
     unsigned char *inpk;
     if (getenv("PX_NOCP64"))
         return;
     nuse = (int *)calloc((size_t)nv + 1, sizeof(int));
+    /* (fu: the first place that reads each register by an operand, fg: by a guard - the searches below begin there, not at the
+       function's first instruction; a copy's reads renamed to u move u's fu back, and nothing else here makes a read) */
+    fu = (int *)malloc(((size_t)nv + 1) * 2 * sizeof(int));
+    fg = fu + nv + 1;
+    for (i = 0; i <= nv; i++)
+        fu[i] = fg[i] = ni;
     d = (struct cp64_d *)calloc((size_t)nv + 1, sizeof *d);
     inpk = (unsigned char *)calloc((size_t)nv + 1, 1);
     for (i = 0; i < nv; i++)
@@ -8886,14 +8904,19 @@ static void cl_cp64(struct px_mfunc *o)
             inpk[o->pack[i].v[k]] = 1;
     }
     for (i = 0; i < ni; i++) {
-        if (o->i[i].guard >= 0 && o->i[i].guard < nv)
+        if (o->i[i].guard >= 0 && o->i[i].guard < nv) {
             nuse[o->i[i].guard]++;
+            if (fg[o->i[i].guard] == ni)
+                fg[o->i[i].guard] = i;
+        }
         for (k = 0; k < o->i[i].nop; k++) {
             int v = o->i[i].op[k].v;
             if (v < 0 || v >= nv)
                 continue;
             if (!o->i[i].op[k].def) {
                 nuse[v]++;
+                if (fu[v] == ni)
+                    fu[v] = i;
                 continue;
             }
             d[v].n++;
@@ -8941,19 +8964,21 @@ static void cl_cp64(struct px_mfunc *o)
         if (o->vkind[v] != PX_R_PRED && o->vkind[u] == PX_R_B64 && d[v].n == 1 && CP64_ONCE(u) && CP64_SAME(u, v, i) &&
             (cp64_mov(a, 0, a->op[1].half) || (!strcmp(a->text, "SHF.R.U32.HI \1" "0, RZ, 0x0, \1" "1") && a->op[1].half == 1))) {
             uh = a->op[1].half;
-            for (j = 0; j < ni; j++) {
-                if (o->i[j].guard == v)
-                    ok = 0;
+            if (fg[v] < ni)
+                ok = 0;
+            for (j = fu[v]; j < ni && ok; j++)
                 for (k = 0; k < o->i[j].nop; k++)
                     if (o->i[j].op[k].v == v && !o->i[j].op[k].def && o->i[j].op[k].half)
                         ok = 0;
-            }
             if (!ok)
                 continue;
-            for (j = 0; j < ni; j++)
+            for (j = fu[v]; j < ni; j++)
                 for (k = 0; k < o->i[j].nop; k++)
-                    if (o->i[j].op[k].v == v && !o->i[j].op[k].def)
+                    if (o->i[j].op[k].v == v && !o->i[j].op[k].def) {
                         o->i[j].op[k].v = u, o->i[j].op[k].half = (unsigned char)uh, nuse[u]++;
+                        if (j < fu[u])
+                            fu[u] = j;
+                    }
             a->text[0] = 0, a->nop = 0;
             nuse[v] = 0, d[v].n = 0;
             n32++;
@@ -8990,9 +9015,8 @@ static void cl_cp64(struct px_mfunc *o)
             continue;
         glob = CP64_ONCE(u) && CP64_SAME(u, v, last);
         if (glob) {
-            for (j = 0; j < ni; j++)
-                if (o->i[j].guard == v)
-                    ok = 0;
+            if (fg[v] < ni)
+                ok = 0;
             found = nuse[v];
         } else
             /* (every reader of v after the copies in the block, u not written before the last) */
@@ -9015,10 +9039,13 @@ static void cl_cp64(struct px_mfunc *o)
             }
         if (!ok || found != nuse[v])
             continue;
-        for (j = glob ? 0 : last + 1; j < ni && found > 0; j++)
+        for (j = glob || fu[v] > last + 1 ? fu[v] : last + 1; j < ni && found > 0; j++)
             for (k = 0; k < o->i[j].nop; k++)
-                if (o->i[j].op[k].v == v && !o->i[j].op[k].def)
+                if (o->i[j].op[k].v == v && !o->i[j].op[k].def) {
                     o->i[j].op[k].v = u, found--, nuse[u]++;
+                    if (j < fu[u])
+                        fu[u] = j;
+                }
         a->text[0] = 0, a->nop = 0;
         if (c2 >= 0)
             o->i[c2].text[0] = 0, o->i[c2].nop = 0;

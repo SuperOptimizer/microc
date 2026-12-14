@@ -431,18 +431,29 @@ void (*signal(int sig, void (*handler)(int)))(int)
 volatile int __env_lock; /* shared with the functions that change the environment */
 #endif
 
+/* With threads, without the lock: the functions that change the environment (posix.c, under __env_lock) never free
+   or move what a reader may be walking - an entry is replaced by one store, an entry added past the end after the end
+   moved on, an array that changes otherwise a new one, published by one store, the old one kept. (A lock here: nwc's
+   tests at 32 threads spent 84% of their time in the kernel's futex lock, a getenv per kernel launch; glibc's getenv
+   takes none either.) */
 char *getenv(const char *name)
 {
     size_t n = strlen(name);
-    char **e, *r = 0;
-    LOCK(__env_lock);
+#ifdef __MCC_THREADS
+    char **e = __atomic_load_n(&__environ, __ATOMIC_ACQUIRE), *s;
+    if (!e)
+        return 0;
+    for (; (s = __atomic_load_n(e, __ATOMIC_ACQUIRE)) != 0; e++)
+        if (strncmp(s, name, n) == 0 && s[n] == '=')
+            return s + n + 1;
+    return 0;
+#else
+    char **e;
     for (e = __environ; e && *e; e++)
-        if (strncmp(*e, name, n) == 0 && (*e)[n] == '=') {
-            r = *e + n + 1;
-            break;
-        }
-    UNLOCK(__env_lock);
-    return r;
+        if (strncmp(*e, name, n) == 0 && (*e)[n] == '=')
+            return *e + n + 1;
+    return 0;
+#endif
 }
 
 #if !defined(__linux__) && !defined(__MCC_POSIX__)

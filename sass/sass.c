@@ -35,6 +35,7 @@ int sass_set_sm(int sm)
 
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 
 /* bits [pos, pos+len) of the 128-bit word, len <= 64 */
 static sass_u64 getbits(sass_u64 lo, sass_u64 hi, unsigned pos, unsigned len)
@@ -85,9 +86,45 @@ int sass_decode(sass_u64 lo, sass_u64 hi, struct sass_insn *in)
 
     if (sass_nclasses < 0)
         sass_tab(120);
-    for (i = 0; i < sass_nclasses; i++) {
-        c = &sass_classes[i];
-        if ((lo & c->mask_lo) == c->val_lo && (hi & c->mask_hi) == c->val_hi) break;
+    {
+        /* (the classes in order whose low 12 bits can match each value of the low 12 bits - the opcode, mostly: the
+           search over all classes was 0.6% of own SASS's time; the first match is the same one) */
+        static const struct sass_class *icl;
+        static int inc = -1, *ih, *il;
+        int o_, x_;
+        if (icl != sass_classes || inc != sass_nclasses) {
+            int n_ = 0;
+            free(ih), free(il);
+            ih = (int *)calloc(4097, sizeof(int));
+            for (x_ = 0; x_ < sass_nclasses; x_++)
+                for (o_ = 0; o_ < 4096; o_++)
+                    if (((sass_u64)o_ & sass_classes[x_].mask_lo & 0xfff) == (sass_classes[x_].val_lo & 0xfff))
+                        ih[o_ + 1]++, n_++;
+            for (o_ = 0; o_ < 4096; o_++)
+                ih[o_ + 1] += ih[o_];
+            il = (int *)malloc(((size_t)n_ + 1) * sizeof(int));
+            {
+                int *fill = (int *)malloc(4096 * sizeof(int));
+                memcpy(fill, ih, 4096 * sizeof(int));
+                for (x_ = 0; x_ < sass_nclasses; x_++)
+                    for (o_ = 0; o_ < 4096; o_++)
+                        if (((sass_u64)o_ & sass_classes[x_].mask_lo & 0xfff) == (sass_classes[x_].val_lo & 0xfff))
+                            il[fill[o_]++] = x_;
+                free(fill);
+            }
+            icl = sass_classes, inc = sass_nclasses;
+        }
+        o_ = (int)(lo & 0xfff);
+        i = sass_nclasses;
+        for (x_ = ih[o_]; x_ < ih[o_ + 1]; x_++) {
+            c = &sass_classes[il[x_]];
+            if ((lo & c->mask_lo) == c->val_lo && (hi & c->mask_hi) == c->val_hi) {
+                i = il[x_];
+                break;
+            }
+        }
+        if (i < sass_nclasses)
+            c = &sass_classes[i];
     }
     if (i == sass_nclasses) {
         in->cls = -1;

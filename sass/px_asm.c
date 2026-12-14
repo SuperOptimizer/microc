@@ -295,32 +295,31 @@ static int field(struct st *s, int idx, int raw, const struct seg *q, const char
     case SASS_K_ENUM: {
         const struct sass_enum *e = &sass_enums[f->arg];
         int i;
-        /* (the longer names first: one name may begin another) */
-        size_t best;
-        unsigned char small[512], *done = small;
-        int r = 0;
+        /* (the longer names first: one name may begin another; of names as long, the first. The names that begin t
+           are found in one pass and tried in that order - each try looked over all of them again: 1% of own SASS's
+           time) */
+        int small[256], *mi = small, *ml, nm = 0, r = 0, x, y;
         /* (one enumeration has 4096 names: BAR.RED's count) */
-        if (e->n > 512)
-            done = (unsigned char *)malloc((size_t)e->n);
-        memset(done, 0, (size_t)e->n);
-        for (;;) {
-            int bi = -1;
-            best = 0;
-            for (i = 0; i < e->n; i++)
-                if (!done[i] && e->val[i] && (bi < 0 || strlen(e->val[i]) > best) && !strncmp(t, e->val[i], strlen(e->val[i]))) {
-                    bi = i;
-                    best = strlen(e->val[i]);
+        if (e->n > 128)
+            mi = (int *)malloc((size_t)e->n * 2 * sizeof(int));
+        ml = mi + (e->n > 128 ? e->n : 128);
+        for (i = 0; i < e->n; i++)
+            if (e->val[i] && (!e->val[i][0] || e->val[i][0] == t[0])) {
+                size_t l = strlen(e->val[i]);
+                if (!strncmp(t, e->val[i], l)) {
+                    for (y = nm; y > 0 && ml[y - 1] < (int)l; y--)
+                        mi[y] = mi[y - 1], ml[y] = ml[y - 1];
+                    mi[y] = i, ml[y] = (int)l;
+                    nm++;
                 }
-            if (bi < 0)
-                break;
-            done[bi] = 1;
-            if (with(s, idx, (sass_u64)bi, q, t + best)) {
+            }
+        for (x = 0; x < nm; x++)
+            if (with(s, idx, (sass_u64)mi[x], q, t + ml[x])) {
                 r = 1;
                 break;
             }
-        }
-        if (done != small)
-            free(done);
+        if (mi != small)
+            free(mi);
         return r;
     }
     case SASS_K_BITSET: {

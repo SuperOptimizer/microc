@@ -23,7 +23,16 @@
 
 static int ends_block(const struct px_minsn *mi)
 {
-    return mi->target >= 0 || !strcmp(mi->text, "EXIT");
+    return mi->target >= 0 || (mi->text[0] == 'E' && !strcmp(mi->text, "EXIT"));
+}
+
+/* strstr(t, "MMA") != 0, without libc's generic search for a needle of three */
+static int has_mma(const char *t)
+{
+    for (; *t; t++)
+        if (t[0] == 'M' && t[1] == 'M' && t[2] == 'A')
+            return 1;
+    return 0;
 }
 
 /* how many machine registers a virtual one takes */
@@ -359,8 +368,8 @@ static int may_share(const struct px_minsn *mi, int u, int v)
 /* a plain copy of one whole register to another: the other, else -1 */
 static int copy_of(const struct px_minsn *mi, int v)
 {
-    if ((strcmp(mi->text, "MOV \1" "0, \1" "1") && strcmp(mi->text, "MOV.64 \1" "0, \1" "1")) || mi->nop != 2 || mi->op[0].v != v || !mi->op[0].def ||
-        mi->op[1].def || mi->op[0].half || mi->op[1].half)
+    if (mi->nop != 2 || mi->op[0].v != v || !mi->op[0].def || mi->op[1].def || mi->op[0].half || mi->op[1].half ||
+        (strcmp(mi->text, "MOV \1" "0, \1" "1") && strcmp(mi->text, "MOV.64 \1" "0, \1" "1")))
         return -1;
     return mi->op[1].v;
 }
@@ -1148,9 +1157,16 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
             }
             for (i = last[b]; i >= first[b]; i--) {
                 const struct px_minsn *mi = &o->i[i];
-                int noshare = strstr(mi->text, "MMA") || !strncmp(mi->text, "LDSM", 4) || !strncmp(mi->text, "ATOM", 4);
+                /* (noshare - a reader that keeps its source past its own issue - asked only where a read begins a stretch,
+                   and PARTIAL once for each operand: the strstr over every instruction's text was 2% of own SASS's time) */
+                int noshare = -1;
+                unsigned char pa[PX_MAXOPS];
 #define PARTIAL(k_) (mi->op[k_].def && mi->op[k_].def != 4 && (mi->guard >= 0 || mi->op[k_].def != 2) && (mi->guard >= 0 || mi->op[k_].def == 3 || \
                      (wide(o->vkind[mi->op[k_].v]) && (mi->op[k_].half || !strncmp(mi->text, "MOV \1", 5) || ra_lo32(o, i, k_)))))
+                for (k = 0; k < mi->nop; k++)
+                    pa[k] = (unsigned char)(mi->op[k].def && PARTIAL(k));
+#undef PARTIAL
+#define PARTIAL(k_) pa[k_]
                 for (k = 0; k < mi->nop; k++)
                     if (mi->op[k].def && !PARTIAL(k)) {
                         int v = mi->op[k].v;
@@ -1169,6 +1185,8 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
                     if (!mi->op[k].def) {
                         int v = mi->op[k].v;
                         if (end[v] < 0) {
+                            if (noshare < 0)
+                                noshare = has_mma(mi->text) || !strncmp(mi->text, "LDSM", 4) || !strncmp(mi->text, "ATOM", 4);
                             end[v] = noshare ? 2 * i + 1 : 2 * i;
                             LST(v);
                         }
@@ -4166,7 +4184,7 @@ static int ur_pro(const struct px_mfunc *o, const unsigned char *unif, int nunif
 static int ra_run(struct px_mfunc *o, const char **err, int ncache)
 {
     unsigned char *nospill = 0;
-    int nns = 0, *vict = 0, nvict, round, capv = 0, pro = 0;
+    int nns = 0, *vict = 0, nvict, round, capv = 0, pro = 0, rok;
     long *slot = 0; /* of a register in memory: its place from R1, else -1 */
     long top = o->frame;
     unsigned char *unif, *cheap;
@@ -4207,24 +4225,50 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
             ra_gap0 = 0;
         pro = round == 0 ? ur_pro(o, unif, nunif, nospill, nns, &vict) : 0;
         if (pro) nvict = pro;
+        rok = -1;
         if (!pro && round == 0 && !getenv("PX_RAGAP") && !getenv("PX_NOGAP0") && !ra_try(o, err, nospill, nns, &vict, &nvict) && nvict > 0) {
             /* (a gap after each register's last reader spreads the registers out, and where they are short what
                is wanted four in a row (a vector load's) finds no place: nwc's f32 weight gradient put 148 words
                in the frame with it and 4 without, 1.3 times faster. The registers lowest first, where that puts
                fewer in memory; PX_NOGAP0) */
-            int *v1 = vict, n1 = nvict;
+            int *v1 = vict, n1 = nvict, r2;
+            /* (ra_try is the same for the same function and ra_gap0: the try kept is not made a third time below - what it
+               left is kept: o->phys, o->nregs, ra_over and ra_sg, the victims and *err with its text; a seventh of ra_try's
+               time) */
+            int *ph1 = (int *)malloc(((size_t)o->nv + 1) * sizeof(int)), nr1 = o->nregs, no1 = ra_nover, ns1 = ra_nsg;
+            unsigned char *ov1 = ra_over;
+            struct sg *sg1 = ra_sg;
+            const char *e1 = *err;
+            char et1[256];
+            int et1ok = !e1 || strlen(e1) < sizeof et1;
+            if (et1ok && e1)
+                strcpy(et1, e1);
+            memcpy(ph1, o->phys, ((size_t)o->nv + 1) * sizeof(int));
+            ra_over = 0, ra_sg = 0;
             vict = 0;
             ra_gap0 = 1;
-            if (!ra_try(o, err, nospill, nns, &vict, &nvict) && nvict >= n1) {
+            if (!(r2 = ra_try(o, err, nospill, nns, &vict, &nvict)) && nvict >= n1) {
                 ra_gap0 = 0;
                 free(vict);
                 vict = 0;
-            } else
+                if (et1ok && *err == e1 && (!e1 || !strcmp(e1, et1))) {
+                    /* (the first try's again) */
+                    free(o->phys), o->phys = ph1, ph1 = 0;
+                    o->nregs = nr1;
+                    free(ra_over), ra_over = ov1, ra_nover = no1, ov1 = 0;
+                    free(ra_sg), ra_sg = sg1, ra_nsg = ns1, sg1 = 0;
+                    vict = v1, nvict = n1, v1 = 0;
+                    rok = 0;
+                }
+            } else {
                 free(v1), v1 = 0;
+                rok = r2 != 0;
+            }
             if (v1)
                 free(v1);
+            free(ph1), free(ov1), free(sg1);
         }
-        if (!pro && ra_try(o, err, nospill, nns, &vict, &nvict)) {
+        if (!pro && (rok >= 0 ? rok : ra_try(o, err, nospill, nns, &vict, &nvict))) {
             /* copies of a register to itself go */
             int j, n2 = 0;
             ra_hoist(o, &capv, &top);

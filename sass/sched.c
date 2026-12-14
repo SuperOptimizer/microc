@@ -745,11 +745,35 @@ static int setp_like(const char *name)
     return sp && (!strncmp(sp + 1, "ISETP.", 6) || !strncmp(sp + 1, "FSETP.", 6));
 }
 
+static int gap_of0(int p, int c, int type, long lo, long hi);
+
 /* the smallest gap ptxas left between producer p and a use of kind type in c; -1: never seen */
 static int gap_of(int p, int c, int type)
 {
+    /* (the last answers in a cache of 4096 by (p, c, type): the table does not change, and the binary search over it was
+       1.7% of own SASS's time; ss_tab_pairs is not written in place, only set to another table) */
+    static struct { int p, c, type, gap; } gc[4096];
+    static const struct ss_pair *gtab;
+    static long gn = -1;
+    unsigned h;
     long lo = 0, hi = ss_tab_npairs - 1;
     if (p < 0 || c < 0) return -1;
+    if (gtab != ss_tab_pairs || gn != (long)ss_tab_npairs) {
+        /* (another table - the GPU's arch: the cache begins again) */
+        int i_;
+        for (i_ = 0; i_ < 4096; i_++)
+            gc[i_].p = -1;
+        gtab = ss_tab_pairs, gn = (long)ss_tab_npairs;
+    }
+    h = ((unsigned)p * 2654435761u ^ (unsigned)c * 40503u ^ (unsigned)type * 97u) >> 4 & 4095u;
+    if (gc[h].p == p && gc[h].c == c && gc[h].type == type)
+        return gc[h].gap;
+    gc[h].p = p, gc[h].c = c, gc[h].type = type, gc[h].gap = gap_of0(p, c, type, lo, hi);
+    return gc[h].gap;
+}
+
+static int gap_of0(int p, int c, int type, long lo, long hi)
+{
     while (lo <= hi) {
         long mid = (lo + hi) / 2;
         const struct ss_pair *q = &ss_tab_pairs[mid];

@@ -6906,6 +6906,8 @@ static int cl_lsched(struct px_mfunc *o, const struct cl *c, int a, int b, const
     int *rd = 0, nrd = 0, caprd = 0, *rdh = (int *)malloc((size_t)(nu + 1) * sizeof(int)), *mem = (int *)malloc((size_t)(n + 1) * sizeof(int)), nmem = 0;
     int *acc, *acs, *ust, nacc = 0, *pst, *pls, *cone, *pfr, nld = 0, ild = 0, tgt = -1, *stk, rsoft, lsk = getenv("PX_LS_K") ? atoi(getenv("PX_LS_K")) : 8, lsrc = !getenv("PX_LS_HGT");
     unsigned char *done = (unsigned char *)calloc((size_t)n + 1, 1), *isp = (unsigned char *)calloc((size_t)nu + 1, 1);
+    unsigned char *a0v = (unsigned char *)malloc((size_t)nu + 1);
+    int *a0s = (int *)calloc((size_t)nu + 1, sizeof(int)), lstrace = getenv("PX_LSTRACE") != 0;
     int v;
     for (v = 0; v < o->nv; v++)
         if (o->vkind[v] == PX_R_PRED)
@@ -7109,8 +7111,15 @@ static int cl_lsched(struct px_mfunc *o, const struct cl *c, int a, int b, const
                         dup = 1;
                 if (dup)
                     continue;
-                d0 = LS_ALIVE(u, -1);
-                d1 = LS_ALIVE(u, i);
+                /* (d0 is the same for every candidate this step: once per unit and step; d1 is d0 where the first access not
+                   placed is not i's - ls_alive was 3.4% of own SASS's time) */
+                if (a0s[u] != t + 1)
+                    a0v[u] = (unsigned char)LS_ALIVE(u, -1), a0s[u] = t + 1;
+                d0 = a0v[u];
+                if (ust[u] < ucnt[u] && !done[acc[ust[u]] >> 2] && (acc[ust[u]] >> 2) != i)
+                    d1 = d0;
+                else
+                    d1 = LS_ALIVE(u, i);
                 if (isp[u])
                     dp += d1 - d0;
                 else
@@ -7203,7 +7212,7 @@ static int cl_lsched(struct px_mfunc *o, const struct cl *c, int a, int b, const
         }
         clk++;
         out[a + t] = o->i[a + best];
-        if (getenv("PX_LSTRACE") && n > 1000)
+        if (lstrace && n > 1000)
             fprintf(stderr, "lstrace %d: [%d] pr %d pp %d %s%s clk %d est %d: %s\n", t, best, pr, pp, bcone ? "cone" : crit ? "crit" : "hgt", bnow ? "" : " wait", clk, est[best], o->i[a + best].text);
     }
     if (getenv("PX_LSLOG"))
@@ -7212,6 +7221,7 @@ static int cl_lsched(struct px_mfunc *o, const struct cl *c, int a, int b, const
 #undef LS_ALIVE
     free(e), free(head), free(lastw), free(rd), free(rdh), free(mem), free(acs), free(acc), free(done), free(isp), free(pst), free(pfr);
     free(rdy);
+    free(a0v), free(a0s);
     cl_ls_pover = mxp > plimp;
     return mxr;
 }
@@ -7256,7 +7266,7 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
     unsigned char *inlp = 0; /* (mode 4: the instruction is within a loop - from a label to a branch back to it) */
     unsigned char *far_ = 0, *msp = 0;
     int *cdnp = 0, *cdsh = 0, *cdsl = 0;
-    int *rdh = 0, *rdp = 0, *rdj = 0, caprd = 0, nofarld = getenv("PX_NOFARLD") != 0;
+    int *rdh = 0, *rdp = 0, *rdj = 0, caprd = 0, nofarld = getenv("PX_NOFARLD") != 0, lmc = 0, lmok = 0;
     /* (PX_LDREGS=n: a load from global memory, and what makes its address, goes ahead of its turn only while the
        registers alive stay within n - or within the most the stretch needs in the order it came, if more. 128 by
        default; 0: any number, as before. nwc's fp4 weight gradient kernels went from 72 to 110 registers and got
@@ -7495,7 +7505,10 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                instructions after their LDGs, 25.2 ms; with none 126, a few spills more, 61 after, 24.3 ms, as ptxas
                trades spills for distance. Not in straight code: the unrolled 32x32 dconvs went from 126 to 80
                registers and spilled 3-8% slower. PX_LS_LOOPM=n: the margin in loops, -1: as elsewhere) */
-            lm = ls_margin(o->f);
+            /* (once for the function: it looks over every statement, and was asked for each stretch - 1% of own SASS's time) */
+            if (!lmok)
+                lmc = ls_margin(o->f), lmok = 1;
+            lm = lmc;
             if (inlp[a] && px_isel_loopm0 && !getenv("PX_LS_MARGIN") && (!getenv("PX_LS_LOOPM") || atoi(getenv("PX_LS_LOOPM")) >= 0))
                 lm = getenv("PX_LS_LOOPM") ? atoi(getenv("PX_LS_LOOPM")) : 0;
             rlim = px_ra_limit(o->f) - lm;

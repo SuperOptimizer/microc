@@ -856,13 +856,32 @@ static void packs(struct is *s)
     free(t);
 }
 
+/* Whether a function has both 16-bit and fp8 matrix products (nwc's fp8 flash attention: S in bf16, P V / dV / dP in
+   e4m3): zero_here's kernels. Elsewhere it moved bf16 convs both ways on an RTX 5060 Ti (ink3d's dconv 32x32 128^3
+   -18.6% and +13.6%, M3's 16x16 256^3 +41%, winding's 32x32 192^3 +6 to +13%) and is not taken (PX_MMARZLALL: it is) */
+static const struct px_func *mx_f;
+static int mx_v;
+static int mixmma(const struct px_func *f)
+{
+    int k, h = 0, q = 0;
+    if (f == mx_f)
+        return mx_v;
+    for (k = 0; k < f->nst; k++)
+        if (f->st[k].kind == PX_S_INSN && f->st[k].name && !strncmp(f->st[k].name, "mma.", 4)) {
+            h |= strstr(f->st[k].name, ".bf16") || strstr(f->st[k].name, ".f16");
+            q |= strstr(f->st[k].name, ".e4m3") || strstr(f->st[k].name, ".e5m2");
+        }
+    mx_f = f;
+    return mx_v = h && q;
+}
+
 /* Whether register r's last write before statement st, in st's straight line (no label or branch between), is a mov of 0
    with no guard: an accumulator zeroed at each tile's start and accumulated into after (nwc's flash attention: 11 CS2R a
    key tile in the pv forward, each waited on by its first product, where ptxas has RZ). PX_NOMMARZL: not */
 static int zero_here(const struct px_func *f, const struct px_stmt *st, int r)
 {
     int i, j;
-    if (getenv("PX_NOMMARZL"))
+    if (getenv("PX_NOMMARZL") || (!mixmma(f) && !getenv("PX_MMARZLALL")))
         return 0;
     for (i = (int)(st - f->st) - 1; i >= 0; i--) {
         const struct px_stmt *q = &f->st[i];

@@ -14,6 +14,19 @@ SASS_SM=120 $T/pxtool bench $T/one tests/pxstale/acc.ptx >> $T/out 2>&1
 ok=1
 [ -s $T/one/acc.ptx.cubin ] && [ -s $T/two/acc.ptx.cubin ] || { ok=0; echo "FAIL: pxstale: no cubin: $(grep -v '^bench' $T/out | head -2)"; }
 [ $ok = 1 ] && ! cmp -s $T/one/acc.ptx.cubin $T/two/acc.ptx.cubin && { ok=0; echo "FAIL: pxstale: acc.ptx compiled after zeros.ptx is not as it is alone (a table of the last function kept)"; }
+# and the whole corpus in one process forward and backward: each cubin the same either way (mixmma's answer, kept by the
+# function's address, was another function's: M3's fp8 attention backward made without its zeroed accumulators after
+# some kernels and with them after others, 24.4 against 21.3 ms on an RTX 5060 Ti)
+if [ $ok = 1 ]; then
+    mkdir -p $T/fw $T/bw
+    L=$(ls exp/px/*.ptx exp/px/ultra/*.ptx)
+    R=$(printf '%s\n' $L | awk '{a[NR] = $0} END {for (i = NR; i > 0; i--) print a[i]}')
+    SASS_SM=120 PX_FAST=1 $T/pxtool bench $T/fw $L > $T/out 2>&1
+    SASS_SM=120 PX_FAST=1 $T/pxtool bench $T/bw $R >> $T/out 2>&1
+    for f in $T/fw/*.cubin; do
+        cmp -s $f $T/bw/${f##*/} || { ok=0; echo "FAIL: pxstale: ${f##*/} is not the same compiled before and after the corpus's other kernels"; }
+    done
+fi
 rm -rf $T
 [ $ok = 1 ] && echo "pxstale: a kernel after another as alone"
 [ $ok = 1 ]

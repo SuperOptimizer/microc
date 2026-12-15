@@ -1305,6 +1305,8 @@ void px_isel_forget(void)
     sx_f = 0;
     ru_f = 0;
     ff_f = 0;
+    mx_f = 0; /* (mixmma's: a function freed and another made at its address took its answer - M3's fp8 attention
+                 backward lost the zeroed-accumulator rule after some other kernels, 24.4 ms against 21.3) */
     px_ra_forget();
 }
 static int reg_occ(const struct px_func *f, int reg)

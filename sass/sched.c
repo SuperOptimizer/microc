@@ -701,30 +701,6 @@ static int tab_key0(const struct sass_insn *in, int *what)
             }
             kb[l] = 0;
         }
-        if (k0 < 0 && (strchr(kb, '|') || strstr(kb, " -R") || strstr(kb, " -#")) && !strchr(kb, '[') && !strstr(kb, "MMA") && !getenv("SASS_SCHED_NOABSKEY")) {
-            /* An arithmetic shape ptxas's corpus lacks only by an operand's absolute value or sign ("FFMA.FTZ R, R, R,
-               |R|"): the modifiers cost no time, the shape without them stands for it if it is arithmetic. Unknown, its
-               readers took any_gap's 15 - an online softmax's rescale of qcf1c's attention backward behind each such FFMA,
-               where ptxas has 4. SASS_SCHED_NOABSKEY. */
-            char rb[400];
-            const char *sp = strchr(kb, ' ');
-            int o = 0, q;
-            unsigned long h2;
-            for (q = 0; kb[q] && o < (int)sizeof rb - 1; q++) {
-                if (sp && kb + q > sp && kb[q] == '|') continue;
-                if (sp && kb + q > sp && kb[q] == '-' && kb[q - 1] == ' ' && (kb[q + 1] == 'R' || kb[q + 1] == '#')) continue;
-                rb[o++] = kb[q];
-            }
-            rb[o] = 0;
-            h2 = hash_str(rb) & (unsigned long)(thcap - 1);
-            while (th[h2] >= 0) {
-                if (!strcmp(ss_tab_keys[th[h2]].name, rb)) {
-                    if (ss_tab_keys[th[h2]].pure) return th[h2];
-                    break;
-                }
-                h2 = (h2 + 1) & (unsigned long)(thcap - 1);
-            }
-        }
         if (k0 < 0 && kb[0] == 'L' && kb[1] == 'D' && !getenv("SASS_SCHED_NOLDFAM")) {
             /* A load of a shape ptxas's corpus never wrote ("LDSM.16.MT88.2 R, [R]": only .MT88 and .MT88.4) is
                one of its class's loads that holds a barrier: when its result comes is what the barrier says, the
@@ -1089,6 +1065,42 @@ static int tab_key(const struct sass_insn *in, int *what)
     }
     *what = e->what;
     return e->key;
+}
+
+/* ss_pick (px_cc's weighing of the orders and allocations it tries): the rules below marked "not under ss_pick"
+   are left out, so that what the scheduler says a candidate costs - and with it which candidate is taken - stays
+   as before they came; the code taken gets them. They changed the picks (an ink3d conv kernel took 122 registers
+   and spilled, then 100 without: 1.77 -> 2.95 ms) where they were meant to change only the fields. */
+int ss_pick;
+static int ss_new(const char *off) { return !ss_pick && !getenv(off); }
+
+/* tab_key, and an arithmetic shape ptxas's corpus lacks only by an operand's absolute value or sign ("FFMA.FTZ R,
+   R, R, |R|"): the modifiers cost no time, the shape without them stands for it if it is arithmetic. Unknown, its
+   readers took any_gap's 15 - an online softmax's rescale of qcf1c's attention backward behind each such FFMA,
+   where ptxas has 4. Not under ss_pick; SASS_SCHED_NOABSKEY. */
+static int sched_key(const struct sass_insn *in, int *what)
+{
+    int k0 = tab_key(in, what);
+    char kb[400], rb[400];
+    const char *sp;
+    int o = 0, q;
+    unsigned long h2;
+    if (k0 >= 0 || in->cls < 0 || !ss_new("SASS_SCHED_NOABSKEY")) return k0;
+    key_text(in, kb);
+    if (!(strchr(kb, '|') || strstr(kb, " -R") || strstr(kb, " -#")) || strchr(kb, '[') || strstr(kb, "MMA")) return k0;
+    sp = strchr(kb, ' ');
+    for (q = 0; kb[q] && o < (int)sizeof rb - 1; q++) {
+        if (sp && kb + q > sp && kb[q] == '|') continue;
+        if (sp && kb + q > sp && kb[q] == '-' && kb[q - 1] == ' ' && (kb[q + 1] == 'R' || kb[q + 1] == '#')) continue;
+        rb[o++] = kb[q];
+    }
+    rb[o] = 0;
+    h2 = hash_str(rb) & (unsigned long)(thcap - 1);
+    while (th[h2] >= 0) {
+        if (!strcmp(ss_tab_keys[th[h2]].name, rb)) return ss_tab_keys[th[h2]].pure ? th[h2] : k0;
+        h2 = (h2 + 1) & (unsigned long)(thcap - 1);
+    }
+    return k0;
 }
 
 static int groups_of(const struct sass_insn *in)
@@ -1634,7 +1646,7 @@ static void settle(struct sched *c, int start, int sb, const struct sass_ru *rus
         if (in->cls < 0) break;
         nm = sass_classes[in->cls].name;
         if (ctls[i] && strncmp(nm, "NOP", 3) && !(bssy && !strncmp(nm, "BSSY", 4))) break;
-        key = tab_key(in, &what);
+        key = sched_key(in, &what);
         for (u = 0; u < ru->nu; u++)
             for (k = 0; k < ru->use[u].w; k++) {
                 struct pend *q = &c->pd[s = slot_of(&ru->use[u], k)];
@@ -1780,7 +1792,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
     const int mmaany = !getenv("SASS_SCHED_MMAANYGAP") || atoi(getenv("SASS_SCHED_MMAANYGAP"));
     int mmaldanti = getenv("SASS_SCHED_MMALDANTI") ? atoi(getenv("SASS_SCHED_MMALDANTI")) : 1;
     int sjoin = getenv("SASS_SCHED_NOJOIN") ? 0 : getenv("SASS_SCHED_JOIN") ? atoi(getenv("SASS_SCHED_JOIN")) : 2; /* (see below) */
-    int shb = getenv("SASS_SCHED_NOSHB") == 0, shw = -1, shr = -1, shw_fr = 0, shfr = getenv("SASS_SCHED_NOSHFR") == 0; /* (the barriers the loads from shared memory share) */
+    int shb = getenv("SASS_SCHED_NOSHB") == 0, shw = -1, shr = -1, shw_fr = 0, shfr = ss_new("SASS_SCHED_NOSHFR"); /* (the barriers the loads from shared memory share) */
     int gjoin = getenv("SASS_SCHED_GJOIN") ? atoi(getenv("SASS_SCHED_GJOIN")) : 1, shg_w = -1;
     int ldord = 0;
     unsigned char *nobarld = 0;
@@ -1973,7 +1985,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
             imps[j] = 0;
         }
         if (in->cls >= 0) {
-            key = tab_key(in, &what);
+            key = sched_key(in, &what);
             ctl = ctls[j];
             isp = key >= 0 && ss_tab_keys[key].pure && !ctl && j >= rlo && j < rhi;
             /* (NOP, and what ptxas writes to pass time: an instruction under a guard that never holds) */
@@ -1988,7 +2000,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
             /* (the table's mark for NOPs behind an instruction is not used: one rare shape of LDG.E.U8 has it) */
             rres = what >> 5 & 1;
             what &= 15;
-            if ((is_double(in) && (strncmp(sass_classes[in->cls].name, "F2I", 3) || getenv("SASS_SCHED_F2IDRAIN"))) || hidden_reg(in)) what |= 16;
+            if ((is_double(in) && (strncmp(sass_classes[in->cls].name, "F2I", 3) || !ss_new("SASS_SCHED_F2IDRAIN"))) || hidden_reg(in)) what |= 16;
             if (what & 16) {
                 /* Arithmetic of doubles: ptxas gives it a barrier and still lets some 50 cycles of NOPs pass
                    before what waits for it (the barrier seems not to hold from the start); there are no
@@ -2014,7 +2026,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
             } else if (isb && ru.nd && what == 1) {
                 isb = 0;
                 isp = !slow || listed(slow, sass_classes[in->cls].name);
-            } else if (isb && ru.nd && what == 0 && key >= 0 && (ss_tab_keys[key].bar & 1 || (!strncmp(sass_classes[in->cls].name, "LDS", 3) && !getenv("SASS_SCHED_NOLDSUNK"))) && sass_classes[in->cls].name[0] == 'L' &&
+            } else if (isb && ru.nd && what == 0 && key >= 0 && (ss_tab_keys[key].bar & 1 || (!strncmp(sass_classes[in->cls].name, "LDS", 3) && ss_new("SASS_SCHED_NOLDSUNK"))) && sass_classes[in->cls].name[0] == 'L' &&
                        !getenv("SASS_SCHED_NOLDBAR")) {
                 /* A load the groups say nothing of, which ptxas gives a write barrier (LDSM.16.M88.2: 12,000 of them
                    drained in a 1500-kernel sample of nwc's cache, SASS_SCHED_UNTAB): it holds one, as the loads the
@@ -2123,7 +2135,8 @@ int ss_schedule(struct sp_func *f, long *nstalled)
                        first's, so the first's full latency less the second's and one - not any_gap's 15: an FSEL that read
                        ISETP's predicate stalled 10 so that the next ISETP to write it was 15 behind the first, 40 FSELs
                        of a mask in qcf1c's attention backward where ptxas has 1. SASS_SCHED_NOWAWPURE) */
-                    if (g < 0 && isp && key >= 0 && q->key[i] >= 0 && ss_tab_keys[q->key[i]].pure && !kmma[q->key[i]] && !getenv("SASS_SCHED_NOWAWPURE")) {
+                    if (g < 0 && isp && key >= 0 && q->key[i] >= 0 && ss_tab_keys[q->key[i]].pure && !kmma[q->key[i]] && ss_new("SASS_SCHED_NOWAWPURE") &&
+                        (!getenv("SASS_SCHED_WAWPRED") || ru.def[u].kind == SASS_RK_P)) {
                         g = ss_tab_keys[q->key[i]].full - ss_tab_keys[key].full + 1;
                         if (g < 1) g = 1;
                     }
@@ -2161,7 +2174,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
                        and the writer's result comes its latency later - ptxas has 1 behind the comparisons of a mask's
                        ISETP chain, the table's fallback put 5 after each. SASS_SCHED_NOANTIPURE) */
                     else if (g < 0 && isp && key >= 0 && q->rkey[i] >= 0 && ss_tab_keys[q->rkey[i]].pure && ss_tab_keys[key].full >= 4 &&
-                             !getenv("SASS_SCHED_NOANTIPURE"))
+                             ss_new("SASS_SCHED_NOANTIPURE"))
                         want(&c, q->rt[i], 1, q->rix[i]);
                     else want(&c, q->rt[i], g < 0 || g > ss_tab_anti ? ss_tab_anti : g, q->rix[i]);
                 }
@@ -2252,7 +2265,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
                    waits for that load would wait for this one too - QMMA waited 31 cycles for an LDS.U8 that was
                    read 40 instructions later, in qcf1c's attention backward, where ptxas took another barrier.
                    SASS_SCHED_NOSHFR: as before) */
-                fr = shl && !shg && (need[i] & 15) == 0 && shfr ? first_reader(f, j, rus, ctls) : -1;
+                fr = shl && !shg && (need[i] & 15) == 0 && shfr && !(getenv("SASS_SCHED_SHFRNOM") && !strncmp(sass_classes[in->cls].name, "LDSM", 4)) ? first_reader(f, j, rus, ctls) : -1;
                 if (fr >= 0 && sh == &shw && shw >= 0 && shw_fr < fr) {
                     fb = 0;
                     while (fb < 6 && ((pending & ~w) | set | resv) >> fb & 1) fb++;

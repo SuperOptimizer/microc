@@ -112,5 +112,7 @@ int ss_gap_pair(const struct ss_gi *p, const struct ss_gi *r, int *kind);
    0 never, 1 always.  For a caller that wants its choice not to depend on the environment. */
 extern int ss_sched_bar;
 int ss_schedule_insns(struct sass_insn *in, const int *tgt, int n, long *nstalled);
+/* set: the scheduler weighs a candidate for px_cc's picks, with the rules that came after the picks were tuned left out (sched.c) */
+extern int ss_pick;
 
 #endif

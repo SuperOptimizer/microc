@@ -450,7 +450,11 @@ static int px_compile1d(const struct px_module *m, const struct px_func *f, stru
            RTX 5060 Ti); the pv-split forward, 136 registers for 126, ran one block where order 3 ran two.
            Only where it spilled: where it ran fewer blocks (PX_LS_STEPOCC=1: there too), the squeezed order won
            px_compile1's weighing and lost on the device - M3's 13829x6912x480 GEMM, 164 registers for 3 blocks,
-           2.37 -> 2.62 ms on an RTX 5060 Ti. PX_LS_NOSTEP: not; PX_LSLOG: the tries) */
+           2.37 -> 2.62 ms on an RTX 5060 Ti. And only in no more of the register file than order 3 took (in 8s,
+           as allocated; PX_LS_STEPGROW: more too): winding's bf16 attention backward, order 3 196 of 254 at one
+           block, took the stepped list order at 252, px_compile1's weighing 13% fewer stalls, and ran 2% slower
+           (27.5 -> 28.1 ms); every stepped order that won on the device - convs 6-42% faster, winding's GEMM 36% -
+           was at order 3's count or under. PX_LS_NOSTEP: not; PX_LSLOG: the tries) */
         int cut, lo = nreg3;
         for (cut = 16; px_ra_limit(f) - cut >= lo / 2 && cut <= 160; cut += 16) {
             struct px_mfunc *o2;
@@ -466,12 +470,16 @@ static int px_compile1d(const struct px_module *m, const struct px_func *f, stru
             if (getenv("PX_LSLOG"))
                 fprintf(stderr, "px: %s: list order %d below its limit: %s, %d registers, %d local accesses\n", f->name, cut,
                         ok2 ? "fits" : "does not fit", ok2 ? o2->nregs : 0, ok2 ? px_nlocal(o2) : 0);
-            if (ok2 && px_nlocal(o2) <= nls3 && px_blocks(thr3, o2->nregs) >= px_blocks(thr3, nreg3)) {
+            if (ok2 && px_nlocal(o2) <= nls3 && px_blocks(thr3, o2->nregs) >= px_blocks(thr3, nreg3) &&
+                (getenv("PX_LS_STEPGROW") || (o2->nregs + 2 + 7) / 8 <= (nreg3 + 2 + 7) / 8)) {
                 px_mfree(o);
                 o = o2;
                 break;
             }
+            ok2 = ok2 && px_nlocal(o2) <= nls3;
             px_mfree(o2);
+            if (ok2 && getenv("PX_LS_STEPSTOP"))
+                break;
         }
         /* (the limit back for whatever is made after: order 3's stretches that use the list scheduler, px_compile1's
            order 3, the retries; left lower, it changed kernels whose list order was not taken - two of M3's GEMMs 6-11%

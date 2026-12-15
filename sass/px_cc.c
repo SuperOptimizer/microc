@@ -215,7 +215,7 @@ static int px_compile1k(const struct px_module *m, const struct px_func *f, stru
    limit, kept while px_compile1p makes the kernel in both orders: its order-3 making selects and allocates the same
    again, under the same switches (p3_flags), and takes the one kept instead (a sixth of own SASS's time, the cubins as
    before). p3_keep: px_compile1p is making both. */
-#define P3_NFL 17
+#define P3_NFL 18
 static struct {
     struct px_mfunc *o;
     const struct px_func *f;
@@ -227,7 +227,7 @@ static void p3_flags(int *v)
     v[0] = px_isel_nopweb, v[1] = px_isel_noweb, v[2] = px_isel_noldhoist, v[3] = px_isel_nols, v[4] = px_isel_lsrmax;
     v[5] = px_isel_loopm0, v[6] = px_isel_nopack, v[7] = px_isel_safe, v[8] = px_isel_forcesv, v[9] = px_isel_reach;
     v[10] = px_ra_nomincta, v[11] = px_ra_noregion, v[12] = px_ra_maxreg, v[13] = px_ra_s2r, v[14] = px_isel_nocoal;
-    v[15] = px_env_gen, v[16] = sass_sm;
+    v[15] = px_env_gen, v[16] = sass_sm, v[17] = px_isel_lscut;
 }
 static void p3_drop(void)
 {
@@ -327,10 +327,17 @@ static int px_compile1b(const struct px_module *m, const struct px_func *f, stru
     return r;
 }
 
+/* the blocks of thr threads (a multiple of 64) that fit at once with nregs registers a thread, as px_compile1d counts them */
+static long px_blocks(long thr, int nregs)
+{
+    return thr > 0 && nregs > 0 ? 65536 / (thr * ((nregs + 2 + 7) / 8 * 8)) : 0;
+}
+
 static int px_compile1d(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err)
 {
     static char errbuf[400];
-    int nls3 = -1;
+    int nls3 = -1, nreg3 = 0;
+    long thr3 = 0;
     struct px_mfunc *o;
     int j, n = 0, pre, *pos, *labpos, ok = 0, reach = 0, raok, noweb = 0, *nx = 0, sm8x = SASS_SM8X, q;
     char line[PX_MTEXT + 80], (*xl)[PX_XLINE] = 0;
@@ -355,6 +362,7 @@ static int px_compile1d(const struct px_module *m, const struct px_func *f, stru
     px_isel_nols = px_cc_force3;
     px_isel_lsrmax = 0;
     px_isel_loopm0 = 1;
+    px_isel_lscut = 0;
     if (px_isel_schedv(f) == 4 && !px_cc_force3 && f->maxntid[0] && !getenv("PX_LS_NOOCC")) {
         /* (the list scheduler keeps more alive than the order of PX_SCHEDV=3, up to the limit: fp8 dconv mxf8 at
            128 threads went from 140 registers to 252, three blocks at once to two. That order is made first and
@@ -369,6 +377,7 @@ static int px_compile1d(const struct px_module *m, const struct px_func *f, stru
             const int ok3 = px_ra(o, err);
             if (ok3 && o->nregs > 0) {
                 nls3 = px_nlocal(o);
+                nreg3 = o->nregs, thr3 = thr;
                 nb = 65536 / (thr * ((o->nregs + 2 + 7) / 8 * 8));
                 if (nb > 0)
                     px_isel_lsrmax = (int)(65536 / (thr * nb) / 8 * 8 - 2);
@@ -430,6 +439,45 @@ static int px_compile1d(const struct px_module *m, const struct px_func *f, stru
                     "unrolled body or made one (a tile that is all in or all out), fewer unrolled guarded stretches"
                     : "fewer values alive at once per thread: a smaller tile per thread, less unrolling, or loads issued "
                     "nearer their use");
+    if (raok && px_isel_lsused && nls3 >= 0 && nreg3 > 0 && !getenv("PX_LS_NOSTEP") &&
+        (px_nlocal(o) > nls3 || (getenv("PX_LS_STEPOCC") && px_blocks(thr3, o->nregs) < px_blocks(thr3, nreg3)))) {
+        /* (the list order spills where order 3 did not, or runs fewer blocks at once: made again with its limit
+           lower by 16 registers at a time, down to half order 3's count, and the first that fits as order 3 does -
+           no more frame accesses, as many blocks - is the list order; px_compile1's weighing then picks between
+           it and order 3 as before. The scheduler fills its stretches up to the limit, and the allocation needs
+           more than it counted: nwc's fp8 attention backward reached 251 of 253 in its 502-instruction stretch
+           and spilled 24, so the whole order went back to order 3 (PX_LS_MARGIN=40 alone: 48.6 -> 44.0 ms on an
+           RTX 5060 Ti); the pv-split forward, 136 registers for 126, ran one block where order 3 ran two.
+           Only where it spilled: where it ran fewer blocks (PX_LS_STEPOCC=1: there too), the squeezed order won
+           px_compile1's weighing and lost on the device - M3's 13829x6912x480 GEMM, 164 registers for 3 blocks,
+           2.37 -> 2.62 ms on an RTX 5060 Ti. PX_LS_NOSTEP: not; PX_LSLOG: the tries) */
+        int cut, lo = nreg3;
+        for (cut = 16; px_ra_limit(f) - cut >= lo / 2 && cut <= 160; cut += 16) {
+            struct px_mfunc *o2;
+            const char *e2 = 0;
+            int ok2;
+            px_isel_lscut = cut;
+            if (px_isel_lsrmax > 0 && px_isel_lsrmax - cut < lo / 2)
+                break;
+            o2 = px_isel(m, f, &e2);
+            if (!o2)
+                break;
+            ok2 = px_ra(o2, &e2) && px_isel_lsused;
+            if (getenv("PX_LSLOG"))
+                fprintf(stderr, "px: %s: list order %d below its limit: %s, %d registers, %d local accesses\n", f->name, cut,
+                        ok2 ? "fits" : "does not fit", ok2 ? o2->nregs : 0, ok2 ? px_nlocal(o2) : 0);
+            if (ok2 && px_nlocal(o2) <= nls3 && px_blocks(thr3, o2->nregs) >= px_blocks(thr3, nreg3)) {
+                px_mfree(o);
+                o = o2;
+                break;
+            }
+            px_mfree(o2);
+        }
+        /* (the limit back for whatever is made after: order 3's stretches that use the list scheduler, px_compile1's
+           order 3, the retries; left lower, it changed kernels whose list order was not taken - two of M3's GEMMs 6-11%
+           slower) */
+        px_isel_lscut = 0;
+    }
     if (raok && px_isel_lsused && nls3 >= 0 && px_nlocal(o) > nls3 && perf_remark_on())
         perf_remark(f->name, "sass-list-order-spills", -1, 0,
                     "the list scheduler's order fits only with %d loads and stores of local memory (the PTX order: %d)%s; "

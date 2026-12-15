@@ -164,6 +164,7 @@ static int ls_margin(const struct px_func *f)
 int px_isel_nols;   /* the list scheduler (PX_SCHEDV=4) is not used: its order did not fit the registers */
 int px_isel_loopm0 = 1; /* 1: no list order margin in loops (2e525cf); 0: as elsewhere (px_compile, where that spilled) */
 int px_isel_lsrmax; /* >0: the list scheduler keeps at most this many alive (px_compile: occupancy) */
+int px_isel_lscut;
 int px_isel_lsused; /* it was used for a stretch of the last function selected */
 int px_isel_noweb;
 long (*px_isel_cplace)(const char *name);
@@ -855,6 +856,46 @@ static void packs(struct is *s)
     free(t);
 }
 
+/* Whether register r's last write before statement st, in st's straight line (no label or branch between), is a mov of 0
+   with no guard: an accumulator zeroed at each tile's start and accumulated into after (nwc's flash attention: 11 CS2R a
+   key tile in the pv forward, each waited on by its first product, where ptxas has RZ). PX_NOMMARZL: not */
+static int zero_here(const struct px_func *f, const struct px_stmt *st, int r)
+{
+    int i, j;
+    if (getenv("PX_NOMMARZL"))
+        return 0;
+    for (i = (int)(st - f->st) - 1; i >= 0; i--) {
+        const struct px_stmt *q = &f->st[i];
+        int defs = 0, nodef, hit = 0;
+        if (q->kind == PX_S_LABEL || q->kind == PX_S_OPEN || q->kind == PX_S_CLOSE)
+            return 0;
+        if (q->kind != PX_S_INSN)
+            continue;
+        if (!strncmp(q->name, "bra", 3) || !strncmp(q->name, "ret", 3) || !strncmp(q->name, "call", 4) || !strncmp(q->name, "exit", 4))
+            return 0;
+        nodef = !strncmp(q->name, "st", 2) || !strncmp(q->name, "bar", 3) || !strncmp(q->name, "red", 3) || !strncmp(q->name, "cp.", 3) ||
+                !strncmp(q->name, "prefetch", 8) || !strncmp(q->name, "trap", 4);
+        if (nodef)
+            continue;
+        for (j = q->op0; j < q->op0 + q->nop && !hit; j++) {
+            const struct px_opnd *x = &f->op[j];
+            int isdef = j == q->op0 || defs > 0;
+            if (x->kind == PX_O_VEC || x->kind == PX_O_LIST) {
+                if (j == q->op0)
+                    defs = x->n + 1;
+            } else if (isdef && x->kind == PX_O_REG && (x->reg == r || x->reg2 == r))
+                hit = 1;
+            if (defs > 0)
+                defs--;
+        }
+        if (hit)
+            return !q->guard && q->nop == 2 &&
+                   (!strcmp(q->name, "mov.f32") || !strcmp(q->name, "mov.b32") || !strcmp(q->name, "mov.u32") || !strcmp(q->name, "mov.s32")) &&
+                   (f->op[q->op0 + 1].kind == PX_O_IMM || f->op[q->op0 + 1].kind == PX_O_FIMM) && f->op[q->op0 + 1].v == 0 && f->op[q->op0].reg2 < 0;
+    }
+    return 0;
+}
+
 /* The members of vector operand k (n of them: 2 or 4) in registers that follow each other; kind 3 on failure. */
 /* Whether operand k of a statement is a vector of n zeros: constants, or registers that every write in the function
    sets to 0 (mov of 0 and nothing else). A matrix product's accumulator of zeros is then RZ, as ptxas has it: 96
@@ -903,7 +944,7 @@ static int zero_vec(struct is *s, const struct px_stmt *st, int k, int n)
         const struct px_opnd *x = &vec[i];
         if ((x->kind == PX_O_IMM || x->kind == PX_O_FIMM) && x->v == 0)
             continue;
-        if (x->kind == PX_O_REG && !x->neg && x->reg2 < 0 && x->reg >= 0 && x->reg < f->nreg && zr_tab[x->reg] == 1)
+        if (x->kind == PX_O_REG && !x->neg && x->reg2 < 0 && x->reg >= 0 && x->reg < f->nreg && (zr_tab[x->reg] == 1 || zero_here(f, st, x->reg)))
             continue;
         return 0;
     }
@@ -4297,7 +4338,7 @@ static void sel(struct is *s, const struct px_stmt *st)
             }
             a = gather(s, st, 1, mm[k].na);
             b = gather(s, st, 2, mm[k].nb);
-            if (!mm[k].scaled && !strncmp(mm[k].fmt, "HMMA", 4) && zero_vec(s, st, 3, mm[k].nd)) {
+            if ((!mm[k].scaled || !getenv("PX_NOMMARZSF")) && (!strncmp(mm[k].fmt, "HMMA", 4) || (mm[k].scaled && strstr(mm[k].fmt, ".F32."))) && zero_vec(s, st, 3, mm[k].nd)) {
                 c.kind = 2, c.pack = 0, c.v = -1, c.imm = 0;
             } else
                 c = gather(s, st, 3, mm[k].nd);
@@ -7528,6 +7569,7 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                 rlim = px_isel_lsrmax - lm;
             if (px_isel_noldhoist)
                 rlim -= rlim / 4;
+            rlim -= px_isel_lscut;
             for (k = 0; k < c->nu; k++)
                 liveo[c->nu + 1 + k] = (unsigned char)(fdef[k] < a);
             /* (nor one that keeps more predicates alive than its limit: they cannot go to the frame, and one such stretch

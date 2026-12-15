@@ -454,7 +454,9 @@ static int px_compile1d(const struct px_module *m, const struct px_func *f, stru
            as allocated; PX_LS_STEPGROW: more too): winding's bf16 attention backward, order 3 196 of 254 at one
            block, took the stepped list order at 252, px_compile1's weighing 13% fewer stalls, and ran 2% slower
            (27.5 -> 28.1 ms); every stepped order that won on the device - convs 6-42% faster, winding's GEMM 36% -
-           was at order 3's count or under. PX_LS_NOSTEP: not; PX_LSLOG: the tries) */
+           was at order 3's count or under. And the first try that fits ends the stepping, taken or not (PX_LS_STEPON:
+           lower still until one is in order 3's count): stepped further, M3's fp8 attention backward came to 26.4 ms
+           against order 3's 24.6. PX_LS_NOSTEP: not; PX_LSLOG: the tries) */
         int cut, lo = nreg3;
         for (cut = 16; px_ra_limit(f) - cut >= lo / 2 && cut <= 160; cut += 16) {
             struct px_mfunc *o2;
@@ -478,7 +480,7 @@ static int px_compile1d(const struct px_module *m, const struct px_func *f, stru
             }
             ok2 = ok2 && px_nlocal(o2) <= nls3;
             px_mfree(o2);
-            if (ok2 && getenv("PX_LS_STEPSTOP"))
+            if (ok2 && !getenv("PX_LS_STEPON"))
                 break;
         }
         /* (the limit back for whatever is made after: order 3's stretches that use the list scheduler, px_compile1's

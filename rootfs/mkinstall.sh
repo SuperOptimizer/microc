@@ -8,6 +8,7 @@
 #                              build/ext) or copied from EXTFROM=an earlier install; missing: an error (NOEXT=1: allowed)
 #   DEST/cuda                  include and lib64 (libcudart.a, libcublasLt.a, libstdc++.a) when the CUDA run time is built
 #   DEST/VERSION               the revision of this tree ("+": with changes)
+#   DEST/mcuda-smi, DEST/microbuild   the GPUs' state (nvrm/smi.c); the build tool (microbuild/, when ext is there)
 # What DEST/mcc links when nothing is said is static there (the machine has no /usr/lib/ld-mcc-x86_64.so.1); -dynamic
 # gives a program that names DEST/linux-x64/lib/ld-mcc-x86_64.so.1 by its full path: it runs on that machine as long
 # as DEST is there. DEST must not exist yet: nothing is replaced (make a new directory and switch to it).
@@ -72,4 +73,11 @@ rm -f "$T/t.c" "$T/s" "$T/d"; rmdir "$T"
 # mcuda-smi: the GPUs' memory, utilisation and processes on the driver's RM API, no NVML or nvidia-smi (nvrm/smi.c;
 # nwc's scripts look for it beside mcc)
 "$DEST/mcc" -static -O2 -o "$DEST/mcuda-smi" "$U/nvrm/smi.c" || { echo "mkinstall: mcuda-smi does not build" >&2; exit 1; }
+# microbuild: the build tool of every project of ours (microbuild/, vendored by deps.lock), beside mcc, where their
+# Makefiles look for it: a desk or pod with this install builds through it. Its Makefile's command (zstd from ext);
+# none without ext or the tree (an older microc)
+if [ -d "$U/microbuild/src" ] && [ -f "$DEST/linux-x64/ext/lib/libzstd.a" ]; then
+    "$DEST/mcc" -static -std=c23 -O2 -D_GNU_SOURCE -isystem "$DEST/linux-x64/ext/include" -o "$DEST/microbuild" \
+        "$U"/microbuild/src/*.c -L"$DEST/linux-x64/ext/lib" -lzstd || { echo "mkinstall: microbuild does not build" >&2; exit 1; }
+fi
 echo "mkinstall: $DEST (mcc $REV; $(wc -c < "$DEST/mcc") bytes)"

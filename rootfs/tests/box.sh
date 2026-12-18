@@ -6,7 +6,7 @@ pass=0; fail=0
 for t in $S/*.sh; do
     name=$(basename $t .sh)
     rm -rf $OUT/$name; mkdir -p $OUT/$name
-    (cd $OUT/$name && T=$S W=$OUT/$name PATH=$D/bin $D/bin/sh ../../../../tests/box/$name.sh) >$OUT/$name.out 2>&1
+    (cd $OUT/$name && T=$S W=$OUT/$name PATH=$D/bin $D/bin/sh ../../../../rootfs/tests/box/$name.sh) >$OUT/$name.out 2>&1
     echo "exit $?" >>$OUT/$name.out
     if cmp -s $OUT/$name.out $S/$name.expect; then
         pass=$((pass + 1))

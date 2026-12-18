@@ -1,0 +1,4 @@
+build/
+.secret-patterns
+*.local
+microbuild.site

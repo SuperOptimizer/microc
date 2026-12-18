@@ -13,7 +13,7 @@
        mcuda-smi -L                       one line a GPU, as nvidia-smi -L
        mcuda-smi [-i N] --query F[,F...]  F of each GPU (or GPU N), CSV without units, as
                                           nvidia-smi --query-gpu=F --format=csv,noheader,nounits: index, name, pstate,
-                                          memory.total, memory.used, memory.free, memory.reserved (MiB),
+                                          memory.total, memory.used, memory.free, memory.reserved (MiB), temperature.gpu (C), clocks.sm, clocks.mem (MHz; [N/A] where the driver does not say),
                                           utilization.gpu, utilization.memory (%)
        mcuda-smi [-i N] -p                processes: gpu, pid, MiB, graphics-engine %, command
        mcuda-smi [-i N] --query-compute-apps=pid,used_memory,name[,utilization.gpu]   as nvidia-smi's, CSV
@@ -69,6 +69,8 @@ typedef struct { u32 subDeviceId; } NV2080_ALLOC;
 #define C_UTIL 0x20802096       /* PERF_GET_GPUMON_PERFMON_UTIL_SAMPLES_V2 */
 #define C_PIDS 0x2080018d       /* GPU_GET_PIDS */
 #define C_PIDINFO 0x2080018e    /* GPU_GET_PID_INFO */
+#define C_THERMAL 0x20800513    /* THERMAL_SYSTEM_EXECUTE_V2 (ctrl2080thermal.h): instructions, here one sensor reading */
+#define C_CLKSAMP 0x20801037    /* CLK_PMUMON_CLK_DOMAINS_GET_SAMPLES (ctrl2080clk.h): the PMU's clock samples */
 /* FB info indices */
 enum { FB_RAM = 0x7, FB_TOTAL = 0x8, FB_HEAP = 0x9, FB_HEAP_FREE = 0x16, FB_USABLE = 0x20 };
 
@@ -92,6 +94,8 @@ typedef struct {
     u64 total, free, reserved; /* bytes */
     int pstate, util_gr, util_fb;
     char bus[32];        /* (nvidia-smi's pci.bus_id: 00000000:01:00.0) */
+    int temp;            /* GPU temperature (C), -1000 if the driver does not say */
+    int clk_sm, clk_mem; /* graphics and memory clocks (MHz), -1 if not said */
     int np;              /* the processes' graphics-engine utilisation of the last second, from the samples' process ids */
     u32 ppid[64];
     int putil[64];
@@ -156,6 +160,7 @@ static int rm_gpus(gpu *g, int max)
             continue;
         memset(&g[n], 0, sizeof g[n]);
         g[n].minor = (int)cards[i].minor_number, g[n].pstate = -1, g[n].util_gr = g[n].util_fb = -1;
+        g[n].temp = -1000, g[n].clk_sm = g[n].clk_mem = -1;
         snprintf(g[n].bus, sizeof g[n].bus, "%08X:%02X:%02X.%X", cards[i].pci.domain, cards[i].pci.bus, cards[i].pci.slot, cards[i].pci.function);
         n++;
         if ((fd = open(node, O_RDWR | O_CLOEXEC)) < 0)
@@ -192,6 +197,40 @@ static int fbinfo(gpu *g, const u32 *idx, u32 *val, int k)
     return 0;
 }
 
+/* temperature: a THERMAL_SYSTEM_EXECUTE_V2 list of one GET_STATUS_SENSOR_READING (opcode 0x1500) for sensor 0, the GPU's
+   (each instruction: result, executed, opcode, then 8 words of operands) */
+static void rm_temp(gpu *g)
+{
+    static struct { u32 ver, rev, isize, flags, ok, n; struct { u32 result, executed, opcode, op[8]; } in[32]; } t;
+    memset(&t, 0, sizeof t);
+    t.ver = 1, t.rev = 0, t.isize = sizeof t.in[0], t.n = 1;
+    t.in[0].opcode = 0x1500, t.in[0].op[0] = 0; /* sensorIndex */
+    if (!rm_control(g->subdevice, C_THERMAL, &t, sizeof t) && t.ok == 1 && t.in[0].executed && !t.in[0].result)
+        g->temp = (int)t.in[0].op[1];
+}
+/* clocks: the latest of the PMU's clock samples (graphics and DRAM, kHz) */
+static void rm_clocks(gpu *g)
+{
+    static struct {
+        u32 tail, seq, head, num, resets, mode;
+        struct { u64 ts; u32 gpc, dram, nvd, agpc; } s[250] __attribute__((aligned(8)));
+    } c;
+    int i, best = -1;
+    memset(&c, 0, sizeof c);
+    c.mode = 1; /* LATEST_SAMPLE_ONLY */
+    if (rm_control(g->subdevice, C_CLKSAMP, &c, sizeof c))
+        return;
+    for (i = 0; i < 250; i++)
+        if (c.s[i].ts && (best < 0 || c.s[i].ts > c.s[best].ts))
+            best = i;
+    if (best < 0)
+        return;
+    if (c.s[best].gpc != 0xffffffffu)
+        g->clk_sm = (int)(c.s[best].gpc / 1000);
+    if (c.s[best].dram != 0xffffffffu)
+        g->clk_mem = (int)(c.s[best].dram / 1000);
+}
+
 static void rm_query(gpu *g)
 {
     struct { u32 flags; char name[128]; } nm; /* (580, 590: the name a union with 64 UTF-16 units, 132 bytes; 595 on: 68) */
@@ -207,6 +246,8 @@ static void rm_query(gpu *g)
         g->total = (u64)v[0] << 10, g->free = (u64)v[2] << 10;
         g->reserved = v[0] > v[1] ? (u64)(v[0] - v[1]) << 10 : 0;
     }
+    rm_temp(g);
+    rm_clocks(g);
     if (!rm_control(g->subdevice, C_PSTATE, &ps, sizeof ps))
         for (i = 0; i < 16; i++)
             if (ps == 1u << i)
@@ -344,9 +385,12 @@ static int field(gpu *g, int idx, const char *f, char *out, size_t n)
 {
     if (!strcmp(f, "index")) snprintf(out, n, "%d", idx);
     else if (!strcmp(f, "pci.bus_id")) snprintf(out, n, "%s", g->bus[0] ? g->bus : "[N/A]");
-    /* (not read from the driver yet: as nvidia-smi where a GPU does not say) */
-    else if (!strcmp(f, "temperature.gpu") || !strcmp(f, "power.draw") || !strcmp(f, "power.limit") || !strcmp(f, "clocks.sm") ||
-             !strcmp(f, "clocks.mem") || !strcmp(f, "fan.speed")) snprintf(out, n, "[N/A]");
+    else if (!strcmp(f, "temperature.gpu")) g->temp <= -1000 ? snprintf(out, n, "[N/A]") : snprintf(out, n, "%d", g->temp);
+    else if (!strcmp(f, "clocks.sm") || !strcmp(f, "clocks.gr")) g->clk_sm < 0 ? snprintf(out, n, "[N/A]") : snprintf(out, n, "%d", g->clk_sm);
+    else if (!strcmp(f, "clocks.mem")) g->clk_mem < 0 ? snprintf(out, n, "[N/A]") : snprintf(out, n, "%d", g->clk_mem);
+    /* (clocks: the PMU's samples are NOT_SUPPORTED (0x56) on a GeForce 5060 Ti, 595.99; power and fan: their controls are
+       not in NVIDIA's open RM headers - [N/A], as nvidia-smi where a GPU does not say) */
+    else if (!strcmp(f, "power.draw") || !strcmp(f, "power.limit") || !strcmp(f, "fan.speed")) snprintf(out, n, "[N/A]");
     else if (!strcmp(f, "name")) snprintf(out, n, "%s", g->name);
     else if (!strcmp(f, "pstate")) g->pstate < 0 ? snprintf(out, n, "[N/A]") : snprintf(out, n, "P%d", g->pstate);
     else if (!strcmp(f, "memory.total")) snprintf(out, n, "%llu", MIB(g->total));

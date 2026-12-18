@@ -81,7 +81,7 @@ gen(
 CACERTS = env("CACERTS", "/etc/ssl/certs/ca-certificates.crt")
 rootfs_image(
     name = "hostfs",
-    srcs = STAGE0 + [":x64", ":tools", ":cuda", "rootfs/mkhostfs.sh", "deps.lock"] + LIBC_TREE + glob(["rootfs/box/**", "rootfs/desk/**"]),
+    srcs = STAGE0 + [":x64", ":tools", ":cuda", "rootfs/mkhostfs.sh", "deps.lock"] + LIBC_TREE + glob(["rootfs/box/**", "rootfs/desk/**", "microbuild/src/**"]),
     tools = [CACERTS] if exists(CACERTS) else [],
     lock = "deps.lock",
     epoch = "1700000000",

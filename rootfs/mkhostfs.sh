@@ -81,6 +81,11 @@ $CC $LINK -Ilibc/linux -o $R/usr/bin/dlcheck libc/linux/dlcheck.c
 $CC $LINK -DGPUINFO_REV="\"$REV\"" -o $R/usr/bin/gpuinfo libc/linux/gpuinfo.c
 # mcuda-smi: memory, utilisation and processes per GPU on the driver's RM API (nvrm/smi.c): no NVML, no nvidia-smi
 $CC $LINK -o $R/usr/bin/mcuda-smi nvrm/smi.c
+# microbuild: the build tool of every project of ours (microbuild/, vendored by deps.lock; zstd from ext): on PATH, where
+# their Makefiles look for it first
+if [ -d microbuild/src ] && [ -f $D/linux-x64/ext/lib/libzstd.a ]; then
+    $CC $LINK -std=c23 -O2 -D_GNU_SOURCE -isystem $D/linux-x64/ext/include -o $R/usr/bin/microbuild microbuild/src/*.c -L$D/linux-x64/ext/lib -lzstd
+fi
 
 # every tool by name. The applet list is the host mbox's: the same source.
 for a in $($D/mbox --list); do

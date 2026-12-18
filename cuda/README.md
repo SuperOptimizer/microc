@@ -16,6 +16,11 @@ microc vendors microcuda at `cuda/`, pinned in its `deps.lock` (`mkdeps.sh`), ne
     sh cuda/mkcuda.sh MCC DIR [hw]        # build and install mcuda (and mcudahw) with MCC into DIR
     sh cuda/tests/cuda.sh DIR             # the CPU run time's tests; tests/*.sh for the rest (GPU ones skip without one)
 
+Standalone, with [microbuild](https://github.com/SuperOptimizer/microbuild): `microbuild` builds `build/cudahw` (mcudahw, the
+run time on NVIDIA's driver) by the same script in a microc-shaped tree of copies (`scripts/stage.sh`; `MCC`, and
+`SASS`/`NVRM`/`LIBC` checkouts, default `../sassy`, `../nvrm`, `../microlibc`): the same bytes as microc's for the same
+sources. `microbuild test :precommit`.
+
 | path | what |
 |---|---|
 | `driver.c`, `rt.c`, `cublaslt.c`, `algo.c` | driver and runtime APIs, cuBLASLt, algorithms |

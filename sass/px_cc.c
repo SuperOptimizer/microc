@@ -710,7 +710,11 @@ static int px_compile1d(const struct px_module *m, const struct px_func *f, stru
             break;
         if (!smext && (b + 1) * smem > 101376)
             break;
-        slack = smext && !getenv("PX_TIGHTBX") ? 0 : n1 / (getenv("PX_TIGHTBL") && atoi(getenv("PX_TIGHTBL")) > 0 ? atoi(getenv("PX_TIGHTBL")) : 128);
+        /* (a load from the frame per 40 instructions for the block more: it was per 128 - mega2's mx4/fp8 stores, 256 threads,
+           62 registers and four blocks where ptxas has 40 and six; with 40 they get five. RTX 5060 Ti, ms in kernels over 3
+           steps: mega2 Q3 train 1833 -> 1798, ufsm_tiny train 181.5 -> 179.6, mega2 a4, winding infer and train, ultra train
+           and lasagna train the same within 0.2%. PX_TIGHTBL=n) */
+        slack = smext && !getenv("PX_TIGHTBX") ? 0 : n1 / (getenv("PX_TIGHTBL") && atoi(getenv("PX_TIGHTBL")) > 0 ? atoi(getenv("PX_TIGHTBL")) : 40);
         lim = 65536 / (w * 32 * (b + 1)) / 8 * 8;
         if (lim < 24)
             break;

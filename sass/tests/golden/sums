@@ -30,7 +30,7 @@
 120 exp/px/ultra/conv.ptx 6b1700ade636c9d873baa31db1bdfd5dfd2d8952216cad9cd4ed114258fbda2f
 120 exp/px/ultra/elem.ptx refused
 120 exp/px/ultra/gopt.ptx 58628a9df06803631818d9f8b06dd62c8b73ab01dad3110d9fc846a515fc6093
-120 exp/px/ultra/gpack.ptx 96e9eb3e988c9cc66c1bfeb8c1250c26c682df12f4e1e0841c926adee09c3ac0
+120 exp/px/ultra/gpack.ptx e8e8a4b89b7b54520b1e0664d5db20fb6dc612b58a39c7a03ee3d4e6590eafd4
 120 exp/px/ultra/smoke.ptx ea70d64031f77b77032e276e0edc0b583b6d8b9503a0f4e5abcfbb25a246f51a
 120 exp/px/ultra/wgrad.ptx e0b5e202d59dc3bc5d873c947de8b1c0746042093572c62665a9a9907f9f5c8f
 120 tests/pxstale/acc.ptx 7f5c6acca93309b5ef799a3eda644b85f1972f7117ca7e3032c61d21105b26d3
@@ -104,7 +104,7 @@
 103 exp/px/ultra/conv.ptx refused
 103 exp/px/ultra/elem.ptx refused
 103 exp/px/ultra/gopt.ptx 49d74766d00b98372893b3072522ed0356f0fd668465a571c0c81bfbc1432341
-103 exp/px/ultra/gpack.ptx 3043d6123eb860df9e7471bf65750883e7948eaab72a4bf646e6d3dc2149f5c8
+103 exp/px/ultra/gpack.ptx 980d520e6d944799cff05315ed2e22cbf762db861ad62f754a61cd2c74b1fdbd
 103 exp/px/ultra/smoke.ptx 9a38d04c25fd9765cd5be48ef70c9ced660811ee6ee3b72f1ac898a85d2ce237
 103 exp/px/ultra/wgrad.ptx refused
 103 tests/pxstale/acc.ptx bb0669cc81380b3f9e7a3f8c0ba559f130ff48a6a17fd92052c7df6f8d53a57c

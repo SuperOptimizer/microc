@@ -29,5 +29,5 @@ m4
 m5
 m6
 9 6 1 1 -1
-../../../../tests/box/sh3.sh: line 29: arithmetic syntax error: "i++ "
+../../../../rootfs/tests/box/sh3.sh: line 29: arithmetic syntax error: "i++ "
 exit 2

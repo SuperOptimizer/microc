@@ -111,9 +111,21 @@ struct nvrm_graph *nvrm_graph_pause(struct nvrm_dev *d);
 void nvrm_graph_resume(struct nvrm_dev *d, struct nvrm_graph *g);
 
 /* copy engine: n bytes from src to dst (device addresses), on the copy channel; returns its semaphore value.
-   Not ordered with the launches (mcuda copies with kernels of its own, on the compute channel). */
+   Not ordered with the launches (mcuda copies with kernels of its own, or on the async copy channels below). */
 nvrm_u64 nvrm_copy(struct nvrm_dev *d, nvrm_u64 dst, nvrm_u64 src, nvrm_u64 n);
 int nvrm_copy_wait(struct nvrm_dev *d, nvrm_u64 v, unsigned timeout_ms);
+/* async copy engines (TSGs of their own): made at the first call; 0 none (then the channels 1 and 2 are not there),
+   1 one engine (1 and 2 the same channel), 2 two. Channels: 0 compute, 1 host to device, 2 device to host. */
+int nvrm_async_copy(struct nvrm_dev *d);
+/* n bytes on async copy channel ch (1, 2): its value once done */
+nvrm_u64 nvrm_chan_copy(struct nvrm_dev *d, int ch, nvrm_u64 dst, nvrm_u64 src, nvrm_u64 n);
+/* channel ch's work from now on waits (on the GPU) for channel on's value v (on 0: a value nvrm_record returned; ch 0
+   in a capture: -1) */
+int nvrm_chan_acquire(struct nvrm_dev *d, int ch, int on, nvrm_u64 v);
+/* channel ch's value once its work so far is done (tsva as nvrm_record's); its semaphore now; the host waits for v */
+nvrm_u64 nvrm_chan_record(struct nvrm_dev *d, int ch, nvrm_u64 tsva);
+nvrm_u64 nvrm_chan_done(struct nvrm_dev *d, int ch);
+int nvrm_chan_wait(struct nvrm_dev *d, int ch, nvrm_u64 v, unsigned timeout_ms);
 
 /* Eager submission (mcuda): a launch is submitted at once when the GPU is idle, else with the next ones (at most 64) */
 void nvrm_set_eager(struct nvrm_dev *d, int on);

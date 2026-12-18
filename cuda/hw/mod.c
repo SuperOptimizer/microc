@@ -3058,7 +3058,13 @@ static void kload_x(Kern *K, int mod, int item, const SpecKey *sk, const Kern *g
             double t = now();
             kt_load += t - kt1, kt1 = t;
         }
-        if (r) { /* a file that is not what it should be */
+        if (r == 2) { /* (out of memory: the code is good - kept in the cache, the load fails as out of memory, not
+                         compiled again and the cache's copy thrown away) */
+            fprintf(stderr, "mcuda: %s: no memory to load its %lu bytes of code (error 2); the cached code kept\n", J.kname,
+                    (unsigned long)size);
+            free(image);
+            image = 0;
+        } else if (r) { /* a file that is not what it should be */
             free(image);
             image = 0;
             remove(J.path);

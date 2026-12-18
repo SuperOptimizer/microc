@@ -190,6 +190,7 @@ struct chan {
     volatile u64 *sem;  /* semaphore the channel releases (host memory) */
     u64 semva, value;
     volatile u32 *note; /* its own error notifier (lanes, async copy channels; 0: the device's) */
+    struct { u32 put, line; u64 val, ev; } kh[16]; /* (its last submissions, where from: hang_dump) */
 };
 
 /* a compute channel and the launches of its submission being built */
@@ -199,6 +200,8 @@ struct lane {
     u8 prev_shadow[384];
     int pending;         /* launches not yet submitted */
     int inv;             /* a module loaded since the last invalidation of the shader caches */
+    struct { u64 v; u8 *slot; struct nvrm_kernel *k; int head; u32 put; } hist[64]; /* (the last launches: hang_dump) */
+    u32 prev_put;        /* (the channel's GPFIFO entries when prev_qmd was launched: a kick since and it is submitted) */
 };
 #define NVRM_LANES NVRM_NLANES
 
@@ -1044,7 +1047,8 @@ static void ring_doorbell(struct nvrm_dev *d, struct chan *c)
     d->mmio[0x90 / 4] = c->token;
 }
 
-static void kick(struct nvrm_dev *d, struct chan *c)
+#define kick(d, c) kick_l(d, c, __LINE__)
+static void kick_l(struct nvrm_dev *d, struct chan *c, int line)
 {
     u64 va = c->pbva + 4ull * c->pbstart, len = c->pbpos - c->pbstart;
     if (!len)
@@ -1052,6 +1056,8 @@ static void kick(struct nvrm_dev *d, struct chan *c)
     if (c->put >= GPFIFO_ENTRIES - 2) /* (the ring is full: wait for the GPU to be done with the oldest entry) */
         wait_sem(d, c->sem, c->entval[(c->put - (GPFIFO_ENTRIES - 2)) % GPFIFO_ENTRIES], 600000);
     c->entval[c->put % GPFIFO_ENTRIES] = c->value + (c->relpos != c->pbpos);
+    c->kh[c->put % 16].put = c->put, c->kh[c->put % 16].line = (u32)line, c->kh[c->put % 16].val = c->value,
+    c->kh[c->put % 16].ev = c->entval[c->put % GPFIFO_ENTRIES];
     c->ring[c->put % GPFIFO_ENTRIES] = va | (len << 42) | (1ull << 41);
     c->put++;
     __sync_synchronize(); /* (the entry and the commands before GPPut; sfence for the write-combined ring) */
@@ -1114,6 +1120,38 @@ static int chan_new(struct nvrm_dev *d, struct chan *c, u32 gpfifo_h, u64 gpfifo
 {
     return chan_new_in(d, c, gpfifo_h, gpfifo_va, gpfifo_cpu, off, notifier, engine_cls, d->group, d->ctxshare, 0);
 }
+/* a compute channel's preemption modes (GR_GET_CTXSW_MODES) said under NVRM_VERBOSE; NVRM_PREEMPT=0|1|2 sets the
+   compute mode (WFI, CTA, CILP; GR_SET_CTXSW_PREEMPTION_MODE) */
+static void preempt_cfg(struct nvrm_dev *d, u32 hch, int after)
+{
+    const char *e = getenv("NVRM_PREEMPT");
+    char save[256], mine[256] = "", *wb = why_buf;
+    if (why_buf)
+        snprintf(save, sizeof save, "%s", why_buf);
+    why_buf = mine;
+    if (e && *e && after != 2) {
+        struct { u32 flags, hch, gfxp, cilp, rflags, rpad; u64 route; } sp;
+        memset(&sp, 0, sizeof sp);
+        sp.flags = 1 /* CILP_SET */, sp.hch = hch, sp.cilp = (u32)atoi(e);
+        if (rm_control(d, d->subdevice, 0x20801210 /* GR_SET_CTXSW_PREEMPTION_MODE */, &sp, sizeof sp))
+            fprintf(stderr, "nvrm: compute preemption mode %u refused (%s the object): %s\n", sp.cilp, after ? "after" : "before", mine);
+        else if (getenv("NVRM_VERBOSE"))
+            fprintf(stderr, "nvrm: compute preemption mode %u set (%s the object)\n", sp.cilp, after ? "after" : "before");
+    }
+    if (after && getenv("NVRM_VERBOSE")) {
+        struct { u32 hch, zcull, pm, smpc, cilp, gfxp; } gm;
+        memset(&gm, 0, sizeof gm);
+        gm.hch = hch;
+        if (rm_control(d, d->subdevice, 0x20801235 /* GR_GET_CTXSW_MODES */, &gm, sizeof gm))
+            fprintf(stderr, "nvrm: channel 0x%x: ctxsw modes: %s\n", hch, mine);
+        else
+            fprintf(stderr, "nvrm: channel 0x%x: compute preemption %u (0 WFI 1 CTA 2 CILP), gfx %u\n", hch, gm.cilp, gm.gfxp);
+    }
+    why_buf = wb;
+    if (why_buf)
+        snprintf(why_buf, 256, "%s", save);
+}
+
 static int chan_new_in(struct nvrm_dev *d, struct chan *c, u32 gpfifo_h, u64 gpfifo_va, u8 *gpfifo_cpu, u64 off,
                        u32 notifier, u32 engine_cls, u32 group, u32 ctxshare, u32 vas)
 {
@@ -1135,6 +1173,8 @@ static int chan_new_in(struct nvrm_dev *d, struct chan *c, u32 gpfifo_h, u64 gpf
     pn = chan_params(&p, client.major, pk);
     if (!(c->h = rm_alloc(d, group, d->gpfifo_class, pk, pn)))
         return -1;
+    if (engine_cls == d->compute_class && !getenv("NVRM_PREEMPT_AT"))
+        preempt_cfg(d, c->h, 0);
     if (!rm_alloc(d, c->h, engine_cls, 0, 0)) {
         NVOS00 o; /* (a channel without its engine's object would keep the group from being scheduled) */
         memset(&o, 0, sizeof o);
@@ -1142,6 +1182,8 @@ static int chan_new_in(struct nvrm_dev *d, struct chan *c, u32 gpfifo_h, u64 gpf
         nv_ioctl(d->fd_ctl, NV_ESC_RM_FREE, &o, sizeof o);
         return -1;
     }
+    if (engine_cls == d->compute_class)
+        preempt_cfg(d, c->h, getenv("NVRM_PREEMPT_AT") ? 1 : 2);
     tok[0] = 0xffffffff;
     if (rm_control(d, c->h, NVC36F_CTRL_CMD_GPFIFO_GET_WORK_SUBMIT_TOKEN, tok, sizeof tok))
         return -1;
@@ -2278,9 +2320,20 @@ static int launch_dyn(struct nvrm_dev *d, struct nvrm_kernel *k, const unsigned 
         static unsigned stride;
         if (!stride)
             stride = getenv("NVRM_QSTRIDE") ? (unsigned)atoi(getenv("NVRM_QSTRIDE")) : QMD_SLOT;
-        if (d->qmdpos + 65536 > d->qring) { /* (round the ring: all of it done first) */
-            nvrm_submit(d);
-            wait_sem(d, c->sem, c->value, 600000);
+        if (d->qmdpos + 65536 > d->qring) { /* (round the ring: all of it done first - every lane's launches, not only this
+                                                lane's: a lane behind, waiting for a copy engine, had its QMDs and
+                                                parameters overwritten by the next round - its launches never released
+                                                its semaphore, or ran with another's parameters: 16 threads' streams
+                                                copying on the copy engines hung, read wrong values or faulted) */
+            struct lane *sv = d->L;
+            for (int i = 0; i < d->nln; i++) {
+                d->L = &d->ln[i];
+                if (d->L->prev_qmd || d->L->c.pbpos != d->L->c.pbstart)
+                    nvrm_submit(d);
+            }
+            d->L = sv;
+            for (int i = 0; i < d->nln; i++)
+                wait_sem(d, d->ln[i].c.sem, d->ln[i].c.value, 600000);
             d->qmdpos = 0;
         }
         slot = d->qmd + d->qmdpos;
@@ -2401,6 +2454,20 @@ chain:;
        wait for idle anywhere, which would wait for the other lanes' kernels too. The first of a submission waits (the host
        acquires, the channel alone) for the lane's launches before it. */
     int lane = d->L != d->ln && !d->cap;
+    if (!d->cap && d->L->prev_qmd && d->L->prev_put != c->put) {
+        /* (the launch before was submitted since - a QMD chained to it now would never be scheduled: this one heads a
+           submission of its own) */
+        static int said;
+        if (!said++ && getenv("NVRM_VERBOSE"))
+            fprintf(stderr, "nvrm: lane %d: a launch chained to a submitted one (entry %u, from line %u)\n", (int)(d->L - d->ln),
+                    d->L->prev_put, c->kh[d->L->prev_put % 16].line);
+        d->L->prev_qmd = 0;
+        if (!lane) { /* (lane 0: after the launches before, as a submission's release would have it) */
+            pb_room(d, c, 64);
+            mth(c, SUBC_COMPUTE, 0x110 /* WAIT_FOR_IDLE */, 1);
+            pb_put(c, 0);
+        }
+    }
     if (lane) {
         if (!d->L->prev_qmd && *c->sem < c->value) {
             pb_room(d, c, 64);
@@ -2453,9 +2520,14 @@ chain:;
         else
             memcpy(d->L->prev_qmd + 32, d->L->prev_shadow + 32, 32); /* (the dependent-QMD words: bits 256..511) */
     }
+    if (lane) {
+        int hi = (int)(c->value % 64);
+        d->L->hist[hi].v = c->value, d->L->hist[hi].slot = slot, d->L->hist[hi].k = k, d->L->hist[hi].head = !d->L->prev_qmd, d->L->hist[hi].put = c->put;
+    }
     memcpy(slot, q, 512 + cbsize);
     memcpy(d->L->prev_shadow, q, 384);
     d->L->prev_qmd = slot;
+    d->L->prev_put = c->put;
     if (lane)
         c->relpos = c->pbpos; /* (a GPFIFO entry ending here is done at this launch's value) */
     /* eager (mcuda): submitted now when the GPU has nothing else to do, else with those that come while it works */
@@ -2827,6 +2899,81 @@ static int faulted(struct nvrm_dev *d)
 
 int nvrm_fault(struct nvrm_dev *d) { return d->started ? faulted(d) : 0; }
 
+/* (a wait that timed out: every channel's semaphore against its last value, and the acquires of the first GPFIFO entry
+   each has not finished - what it waits for; once a process) */
+static const char *chan_name(struct nvrm_dev *d, u64 va, char *b)
+{
+    for (int i = 0; i < d->nln; i++)
+        if (d->ln[i].c.semva == va)
+            return sprintf(b, "lane %d", i), b;
+    for (int k = 0; k < 2; k++)
+        if (d->ac[k].sem && d->ac[k].semva == va)
+            return sprintf(b, "ce %d", k), b;
+    if (d->dc.sem && d->dc.semva == va)
+        return "dc";
+    return sprintf(b, "0x%llx", (unsigned long long)va), b;
+}
+static void hang_dump(struct nvrm_dev *d)
+{
+    static int once;
+    if (once++)
+        return;
+    struct chan *cs[NVRM_NLANES + 3];
+    const char *nm[NVRM_NLANES + 3];
+    char nb[NVRM_NLANES + 3][16];
+    int n = 0;
+    for (int i = 0; i < d->nln; i++)
+        sprintf(nb[n], "lane %d", i), nm[n] = nb[n], cs[n++] = &d->ln[i].c;
+    for (int k = 0; k < 2; k++)
+        if (d->ac[k].sem)
+            sprintf(nb[n], "ce %d", k), nm[n] = nb[n], cs[n++] = &d->ac[k];
+    for (int j = 0; j < n; j++) {
+        struct chan *c = cs[j];
+        u64 now = *c->sem;
+        u32 e, first = c->put;
+        for (e = c->put > GPFIFO_ENTRIES ? c->put - GPFIFO_ENTRIES : 0; e < c->put; e++)
+            if (c->entval[e % GPFIFO_ENTRIES] > now) {
+                first = e;
+                break;
+            }
+        fprintf(stderr, "nvrm: hang: %s: semaphore %llu of %llu, %u entries, first not done %d", nm[j], (unsigned long long)now,
+                (unsigned long long)c->value, c->put, first < c->put ? (int)first : -1);
+        if (first < c->put) {
+            u64 ent = c->ring[first % GPFIFO_ENTRIES], va = ent & ((1ull << 40) - 1);
+            u32 len = (u32)((ent >> 42) & 0x1fffff), o = (u32)((va - c->pbva) / 4), w;
+            fprintf(stderr, " (entry val %llu, %u words)", (unsigned long long)c->entval[first % GPFIFO_ENTRIES], len);
+            for (w = 0; va >= c->pbva && w + 5 < len && o + w + 5 < PB_SIZE / 4; w++) {
+                u32 h = c->pb[o + w];
+                if (h >> 28 == 2 && ((h >> 16) & 0xfff) == 5 && ((h >> 13) & 7) == 0 && (h & 0x1fff) == (NVC56F_SEM_ADDR_LO >> 2) &&
+                    (c->pb[o + w + 5] & 7) == 2) {
+                    char b[32];
+                    u64 a = c->pb[o + w + 1] | (u64)c->pb[o + w + 2] << 32, val = c->pb[o + w + 3] | (u64)c->pb[o + w + 4] << 32;
+                    fprintf(stderr, " | acquire %s >= %llu", chan_name(d, a, b), (unsigned long long)val);
+                    w += 5;
+                }
+            }
+        }
+        fputc('\n', stderr);
+        if (now < c->value)
+            for (u32 e = c->put > 8 ? c->put - 8 : 0; e < c->put; e++)
+                if (c->kh[e % 16].put == e)
+                    fprintf(stderr, "nvrm: hang:   entry %u: from line %u, value %llu, done at %llu\n", e, c->kh[e % 16].line,
+                            (unsigned long long)c->kh[e % 16].val, (unsigned long long)c->kh[e % 16].ev);
+        if (j < d->nln && now < c->value)
+            for (u64 v = now - 1; v <= now + 3 && v <= c->value; v++) {
+                int hi = (int)(v % 64);
+                struct lane *l = &d->ln[j];
+                if (l->hist[hi].v != v)
+                    continue;
+                u8 *sl = l->hist[hi].slot;
+                u32 pl = sl[68] | sl[69] << 8 | sl[70] << 16 | (u32)sl[71] << 24; /* (RELEASE_SEMAPHORE0_PAYLOAD, bits 544..) */
+                fprintf(stderr, "nvrm: hang:   launch %llu (entries then %u): %s, %s, slot +0x%llx: its QMD's release payload %u%s\n", (unsigned long long)v, l->hist[hi].put,
+                        l->hist[hi].k ? l->hist[hi].k->name : "?", l->hist[hi].head ? "heads a submission" : "chained",
+                        (unsigned long long)(sl - d->qmd), pl, pl == (u32)v ? "" : " (OVERWRITTEN)");
+            }
+    }
+}
+
 static int wait_sem(struct nvrm_dev *d, volatile u64 *s, u64 v, unsigned ms)
 {
     struct timespec t0, t;
@@ -2845,6 +2992,7 @@ static int wait_sem(struct nvrm_dev *d, volatile u64 *s, u64 v, unsigned ms)
                 return -1;
             clock_gettime(CLOCK_MONOTONIC, &t);
             if ((t.tv_sec - t0.tv_sec) * 1000 + (t.tv_nsec - t0.tv_nsec) / 1000000 > ms) {
+                hang_dump(d);
                 fail("not done in %u ms: the semaphore at %llu, waited for %llu (released %llu; %u GPFIFO entries, the command buffer at %u)",
                      ms, (unsigned long long)*s, (unsigned long long)v, (unsigned long long)d->L->c.value, d->L->c.put, d->L->c.pbpos);
                 return -1;
@@ -2894,6 +3042,21 @@ static int ac_make(struct nvrm_dev *d)
     else
         for (n = 0; n < 10; n++)
             want[nw++] = n;
+    if (getenv("NVRM_VERBOSE"))
+        for (n = 0; n < 10; n++) {
+            struct { u32 type; u8 caps[2]; u8 pad[2]; } cp;
+            struct { u32 type, mask; } pm;
+            char *wb = why_buf, mine[256];
+            why_buf = mine;
+            memset(&cp, 0, sizeof cp), cp.type = 9 + (u32)n;
+            memset(&pm, 0, sizeof pm), pm.type = 9 + (u32)n;
+            int a = rm_control(d, d->subdevice, 0x20802a03 /* CE_GET_CAPS_V2 */, &cp, sizeof cp);
+            int b = rm_control(d, d->subdevice, 0x20802a02 /* CE_GET_CE_PCE_MASK */, &pm, sizeof pm);
+            why_buf = wb;
+            if (!a || !b)
+                fprintf(stderr, "nvrm: COPY%d caps %s%02x %02x (1 GRCE 2 shared) pce mask %s0x%x\n", n, a ? "?" : "", cp.caps[0],
+                        cp.caps[1], b ? "?" : "", pm.mask);
+        }
     for (n = 0; n < nw && k < 2; n++) {
         NV_CHANNEL_GROUP_ALLOC gp;
         struct { u8 enable, skip_submit, skip_enable; } sch;

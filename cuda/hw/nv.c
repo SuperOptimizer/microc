@@ -6,7 +6,7 @@
    compute channel in a subcontext of its own, its QMDs releasing its semaphore), so they run beside the other streams'
    as libcuda's do - lanes round robin among the streams, NVRM_LANES=0 none. Copies and memsets are kernels of our own
    on lane 0, so a graph holds them too - except the asynchronous copies of a non-blocking stream between memory the GPU sees (pinned host memory,
-   VRAM): those go to the copy engine's channel (MCUDA_NVRM_CE=1; off by default, ce_on), so they overlap the kernels as libcuda's do. The
+   VRAM): those go to the copy engine's channel (ce_on; MCUDA_NVRM_CE=0: copy kernels), so they overlap the kernels as libcuda's do. The
    two channels are ordered on the GPU, by semaphore acquires, only where a stream or an event says so: a stream's
    copy waits for its kernels before it, its kernels for its copies before them. Waits for the GPU (synchronisations,
    synchronous copies) are done without the lock, so the other threads go on launching meanwhile. Host memory the GPU does not see
@@ -30,7 +30,11 @@ static pthread_mutex_t lk = PTHREAD_MUTEX_INITIALIZER;
 static char why[512];
 #define LOCK() pthread_mutex_lock(&lk)
 #define UNLOCK() pthread_mutex_unlock(&lk)
-#define RET(e) return (UNLOCK(), (e))
+/* (e evaluated with the lock still held, then released: "return (UNLOCK(), (e))" ran e - ce_copy, nvrm_busy, st_done -
+   without the lock, beside other threads' launches: a lane's launch chained to one another thread had just submitted,
+   never run; copy engine pushbuffers written by two threads at once - hangs, wrong values, PBDMA / MMU / GR faults
+   with 16 threads' streams copying on the copy engines, 2026-12-18) */
+#define RET(e) do { __typeof__(e) ret_ = (e); UNLOCK(); return ret_; } while (0)
 
 enum { OK = 0, EINVAL_ = 1, ENOMEM_ = 2, ENODEV_ = 100, EBADDEV_ = 101, EIMAGE_ = 200, EHANDLE_ = 400, ENOTFOUND_ = 500,
        ENOTREADY_ = 600, ELAUNCH_ = 719, ENOTSUP_ = 801, ECAPTURE_ = 900, EUNKNOWN_ = 999 };
@@ -458,14 +462,14 @@ static struct stream *SS(struct dev *v, CUhandle s)
     return st;
 }
 
-/* (MCUDA_NVRM_CE=1: the copy engines' channels; off by default: with 8 or more threads' streams copying on them beside
-   their kernels the GPU stopped a channel - a PBDMA error or an MMU fault - or a copy read a buffer before the kernel
-   writing it was done, 2026-12-18; the copy kernels on the compute channel as before) */
+/* the copy engines' channels for copies between pinned host memory and VRAM (MCUDA_NVRM_CE=0: the copy kernels on the
+   compute channel). (Off for a while on 12-18: 16 threads' streams copying on them faulted or hung - RET ran ce_copy
+   after the lock was released, and the QMD ring wrapped over other lanes' launches; both fixed) */
 static int ce_on(void)
 {
     static int on = -1;
     if (on < 0)
-        on = getenv("MCUDA_NVRM_CE") ? atoi(getenv("MCUDA_NVRM_CE")) : 0;
+        on = getenv("MCUDA_NVRM_CE") ? atoi(getenv("MCUDA_NVRM_CE")) : 1;
     return on;
 }
 

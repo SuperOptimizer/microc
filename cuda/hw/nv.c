@@ -4,7 +4,7 @@
    What it is: every stream of a device is the one compute channel, in order (a stream's work waits for all that came
    before on the device, not only its own); copies and memsets are kernels of our own on that channel, so a graph holds
    them too - except the asynchronous copies of a non-blocking stream between memory the GPU sees (pinned host memory,
-   VRAM): those go to the copy engine's channel (MCUDA_NVRM_CE=0: no), so they overlap the kernels as libcuda's do. The
+   VRAM): those go to the copy engine's channel (MCUDA_NVRM_CE=1; off by default, ce_on), so they overlap the kernels as libcuda's do. The
    two channels are ordered on the GPU, by semaphore acquires, only where a stream or an event says so: a stream's
    copy waits for its kernels before it, its kernels for its copies before them. Waits for the GPU (synchronisations,
    synchronous copies) are done without the lock, so the other threads go on launching meanwhile. Host memory the GPU does not see
@@ -450,11 +450,14 @@ static struct stream *SS(struct dev *v, CUhandle s)
     return st;
 }
 
+/* (MCUDA_NVRM_CE=1: the copy engines' channels; off by default: with 8 or more threads' streams copying on them beside
+   their kernels the GPU stopped a channel - a PBDMA error or an MMU fault - or a copy read a buffer before the kernel
+   writing it was done, 2026-12-18; the copy kernels on the compute channel as before) */
 static int ce_on(void)
 {
     static int on = -1;
     if (on < 0)
-        on = getenv("MCUDA_NVRM_CE") ? atoi(getenv("MCUDA_NVRM_CE")) : 1;
+        on = getenv("MCUDA_NVRM_CE") ? atoi(getenv("MCUDA_NVRM_CE")) : 0;
     return on;
 }
 

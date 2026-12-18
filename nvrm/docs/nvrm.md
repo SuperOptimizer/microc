@@ -38,9 +38,12 @@ compiler).
 | 6. P2 memory clock | not measured: nvrmtool `info` (CE bandwidth + pstate) and `NVRM_CUDALIMIT` (NV0080 PERF_CUDA_LIMIT_SET_CONTROL) are in, the pod run was not done |
 
 How mcuda runs on it (`nv.c`):
-- **One channel, in order.** Every stream of a device is its compute channel. A stream's work waits for all the
-  device's work before it, not only its own (legal, less concurrent). `cudaStreamWaitEvent` on the same device is
-  nothing; another device's event is waited for by the host.
+- **Lane 0, in order; lanes for non-blocking streams.** The NULL stream and blocking streams are the device's compute
+  channel (lane 0): a stream's work waits for all of lane 0's before it. A non-blocking stream's kernels go to a lane of
+  its own (`nvrm_set_lane`; 8, round robin): a compute channel in the same TSG with a subcontext of its own (channels of
+  one subcontext ran one at a time), whose QMDs release its semaphore when done (a host release with WAIT_FOR_IDLE
+  waits for every lane's kernels). Two 20 ms kernels on two streams: 19.0 ms (libcuda 18.3; 46 ms on one channel).
+  A compute channel's acquire does not switch its TSG out. Another device's event is waited for by the host.
 - **Copies and memsets are kernels of our own** (16-byte and byte loops, PTX compiled by our SASS at device open)
   on the compute channel, not the copy engine: they are ordered with the launches for free, and a captured graph
   holds them (nwc's graphs end in DtoH / DtoD copies). Memory the GPU does not see (malloc's) goes through a
@@ -60,7 +63,7 @@ How mcuda runs on it (`nv.c`):
 Not done yet: a hang under concurrency (above); a captured copy to or from pageable host memory (cudaErrorStreamCaptureUnsupported; libcuda takes it); Hopper; device `printf` is done (records in pinned host memory, printed at synchronisation); a forked child opens its own client.
 Was: device `printf` (our SASS calls the driver's `vprintf`, which nvrm does not have: tests/cuda e2e);
 a `trap` does not stop the channel (tests/cuda trap: libcuda has a trap handler, `SET_TRAP_HANDLER`); peer access
-(copies between GPUs go through the host); Hopper (QMD V04); concurrent streams.
+(copies between GPUs go through the host); Hopper (QMD V04); concurrent streams (lanes, 2026-12-18).
 
 ## 1. What works
 

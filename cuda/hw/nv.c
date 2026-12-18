@@ -1,9 +1,11 @@
 /* nv.c: the driver's functions that mcudahw uses (hw.h, HW_DRIVER), done on NVIDIA's kernel driver directly (cuda/nvrm:
    its RM and UVM ioctls) instead of on libcuda: MCUDA_DRIVER=nvrm. The kernels are our own SASS (MCUDA_SASS=own).
 
-   What it is: every stream of a device is the one compute channel, in order (a stream's work waits for all that came
-   before on the device, not only its own); copies and memsets are kernels of our own on that channel, so a graph holds
-   them too - except the asynchronous copies of a non-blocking stream between memory the GPU sees (pinned host memory,
+   What it is: the NULL stream and blocking streams are the device's compute channel (lane 0), in order (a stream's work
+   waits for all that came before on it); a non-blocking stream's kernels go to a lane of its own (nvrm_set_lane: a
+   compute channel in a subcontext of its own, its QMDs releasing its semaphore), so they run beside the other streams'
+   as libcuda's do - lanes round robin among the streams, NVRM_LANES=0 none. Copies and memsets are kernels of our own
+   on lane 0, so a graph holds them too - except the asynchronous copies of a non-blocking stream between memory the GPU sees (pinned host memory,
    VRAM): those go to the copy engine's channel (MCUDA_NVRM_CE=1; off by default, ce_on), so they overlap the kernels as libcuda's do. The
    two channels are ordered on the GPU, by semaphore acquires, only where a stream or an event says so: a stream's
    copy waits for its kernels before it, its kernels for its copies before them. Waits for the GPU (synchronisations,
@@ -35,14 +37,19 @@ enum { OK = 0, EINVAL_ = 1, ENOMEM_ = 2, ENODEV_ = 100, EBADDEV_ = 101, EIMAGE_ 
 
 #define STAGE (16u << 20) /* each half of a device's staging buffer */
 
+/* channels (nvrm_chan_*): 0 compute (lane 0), 1 host to device, 2 device to host, 3.. the other compute lanes */
+#define NCH (2 + NVRM_NLANES)
+#define IS_CC(y) ((y) == 0 || (y) >= 3)
 struct stream {
     unsigned flags;
     int prio;
     int dev;    /* the device it was made on */
-    int last;   /* the channel of its last work: 0 compute, 1 host to device, 2 device to host (nvrm_chan_*) */
-    int cdirty; /* kernels since v[0] was taken */
-    u64 v[3];   /* the value of its last work on each channel (v[0]: cdirty, not yet taken) */
-    u64 w[3];   /* what the events it waits for ask of its next work (StreamWaitEvent) */
+    int last;   /* the channel of its last work (nvrm_chan_*) */
+    int cdirty; /* kernels since v[last] was taken (last a compute channel) */
+    int cc;     /* its kernels' compute channel: 0, or a lane of its own (non-blocking streams: they run beside the
+                   other streams' kernels); -1 none to be had */
+    u64 v[NCH]; /* the value of its last work on each channel (v[last]: cdirty, not yet taken) */
+    u64 w[NCH]; /* what the events it waits for ask of its next work (StreamWaitEvent) */
 };
 struct dev {
     struct nvrm_dev *d;
@@ -58,8 +65,9 @@ struct dev {
     struct graph *cap; /* the graph being captured */
     struct stream nullst; /* the NULL stream's (and a stream of another device's) state */
     int ace;        /* async copy channels: 0 none, 1 one (both directions), 2; -1 not yet asked */
-    u64 acq[3][3];  /* acq[x][y]: channel y's value that channel x already waits for (an acquire in it) */
-    u64 dlast[3];   /* the copy channels' last values from here */
+    u64 acq[NCH][NCH]; /* acq[x][y]: channel y's value that channel x already waits for (an acquire in it) */
+    u64 dlast[NCH];    /* the copy channels' last values from here */
+    int lanerr;        /* the next lane for a non-blocking stream (round robin) */
     void *capg;        /* (the same, while paused) */
     void *capstream;
 };
@@ -69,7 +77,7 @@ static int ndev = -1;
 struct event {
     int dev, slot; /* the device it was recorded on; its timestamp slot (-1: none) */
     unsigned flags;
-    u64 val[3]; /* done at: each channel's value (nvrm_chan_*) */
+    u64 val[NCH]; /* done at: each channel's value (nvrm_chan_*) */
 };
 struct graph {
     int dev, refs;
@@ -490,8 +498,8 @@ static u64 st_need(struct dev *v, struct stream *st, int y)
 {
     u64 need = st->w[y];
     if (st->last == y) {
-        if (y == 0 && st->cdirty)
-            st->v[0] = nvrm_record(v->d, 0), st->cdirty = 0;
+        if (IS_CC(y) && st->cdirty)
+            st->v[y] = nvrm_chan_record(v->d, y, 0), st->cdirty = 0;
         if (st->v[y] > need)
             need = st->v[y];
     }
@@ -503,23 +511,46 @@ static u64 st_need(struct dev *v, struct stream *st, int y)
 static void pre_on(struct dev *v, struct stream *st, int x)
 {
     int y;
-    for (y = 0; y < 3; y++) {
+    for (y = 0; y < NCH; y++) {
         u64 need;
         if (y == x || !(need = st_need(v, st, y)) || need <= v->acq[x][y] || nvrm_chan_done(v->d, y) >= need)
             continue;
-        if (x == 0 && v->cap) /* (captured: done now, before the graph can be replayed) */
+        static int gacq = -1; /* MCUDA_NVRM_ACQ=0 (measuring): the host waits instead of the GPU */
+        if (gacq < 0)
+            gacq = getenv("MCUDA_NVRM_ACQ") ? atoi(getenv("MCUDA_NVRM_ACQ")) : 1;
+        if ((IS_CC(x) && v->cap) || !gacq) /* (captured: done now, before the graph can be replayed) */
             nvrm_chan_wait(v->d, y, need, 600000);
         else if (!nvrm_chan_acquire(v->d, x, y, need))
             v->acq[x][y] = need;
     }
-    st->w[0] = st->w[1] = st->w[2] = 0;
+    memset(st->w, 0, sizeof st->w);
 }
 
+/* before kernels of stream st on compute channel x (0, or the stream's lane: nvrm_set_lane done) */
+static void pre_ch(struct dev *v, struct stream *st, int x)
+{
+    pre_on(v, st, x);
+    st->last = x;
+    st->cdirty = 1;
+}
 static void pre_cc(struct dev *v, struct stream *st)
 {
-    pre_on(v, st, 0);
-    st->last = 0;
-    st->cdirty = 1;
+    pre_ch(v, st, 0);
+}
+
+/* the compute channel of stream st's kernels, its lane set (nvrm_set_lane): a non-blocking stream's its own lane, made at
+   its first kernel (lanes round robin among the streams); the NULL stream's, a blocking stream's, a capture's: 0 */
+static int st_lane(struct dev *v, struct stream *st)
+{
+    if (v->cap || st == &v->nullst || !(st->flags & 1 /* NON_BLOCKING */) || st->cc < 0)
+        return 0;
+    if (!st->cc) {
+        int k = 1 + v->lanerr++ % (NVRM_NLANES - 1);
+        if (nvrm_set_lane(v->d, k))
+            return st->cc = -1, 0;
+        st->cc = k + 2;
+    }
+    return nvrm_set_lane(v->d, st->cc - 2) ? 0 : st->cc;
 }
 
 /* an asynchronous copy of stream st on async copy channel x, after what it must see */
@@ -537,21 +568,22 @@ static int ce_copy(struct dev *v, struct stream *st, int x, u64 dst, u64 src, u6
 }
 
 /* the values stream st's work so far is done at, per channel (the NULL stream's: all the device's) */
-static void st_target(struct dev *v, struct stream *st, u64 t[3])
+static void st_target(struct dev *v, struct stream *st, u64 t[NCH])
 {
     int y;
     if (st == &v->nullst) {
+        memset(t, 0, NCH * sizeof *t);
         t[0] = nvrm_record(v->d, 0), t[1] = v->dlast[1], t[2] = v->dlast[2];
         return;
     }
-    for (y = 0; y < 3; y++)
+    for (y = 0; y < NCH; y++)
         t[y] = st_need(v, st, y);
 }
 
-static int st_done(struct dev *v, const u64 t[3])
+static int st_done(struct dev *v, const u64 t[NCH])
 {
     int y;
-    for (y = 0; y < 3; y++)
+    for (y = 0; y < NCH; y++)
         if (t[y] && nvrm_chan_done(v->d, y) < t[y])
             return 0;
     return 1;
@@ -559,13 +591,14 @@ static int st_done(struct dev *v, const u64 t[3])
 
 /* called with the lock held, returns with it released: the compute channel at cv and the copy channel at dv, waited for
    without the lock (the other threads launch and copy meanwhile) */
-static int wait_rel(struct dev *v, const u64 t[3])
+static int wait_rel(struct dev *v, const u64 t[NCH])
 {
     struct nvrm_dev *d = v->d;
     int r = 0, y;
-    u64 tt[3] = {t[0], t[1], t[2]}; /* (the caller's array may be the stream's) */
+    u64 tt[NCH]; /* (the caller's array may be the stream's) */
+    memcpy(tt, t, sizeof tt);
     UNLOCK();
-    for (y = 0; y < 3 && !r; y++)
+    for (y = 0; y < NCH && !r; y++)
         if (tt[y])
             r = nvrm_chan_wait(d, y, tt[y], 600000);
     if (!r)
@@ -884,7 +917,9 @@ static CUresult nv_CtxSynchronize(void)
     if (v->cap)
         RET(OK);
     {
-        u64 t[3] = {nvrm_record(v->d, 0), v->dlast[1], v->dlast[2]};
+        u64 t[NCH] = {nvrm_record(v->d, 0), v->dlast[1], v->dlast[2]};
+        for (int y = 3; y < NCH; y++) /* (the lanes' work: nothing where a lane was not made) */
+            t[y] = nvrm_chan_record(v->d, y, 0);
         if ((r = wait_rel(v, t)))
             return r;
     }
@@ -1037,8 +1072,12 @@ static CUresult nv_LaunchKernel(CUhandle fh, unsigned gx, unsigned gy, unsigned 
     for (i = 0; i < ki->nparams; i++)
         memcpy(buf + ki->poff[i], args[i], ki->psz[i]);
     g[0] = gx, g[1] = gy, g[2] = gz, b[0] = bx, b[1] = by, b[2] = bz;
-    pre_cc(v, SS(v, s));
+    {
+        struct stream *st = SS(v, s);
+        pre_ch(v, st, st_lane(v, st));
+    }
     r = nvrm_launch_dyn(v->d, f->k, g, b, shared, buf, ki->psize);
+    nvrm_set_lane(v->d, 0); /* (everything else: lane 0's) */
     if (r)
         fprintf(stderr, "mcuda: nvrm: launch: %s\n", why);
     {
@@ -1328,7 +1367,7 @@ static CUresult do_copy(u64 dst, u64 src, size_t n, int sync, CUhandle s)
             RET(ce_copy(v, st, x, dst, src, n));
         if (x) {
             struct stream t0;
-            u64 t[3] = {0, 0, 0};
+            u64 t[NCH] = {0};
             memset(&t0, 0, sizeof t0);
             t0.dev = (int)(v - devs), t0.w[0] = nvrm_record(v->d, 0), t0.w[1] = v->dlast[1], t0.w[2] = v->dlast[2];
             if ((r = ce_copy(v, &t0, x, dst, src, n)))
@@ -1350,7 +1389,7 @@ static CUresult do_copy(u64 dst, u64 src, size_t n, int sync, CUhandle s)
     if (r || !sync || v->cap)
         RET(r);
     {
-        u64 t[3] = {nvrm_record(v->d, 0), 0, 0};
+        u64 t[NCH] = {nvrm_record(v->d, 0)};
         return wait_rel(v, t);
     }
 }
@@ -1407,7 +1446,7 @@ static CUresult copy2d(const struct HwMemcpy2D *c, int sync, CUhandle st)
     if (r || !sync || v->cap)
         RET(r);
     {
-        u64 t[3] = {nvrm_record(v->d, 0), 0, 0};
+        u64 t[NCH] = {nvrm_record(v->d, 0)};
         return wait_rel(v, t);
     }
 }
@@ -1436,7 +1475,7 @@ static CUresult memset2d(CUdeviceptr d, size_t pitch, unsigned char c, size_t w,
     if (r || !sync || v->cap)
         RET(r);
     {
-        u64 t[3] = {nvrm_record(v->d, 0), 0, 0};
+        u64 t[NCH] = {nvrm_record(v->d, 0)};
         return wait_rel(v, t);
     }
 }
@@ -1477,7 +1516,7 @@ static CUresult nv_StreamSynchronize(CUhandle s)
 {
     struct dev *v;
     struct stream *st;
-    u64 t[3];
+    u64 t[NCH];
     LOCK();
     if (!(v = D()))
         RET(EUNKNOWN_);
@@ -1495,7 +1534,7 @@ static CUresult nv_StreamQuery(CUhandle s)
 {
     struct dev *v;
     struct stream *st;
-    u64 t[3];
+    u64 t[NCH];
     LOCK();
     if (!(v = D()))
         RET(EUNKNOWN_);
@@ -1503,7 +1542,8 @@ static CUresult nv_StreamQuery(CUhandle s)
         RET(OK);
     st = SS(v, s);
     if (st == &v->nullst) {
-        t[0] = 0, t[1] = v->dlast[1], t[2] = v->dlast[2];
+        memset(t, 0, sizeof t);
+        t[1] = v->dlast[1], t[2] = v->dlast[2];
         RET(nvrm_busy(v->d) || !st_done(v, t) ? ENOTREADY_ : OK);
     }
     st_target(v, st, t);
@@ -1554,10 +1594,14 @@ static CUresult nv_EventRecordWithFlags(CUhandle e, CUhandle s, unsigned flags)
     if (ev->slot >= 0)
         v->ts[2 * ev->slot] = 0;
     st = SS(v, s);
-    ev->val[0] = st->w[0], ev->val[1] = st->w[1], ev->val[2] = st->w[2];
-    if (st->last && !v->cap) { /* (the stream's last work a copy: its channel records it, and its time) */
+    memcpy(ev->val, st->w, sizeof ev->val);
+    if (st->last && !v->cap) { /* (the stream's last work a copy or a lane's kernels: that channel records it, and its time) */
         u64 x = nvrm_chan_record(v->d, st->last, ev->slot >= 0 ? v->tsva + 16ull * ev->slot : 0);
-        ev->val[st->last] = st->v[st->last] = v->dlast[st->last] = x;
+        ev->val[st->last] = st->v[st->last] = x;
+        if (IS_CC(st->last))
+            st->cdirty = 0;
+        else
+            v->dlast[st->last] = x;
         RET(OK);
     }
     ev->val[0] = nvrm_record(v->d, ev->slot >= 0 ? v->tsva + 16ull * ev->slot : 0); /* (0 in a capture: done) */
@@ -1579,7 +1623,7 @@ static CUresult nv_EventSynchronize(CUhandle e)
     int r = 0;
     if (ev->dev < 0)
         return OK;
-    for (int y = 0; y < 3 && !r; y++) /* (reads only: no lock) */
+    for (int y = 0; y < NCH && !r; y++) /* (reads only: no lock) */
         r = nvrm_chan_wait(devs[ev->dev].d, y, ev->val[y], 600000);
     if (r) {
         LOCK();
@@ -1598,6 +1642,8 @@ static CUresult nv_EventElapsedTime(float *ms, CUhandle a, CUhandle b)
         return ENOTREADY_;
     tx = devs[x->dev].ts + 2 * x->slot;
     ty = devs[y->dev].ts + 2 * y->slot;
+    for (int i = 0; (!tx[0] || !ty[0]) && i < 1000000; i++) /* (a lane's time: written just after its value) */
+        __asm__ volatile("" ::: "memory");
     *ms = (float)((double)(long long)(ty[1] - tx[1]) * 1e-6);
     return OK;
 }
@@ -1615,7 +1661,7 @@ static CUresult nv_StreamWaitEvent(CUhandle s, CUhandle e, unsigned f)
     if (!(v = D()))
         RET(EUNKNOWN_);
     st = SS(v, s); /* (its next work waits for the event's, on the GPU) */
-    for (int y = 0; y < 3; y++)
+    for (int y = 0; y < NCH; y++)
         if (ev->val[y] > st->w[y])
             st->w[y] = ev->val[y];
     RET(OK);

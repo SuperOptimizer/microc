@@ -126,6 +126,12 @@ int nvrm_chan_acquire(struct nvrm_dev *d, int ch, int on, nvrm_u64 v);
 nvrm_u64 nvrm_chan_record(struct nvrm_dev *d, int ch, nvrm_u64 tsva);
 nvrm_u64 nvrm_chan_done(struct nvrm_dev *d, int ch);
 int nvrm_chan_wait(struct nvrm_dev *d, int ch, nvrm_u64 v, unsigned timeout_ms);
+/* Lanes: compute channels of their own (one for each non-blocking stream, as many as fit), whose kernels run beside
+   each other's. nvrm_set_lane(d, i): the launches from now on go to lane i (0: the device's, which nvrm_record, nvrm_wait,
+   graphs and the rest use; 1..NVRM_NLANES-1 others, made at the first use); -1 refused (then lane 0). Lane i >= 1 is
+   channel i + 2 of nvrm_chan_* (its values as channel 0's: 64-bit). nvrm_sync waits for every lane. */
+#define NVRM_NLANES 9
+int nvrm_set_lane(struct nvrm_dev *d, int i);
 
 /* Eager submission (mcuda): a launch is submitted at once when the GPU is idle, else with the next ones (at most 64) */
 void nvrm_set_eager(struct nvrm_dev *d, int on);

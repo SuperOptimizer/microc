@@ -310,6 +310,25 @@ static struct {
    union). Another version: nvrm_ident fails, saying so, and mcuda takes libcuda (NVRM_ANY_DRIVER=1: try it anyway) */
 enum { NVRM_DRV_MIN = 580, NVRM_DRV_MAX = 621 };
 static int lmem_grow(struct nvrm_dev *d, u64 slm);
+/* The TPCs local memory is kept for: the live ones (the SM map's SMs over the SMs a TPC), as NVIDIA's driver keeps it.
+   Measured on an RTX 5060 Ti (36 SMs, 18 TPCs live; vast job 1306), the memory a frame's growth took:
+   - libcuda: 16 KB frame +679.5 MB, 46 KB frame +1698.7 MB;
+   - nvrm, live TPCs: +679.5 and +1698.8 MB, the same to the MB;
+   - nvrm, the chip's design (GR_GET_INFO's litter GPCs times TPCs a GPC: 96 TPCs): 5.3x as much. A 4 KB frame took
+     1208 MB against 227 MB. A 46 KB frame would take 13.9 GB, refused on a 16 GB card (mega2's train, a tuned schedule,
+     nwc 7820529).
+   The first-kept 1 KB stack shrinks with it, about 300 -> 57 MB a process.
+   Each thread of 8 waves of full occupancy filled its 4, 16 and 46 KB frame and read it back with no mismatch, and
+   nwc's mx/conv tests and mega2's train ran the same. NVRM_LMEM_LIVE=0: the chip's design, as before */
+static u64 lmem_tpcs(const struct nvrm_dev *d)
+{
+    static int live = -1;
+    if (live < 0)
+        live = !getenv("NVRM_LMEM_LIVE") || atoi(getenv("NVRM_LMEM_LIVE")) != 0;
+    if (live && d->sms > 0 && d->sm_per_tpc > 0)
+        return ((u64)d->sms + d->sm_per_tpc - 1) / d->sm_per_tpc;
+    return (u64)d->tpc_per_gpc * d->gpcs;
+}
 static void cc_setup(struct nvrm_dev *d, struct chan *c);
 struct nvrm_graph *nvrm_graph_pause(struct nvrm_dev *d);
 static int graph_join(struct nvrm_dev *d, struct nvrm_graph *g, int mask);
@@ -1810,7 +1829,7 @@ int nvrm_start(struct nvrm_dev *d, char *why)
         d->lmem_slm = slm;
         d->lmem_per_tpc = ((slm * 32 + 0x1ff) & ~0x1ffull) * d->warps_per_sm * d->sm_per_tpc;
         d->lmem_per_tpc = (d->lmem_per_tpc + 0x7fff) & ~0x7fffull;
-        d->lmem_size = d->lmem_per_tpc * d->tpc_per_gpc * d->gpcs;
+        d->lmem_size = d->lmem_per_tpc * lmem_tpcs(d);
         /* (refused: the card can be full for a moment - a process that just ended, its memory not yet back, while the next
            ones start: nwc's mode suites, 8 tests at once, had 4 refused at start-up with 50 MB free in one gate - so wait
            for it, up to NVRM_OOM_WAIT_MS (15000), before the device fails to open) */
@@ -2228,7 +2247,7 @@ struct nvrm_kernel *nvrm_module_kernel(struct nvrm_module *m, const char *name, 
         if (k->slm + 0x240 > m->d->lmem_slm)
             return fail("local memory for %s (%u bytes a thread, for every warp the GPU holds: %.1f MB) refused: out of device memory", name,
                         k->slm + 0x240, (double)((k->slm + 0x240 + 0x3ff) & ~0x3ffu) * 32 * m->d->warps_per_sm * m->d->sm_per_tpc *
-                        m->d->tpc_per_gpc * m->d->gpcs / 1e6), (struct nvrm_kernel *)0;
+                        lmem_tpcs(m->d) / 1e6), (struct nvrm_kernel *)0;
         if (getenv("NVRM_LMEM_LOG") || m->d->lmem_size >= (1ull << 30))
             fprintf(stderr, "mcuda: nvrm: local memory %.0f -> %.0f MB for %s (%u bytes a thread, %u registers)\n", was / 1e6,
                     m->d->lmem_size / 1e6, name, k->slm + 0x240, k->regs);
@@ -2258,7 +2277,7 @@ static int lmem_grow(struct nvrm_dev *d, u64 slm)
     slm = (slm + 0x3ff) & ~0x3ffull;
     per = ((slm * 32 + 0x1ff) & ~0x1ffull) * d->warps_per_sm * d->sm_per_tpc;
     per = (per + 0x7fff) & ~0x7fffull;
-    size = per * d->tpc_per_gpc * d->gpcs;
+    size = per * lmem_tpcs(d);
     nvrm_sync(d);
     if (!nvrm_alloc(d, size, NVRM_VRAM, &va) && !va) {
         if (g)

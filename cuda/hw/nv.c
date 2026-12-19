@@ -504,15 +504,18 @@ static int ce_on(void)
     return on;
 }
 
-/* the smallest copy between the host and VRAM the copy engines take (MCUDA_NVRM_CEMIN; 0, every size): below it a copy
-   kernel on the compute channel. Was 64 KiB: synchronous copies of 192 B to 32 KiB on an RTX 5060 Ti (vast job 1260),
+/* the smallest copy between the host and VRAM the copy engines take (MCUDA_NVRM_CEMIN, default 64 KiB): below it a copy
+   kernel on the compute channel. 0 (every size) was faster for synchronous copies of 192 B to 32 KiB on an RTX 5060 Ti (vast job 1260),
    us - pinned h2d 8.2 / 8.0 / 9.7 with kernels, 6.7 / 6.7 / 7.9 on the engine (libcuda 6.0 / 6.4 / 8.7); d2h 7.6 / 6.7 /
-   8.8, 5.4 / 5.4 / 6.8 (libcuda 6.0 / 6.0 / 8.0); pageable h2d 8.4 / 8.5 / 15.1, 7.3 / 7.6 / 13.0 */
+   8.8, 5.4 / 5.4 / 6.8 (libcuda 6.0 / 6.0 / 8.0); pageable h2d 8.4 / 8.5 / 15.1, 7.3 / 7.6 / 13.0 - but with it nwc's
+   dp_gpu test, plans that offload small buffers on 2 x 2 replicas, got wrong parameters and NaN (gate of mcc 8e43c69,
+   12-19): an order between the engines' small copies and the compute channel's kernels is missing. Back to 64 KiB until
+   that is found */
 static u64 ce_min(void)
 {
     static long long m = -1;
     if (m < 0)
-        m = getenv("MCUDA_NVRM_CEMIN") ? atoll(getenv("MCUDA_NVRM_CEMIN")) : 0;
+        m = getenv("MCUDA_NVRM_CEMIN") ? atoll(getenv("MCUDA_NVRM_CEMIN")) : 65536;
     return (u64)m;
 }
 

@@ -660,11 +660,12 @@ static void *alloc_h(struct nvrm_dev *d, size_t size, int kind, u64 *va, u32 *h,
         static u32 next_h = 0xcf000000; /* (the handle of an OS descriptor is the client's choice) */
         NVOS02_FD m;
         /* NVRM_HOSTMAP: 1 private (not shared memory: no fork's child gets it, MADV_DONTFORK), 2 transparent huge pages,
-           4 populated at the mmap. Default 3: 12 GB pinned in 0.9 s, 1 GB in 0.08 (libcuda 1.65, 0.18; shared 4 KB pages
-           2.0 and 0.21 s), a 5060 Ti on a 9950X host */
+           4 populated at the mmap. Default 1: 12 GB pinned in 1.6 s (libcuda 1.65; shared 4 KB pages 2.0 s), a 5060 Ti
+           on a 9950X host. 3 (huge pages) took 0.9 s there, but on a desk whose memory was full of page cache the kernel
+           compacted for them: recon's processes 30-40 s longer each (nvab7) */
         static int hmap = -1;
         if (hmap < 0)
-            hmap = getenv("NVRM_HOSTMAP") ? atoi(getenv("NVRM_HOSTMAP")) : 3;
+            hmap = getenv("NVRM_HOSTMAP") ? atoi(getenv("NVRM_HOSTMAP")) : 1;
         cpu = mmap((void *)(size_t)v, sz, PROT_READ | PROT_WRITE,
                    ((hmap & 1) ? MAP_PRIVATE : MAP_SHARED) | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE | ((hmap & 4) && !(hmap & 2) ? MAP_POPULATE : 0), -1, 0);
         if (cpu == MAP_FAILED || (u64)(size_t)cpu != v) {
@@ -1998,6 +1999,22 @@ struct nvrm_module *nvrm_module_load(struct nvrm_dev *d, const void *img, size_t
             if (m->secoff[i] != ~0ull && m->c.sec[i].data)
                 memcpy(m->c.sec[i].data, b + m->secoff[i], m->c.sec[i].size);
         free(b);
+    }
+    /* (the code and the relocations are in VRAM now: their host copies go - every module kept its whole cubin, mega's
+       process 2.36 GB resident against libcuda's 1.84. Kept: names, symbols, .nv.info, the constant banks) */
+    for (i = 0; i < m->c.nsec; i++) {
+        struct cu_sec *sc = &m->c.sec[i];
+        const char *sn = sc->name ? sc->name : "";
+        if (sc->data && (!strncmp(sn, ".text", 5) || sc->type == CU_SHT_RELA || sc->type == CU_SHT_REL || !strncmp(sn, ".debug", 6) ||
+                         !strncmp(sn, ".nv_debug", 9))) {
+            free(sc->data);
+            sc->data = 0;
+        }
+    }
+    if (m->syms && m->nsym < 65536) {
+        struct cu_sym *ys = realloc(m->syms, (size_t)(m->nsym ? m->nsym : 1) * sizeof *m->syms);
+        if (ys)
+            m->syms = ys;
     }
     return m;
 }

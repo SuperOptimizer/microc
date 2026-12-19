@@ -2325,11 +2325,20 @@ static int job_compile(Job *J, CUhandle *link, void **cubin, size_t *size)
                 tx[n++] = J->texts[i].p;
         why[0] = 0;
         {
-            /* MCUDA_SASS_REFUSE=TEXT (checking the fallback's path): a kernel whose name has TEXT in it refused as if
-               our code had no instruction for it */
-            const char *rf = getenv("MCUDA_SASS_REFUSE");
-            if (rf && *rf && strstr(J->kname, rf)) {
-                snprintf(why, sizeof why, "MCUDA_SASS_REFUSE=%s", rf);
+            /* MCUDA_SASS_REFUSE=TEXT[,TEXT..] (checking the fallback's path, or a workaround for kernels our code gets
+               wrong): a kernel whose name has any TEXT in it refused as if our code had no instruction for it */
+            const char *rf = getenv("MCUDA_SASS_REFUSE"), *e;
+            int hit = 0;
+            for (; rf && *rf && !hit; rf = *e ? e + 1 : e) {
+                char t[128];
+                size_t l;
+                e = rf + strcspn(rf, ", ");
+                l = (size_t)(e - rf) < sizeof t - 1 ? (size_t)(e - rf) : sizeof t - 1;
+                memcpy(t, rf, l), t[l] = 0;
+                hit = l && strstr(J->kname, t);
+            }
+            if (hit) {
+                snprintf(why, sizeof why, "MCUDA_SASS_REFUSE (%s)", J->kname);
                 r = -1;
             } else {
                 jit_enter();

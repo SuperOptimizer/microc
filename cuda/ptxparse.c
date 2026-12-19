@@ -2524,7 +2524,7 @@ static int mma_elem(const char *s)
    byte id, thread id, scale B, byte id, thread id, and sparse: the metadata, its selector */
 static void do_mma(P *p, Mn *m, Opd *o, int n)
 {
-    int i, k = 0, shape = 0, sat, nt = 0, acc, na, nb, nc, ebits, bscale = 0, kind = 0, sp, os;
+    int i, k = 0, shape = 0, sat, nt = 0, acc, na, nb, nc, ebits, bscale = 0, kind = 0, sp, os, ue4 = 0;
     int ty[5];
     s32 x;
     const char *tn[5];
@@ -2547,7 +2547,7 @@ static void do_mma(P *p, Mn *m, Opd *o, int n)
         } else if (strncmp(m->tok[i], "scale_vec::", 11) == 0) {
             bscale = atoi(m->tok[i] + 11);
             m->used[i] = 1;
-        } else if (nt < 5 && (mma_elem(m->tok[i]) >= 0 || streq(m->tok[i], "f32") || streq(m->tok[i], "s32") || streq(m->tok[i], "ue8m0"))) {
+        } else if (nt < 5 && (mma_elem(m->tok[i]) >= 0 || streq(m->tok[i], "f32") || streq(m->tok[i], "s32") || streq(m->tok[i], "ue8m0") || streq(m->tok[i], "ue4m3"))) {
             tn[nt++] = m->tok[i];
             m->used[i] = 1;
         }
@@ -2556,8 +2556,9 @@ static void do_mma(P *p, Mn *m, Opd *o, int n)
     if (!shape || nt < 4 || kind < 0)
         perr(p, "unsupported instruction %s", p->mn);
     if (kind == 1 || kind == 2 || kind == 3) {
-        if (nt != 5 || !streq(tn[4], "ue8m0"))
+        if (nt != 5 || !(streq(tn[4], "ue8m0") || (streq(tn[4], "ue4m3") && kind == 3 && bscale == 4)))
             perr(p, "unsupported instruction %s", p->mn);
+        ue4 = streq(tn[4], "ue4m3"); /* (nvfp4: e4m3 scales, a 16 each) */
         if (bscale == 1 && kind != 1)
             bscale = 2;
     } else if (bscale || nt != 4)
@@ -2598,7 +2599,7 @@ static void do_mma(P *p, Mn *m, Opd *o, int n)
     xadd(p, ty[2]);
     xadd(p, acc);
     xadd(p, sat | sp << 1);
-    xadd(p, bscale);
+    xadd(p, bscale | ue4 << 4);
     xadd(p, na);
     xadd(p, nb);
     xadd(p, nc);

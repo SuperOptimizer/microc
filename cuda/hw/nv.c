@@ -40,7 +40,21 @@ static pthread_cond_t stcv = PTHREAD_COND_INITIALIZER; /* (a staging buffer let 
 enum { OK = 0, EINVAL_ = 1, ENOMEM_ = 2, ENODEV_ = 100, EBADDEV_ = 101, EIMAGE_ = 200, EHANDLE_ = 400, ENOTFOUND_ = 500,
        ENOTREADY_ = 600, ELAUNCH_ = 719, ENOTSUP_ = 801, ECAPTURE_ = 900, EUNKNOWN_ = 999 };
 
-#define STAGE (16u << 20) /* each half of a device's staging buffer */
+#define STAGE (16u << 20) /* half of a device's staging buffer (a ring of 2 STAGE) */
+/* a pageable copy's pieces: MCUDA_NVRM_PIECE bytes (default 4 MiB, a power of 2 from 64 KiB to STAGE). The CPU's memcpy
+   of one beside the engine's copy of another; 16 MiB pieces, two at a time, got 4.2 GB/s for 20 MB copies on a
+   Threadripper 1920X host where libcuda gets 7.0 */
+static u64 piece(void)
+{
+    static u64 p;
+    if (!p) {
+        const char *e = getenv("MCUDA_NVRM_PIECE");
+        u64 w = e ? (u64)atoll(e) : 4u << 20;
+        for (p = 65536; p < STAGE && p * 2 <= w; p *= 2)
+            ;
+    }
+    return p;
+}
 
 /* channels (nvrm_chan_*): 0 compute (lane 0), 1 host to device, 2 device to host, 3.. the other compute lanes */
 #define NCH (2 + NVRM_NLANES)
@@ -61,9 +75,12 @@ struct dev {
     int open, live; /* (opened: the GPU known; live: ready for work, dev_live) */
     struct nvrm_kernel *cp16, *cp1, *set16, *set1; /* copies and memsets */
     u8 *stage;
-    u64 stageva, stagev[2];
-    int stagec[2]; /* (the channel stagev[h] is a value of: 0 compute, 1 or 2 an async copy engine's) */
-    int half;
+    u64 stageva;
+    /* the staging buffer as a ring: its pieces in use, oldest first (sq[sqh..]: where, how long, the value of the
+       channel ch that says the GPU is done with it - 0 nothing to wait for), and where the next one goes (rhead) */
+    struct { u64 off, len, val; int ch; } sq[256];
+    int sqh, sqn;
+    u64 rhead;
     int stbusy; /* the staging buffer is a copy's (which may have released the lock: stage_own) */
     u64 *ts; /* timestamps of events: 16-byte slots */
     u64 tsva;
@@ -700,29 +717,56 @@ static void stage_drop(struct dev *v)
     pthread_cond_broadcast(&stcv);
 }
 
-/* (a staging half free: the GPU is done with what it held; rel: waited for without the lock) */
-static u8 *stage_take(struct dev *v, u64 *va, int rel)
+/* the oldest piece of the staging ring waited for (rel: without the lock) and let go */
+static void stage_pop(struct dev *v, int rel)
 {
-    int h = v->half ^= 1;
-    if (v->stagev[h] && nvrm_chan_done(v->d, v->stagec[h]) < v->stagev[h]) {
+    int q = v->sqh;
+    u64 t = v->sq[q].val;
+    int c = v->sq[q].ch;
+    if (t && nvrm_chan_done(v->d, c) < t) {
         if (rel) {
-            int c = v->stagec[h];
-            u64 t = v->stagev[h];
             UNLOCK();
             nvrm_chan_wait(v->d, c, t, 600000);
             LOCK();
         } else
-            nvrm_chan_wait(v->d, v->stagec[h], v->stagev[h], 600000);
+            nvrm_chan_wait(v->d, c, t, 600000);
     }
-    v->stagev[h] = 0, v->stagec[h] = 0;
-    *va = v->stageva + (u64)h * STAGE;
-    return v->stage + (size_t)h * STAGE;
+    v->sqh = (v->sqh + 1) % 256, v->sqn--;
 }
 
-/* a staging piece's copy, into half h: on async copy channel x after the compute channel's work up to cv (the copy
+/* len bytes of the staging ring (len <= STAGE), its piece *slot: the pieces before it there waited for. A ring, not two
+   halves: recon's two 0.5-0.8 MB uploads a frame waited for the copies of the frame before (which wait for its kernels),
+   host and GPU in step - 3000 such pairs beside 0.3 ms kernels 1168 ms against libcuda's 894 */
+static u8 *stage_get(struct dev *v, u64 len, u64 *va, int rel, int *slot)
+{
+    u64 l4 = (len + 4095) & ~4095ull, at;
+    int q;
+    if (v->rhead + l4 > 2 * STAGE)
+        v->rhead = 0;
+    at = v->rhead;
+    for (;;) {
+        int k, hit = v->sqn == 256;
+        for (k = 0; k < v->sqn && !hit; k++) {
+            int e = (v->sqh + k) % 256;
+            hit = v->sq[e].off < at + l4 && at < v->sq[e].off + v->sq[e].len;
+        }
+        if (!hit)
+            break;
+        stage_pop(v, rel);
+    }
+    q = (v->sqh + v->sqn) % 256;
+    v->sq[q].off = at, v->sq[q].len = l4, v->sq[q].val = 0, v->sq[q].ch = 0;
+    v->sqn++;
+    v->rhead = at + l4;
+    *slot = q;
+    *va = v->stageva + at;
+    return v->stage + at;
+}
+
+/* a staging piece's copy, piece q: on async copy channel x after the compute channel's work up to cv (the copy
    engine: a copy kernel writing the host's memory got 2.3-2.5 GB/s for malloc'd memory where libcuda gets 10.5), or a
-   copy kernel (x 0); stagev[h] / stagec[h] say when it is done */
-static int stage_xfer(struct dev *v, int h, int x, u64 cv, u64 dst, u64 src, u64 len)
+   copy kernel (x 0); the piece says when it is done */
+static int stage_xfer(struct dev *v, int q, int x, u64 cv, u64 dst, u64 src, u64 len)
 {
     int r = OK;
     u64 val;
@@ -733,11 +777,11 @@ static int stage_xfer(struct dev *v, int h, int x, u64 cv, u64 dst, u64 src, u64
             fprintf(stderr, "mcuda: nvrm: copy engine: %s\n", why);
             return EUNKNOWN_;
         }
-        v->dlast[x] = val, v->stagev[h] = val, v->stagec[h] = x;
+        v->dlast[x] = val, v->sq[q].val = val, v->sq[q].ch = x;
         return OK;
     }
     r = gcopy(v, dst, src, len);
-    v->stagev[h] = r ? 0 : nvrm_record(v->d, 0), v->stagec[h] = 0;
+    v->sq[q].val = r ? 0 : nvrm_record(v->d, 0), v->sq[q].ch = 0;
     return r;
 }
 
@@ -754,7 +798,7 @@ static void host_copy(int rel, void *d, const void *s, u64 n)
 /* a copy dst <- src. st: a non-blocking stream's (asynchronous): through the copy engines after that stream's work
    only, its next work after the copy; 0: the caller ordered it on the compute channel (pre_cc), the compute channel's
    work before it and after it ordered with it. fl: 1 synchronous (the device's work waited for), 2 the lock may be
-   released while the host copies to or from the staging buffer and waits for a half of it (other threads launch and copy
+   released while the host copies to or from the staging buffer and waits for a piece of it (other threads launch and copy
    meanwhile; recon's uploads on a non-blocking stream waited for every kernel on the compute channel, its kernels for
    the uploads, and the lock was held through the 16 MiB memcpy: gpu.upload 6.1 s vs libcuda's 5.3) */
 static int copy(struct dev *v, struct stream *st, u64 dst, u64 src, u64 n, int fl)
@@ -781,11 +825,12 @@ static int copy(struct dev *v, struct stream *st, u64 dst, u64 src, u64 n, int f
             cv = x ? nvrm_record(v->d, 0) : 0; /* (the kernels before, which may read dst: done first) */
         }
         stage_own(v);
-        for (off = 0; off < n && !r; off += STAGE) {
-            u64 len = n - off < STAGE ? n - off : STAGE;
-            sp = stage_take(v, &sva, rel);
+        for (off = 0; off < n && !r; off += piece()) {
+            u64 len = n - off < piece() ? n - off : piece();
+            int q;
+            sp = stage_get(v, len, &sva, rel, &q);
             host_copy(rel, sp, (const void *)(size_t)(src + off), len);
-            r = stage_xfer(v, v->half, x, cv, dst + off, sva, len);
+            r = stage_xfer(v, q, x, cv, dst + off, sva, len);
         }
         stage_drop(v);
         if (!r && x && st)
@@ -793,12 +838,11 @@ static int copy(struct dev *v, struct stream *st, u64 dst, u64 src, u64 n, int f
         /* (the kernels after see what was copied: the compute channel waits for the engine) */
         else if (!r && x && nvrm_chan_acquire(v->d, 0, x, v->dlast[x]))
             r = nvrm_chan_wait(v->d, x, v->dlast[x], 600000) ? werr(v) : OK;
-    } else if (ss) { /* to malloc's memory: piece k+1 copied by the GPU while the CPU takes piece k out of the other half
-                        (was one at a time, each waited for: 2.5 GB/s against libcuda's 7.1 on a 5060 Ti) */
-        u8 *pp = 0;
-        u64 poff = 0, plen = 0;
-        int ph = 0, x = ce_on() && n >= 65536 && is_vram(src) ? ce_chan(v, v->stageva) : 0, rel = x && (fl & 2);
-        u64 cv = 0;
+    } else if (ss) { /* to malloc's memory: the engine copies the next pieces (as many as the ring holds) while the CPU
+                        takes the oldest out (was one at a time, each waited for: 2.5 GB/s against libcuda's 7.1 on a 5060 Ti) */
+        int x = ce_on() && n >= 65536 && is_vram(src) ? ce_chan(v, v->stageva) : 0, rel = x && (fl & 2);
+        int np = 2 * STAGE / piece() < 255 ? (int)(2 * STAGE / piece()) : 255;
+        u64 cv = 0, so = 0, dn = 0;
         if (st && x)
             pre_on(v, st, x);
         else {
@@ -807,32 +851,38 @@ static int copy(struct dev *v, struct stream *st, u64 dst, u64 src, u64 n, int f
             cv = x ? nvrm_record(v->d, 0) : 0; /* (the kernels before, which may write src: done first) */
         }
         stage_own(v);
-        for (off = 0; !r; off += STAGE) {
-            u64 len = off < n ? (n - off < STAGE ? n - off : STAGE) : 0;
-            int h = 0;
-            if (len) {
-                sp = stage_take(v, &sva, rel);
-                h = v->half;
-                r = stage_xfer(v, h, x, cv, sva, src + off, len);
+        /* (the pieces from the ring's start, each piece() long but the last: at k piece() mod the ring, np of them in
+           flight never overlap - one that wrapped onto a piece not yet taken out would overwrite it) */
+        while (v->sqn)
+            stage_pop(v, rel);
+        v->rhead = 0;
+        while (!r && dn < n) {
+            int q;
+            u64 len;
+            while (!r && so < n && v->sqn < np) {
+                len = n - so < piece() ? n - so : piece();
+                sp = stage_get(v, len, &sva, rel, &q);
+                r = stage_xfer(v, q, x, cv, sva, src + so, len);
+                so += len;
             }
-            if (!r && pp) {
-                int c = v->stagec[ph];
-                u64 t = v->stagev[ph];
-                if (rel)
-                    UNLOCK();
-                if (nvrm_chan_wait(v->d, c, t, 600000))
-                    r = -1;
-                else
-                    memcpy((void *)(size_t)(dst + poff), pp, plen);
-                if (rel)
-                    LOCK();
-                if (r)
-                    r = werr(v);
-                v->stagev[ph] = 0, v->stagec[ph] = 0;
-            }
-            pp = len ? sp : 0, ph = h, poff = off, plen = len;
-            if (!len)
+            if (r)
                 break;
+            q = v->sqh, len = n - dn < piece() ? n - dn : piece();
+            if (rel)
+                UNLOCK();
+            if (v->sq[q].val && nvrm_chan_wait(v->d, v->sq[q].ch, v->sq[q].val, 600000))
+                r = -1;
+            else
+                memcpy((void *)(size_t)(dst + dn), v->stage + v->sq[q].off, len);
+            if (rel)
+                LOCK();
+            if (r) {
+                r = werr(v);
+                break;
+            }
+            v->sq[q].val = 0;
+            stage_pop(v, 0);
+            dn += len;
         }
         stage_drop(v);
         if (!r && x && st)
@@ -1053,8 +1103,12 @@ static CUresult nv_ModuleLoadData(CUhandle *mh, const void *img)
     m = calloc(1, sizeof *m);
     m->dev = cur();
     if (!(m->m = nvrm_module_load(v->d, img, (size_t)len, why))) {
-        fprintf(stderr, "mcuda: nvrm: module: %s\n", why);
         free(m);
+        /* (a fault before - another kernel's - is that error, 719, not a bad image: mega's distill, a kernel's illegal
+           address, was reported as two images "invalid", error 200, job 1076) */
+        if (nvrm_fault(v->d))
+            RET(werr(v));
+        fprintf(stderr, "mcuda: nvrm: module: %s\n", why);
         RET(strstr(why, "out of memory") ? ENOMEM_ : EIMAGE_); /* (ENOMEM: mod.c keeps the cached code) */
     }
     *mh = m;
@@ -1509,7 +1563,8 @@ static CUresult nv_MemcpyPeer(CUdeviceptr d, CUhandle dc, CUdeviceptr s, CUhandl
     stage_own(sv);
     for (off = 0; off < n && !r; off += STAGE) {
         u64 len = n - off < STAGE ? n - off : STAGE;
-        u8 *sp = stage_take(sv, &va, 0);
+        int q;
+        u8 *sp = stage_get(sv, len, &va, 0, &q);
         r = gcopy(sv, va, s + off, len);
         if (!r && nvrm_sync(sv->d))
             r = EUNKNOWN_;

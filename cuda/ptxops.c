@@ -690,6 +690,12 @@ static u32 mma_hw_sum(const double *a, const int *ea, const double *b, const int
     return hw_f32(S, E - 25);
 }
 
+/* a block scale's byte: ue8m0 a power of two, ue4m3 an e4m3 without its sign bit */
+static double mma_scale(u32 code, int ue4)
+{
+    return ue4 ? mc_dec(&mc_fmt_e4m3, code & 0x7f) : mc_dec_ue8m0(code);
+}
+
 static int do_mma(Blk *b, Thr **grp)
 {
     double Af[16 * 64], Bf[128 * 8]; /* (B: 128 rows for the sparse e2m1 products of K 128) */
@@ -698,7 +704,7 @@ static int do_mma(Blk *b, Thr **grp)
     u32 out[32][4];
     Thr *t0 = grp[0];
     s32 *x;
-    int K, ta, tb, acc, sat, bs, na, nb, nc, ebits, epr, lane, r, w, i, j, k, isint, kind4, hw, hwnf = 0, sp;
+    int K, ta, tb, acc, sat, bs, na, nb, nc, ebits, epr, lane, r, w, i, j, k, isint, kind4, hw, hwnf = 0, sp, ue4;
     u32 emask;
     for (lane = 0; lane < 32; lane++)
         if (!grp[lane]) {
@@ -714,7 +720,8 @@ static int do_mma(Blk *b, Thr **grp)
     acc = x[4];
     sat = x[5] & 1;
     sp = x[5] >> 1 & 1;
-    bs = x[6];
+    bs = x[6] & 15;
+    ue4 = x[6] >> 4 & 1; /* (kind::mxf4nvf4's .ue4m3 scales) */
     na = x[7];
     nb = x[8];
     nc = x[9];
@@ -1062,7 +1069,7 @@ static int do_mma(Blk *b, Thr **grp)
                 for (j = 0; j < 8; j++)
                     cd[j] = sd[j];
                 for (c = 0; c < bs; c++) {
-                    double ps[8], sa = mc_dec_ue8m0(ra >> (8 * ((sx[1] + c) & 3)));
+                    double ps[8], sa = mma_scale(ra >> (8 * ((sx[1] + c) & 3)), ue4);
                     for (j = 0; j < 8; j++)
                         ps[j] = 0;
                     for (k = c * chunk; k < (c + 1) * chunk; k++) {
@@ -1074,12 +1081,12 @@ static int do_mma(Blk *b, Thr **grp)
                     for (j = 0; j < 8; j++) {
                         Thr *lb = grp[j * 4 + (sx[5] & 3)];
                         u32 rbv = lb->R[(lb->f->xtra + lb->ip->e + 10 + 2 * nc + na + nb)[3]].w;
-                        double sv = sa * mc_dec_ue8m0(rbv >> (8 * ((sx[4] + c) & 3)));
+                        double sv = sa * mma_scale(rbv >> (8 * ((sx[4] + c) & 3)), ue4);
                         sd[j] += ps[j] * sv;
                         se[c][j] = (int)(mc_dbits(sv) >> 52 & 0x7ff) - 1023;
                     }
                 }
-                if (hw)
+                if (hw && !ue4) /* (e4m3 scales: not powers of two, the sums plain) */
                     for (j = 0; j < 8; j++) {
                         u32 rr;
                         if (sd[j] - sd[j] != 0)

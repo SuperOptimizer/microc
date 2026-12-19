@@ -128,6 +128,17 @@ int px_isel_ffma(const struct px_func *f)
     return v;
 }
 int px_isel_forcesv = -1; /* >= 0: px_isel_schedv says this (px_cc.c's one block more, in the PTX's order) */
+/* PX_LSFP4=1: a function with an e2m1 (mxf4) product goes in the list order too, px_compile picking it or order 3 by
+   px_pickcost as for fp8; 2: and it is made as an fp8 one is (px_isel_fp8mma: the registers its directives allow, no
+   margin under .minnctapersm). 0, the default: order 3 alone, as before - nwc's mxf4 dconv had its LDSMs 8 instructions
+   ahead of their products, ptxas 10 */
+static int px_lsfp4(void)
+{
+    static int v = -1, gen = -1;
+    if (v < 0 || gen != px_env_gen)
+        gen = px_env_gen, v = getenv("PX_LSFP4") ? atoi(getenv("PX_LSFP4")) : 0;
+    return v;
+}
 int px_isel_schedv(const struct px_func *f)
 {
     int k;
@@ -137,7 +148,8 @@ int px_isel_schedv(const struct px_func *f)
         return atoi(getenv("PX_SCHEDV"));
     for (k = 0; k < f->nst; k++)
         if (f->st[k].kind == PX_S_INSN && f->st[k].name && !strncmp(f->st[k].name, "mma.", 4) &&
-            (strstr(f->st[k].name, ".bf16") || strstr(f->st[k].name, ".f16") || (px_isel_fp8mma(f) && !getenv("PX_NOLSFP8"))))
+            (strstr(f->st[k].name, ".bf16") || strstr(f->st[k].name, ".f16") || (px_isel_fp8mma(f) && !getenv("PX_NOLSFP8")) ||
+             ((strstr(f->st[k].name, ".e2m1") || strstr(f->st[k].name, "mxf4")) && px_lsfp4() >= 1)))
             return 4;
     return px_isel_ffma(f) ? 4 : 3;
 }
@@ -150,7 +162,8 @@ int px_isel_fp8mma(const struct px_func *f)
 {
     int k;
     for (k = 0; k < f->nst; k++)
-        if (f->st[k].kind == PX_S_INSN && f->st[k].name && !strncmp(f->st[k].name, "mma.", 4) && (strstr(f->st[k].name, ".e4m3") || strstr(f->st[k].name, ".e5m2")))
+        if (f->st[k].kind == PX_S_INSN && f->st[k].name && !strncmp(f->st[k].name, "mma.", 4) &&
+            (strstr(f->st[k].name, ".e4m3") || strstr(f->st[k].name, ".e5m2") || ((strstr(f->st[k].name, ".e2m1") || strstr(f->st[k].name, "mxf4")) && px_lsfp4() >= 2)))
             return 1;
     return 0;
 }

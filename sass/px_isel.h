@@ -77,6 +77,7 @@ int px_isel_ffma(const struct px_func *f);   /* an f32 multiply-add product from
 /* whether conditions get registers of their own (cl_pweb): by default since 2026-12-07 (nwc's weight gradient kernel:
    the guarded loads of its staging steps go ahead of each other only so); PX_NOPWEB: not */
 int px_pweb_on(void);
+extern int px_isel_nosink, px_isel_sunk; /* (no loop invariants made again; how many were, counted up) */
 extern int px_isel_noweb;  /* 1: the registers as selected, not one for every value (see cl_web) */
 /* On (nested: on and off in pairs): px_isel keeps the function as selected and cleaned up to its order, and a selection
    of the same function under the same switches but the order's goes on from a copy of it (px_compile, per function).

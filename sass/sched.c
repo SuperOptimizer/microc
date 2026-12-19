@@ -1986,7 +1986,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
     for (j = 0; j < f->n; j++) {
         struct sass_insn *in = &f->v[j].in;
         struct sass_ru ru;
-        int isp = 0, isb = 0, ctl = 1, key = -1, nop = 0, need[3], nneed = 0, what = 0, ismma = 0;
+        int isp = 0, isb = 0, ctl = 1, key = -1, nop = 0, need[3], nneed = 0, what = 0, ismma = 0, barpass = 0;
         int carry = 0, tix = -1, cstall = 0, rres = 0;
         unsigned w = 0, set = 0;
         c.j = j;
@@ -2005,6 +2005,14 @@ int ss_schedule(struct sp_func *f, long *nstalled)
         if (in->cls >= 0) {
             key = sched_key(in, &what);
             ctl = ctls[j];
+            /* BAR.SYNC with a number written out waits for none of the barriers held: what is on its way (loads and
+               stores of shared memory, results of arithmetic) is waited for by its readers behind it, as ptxas has
+               it - its BAR.SYNC never waits, with LDS and STS before it unfinished. It drained: recon's FFT column
+               pass waited for all six at each of its five barriers. SASS_SCHED_BARDRAIN: as before */
+            barpass = ctl && !nobar && !keep[j] && !ru.nu && !ru.nd && j >= rlo && j < rhi && !strncmp(sass_classes[in->cls].name, "BAR", 3) &&
+                      !strstr(sass_classes[in->cls].name, "RED") && !getenv("SASS_SCHED_BARDRAIN");
+            if (barpass)
+                ctl = 0;
             isp = key >= 0 && ss_tab_keys[key].pure && !ctl && j >= rlo && j < rhi;
             /* (NOP, and what ptxas writes to pass time: an instruction under a guard that never holds) */
             nop = !nobar && !getenv("SASS_SCHED_NONOP") && (!strncmp(sass_classes[in->cls].name, "NOP", 3) || (in->pg == 7 && in->pg_not)) && j >= rlo && j < rhi;
@@ -2241,7 +2249,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
             /* (BSYNC waits for none of them, with SASS_SCHED_BSYNCOPEN: what a load before it brings is waited
                for by who reads it, as behind a forward branch's target - ptxas has a barrier held across 115
                of the 223 BSYNC of ufsm's forward kernel and two of them wait for one) */
-            if (!(isp || isb) && !carry && !(!getenv("SASS_SCHED_BSYNCCLOSE") && !strncmp(sass_classes[in->cls].name, "BSYNC", 5))) w |= pending;
+            if (!(isp || isb) && !carry && !barpass && !(!getenv("SASS_SCHED_BSYNCCLOSE") && !strncmp(sass_classes[in->cls].name, "BSYNC", 5))) w |= pending;
             if (!nobar && !isp && !isb && !nop && !keep[j] && ru.nu && j >= rlo && j < rhi &&
                 (!ctl || !strncmp(sass_classes[in->cls].name, "BAR", 3)) && late_writer(f, j, rus, ctls))
                 need[nneed++] = 1; /* (what drains reads late too: a barrier named by a register, a sum of doubles) */

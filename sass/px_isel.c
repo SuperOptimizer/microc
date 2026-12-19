@@ -167,6 +167,7 @@ int px_isel_lsrmax; /* >0: the list scheduler keeps at most this many alive (px_
 int px_isel_lscut;
 int px_isel_lsused; /* it was used for a stretch of the last function selected */
 int px_isel_noweb;
+int px_isel_nosink, px_isel_sunk;
 long (*px_isel_cplace)(const char *name);
 
 static void fail(struct is *s, const char *why, const struct px_stmt *st)
@@ -4262,7 +4263,8 @@ static void sel(struct is *s, const struct px_stmt *st)
         return;
     }
     if (!strcmp(st->name, "bar.sync") && na == 1 && isimm(s, st, 0)) {
-        E(s, "WARPSYNC.ALL", 0);
+        if (getenv("PX_BARWS"))
+            E(s, "WARPSYNC.ALL", 0);
         E(s, "BAR.SYNC.DEFER_BLOCKING $0", 1, V(s, st, 0));
         return;
     }
@@ -12260,7 +12262,7 @@ static void cl_sinkinv(struct px_mfunc *o)
     int maxc = getenv("PX_SINKMAX") ? atoi(getenv("PX_SINKMAX")) : 3, pct = getenv("PX_SINKP") ? atoi(getenv("PX_SINKP")) : 85;
     int rat = getenv("PX_SINKR") ? atoi(getenv("PX_SINKR")) : 4, lim, log = getenv("PX_SINKLOG") != 0, npairs = 0;
     struct sk s;
-    if (getenv("PX_NOSINK") || ni < 8)
+    if (getenv("PX_NOSINK") || px_isel_nosink || ni < 8)
         return;
     lab = (int *)malloc((size_t)(o->nlab + 1) * sizeof(int));
     for (j = 0; j < o->nlab; j++)
@@ -12434,6 +12436,7 @@ static void cl_sinkinv(struct px_mfunc *o)
         fprintf(stderr, "sink: %d loops, %d values, %d in front of loops, %d instructions made again (%d -> %d); peak estimate %d -> %d\n", nl, nval,
                 npairs, s.nadd, ni, s.n, p0, p1);
     }
+    px_isel_sunk += s.nadd;
     free(o->i);
     o->i = s.out;
     o->ni = s.n;

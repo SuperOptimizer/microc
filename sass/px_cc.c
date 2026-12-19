@@ -1125,7 +1125,40 @@ int px_compile(const struct px_module *m, const struct px_func *f, struct px_cod
     int r;
     px_isel_forget(); /* (f can stand where the last function compiled stood) */
     px_ra_memo_reset();
+    px_isel_nosink = 0, px_isel_sunk = 0;
     r = px_compileK(m, f, out, err);
+    /* Loop invariants made again (px_isel's sink) only where that buys something: the function is made again
+       without, and that is taken if it runs as many blocks at once (.maxntid's threads, else 256) and its frame
+       is no more than 64 bytes larger (PX_SINKFRAME; px_pickcost's weighing, stalls without the waits, had the copies
+       cheaper where they ran slower). Made again, the S2R / LDC chains wait at the loop's head where nothing hides them: own SASS, ms in
+       kernels on an RTX 5060 Ti, without them - mega2 Q3 train 7406 -> 7347, a4 2839 -> 2759, ultra 313.8 -> 307.2,
+       recon's FFT column pass 14.8 -> 14.2 us; ufsm_tiny 163.0 -> 165.1 (kept where it gains a block there).
+       PX_SINKALWAYS: as before */
+    if (r && px_isel_sunk > 0 && !getenv("PX_SINKALWAYS") && !getenv("PX_NOSINK") && !px_fast()) {
+        struct px_code o2;
+        const char *e2 = 0;
+        long thr = f->maxntid[0] ? (long)f->maxntid[0] * (f->maxntid[1] ? f->maxntid[1] : 1) * (f->maxntid[2] ? f->maxntid[2] : 1) : 256;
+        int r2, take;
+        double c1 = 0, c2 = 0;
+        thr = (thr + 63) / 64 * 64;
+        memset(&o2, 0, sizeof o2);
+        px_isel_forget();
+        px_ra_memo_reset();
+        px_isel_nosink = 1;
+        r2 = px_compileK(m, f, &o2, &e2);
+        px_isel_nosink = 0;
+        if (r2 && getenv("PX_SINKLOG"))
+            c1 = px_pickcost(f, out), c2 = px_pickcost(f, &o2);
+        take = r2 && px_blocks(thr, o2.nregs) >= px_blocks(thr, out->nregs) && o2.frame <= out->frame + (getenv("PX_SINKFRAME") ? atol(getenv("PX_SINKFRAME")) : 64);
+        if (getenv("PX_SINKLOG"))
+            fprintf(stderr, "sink: %s: with %d registers, frame %ld, cost %.0f; without %d, frame %ld, cost %.0f: %s\n", f->name, out->nregs,
+                    out->frame, c1, r2 ? o2.nregs : 0, r2 ? o2.frame : 0, c2, take ? "without" : "with");
+        if (take) {
+            px_code_free(out);
+            *out = o2;
+        } else if (r2)
+            px_code_free(&o2);
+    }
     if (perf_remark_on()) {
         if (r)
             px_remark_code(f, out);
@@ -1402,6 +1435,7 @@ int px_install_texts(const char *const *text, int ntext, const unsigned char *im
                 px_free(prog[--nprog]);
             return -1;
         }
+        px_pairmem(prog[nprog]);
         nprog++;
     }
     if (cubin_read(img, len, &c, why)) {

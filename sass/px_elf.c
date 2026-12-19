@@ -258,6 +258,7 @@ int px_cubin(const char *const *text, int ntext, unsigned char **out, size_t *ol
             sprintf(why, "%.200s", err);
             goto done;
         }
+        px_pairmem(mod[nmod]);
         nmod++;
     }
     for (t = 0; t < nmod; t++) {

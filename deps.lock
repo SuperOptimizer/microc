@@ -6,4 +6,4 @@ microcuda https://github.com/SuperOptimizer/microcuda 2c0f02e4a10ea59814763e3e7a
 microlibc https://github.com/SuperOptimizer/microlibc 973b95b3df57fa16cefa2aa432d9c08b356326ed libc
 microrootfs https://github.com/SuperOptimizer/microrootfs 4edcd03e209e55dbaef14690e767ca30582fd133 rootfs
 nvrm https://github.com/SuperOptimizer/nvrm 9886b500a69955d112595f992f0e6535fd471486 nvrm
-sassy https://github.com/SuperOptimizer/sassy 2e0d886c0a8927676e0afe758c3a307729b5ff50 sass
+sassy https://github.com/SuperOptimizer/sassy 442836d7c32bc43692e7865a15b0027e90ea6b1f sass

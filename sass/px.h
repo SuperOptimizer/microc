@@ -120,6 +120,8 @@ void px_free(struct px_module *m);
 /* A statement as PTX text (no newline). Returns the length; buf must hold PX_MAXLINE bytes. */
 #define PX_MAXLINE 4096
 int px_print(const struct px_func *f, const struct px_stmt *s, char *buf);
+/* 32-bit shared-memory pairs at 8-byte-aligned addresses made one 64-bit access each (px_parse.c); the count */
+int px_pairmem(struct px_module *m);
 
 /* The switches of the environment are asked for in inner loops (4% of the time on ultra's conv kernels went
    into getenv): px_getenv keeps the answer by the address of the name, which is a string literal at every

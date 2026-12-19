@@ -1064,3 +1064,145 @@ int px_print(const struct px_func *f, const struct px_stmt *s, char *b)
     n += sprintf(b + n, ";");
     return n;
 }
+
+/* Pairs of 32-bit shared-memory accesses made one of 64 bits (px_pairmem). mcc writes a float2 kept in shared memory
+   as two words, "ld.shared.u32 %r, [a]; ld.shared.f32 %f, [a+4]" (and the same for the stores), where ptxas makes one
+   LDS.64: recon's FFT column pass had 54 LDS for ptxas's 27 LDS.64. Two such statements, one right after the other, of
+   the same base and offsets o and o + 4, become "ld.shared.v2.b32 {%r, %f}, [a]" ("st.shared.v2.b32 [a], {x, y}"), the
+   second a place only, where the address is known to be a multiple of 8: o is, and the base register is by its
+   writes - the shared variable's .align, shifts, sums, products, masks of what is so, followed back through the
+   function (every write of the register, at most 8 deep; anything else counts as a multiple of 1). PX_NOPAIRMEM. */
+static unsigned pm_low(px_u64 v) { unsigned a = 1; if (!v) return 16; while (!(v & 1) && a < 16) v >>= 1, a <<= 1; return a; }
+static unsigned pm_align(const struct px_module *m, const struct px_func *f, int reg, int depth, unsigned char *busy);
+static unsigned pm_opal(const struct px_module *m, const struct px_func *f, const struct px_opnd *o, int depth, unsigned char *busy)
+{
+    int i;
+    if (o->kind == PX_O_IMM)
+        return pm_low(o->v);
+    if (o->kind == PX_O_REG && o->reg2 < 0)
+        return pm_align(m, f, o->reg, depth + 1, busy);
+    if (o->kind == PX_O_SYM && o->sym)
+        for (i = 0; i < m->nvar; i++)
+            if (m->var[i].name && !strcmp(m->var[i].name, o->sym) && m->var[i].space && strstr(m->var[i].space, ".shared")) {
+                unsigned a = m->var[i].align ? m->var[i].align : 1, b = pm_low((px_u64)o->off);
+                return a < b ? a : b;
+            }
+    return 1;
+}
+static unsigned pm_min(unsigned a, unsigned b) { return a < b ? a : b; }
+static unsigned pm_def(const struct px_module *m, const struct px_func *f, const struct px_stmt *s, int depth, unsigned char *busy)
+{
+    const struct px_opnd *o = &f->op[s->op0];
+    const char *n = s->name;
+    unsigned a, b;
+    if (s->guard || s->nop < 2)
+        return 1;
+    if (!strncmp(n, "mov.", 4) && s->nop == 2 && (strstr(n, "32") || strstr(n, "64")))
+        return pm_opal(m, f, &o[1], depth, busy);
+    if ((!strncmp(n, "cvt.u", 5) || !strncmp(n, "cvt.s", 5)) && !strchr(n + 4, 'f') && s->nop == 2)
+        return pm_opal(m, f, &o[1], depth, busy);
+    if ((!strncmp(n, "cvta.shared", 11) || !strncmp(n, "cvta.to.shared", 14)) && s->nop == 2)
+        return pm_opal(m, f, &o[1], depth, busy);
+    if (s->nop != 3 && !(s->nop == 4 && !strncmp(n, "mad.", 4)))
+        return 1;
+    if (!strncmp(n, "shl.b", 5) && o[2].kind == PX_O_IMM)
+        return o[2].v >= 4 ? 16 : pm_min(16, pm_opal(m, f, &o[1], depth, busy) << o[2].v);
+    if (!strncmp(n, "add.s", 5) || !strncmp(n, "add.u", 5) || !strncmp(n, "sub.s", 5) || !strncmp(n, "sub.u", 5))
+        return pm_min(pm_opal(m, f, &o[1], depth, busy), pm_opal(m, f, &o[2], depth, busy));
+    if (!strncmp(n, "mul.lo.", 7) || !strncmp(n, "mul.wide.", 9) || !strncmp(n, "mad.lo.", 7) || !strncmp(n, "mad.wide.", 9)) {
+        a = pm_min(16, pm_opal(m, f, &o[1], depth, busy) * pm_opal(m, f, &o[2], depth, busy));
+        return s->nop == 4 ? pm_min(a, pm_opal(m, f, &o[3], depth, busy)) : a;
+    }
+    if (!strncmp(n, "and.b", 5)) {
+        a = pm_opal(m, f, &o[1], depth, busy), b = pm_opal(m, f, &o[2], depth, busy);
+        return a > b ? a : b;
+    }
+    return 1;
+}
+static unsigned pm_align(const struct px_module *m, const struct px_func *f, int reg, int depth, unsigned char *busy)
+{
+    unsigned a = 16;
+    int i, k, nd = 0;
+    if (depth > 8 || busy[reg])
+        return 1;
+    busy[reg] = 1;
+    for (i = 0; i < f->nst && a > 1; i++) {
+        const struct px_stmt *s = &f->st[i];
+        const struct px_opnd *o;
+        if (s->kind != PX_S_INSN || s->nop < 1)
+            continue;
+        o = &f->op[s->op0];
+        if (o->kind == PX_O_REG && o->reg == reg && strncmp(s->name, "st.", 3) && strncmp(s->name, "red.", 4))
+            nd++, a = pm_min(a, pm_def(m, f, s, depth, busy));
+        else if (o->kind == PX_O_REG && o->reg2 == reg)
+            a = 1;
+        else if (o->kind == PX_O_VEC || o->kind == PX_O_LIST)
+            for (k = 1; k <= o->n && s->op0 + k < f->nop; k++)
+                if (o[k].kind == PX_O_REG && o[k].reg == reg)
+                    a = 1;
+    }
+    busy[reg] = 0;
+    return nd ? a : 1;
+}
+static int pm_w32(const char *n, int ld)
+{
+    static const char *const t[] = {"u32", "s32", "b32", "f32", 0};
+    int i;
+    const char *p = ld ? "ld.shared." : "st.shared.";
+    if (strncmp(n, p, 10))
+        return 0;
+    for (i = 0; t[i]; i++)
+        if (!strcmp(n + 10, t[i]))
+            return 1;
+    return 0;
+}
+int px_pairmem(struct px_module *m)
+{
+    int fi, i, np = 0;
+    if (getenv("PX_NOPAIRMEM"))
+        return 0;
+    for (fi = 0; fi < m->nfn; fi++) {
+        struct px_func *f = &m->fn[fi];
+        unsigned char *busy = f->nreg > 0 ? (unsigned char *)calloc((size_t)f->nreg, 1) : 0;
+        if (!busy)
+            continue;
+        for (i = 0; i + 1 < f->nst; i++) {
+            struct px_stmt *s = &f->st[i], *t = &f->st[i + 1];
+            struct px_opnd *o = &f->op[s->op0], *q, x0, x1, mm;
+            int ld;
+            if (s->kind != PX_S_INSN || t->kind != PX_S_INSN || s->guard || t->guard || s->nop != 2 || t->nop != 2 ||
+                t->op0 != s->op0 + 2)
+                continue;
+            ld = pm_w32(s->name, 1) && pm_w32(t->name, 1);
+            if (!ld && !(pm_w32(s->name, 0) && pm_w32(t->name, 0)))
+                continue;
+            q = &f->op[t->op0];
+            {
+                struct px_opnd *a = ld ? &o[1] : &o[0], *b = ld ? &q[1] : &q[0], *v0 = ld ? &o[0] : &o[1], *v1 = ld ? &q[0] : &q[1];
+                if (a->kind != PX_O_MEM || b->kind != PX_O_MEM || a->reg != b->reg || b->off != a->off + 4 || (a->off & 7) ||
+                    (a->reg < 0 && (!a->sym || !b->sym || strcmp(a->sym, b->sym))) || v0->kind != PX_O_REG || v1->kind != PX_O_REG ||
+                    v0->reg2 >= 0 || v1->reg2 >= 0)
+                    continue;
+                if (ld && (v0->reg == v1->reg || v0->reg == a->reg))
+                    continue;
+                memset(&mm, 0, sizeof mm);
+                mm.kind = PX_O_SYM, mm.reg = mm.reg2 = -1, mm.sym = a->sym;
+                if (a->reg >= 0 ? pm_align(m, f, a->reg, 0, busy) < 8 : pm_opal(m, f, &mm, 0, busy) < 8)
+                    continue;
+                x0 = *v0, x1 = *v1, mm = *a;
+            }
+            memset(&o[ld ? 0 : 1], 0, sizeof *o);
+            o[ld ? 0 : 1].kind = PX_O_VEC, o[ld ? 0 : 1].n = 2, o[ld ? 0 : 1].reg = o[ld ? 0 : 1].reg2 = -1;
+            if (ld)
+                o[1] = x0, o[2] = x1, o[3] = mm;
+            else
+                o[0] = mm, o[2] = x0, o[3] = x1;
+            s->name = ld ? "ld.shared.v2.b32" : "st.shared.v2.b32";
+            s->nop = 4;
+            t->kind = PX_S_DECL, t->name = "", t->nop = 0;
+            np++, i++;
+        }
+        free(busy);
+    }
+    return np;
+}

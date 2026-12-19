@@ -259,6 +259,17 @@ struct nvrm_graph {
     u32 vpos;          /* the dword of the semaphore value in them */
     u64 last;          /* the value its last replay releases */
     int n;             /* launches */
+    /* copy-engine nodes (nvrm_graph_copy): each async copy engine's commands of the graph, sent with each replay. The
+       compute commands release gsem[0] (after a wait for idle) before a copy; the engine acquires it, copies, releases
+       gsem[2 + e]; the compute commands acquire that where the caller says (nvrm_graph_join: before the launch of a stream
+       that waits for it) and at the graph's end. The words are host memory, zeroed by the
+       host before each replay (the replay before is done then), so the values are the same each time: no patching */
+    u32 *gsem;
+    u64 gsemva;
+    struct chan cb[2]; /* (command buffers only) */
+    u32 cvpos[2];      /* (the dword of the engine's own semaphore value in cb[e], set at each replay) */
+    u32 k0, kc[2], kj[2]; /* (the values released so far; the engines' the compute commands have acquired) */
+    int ln0;              /* (launches since gsem[0]'s last release) */
 };
 
 struct nvrm_kernel {
@@ -301,6 +312,7 @@ enum { NVRM_DRV_MIN = 580, NVRM_DRV_MAX = 621 };
 static int lmem_grow(struct nvrm_dev *d, u64 slm);
 static void cc_setup(struct nvrm_dev *d, struct chan *c);
 struct nvrm_graph *nvrm_graph_pause(struct nvrm_dev *d);
+static int graph_join(struct nvrm_dev *d, struct nvrm_graph *g, int mask);
 void nvrm_graph_resume(struct nvrm_dev *d, struct nvrm_graph *g);
 int nvrm_sync(struct nvrm_dev *d);
 static char *why_buf;
@@ -548,9 +560,9 @@ static u32 alloc_obj(struct nvrm_dev *d, u64 size, int sysmem, u64 page, int con
     p.type = sysmem ? 13 /* NOTIFIER */ : 0 /* IMAGE */;
     p.flags = 0x8000 /* MAP_NOT_REQUIRED */ | 0x100 /* ALIGNMENT_FORCE */ | 0x1 /* IGNORE_BANK_PLACEMENT */ |
               (sysmem ? 0 : 0x10000 /* PERSISTENT_VIDMEM */);
-    p.attr = ((contig ? 2u : 3u) << 27) /* PHYSICALITY */ | (page > 4096 ? 3u << 23 : 0) /* PAGE_SIZE_HUGE */ |
+    p.attr = ((contig ? 2u : 3u) << 27) /* PHYSICALITY */ | (page > (64u << 10) ? 3u << 23 : page > 4096 ? 2u << 23 : 0) /* PAGE_SIZE_HUGE, _BIG */ |
              (sysmem ? 1u << 25 : 0) /* LOCATION_PCI */;
-    p.attr2 = ((sysmem ? 2u : 1u) << 2) /* GPU_CACHEABLE */ | (page > 4096 ? 1u << 20 : 0) /* HUGE_2MB */ | 1 /* PREFER_NO_ZBC */;
+    p.attr2 = ((sysmem ? 2u : 1u) << 2) /* GPU_CACHEABLE */ | (page > (64u << 10) ? 1u << 20 : 0) /* HUGE_2MB */ | 1 /* PREFER_NO_ZBC */;
     p.format = 6;
     p.size = size;
     p.alignment = page;
@@ -581,7 +593,21 @@ static u64 alloc_page(size_t size, int kind)
 {
     if (kind == NVRM_HOST && !fixed_va && (u64)size > host_chunk())
         return 2u << 20; /* (a large one: the RM's system memory in 2 MB pages, in pieces - alloc_h) */
-    return kind == NVRM_HOST ? 4096 : size >= (8u << 20) ? (2u << 20) : 4096;
+    /* (device memory: 2 MB pages from 8 MB, and from 2 MB where rounding up wastes no more than a quarter; 64 KB pages from
+       64 KB. It was 4 KB under 8 MB: recon's 180 x 4800 complex FFT, 6.9 MB, read down its columns - a row apart, 38 KB -
+       was 17.3 us a pass against libcuda's 15.2, the kernels the same. NVRM_VPAGE=0: as it was) */
+    static int vp0 = -1;
+    int vp;
+    if (vp0 < 0)
+        vp0 = !(getenv("NVRM_VPAGE") && !atoi(getenv("NVRM_VPAGE")));
+    vp = vp0;
+    if (kind == NVRM_HOST)
+        return 4096;
+    if (kind != NVRM_VRAM) /* (CPU-mapped: as it was) */
+        vp = 0;
+    if (size >= (8u << 20) || (vp && size >= (2u << 20) && ((((u64)size + (2u << 20) - 1) & ~((2ull << 20) - 1)) - size) * 4 <= size))
+        return 2u << 20;
+    return vp && size >= (64u << 10) ? 64u << 10 : 4096;
 }
 
 static void *alloc_h(struct nvrm_dev *d, size_t size, int kind, u64 *va, u32 *h, u32 mapflags)
@@ -2347,6 +2373,7 @@ static int launch_dyn(struct nvrm_dev *d, struct nvrm_kernel *k, const unsigned 
         }
         if (g->ch.pbpos + 64 > 65536 / 4)
             return fail("graph of %d launches: its command buffer is full", g->n);
+        g->ln0++;
         slot = g->qmd + g->qpos;
         qva = g->qmdva + g->qpos;
         g->qpos += QMD_SLOT;
@@ -2593,6 +2620,72 @@ nvrm_u64 nvrm_submit(struct nvrm_dev *d)
 
 /* ---- graphs: launches captured once into QMDs of their own (chained) and a command buffer of their own; a replay
    patches the semaphore value and sends that buffer as one GPFIFO entry with one doorbell, nothing else ---- */
+/* the compute commands of graph g wait for its copy-engine nodes so far on the engines of mask (bit e: ac[e]); 1 if any */
+static int graph_join(struct nvrm_dev *d, struct nvrm_graph *g, int mask)
+{
+    int r = 0;
+    for (int e = 0; e < 2; e++)
+        if ((mask >> e & 1) && g->kc[e] > g->kj[e]) {
+            sem_acquire(&g->ch, g->gsemva + 8 * (2 + e), g->kc[e], 0, 0);
+            g->kj[e] = g->kc[e];
+            d->L->prev_qmd = 0; /* (the next launch heads a chain of its own, after the acquire) */
+            r = 1;
+        }
+    return r;
+}
+
+int nvrm_graph_join(struct nvrm_dev *d, int mask)
+{
+    if (!d->cap || d->cap->ch.pbpos + 64 > 65536 / 4)
+        return -1;
+    graph_join(d, d->cap, mask);
+    return 0;
+}
+
+static int ac_make(struct nvrm_dev *d);
+static struct chan *chan_of(struct nvrm_dev *d, int ch);
+int nvrm_graph_copy(struct nvrm_dev *d, int ch, nvrm_u64 dst, nvrm_u64 src, nvrm_u64 n, int wait)
+{
+    struct nvrm_graph *g = d->cap;
+    if (!g || ch < 1 || ch > 2 || ac_make(d))
+        return fail("graph copy: no graph being captured or no copy engine"), -1;
+    struct chan *c = chan_of(d, ch);
+    int e = c == &d->ac[0] ? 0 : 1;
+    struct chan *b = &g->cb[e];
+    u64 off, step = 1ull << 31, nst = (n + step - 1) / step;
+    if (!g->gsem && !(g->gsem = nvrm_alloc(d, 4096, NVRM_HOST, &g->gsemva)))
+        return -1;
+    if (!b->pb && !(b->pb = nvrm_alloc(d, 65536, NVRM_HOST, &b->pbva)))
+        return -1;
+    if (b->pbpos + 32 + 16 * nst > 65536 / 4 - 16 || g->ch.pbpos + 64 > 65536 / 4)
+        return fail("graph copy: its command buffer is full"), -1;
+    if (graph_join(d, g, wait & ~(1 << e)) || g->ln0 || !g->k0) { /* (the compute commands before it: done first) */
+        sem_release_w(&g->ch, g->gsemva, ++g->k0, 1);
+        d->L->prev_qmd = 0;
+        g->ln0 = 0;
+    }
+    sem_acquire(b, g->gsemva, g->k0, 1, 1);
+    for (off = 0; off < n; off += step) {
+        u64 len = n - off < step ? n - off : step;
+        mth(b, SUBC_COPY, NVC6B5_OFFSET_IN_UPPER, 4);
+        pb_put(b, (u32)((src + off) >> 32));
+        pb_put(b, (u32)(src + off));
+        pb_put(b, (u32)((dst + off) >> 32));
+        pb_put(b, (u32)(dst + off));
+        mth(b, SUBC_COPY, NVC6B5_LINE_LENGTH_IN, 1);
+        pb_put(b, (u32)len);
+        mth(b, SUBC_COPY, NVC6B5_LAUNCH_DMA, 1);
+        pb_put(b, 2 /* NON_PIPELINED */ | (1u << 7) | (1u << 8) /* pitch, pitch */);
+    }
+    mth(b, SUBC_COPY, NVC6B5_SET_SEMAPHORE_A, 3);
+    pb_put(b, (u32)((g->gsemva + 8 * (2 + e)) >> 32));
+    pb_put(b, (u32)(g->gsemva + 8 * (2 + e)));
+    pb_put(b, ++g->kc[e]);
+    mth(b, SUBC_COPY, NVC6B5_LAUNCH_DMA, 1);
+    pb_put(b, (1u << 2) /* FLUSH */ | (1u << 3) /* RELEASE_ONE_WORD_SEMAPHORE */);
+    return e;
+}
+
 struct nvrm_graph *nvrm_graph_begin(struct nvrm_dev *d, int max_launches)
 {
     d->L = d->ln; /* (graphs: lane 0's) */
@@ -2613,8 +2706,20 @@ struct nvrm_graph *nvrm_graph_begin(struct nvrm_dev *d, int max_launches)
 int nvrm_graph_end(struct nvrm_dev *d, struct nvrm_graph *g)
 {
     struct chan *c = &d->L->c;
+    graph_join(d, g, 3);
     if (d->L->prev_qmd) /* (the last QMD's chain words: written when the next launch came, there is none) */
         d->L->prev_qmd = 0;
+    for (int e = 0; e < 2; e++)
+        if (g->cb[e].pb) { /* (the engine's own semaphore, its value set at each replay) */
+            struct chan *b = &g->cb[e];
+            mth(b, SUBC_COPY, NVC6B5_SET_SEMAPHORE_A, 3);
+            pb_put(b, (u32)(d->ac[e].semva >> 32));
+            pb_put(b, (u32)d->ac[e].semva);
+            g->cvpos[e] = b->pbpos;
+            pb_put(b, 0);
+            mth(b, SUBC_COPY, NVC6B5_LAUNCH_DMA, 1);
+            pb_put(b, (1u << 2) /* FLUSH */ | (1u << 3) /* RELEASE_ONE_WORD_SEMAPHORE */);
+        }
     g->vpos = g->ch.pbpos + 3;
     sem_release(&g->ch, c->semva, 0);
     d->cap = 0;
@@ -2629,6 +2734,27 @@ static nvrm_u64 graph_launch(struct nvrm_dev *d, struct nvrm_graph *g)
     if (c->pbpos != c->pbstart)
         kick(d, c);
     wait_sem(d, c->sem, g->last, 600000); /* (its commands are about to change: the last replay must have been read) */
+    if (g->gsem) { /* (its copy-engine nodes: done with the last replay, which waited for them) */
+        memset(g->gsem, 0, 32);
+        __sync_synchronize();
+        for (int e = 0; e < 2; e++) {
+            struct chan *a = &d->ac[e], *b = &g->cb[e];
+            if (!b->pb)
+                continue;
+            if (a->pbpos != a->pbstart)
+                kick(d, a);
+            a->value++;
+            b->pb[g->cvpos[e]] = (u32)a->value;
+            if (a->put >= GPFIFO_ENTRIES - 2)
+                wait_sem(d, a->sem, a->entval[(a->put - (GPFIFO_ENTRIES - 2)) % GPFIFO_ENTRIES], 600000);
+            a->entval[a->put % GPFIFO_ENTRIES] = a->value;
+            a->ring[a->put % GPFIFO_ENTRIES] = b->pbva | ((u64)b->pbpos << 42) | (1ull << 41);
+            a->put++;
+            __sync_synchronize();
+            *a->gpput = a->put % GPFIFO_ENTRIES;
+            ring_doorbell(d, a);
+        }
+    }
     c->value++;
     g->ch.pb[g->vpos] = (u32)c->value;
     g->ch.pb[g->vpos + 1] = (u32)(c->value >> 32);
@@ -2655,6 +2781,11 @@ void nvrm_graph_free(struct nvrm_dev *d, struct nvrm_graph *g)
         nvrm_free(d, g->chunk[i]);
     if (g->ch.pb)
         nvrm_free(d, g->ch.pbva);
+    for (i = 0; i < 2; i++)
+        if (g->cb[i].pb)
+            nvrm_free(d, g->cb[i].pbva);
+    if (g->gsem)
+        nvrm_free(d, g->gsemva);
     free(g);
 }
 

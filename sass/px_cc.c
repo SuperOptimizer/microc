@@ -689,7 +689,7 @@ static int px_compile1d(const struct px_module *m, const struct px_func *f, stru
     while ((!px_fast() || o->ni <= px_fasttight()) && !(!getenv("PX_NOLSFP8") && px_isel_fp8mma(f)) && !getenv("PX_NOTIGHT") && !getenv("PX_NOTIGHTB") && !getenv("PX_MAXREG") && !getenv("PX_REGLIM") && f->maxntid[0] &&
            o->ni <= (getenv("PX_TIGHTMAX") ? atoi(getenv("PX_TIGHTMAX")) : 20000)) {
         long thr = 1, w, b, lim, smem = 0;
-        int n1 = o->ni, l1 = 0, tr, l2 = 0, smext = 0, slack, tbn;
+        int n1 = o->ni, l1 = 0, tr, l2 = 0, smext = 0, slack, tbn, tls;
         struct px_mfunc *o2 = 0;
         /* (the shared memory a block has, where the module says: all it uses is declared with its size) */
         for (j = 0; j < m->nvar; j++)
@@ -761,6 +761,46 @@ static int px_compile1d(const struct px_module *m, const struct px_func *f, stru
                 if (tr & 1)
                     noweb = !noweb;
             }
+        }
+        for (j = 0, tls = !getenv("PX_NOTIGHTLS"); j < o->ni && tls && !getenv("PX_TIGHTLSMMA"); j++)
+            if (strstr(o->i[j].text, "MMA"))
+                tls = 0;
+        if (!o2 && px_isel_forcesv < 0 && tls) {
+            /* (in the list scheduler's order held to the block more's registers, before the PTX's order: recon's FFT row
+               pass, 512 threads, order 3 at 82 registers and one block, went to the PTX's order at 62 for two - its
+               butterflies' multiplies and adds each waiting for the one before, 129 FP instructions at stall 4 where
+               ptxas, 64 registers and two blocks, has 9: 32.6 us a call against ptxas's 23.0 on an RTX 5060 Ti.
+               Not in a kernel of MMAs (PX_TIGHTLSMMA: there too): timesformer's 13312x512x2048 dgrad GEMM took it and went
+               0.7 -> 1.4 ms, the train step's kernels 567 -> 600 ms. PX_NOTIGHTLS; PX_TIGHTLSM=n: the scheduler's margin, 8) */
+            const char *e2 = 0;
+            const int svr = px_isel_lsrmax, svc = px_isel_lscut, svn = px_isel_nols;
+            px_ra_maxreg = (int)lim - 2;
+            px_isel_forcesv = 4;
+            px_isel_nols = 0;
+            px_isel_lsrmax = (int)lim - 2 + 16 - (getenv("PX_TIGHTLSM") ? atoi(getenv("PX_TIGHTLSM")) : 8);
+            px_isel_lscut = 0;
+            o2 = px_isel(m, f, &e2);
+            if (o2 && !px_ra(o2, &e2)) {
+                px_mfree(o2);
+                o2 = 0;
+            }
+            px_ra_maxreg = 0;
+            px_isel_lsrmax = svr, px_isel_lscut = svc, px_isel_nols = svn;
+            if (o2) {
+                l2 = 0;
+                for (j = 0; j < o2->ni; j++)
+                    l2 += !strncmp(o2->i[j].text, "LDL", 3);
+                if (getenv("PX_TIGHTLOG"))
+                    fprintf(stderr, "tight: %s: %ld blocks with limit %ld in the list order: %d registers, %d instructions (%d), loads %d (%d)\n", f->name, b + 1, lim, o2->nregs, o2->ni, n1, l2, l1);
+                /* (a load from the frame per 40 instructions here too where the block's shared memory is given at the
+                   launch: the PTX's order, the other way to the block more, is no surer of its room) */
+                if (o2->ni > n1 + n1 / tbn || l2 > l1 + n1 / (getenv("PX_TIGHTLSL") ? atoi(getenv("PX_TIGHTLSL")) : 40)) {
+                    px_mfree(o2);
+                    o2 = 0;
+                }
+            }
+            if (!o2)
+                px_isel_forcesv = -1;
         }
         if (!o2 && px_isel_forcesv < 0 && px_isel_schedv(f) != 0 && !getenv("PX_NOTIGHTSV0")) {
             /* (in the PTX's order, PX_SCHEDV=0, where the scheduler's would not fit: the loads it moves up all

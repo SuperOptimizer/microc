@@ -69,6 +69,8 @@ struct stream {
                    other streams' kernels); -1 none to be had */
     u64 v[NCH]; /* the value of its last work on each channel (v[last]: cdirty, not yet taken) */
     u64 w[NCH]; /* what the events it waits for ask of its next work (StreamWaitEvent) */
+    int gj;     /* in capture gjc: the copy engines (nvrm_graph_copy's) whose nodes its next kernels wait for */
+    unsigned gjc;
 };
 struct dev {
     struct nvrm_dev *d;
@@ -86,6 +88,7 @@ struct dev {
     u64 tsva;
     int tsfree[4096], ntsfree, tsnext;
     struct graph *cap; /* the graph being captured */
+    unsigned capid;    /* (captures begun) */
     struct stream nullst; /* the NULL stream's (and a stream of another device's) state */
     int ace;        /* async copy channels: 0 none, 1 one (both directions), 2; -1 not yet asked */
     u64 acq[NCH][NCH]; /* acq[x][y]: channel y's value that channel x already waits for (an acquire in it) */
@@ -101,6 +104,8 @@ struct event {
     int dev, slot; /* the device it was recorded on; its timestamp slot (-1: none) */
     unsigned flags;
     u64 val[NCH]; /* done at: each channel's value (nvrm_chan_*) */
+    int gj;       /* recorded in capture gjc: its stream's gj */
+    unsigned gjc;
 };
 struct graph {
     int dev, refs;
@@ -484,6 +489,13 @@ static struct stream *SS(struct dev *v, CUhandle s)
 /* the copy engines' channels for copies between pinned host memory and VRAM (MCUDA_NVRM_CE=0: the copy kernels on the
    compute channel). (Off for a while on 12-18: 16 threads' streams copying on them faulted or hung - RET ran ce_copy
    after the lock was released, and the QMD ring wrapped over other lanes' launches; both fixed) */
+static int gce_on(void)
+{
+    static int on = -1;
+    if (on < 0)
+        on = getenv("MCUDA_NVRM_GCE") ? atoi(getenv("MCUDA_NVRM_GCE")) : 1;
+    return on;
+}
 static int ce_on(void)
 {
     static int on = -1;
@@ -552,6 +564,8 @@ static void pre_on(struct dev *v, struct stream *st, int x)
 /* before kernels of stream st on compute channel x (0, or the stream's lane: nvrm_set_lane done) */
 static void pre_ch(struct dev *v, struct stream *st, int x)
 {
+    if (v->cap && st->gjc == v->capid && st->gj) /* (the graph's copy-engine nodes of this stream before) */
+        nvrm_graph_join(v->d, st->gj), st->gj = 0;
     pre_on(v, st, x);
     st->last = x;
     st->cdirty = 1;
@@ -1608,6 +1622,20 @@ static CUresult do_copy(u64 dst, u64 src, size_t n, int sync, CUhandle s)
             return wait_rel(v, t);
         }
     }
+    /* An asynchronous copy so captured: a copy-engine node of the graph (after its launches so far, before its next;
+       MCUDA_NVRM_GCE=0: a copy kernel). A captured copy kernel to the host ran at 2.3-2.9 GB/s against the engine's 7.1,
+       so nwc did not capture plans with host transfers */
+    if (v->cap && !sync && gce_on() && ce_on() && n >= 65536 && is_vram(dst) != is_vram(src) && seen(v, dst, n) &&
+        seen(v, src, n)) {
+        int x = ce_chan(v, dst), e;
+        if (x) {
+            pre_on(v, st, 0);
+            if ((e = nvrm_graph_copy(v->d, x, dst, src, n, st->gjc == v->capid ? st->gj : 0)) < 0)
+                RET(EUNKNOWN_);
+            st->gj = 1 << e, st->gjc = v->capid; /* (the stream's kernels after it wait for it; the others' do not) */
+            RET(OK);
+        }
+    }
     /* a synchronous copy while a graph is captured (a module's set-up): not the graph's, done now */
     g = sync && v->cap ? nvrm_graph_pause(v->d) : 0;
     if (g) {
@@ -1835,6 +1863,7 @@ static CUresult nv_EventRecordWithFlags(CUhandle e, CUhandle s, unsigned flags)
         v->ts[2 * ev->slot] = 0;
     st = SS(v, s);
     memcpy(ev->val, st->w, sizeof ev->val);
+    ev->gj = v->cap && st->gjc == v->capid ? st->gj : 0, ev->gjc = v->capid;
     if (st->last && !v->cap) { /* (the stream's last work a copy or a lane's kernels: that channel records it, and its time) */
         if (ev->slot >= 0) /* (a timed event after a wait for another stream's: its time after that work, as libcuda's - recon's
                               gpu.phase, timed from an event after the wait for its upload on a copy engine, counted the
@@ -1905,6 +1934,11 @@ static CUresult nv_StreamWaitEvent(CUhandle s, CUhandle e, unsigned f)
     if (!(v = D()))
         RET(EUNKNOWN_);
     st = SS(v, s); /* (its next work waits for the event's, on the GPU) */
+    if (v->cap && ev->gjc == v->capid && ev->gj) {
+        if (st->gjc != v->capid)
+            st->gj = 0, st->gjc = v->capid;
+        st->gj |= ev->gj;
+    }
     for (int y = 0; y < NCH; y++)
         if (ev->val[y] > st->w[y])
             st->w[y] = ev->val[y];
@@ -1929,6 +1963,7 @@ static CUresult nv_StreamBeginCapture(CUhandle s, int mode)
     }
     v->cap = g;
     v->capg = g;
+    v->capid++;
     v->capstream = s;
     RET(OK);
 }

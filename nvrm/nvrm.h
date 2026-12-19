@@ -106,6 +106,12 @@ struct nvrm_graph *nvrm_graph_begin(struct nvrm_dev *d, int max_launches);
 int nvrm_graph_end(struct nvrm_dev *d, struct nvrm_graph *g);
 nvrm_u64 nvrm_graph_launch(struct nvrm_dev *d, struct nvrm_graph *g);
 void nvrm_graph_free(struct nvrm_dev *d, struct nvrm_graph *g);
+/* A copy-engine node of the graph being captured: n bytes from src to dst on async copy channel ch (1, 2: nvrm_chan_*),
+   after the graph's launches so far and its copy-engine nodes on the engines of wait (bit e: the engine nvrm_graph_copy
+   returned e for; its own engine's are before it anyway). Returns its engine e (0, 1), or -1 (no graph, no engine, no
+   room). The launches after it do not wait for it until nvrm_graph_join(d, 1 << e) (the graph's end waits for all). */
+int nvrm_graph_copy(struct nvrm_dev *d, int ch, nvrm_u64 dst, nvrm_u64 src, nvrm_u64 n, int wait);
+int nvrm_graph_join(struct nvrm_dev *d, int mask);
 /* work that is not the capture's, while one goes on: pause (the graph, or 0 if none), the work, resume */
 struct nvrm_graph *nvrm_graph_pause(struct nvrm_dev *d);
 void nvrm_graph_resume(struct nvrm_dev *d, struct nvrm_graph *g);

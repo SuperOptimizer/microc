@@ -454,7 +454,14 @@ static void promote_cap(Func *f)
     u32 k, b, v, n = 0, cap, *acc, *sorted, least;
     for (k = 0; k < f->nslots; k++)
         n += var_mem[k] < 0xfe;
-    cap = (u32)(((size_t)1 << 26) / (f->nblk ? f->nblk : 1));
+    /* (device code: 2^28. A kernel is one function that every loop is unrolled into, and a variable left in memory there
+       is local memory for every thread the GPU holds: nwc's mega2 wgrad at one tuned schedule, 19270 locals in 7813
+       blocks, kept 45544 bytes of them a thread, 2.6 GB on an RTX 5060 Ti, refused. The table is calloc'd and touched
+       where it is used: that kernel's compile took 93 MB and 0.47 s with them all, 117 MB and 0.72 s without.
+       MCC_PROMOTE_CAP=N: 2^N; MCC_PROMOTE_LOG: say when the cap leaves locals out) */
+    cap = (u32)(((size_t)1 << (getenv("MCC_PROMOTE_CAP") ? atoi(getenv("MCC_PROMOTE_CAP")) : opt_dev_fn ? 28 : 26)) / (f->nblk ? f->nblk : 1));
+    if (getenv("MCC_PROMOTE_LOG") && n > cap)
+        fprintf(stderr, "mcc: promote: %u locals, %u blocks: only %u promoted\n", n, f->nblk, cap);
     if (n <= cap)
         return;
     acc = (u32 *)xmalloc(f->nslots * sizeof(u32));

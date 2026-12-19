@@ -1353,6 +1353,22 @@ static const struct px_stmt *lea64_shift(struct is *s, const struct px_stmt *st,
     return d;
 }
 
+/* Operand k of st, a register that "neg.f32 n, x" without a guard wrote in the same straight line, x not
+   written since: that statement (the operand is then -x, the negation an operand's modifier), else 0.
+   PX_NONEGF: never */
+static const struct px_stmt *neg_src(struct is *s, const struct px_stmt *st, int k)
+{
+    const struct px_opnd *a = &s->f->op[st->op0 + k], *x;
+    const struct px_stmt *d;
+    if (px_isel_safe || getenv("PX_NONEGF") || a->kind != PX_O_REG || a->reg2 >= 0 || !(d = line_def(s->f, st, a->reg)) ||
+        d->guard || strcmp(d->name, "neg.f32") || d->nop != 2)
+        return 0;
+    x = &s->f->op[d->op0 + 1];
+    if (x->kind != PX_O_REG || x->reg2 >= 0 || x->reg == a->reg || line_def(s->f, st, x->reg) != line_def(s->f, d, x->reg))
+        return 0;
+    return d;
+}
+
 /* Whether the register that is operand k of st is, there, at least the smallest normal number or not a number
    at all: "add.f32 d, c, e" in the same straight line, c a number written out that is so (as it stands or
    by a mov.f32), e the result of ex2.approx (nothing below zero comes from that). PX_NODIVRNG: never. */
@@ -1410,7 +1426,21 @@ static int fuse_srcok(const struct px_func *f, int m, int a, const int *ndef)
 
 /* operand k of statement st: a register that a cvt.s64.s32 earlier in the same straight line wrote, from a 32-bit
    register not written since: that register (its PTX number), else -1 (sx_src) */
+static int xx_src(struct is *s, const struct px_stmt *st, int k, const char *cv);
 static int sx_src(struct is *s, const struct px_stmt *st, int k)
+{
+    return xx_src(s, st, k, "cvt.s64.s32");
+}
+
+/* the same for a cvt.u64.u32: the upper half nothing (PX_NOZXSRC) */
+static int zx_src(struct is *s, const struct px_stmt *st, int k)
+{
+    if (getenv("PX_NOZXSRC"))
+        return -1;
+    return xx_src(s, st, k, "cvt.u64.u32");
+}
+
+static int xx_src(struct is *s, const struct px_stmt *st, int k, const char *cv)
 {
     const struct px_func *f = s->f;
     const struct px_opnd *a = arg(s, st, k);
@@ -1420,7 +1450,7 @@ static int sx_src(struct is *s, const struct px_stmt *st, int k)
     for (j = i - 1; j >= 0 && !fuse_edge(&f->st[j]); j--)
         if (st_occ(f, &f->st[j], a->reg) & 1)
             break;
-    if (j < 0 || fuse_edge(&f->st[j]) || f->st[j].guard || strcmp(f->st[j].name, "cvt.s64.s32") || f->st[j].nop != 2)
+    if (j < 0 || fuse_edge(&f->st[j]) || f->st[j].guard || strcmp(f->st[j].name, cv) || f->st[j].nop != 2)
         return -1;
     if (f->op[f->st[j].op0 + 1].kind != PX_O_REG || f->op[f->st[j].op0 + 1].reg2 >= 0)
         return -1;
@@ -2529,8 +2559,16 @@ static void sel(struct is *s, const struct px_stmt *st)
                 }
             }
         } else {
-            b = VR(s, st, kb, PX_R_F32);
-            sprintf(fmt, "%s%s%s @0, $1, %s$2", op[0] == 'm' ? "FMUL" : "FADD", ftz ? ".FTZ" : "", rnd, op[0] == 's' ? "-" : "");
+            /* (a negation's result added or taken away: what was negated, with the other sign - recon's FFT columns,
+               36 such FADDs gone) */
+            const struct px_stmt *na_ = op[0] != 'm' ? neg_src(s, st, ka) : 0, *nb_ = op[0] != 'm' ? neg_src(s, st, kb) : 0;
+            int sb = (op[0] == 's') ^ (nb_ != 0);
+            b = nb_ ? VR(s, nb_, 1, PX_R_F32) : VR(s, st, kb, PX_R_F32);
+            sprintf(fmt, "%s%s%s @0, %s$1, %s$2", op[0] == 'm' ? "FMUL" : "FADD", ftz ? ".FTZ" : "", rnd, na_ ? "-" : "", sb ? "-" : "");
+            if (na_) {
+                E(s, fmt, 3, V(s, st, 0), VR(s, na_, 1, PX_R_F32), b);
+                return;
+            }
         }
         E(s, fmt, 3, V(s, st, 0), VR(s, st, ka, PX_R_F32), b);
         return;
@@ -2539,18 +2577,29 @@ static void sel(struct is *s, const struct px_stmt *st)
         sprintf(fmt, "FFMA%s%s @0, $1, $2, $3", ftz ? ".FTZ" : "", has(&o, "rz") ? ".RZ" : has(&o, "rm") ? ".RM" : has(&o, "rp") ? ".RP" : "");
         {
             /* (a constant that is added, or else one factor, is an operand itself) */
-            int ka = 1, kb = 2, imm = !getenv("PX_NOFIMM");
+            int ka = 1, kb = 2, imm = !getenv("PX_NOFIMM"), nab, k;
             struct val b, c;
+            const struct px_stmt *nd[4];
+            nd[0] = 0;
             if (isimm(s, st, 1) && !isimm(s, st, 2))
                 ka = 2, kb = 1;
+            for (k = 1; k <= 3; k++)
+                nd[k] = isimm(s, st, k) ? 0 : neg_src(s, st, k);
             if (imm && isimm(s, st, 3) && V(s, st, 3).imm) {
                 c = V(s, st, 3);
-                b = VR(s, st, kb, PX_R_F32);
+                b = nd[kb] ? VR(s, nd[kb], 1, PX_R_F32) : VR(s, st, kb, PX_R_F32);
             } else {
-                c = VR(s, st, 3, PX_R_F32);
-                b = imm && isimm(s, st, kb) && V(s, st, kb).imm ? V(s, st, kb) : VR(s, st, kb, PX_R_F32);
+                c = nd[3] ? VR(s, nd[3], 1, PX_R_F32) : VR(s, st, 3, PX_R_F32);
+                b = imm && isimm(s, st, kb) && V(s, st, kb).imm ? V(s, st, kb) : nd[kb] ? VR(s, nd[kb], 1, PX_R_F32) : VR(s, st, kb, PX_R_F32);
             }
-            E(s, fmt, 4, V(s, st, 0), VR(s, st, ka, PX_R_F32), b, c);
+            /* (negations of the factors and of what is added: the product's sign and the addend's, as modifiers -
+               recon's FFT columns, 39 such) */
+            nab = (nd[ka] != 0) ^ (b.kind != 1 && nd[kb] != 0);
+            if (nab || (c.kind != 1 && nd[3])) {
+                sprintf(fmt, "FFMA%s%s @0, %s$1, $2, %s$3", ftz ? ".FTZ" : "", has(&o, "rz") ? ".RZ" : has(&o, "rm") ? ".RM" : has(&o, "rp") ? ".RP" : "",
+                        nab ? "-" : "", c.kind != 1 && nd[3] ? "-" : "");
+            }
+            E(s, fmt, 4, V(s, st, 0), nd[ka] ? VR(s, nd[ka], 1, PX_R_F32) : VR(s, st, ka, PX_R_F32), b, c);
         }
         return;
     }
@@ -2646,6 +2695,23 @@ static void sel(struct is *s, const struct px_stmt *st)
             sprintf(fmt, "%s @0, %s, $2, !$3", !strcmp(t, "f32") ? "FSEL" : "SEL", isimm(s, st, 2) ? "RZ" : "$1");
             E(s, fmt, 4, V(s, st, 0), V(s, st, 2), V(s, st, 1), V(s, st, 3));
             return;
+        }
+        /* "neg.f32 n, x; selp.f32 d, n, e, p" (or e, n) in one straight line, x not written in between: "FSEL d, -x, e, p",
+           as ptxas has it - the negation an operand's, and the FADD gone when nothing else reads n (recon's FFT
+           columns: 16 such). PX_NOFSELNEG: the FADD and FSEL */
+        if (!strcmp(t, "f32") && !px_isel_safe && !getenv("PX_NOFSELNEG")) {
+            int k;
+            for (k = 1; k <= 2; k++) {
+                const struct px_opnd *a = &s->f->op[st->op0 + k], *x;
+                const struct px_stmt *d;
+                if (a->kind != PX_O_REG || a->reg2 >= 0 || !(d = line_def(s->f, st, a->reg)) || strcmp(d->name, "neg.f32") || d->nop != 2)
+                    continue;
+                x = &s->f->op[d->op0 + 1];
+                if (x->kind != PX_O_REG || x->reg2 >= 0 || x->reg == a->reg || line_def(s->f, st, x->reg) != line_def(s->f, d, x->reg))
+                    continue;
+                E(s, k == 1 ? "FSEL @0, -$1, $2, $3" : "FSEL @0, $2, -$1, $3", 4, V(s, st, 0), VR(s, d, 1, PX_R_F32), V(s, st, 3 - k), V(s, st, 3));
+                return;
+            }
         }
         sprintf(fmt, "%s @0, $1, $2, $3", !strcmp(t, "f32") ? "FSEL" : "SEL");
         E(s, fmt, 4, V(s, st, 0), VR(s, st, 1, PX_R_B32), V(s, st, 2), V(s, st, 3));
@@ -2752,6 +2818,22 @@ static void sel(struct is *s, const struct px_stmt *st)
                 E(s, "IMAD.WIDE.U32 @0, $1, $2, RZ", 3, tmp, o64, xv);
                 E(s, "IMAD @0h, $1h, $2, $0h", 3, tmp, o64, xv);
                 E(s, "IMAD @0h, $1, $2, $0h", 3, tmp, o64, sg);
+                E(s, "MOV.64 @0, $1", 2, V(s, st, 0), tmp);
+                return;
+            }
+        }
+        /* (one of them a cvt.u64.u32 of x so: "IMAD.WIDE.U32 t, a, x; IMAD t.h, a.h, x, t.h", the upper half of the
+           conversion nothing - recon's FFT columns, an index times the row's stride: "MOV x.h, RZ" and an IMAD
+           by it each) */
+        {
+            int side, x = -1;
+            for (side = 2; side >= 1 && x < 0; side--)
+                x = zx_src(s, st, side);
+            side++;
+            if (x >= 0) {
+                struct val o64 = side == 2 ? a : b, xv = R(s->rb + x);
+                E(s, "IMAD.WIDE.U32 @0, $1, $2, RZ", 3, tmp, o64, xv);
+                E(s, "IMAD @0h, $1h, $2, $0h", 3, tmp, o64, xv);
                 E(s, "MOV.64 @0, $1", 2, V(s, st, 0), tmp);
                 return;
             }

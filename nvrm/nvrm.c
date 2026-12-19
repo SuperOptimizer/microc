@@ -425,6 +425,7 @@ static void *cpu_map(struct nvrm_dev *d, u32 h, u64 size, u64 va, u32 flags, int
 
 /* the GPU mapping of memory object h at va in our VA space: an external range of UVM's, the RM's DMA mapping,
    and UVM's mapping of the allocation (as tinygrad does it) */
+static u32 gpu_map_ps; /* (the GPU page size of the next mappings when not 0: NVOS46_FLAGS_PAGE_SIZE - alloc_h's pieces) */
 static int gpu_map_r(struct nvrm_dev *d, u32 h, u64 size, u64 va, int range)
 {
     UVM_CREATE_EXTERNAL_RANGE_PARAMS r;
@@ -450,6 +451,8 @@ static int gpu_map_r(struct nvrm_dev *d, u32 h, u64 size, u64 va, int range)
             pg = getenv("NVRM_GPUPAGE") ? atoi(getenv("NVRM_GPUPAGE")) : -1;
         if (pg >= 0)
             ps = (u32)pg;
+        else if (gpu_map_ps)
+            ps = gpu_map_ps;
         else if (!(size & ((2u << 20) - 1)) && !(va & ((2u << 20) - 1)))
             ps = 4; /* HUGE */
         m.flags = (ps << 8) | (1u << 4) /* CACHE_SNOOP_ENABLE */ | (1u << 15) /* DMA_OFFSET_FIXED */;
@@ -635,8 +638,10 @@ static void *alloc_h(struct nvrm_dev *d, size_t size, int kind, u64 *va, u32 *h,
         static u64 ch;
         if (!ch)
             ch = getenv("NVRM_HOSTPIECE") && atoll(getenv("NVRM_HOSTPIECE")) > 0 ? ((u64)atoll(getenv("NVRM_HOSTPIECE")) + (2u << 20) - 1) & ~((2ull << 20) - 1) : 1ull << 30;
-        u64 off, mapped = 0;
-        int ok = 1;
+        u64 off, mapped = 0, tail = sz;
+        int ok = 1, n2m = 0, n64 = 0;
+        /* (NVRM_XH2MFAIL=k, NVRM_XH64FAIL=k: from piece k on, that page size refused - the fallbacks, tested) */
+        const int x2 = getenv("NVRM_XH2MFAIL") ? atoi(getenv("NVRM_XH2MFAIL")) : -1, x64 = getenv("NVRM_XH64FAIL") ? atoi(getenv("NVRM_XH64FAIL")) : -1;
         UVM_CREATE_EXTERNAL_RANGE_PARAMS r;
         memset(&r, 0, sizeof r);
         r.base = v, r.length = sz;
@@ -645,9 +650,24 @@ static void *alloc_h(struct nvrm_dev *d, size_t size, int kind, u64 *va, u32 *h,
         npiece = 0;
         for (off = 0; off < sz && ok; off += ch) {
             const u64 n = sz - off < ch ? sz - off : ch;
-            u32 hh = alloc_obj(d, n, 1, page, 0);
-            if (!hh || npiece == (int)(sizeof piece_h / sizeof *piece_h)) {
-                ok = 0;
+            u32 hh;
+            /* (a piece of 2 MB pages refused - none free, on a host whose memory is fragmented: recon's 35.8 GB frame
+               buffer on the desk - then of 64 KB pages, mapped so; neither: the rest is the process's own memory,
+               below) */
+            if (npiece == (int)(sizeof piece_h / sizeof *piece_h) - 64) {
+                tail = off;
+                break;
+            }
+            alloc_quiet++;
+            hh = x2 >= 0 && npiece >= x2 ? 0 : alloc_obj(d, n, 1, page, 0);
+            gpu_map_ps = 0;
+            if (hh)
+                n2m++;
+            else if ((hh = x64 >= 0 && npiece >= x64 ? 0 : alloc_obj(d, n, 1, 64u << 10, 0)) != 0)
+                gpu_map_ps = 2 /* BIG */, n64++;
+            alloc_quiet--;
+            if (!hh) {
+                tail = off;
                 break;
             }
             piece_h[npiece++] = hh;
@@ -658,7 +678,47 @@ static void *alloc_h(struct nvrm_dev *d, size_t size, int kind, u64 *va, u32 *h,
             mapped = off + n;
             if (gpu_map_r(d, hh, n, v + off, 0))
                 ok = 0;
+            gpu_map_ps = 0;
         }
+        gpu_map_ps = 0;
+        if (ok && tail < sz) {
+            /* (the rest: the process's own memory, OS descriptors of 4 KB pages - the RM maps about 32 GB of those a
+               process, so with the pieces above most of a large buffer is theirs) */
+            static u32 next_t = 0xcd000000;
+            const u64 tc = host_chunk();
+            void *c = mmap((void *)(size_t)(v + tail), sz - tail, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+            if (c == MAP_FAILED || (u64)(size_t)c != v + tail)
+                ok = 0;
+            else {
+                madvise(c, sz - tail, MADV_DONTFORK);
+                mapped = sz;
+            }
+            for (off = tail; off < sz && ok; off += tc) {
+                const u64 n = sz - off < tc ? sz - off : tc;
+                NVOS02_FD m;
+                memset(&m, 0, sizeof m);
+                m.p.hRoot = d->root;
+                m.p.hObjectParent = d->device;
+                m.p.hObjectNew = ++next_t;
+                m.p.hClass = NV01_MEMORY_SYSTEM_OS_DESCRIPTOR;
+                m.p.flags = (1u << 4) /* NONCONTIGUOUS */ | (1u << 12) /* COHERENCY_CACHED */ | (1u << 30) /* MAPPING_NO_MAP */;
+                m.p.pMemory = v + off;
+                m.p.limit = n - 1;
+                m.fd = -1;
+                if (nv_ioctl(d->fd_dev, NV_ESC_RM_ALLOC_MEMORY, &m, sizeof m) < 0 || m.p.status) {
+                    fail("host memory descriptor of %llu bytes at +%llu: status 0x%x errno %d", (unsigned long long)n,
+                         (unsigned long long)off, m.p.status, errno);
+                    ok = 0;
+                    break;
+                }
+                piece_h[npiece++] = m.p.hObjectNew;
+                if (gpu_map_r(d, m.p.hObjectNew, n, v + off, 0))
+                    ok = 0;
+            }
+        }
+        if (getenv("NVRM_VERBOSE") || (ok && tail < sz && !getenv("NVRM_QUIET")))
+            fprintf(stderr, "mcuda: nvrm: %llu MB of host memory: %d pieces of 2 MB pages, %d of 64 KB, %llu MB of 4 KB%s\n",
+                    (unsigned long long)(sz >> 20), n2m, n64, (unsigned long long)((sz - tail) >> 20), ok ? "" : ": refused");
         if (ok) {
             *h = piece_h[0];
             *va = v;

@@ -326,8 +326,44 @@ static int hostmax(int gb, int n)
     return 0;
 }
 
+/* hostcheck [GB]: one host allocation of GB (40), every 256 MB of it read and written by the copy engine through its GPU
+   mapping (64 KB of a pattern to VRAM and back to the next 64 KB), checked: a buffer of pieces of every kind (alloc_h) */
+static int hostcheck(int gb)
+{
+    char why[256] = "";
+    struct nvrm_dev *d = 0;
+    nvrm_u64 va, dv;
+    unsigned char *h;
+    const nvrm_u64 sz = (nvrm_u64)gb << 30, step = 256ull << 20, n = 64u << 10;
+    nvrm_u64 off;
+    long bad = 0, done = 0;
+    double t0;
+    if (nvrm_open(0, &d, why) || !d)
+        return fprintf(stderr, "nvrmtool hostcheck: %s\n", why), 1;
+    t0 = now();
+    dv = 0;
+    if (!(h = nvrm_alloc(d, (size_t)sz, NVRM_HOST, &va)) || (nvrm_alloc(d, (size_t)n, NVRM_VRAM, &dv), !dv))
+        return printf("hostcheck: %d GB refused\n", gb), 1;
+    printf("hostcheck: %d GB mapped in %.2f s\n", gb, now() - t0);
+    for (off = 0; off + 2 * n <= sz; off += step) {
+        nvrm_u64 i;
+        for (i = 0; i < n; i++)
+            h[off + i] = (unsigned char)(i * 7 + (off >> 20)), h[off + n + i] = 0;
+        if (nvrm_copy_wait(d, nvrm_copy(d, dv, va + off, n), 5000) || nvrm_copy_wait(d, nvrm_copy(d, va + off + n, dv, n), 5000))
+            return printf("hostcheck: copy at +%llu MB timed out\n", (unsigned long long)(off >> 20)), 1;
+        for (i = 0; i < n; i++)
+            bad += h[off + n + i] != (unsigned char)(i * 7 + (off >> 20));
+        done++;
+    }
+    printf("hostcheck: %ld places of %d GB, %ld bytes wrong: %s\n", done, gb, bad, bad ? "FAIL" : "ok");
+    nvrm_free(d, va);
+    return bad != 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc >= 2 && !strcmp(argv[1], "hostcheck"))
+        return hostcheck(argc >= 3 ? atoi(argv[2]) : 40);
     if (argc >= 2 && !strcmp(argv[1], "hostmax"))
         return hostmax(argc >= 3 ? atoi(argv[2]) : 1, argc >= 4 ? atoi(argv[3]) : 64);
     if (argc >= 3 && !strcmp(argv[1], "prof"))

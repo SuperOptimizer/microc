@@ -1364,18 +1364,32 @@ static CUresult do_copy(u64 dst, u64 src, size_t n, int sync, CUhandle s)
        copy kernels). A copy kernel writing the host's memory got 2.6-3.6 GB/s where libcuda's copy engine got 14.3 (a
        PCIe 5 host); VRAM to VRAM stays a kernel (194 GB/s against the engine's 72). Asynchronous on a non-blocking
        stream: after that stream's work; synchronous: after all of the device's work, waited for without the lock. */
-    if (!v->cap && ce_on() && n >= 65536 && (sync || (st != &v->nullst && (st->flags & 1 /* NON_BLOCKING */))) &&
-        is_vram(dst) != is_vram(src) && seen(v, dst, n) && seen(v, src, n)) {
-        int x = ce_chan(v, dst);
-        if (x && !sync)
+    if (!v->cap && ce_on() && n >= 65536 && is_vram(dst) != is_vram(src) && seen(v, dst, n) && seen(v, src, n)) {
+        int x = ce_chan(v, dst), blk = !sync && !(st != &v->nullst && (st->flags & 1 /* NON_BLOCKING */));
+        if (x && !sync && !blk)
             RET(ce_copy(v, st, x, dst, src, n));
         if (x) {
+            /* (synchronous, or asynchronous on the NULL stream or a blocking one - the compute channel's, and the copy
+               engine's work before it, as the NULL stream's: after all of channel 0's work and the engines' copies, and
+               channel 0's work after it waits for it. Was a copy kernel: nwc's offloads on its blocking stream, d2h at
+               2.3-2.9 GB/s against the engine's 7.1 - mega2 NWC_PLAN=offload 3.29 s a step vs libcuda's 3.09) */
             struct stream t0;
             u64 t[NCH] = {0};
+            if (blk)
+                pre_cc(v, st); /* (what the stream waits for: channel 0 waits, so the record below covers it) */
             memset(&t0, 0, sizeof t0);
             t0.dev = (int)(v - devs), t0.w[0] = nvrm_record(v->d, 0), t0.w[1] = v->dlast[1], t0.w[2] = v->dlast[2];
             if ((r = ce_copy(v, &t0, x, dst, src, n)))
                 RET(r);
+            if (blk) {
+                if (t0.v[x] > v->acq[0][x]) {
+                    if (!nvrm_chan_acquire(v->d, 0, x, t0.v[x]))
+                        v->acq[0][x] = t0.v[x];
+                    else if (nvrm_chan_wait(v->d, x, t0.v[x], 600000))
+                        r = werr(v);
+                }
+                RET(r);
+            }
             t[x] = t0.v[x];
             return wait_rel(v, t);
         }
@@ -1600,6 +1614,10 @@ static CUresult nv_EventRecordWithFlags(CUhandle e, CUhandle s, unsigned flags)
     st = SS(v, s);
     memcpy(ev->val, st->w, sizeof ev->val);
     if (st->last && !v->cap) { /* (the stream's last work a copy or a lane's kernels: that channel records it, and its time) */
+        if (ev->slot >= 0) /* (a timed event after a wait for another stream's: its time after that work, as libcuda's - recon's
+                              gpu.phase, timed from an event after the wait for its upload on a copy engine, counted the
+                              upload: 1.6 s vs 0.85 on libcuda, 2026-12-18) */
+            pre_on(v, st, st->last);
         u64 x = nvrm_chan_record(v->d, st->last, ev->slot >= 0 ? v->tsva + 16ull * ev->slot : 0);
         ev->val[st->last] = st->v[st->last] = x;
         if (IS_CC(st->last))

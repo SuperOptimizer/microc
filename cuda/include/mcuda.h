@@ -62,6 +62,11 @@ int __mcuda_precompile_pending(struct __mcuda_module *m);
    595.x), so a program that knows what it will launch (a JIT's plan) loads it all before the first launch. A kernel that
    does not load is no error here: its launch says so. */
 int __mcuda_load(struct __mcuda_module *m, const char *const *kernels, int n);
+/* The local memory (bytes) a thread of the named kernel of module m needs, its frame: the kernel loaded as __mcuda_load does,
+   if it was not; -1 if it does not load (the CPU's run time: 0). The driver keeps that much for every thread the GPU can
+   hold at once, so a JIT that picks among versions of a kernel (nwc's tuner) can leave out one whose frame would take
+   gigabytes. */
+int __mcuda_local_bytes(struct __mcuda_module *m, const char *kernel);
 
 /* Host address of the device global (a PTX .global or .const) `name` of module m, which is also its device
    address; 0 if the module has none (or does not parse). cudaMemcpyToSymbol and friends take this address. */

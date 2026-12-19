@@ -3729,6 +3729,20 @@ int __mcuda_load(struct __mcuda_module *m, const char *const *kernels, int n)
     return done;
 }
 
+int __mcuda_local_bytes(struct __mcuda_module *m, const char *kernel)
+{
+    Kern *K;
+    int e = 0, v = -1;
+    if (!m || !kernel || hw_enter())
+        return -1;
+    hw_lock();
+    K = kern_get(m, kernel, &e);
+    if (!K || !K->f || hw.FuncGetAttribute(&v, 3, K->f)) /* (CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES) */
+        v = -1;
+    hw_unlock();
+    return v;
+}
+
 static void spec_report(void)
 {
     unsigned i;

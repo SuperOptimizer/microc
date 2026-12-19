@@ -1145,9 +1145,10 @@ int px_compile(const struct px_module *m, const struct px_func *f, struct px_cod
     {
         const int always = getenv("PX_SINKALWAYS") != 0, never = getenv("PX_NOSINK") != 0;
         const long sfr = getenv("PX_SINKFRAME") ? atol(getenv("PX_SINKFRAME")) : 64;
+        int sunk = 0;
         long thr = f->maxntid[0] ? (long)f->maxntid[0] * (f->maxntid[1] ? f->maxntid[1] : 1) * (f->maxntid[2] ? f->maxntid[2] : 1) : 256;
         thr = (thr + 63) / 64 * 64;
-        px_isel_nosink = !always, px_isel_sunk = 0;
+        px_isel_nosink = !always, px_isel_sunk = 0, px_isel_widecand = 0;
         r = px_compileK(m, f, out, err);
         px_isel_nosink = 0;
         if (r && !always && !never && (px_occ(thr, out->nregs) < px_occ(thr, 16) || out->frame > 0)) {
@@ -1165,6 +1166,37 @@ int px_compile(const struct px_module *m, const struct px_func *f, struct px_cod
             if (getenv("PX_SINKLOG"))
                 fprintf(stderr, "sink: %s: without %d registers, frame %ld; with %d, frame %ld (%d copies): %s\n", f->name, out->nregs,
                         out->frame, r2 ? o2.nregs : 0, r2 ? o2.frame : 0, px_isel_sunk, take ? "with" : "without");
+            if (take) {
+                px_code_free(out);
+                *out = o2;
+                sunk = 1;
+            } else if (r2)
+                px_code_free(&o2);
+        }
+        /* A 64-bit sum of a base and a widened int as one IMAD.WIDE (px_isel, px_isel_wide): made again so where there
+           are PX_WIDEMIN (8) such sums, and kept where px_pickcost weighs it less. It frees the widened values' upper
+           halves: nwc's mx4 dconv-wgrad kernels (576 threads, 96 registers) 112 -> 64 bytes of frame, 7.1 -> 5.1 ms and
+           13.4 -> 9.6 (ptxas 7.7 and 7.1). But where nothing is short of registers, the IMADs take the FMA pipe and make
+           the address chains longer: the mx4 wgq kernel 21.2 -> 27.2 ms, ufsm_tiny +2.6%, timesformer +3% (RTX 5060 Ti,
+           vast job 1268). px_pickcost weighed the six kernels timed as they ran. PX_WIDEADD: always; PX_NOWIDE: never */
+        if (r && !getenv("PX_WIDEADD") && !getenv("PX_NOWIDE") &&
+            px_isel_widecand >= (getenv("PX_WIDEMIN") ? atoi(getenv("PX_WIDEMIN")) : 8)) {
+            struct px_code o2;
+            const char *e2 = 0;
+            int r2, take;
+            double c1 = 0, c2 = 0;
+            memset(&o2, 0, sizeof o2);
+            px_isel_forget();
+            px_ra_memo_reset();
+            px_isel_nosink = !always && !sunk, px_isel_wide = 1;
+            r2 = px_compileK(m, f, &o2, &e2);
+            px_isel_nosink = 0, px_isel_wide = 0;
+            if (r2)
+                c1 = px_pickcost(f, out), c2 = px_pickcost(f, &o2);
+            take = r2 && c2 < c1;
+            if (getenv("PX_WIDELOG"))
+                fprintf(stderr, "wide: %s: %d sums; without %d registers, frame %ld, cost %.0f; with %d, %ld, %.0f: %s\n", f->name,
+                        px_isel_widecand, out->nregs, out->frame, c1, r2 ? o2.nregs : 0, r2 ? o2.frame : 0, c2, take ? "with" : "without");
             if (take) {
                 px_code_free(out);
                 *out = o2;

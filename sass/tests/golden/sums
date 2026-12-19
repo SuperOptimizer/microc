@@ -27,12 +27,12 @@
 120 exp/px/s1.ptx 77bea922fe05f4de929bea6caa3350655ddc62004bbc0942c446f48f212bbda4
 120 exp/px/sp1.ptx 5209afa3b2ff56125c6c0ab66304ae0a28190545175896de2ce0a82cca227e5f
 120 exp/px/sq2.ptx 90d61d99e486261180641299944372abe83d77a46c92881856d04b3e4e683916
-120 exp/px/ultra/conv.ptx 0d8c1c0a00c27420edc919ec6e4cef9460738048019d12ede07fceadf0ea8f0b
+120 exp/px/ultra/conv.ptx 8620944a3cd0abf4c2b8114b7cba50aa0e62125f735a1b7e19aa25137c621ee8
 120 exp/px/ultra/elem.ptx refused
 120 exp/px/ultra/gopt.ptx d35a1556785161747912bc8ad26ee27b26900ad5cadc388aaa488eaf9df23432
-120 exp/px/ultra/gpack.ptx 12e98790568fabc28a08151e6b87dae4449d46abde8b5eacecfd572c68d8f04d
+120 exp/px/ultra/gpack.ptx 7abd7ddfb9cfb13c954866aaa6065b849f5faaeb45d070ce4af9621eb31dee9a
 120 exp/px/ultra/smoke.ptx db660d32d19d090c6675e2b3c276e3b178ab84753ea675d3c12baecb5a1c4c5f
-120 exp/px/ultra/wgrad.ptx c26ff13947535c76950c5d31b884f469096c5f91deda402fade8e332a73ac3b1
+120 exp/px/ultra/wgrad.ptx 7eefb340665db3f4e2768467253820e5fd8a54fac9018d454e5f1a65f76e86b7
 120 tests/pxstale/acc.ptx 7f5c6acca93309b5ef799a3eda644b85f1972f7117ca7e3032c61d21105b26d3
 120 tests/pxstale/zeros.ptx dfb13c5adae1cbd827efe50aa5befc73be6f6740c8363ec018c0fe7c99f3a166
 89 exp/px/ar1.ptx refused
@@ -104,7 +104,7 @@
 103 exp/px/ultra/conv.ptx refused
 103 exp/px/ultra/elem.ptx refused
 103 exp/px/ultra/gopt.ptx 105ddf1825164a3962b79d2639fec85ff95b5ca0f436d83ad55c9dc42b8edfa4
-103 exp/px/ultra/gpack.ptx f344411a75ddd61583c124ddaf2e6b9abdaf1472dc504fbfe44cad3ec496859f
+103 exp/px/ultra/gpack.ptx 262e94a8946d45e58493c05f6c89c8d6d60d86648cef9291007139aa1ddda609
 103 exp/px/ultra/smoke.ptx a458ee65faa1e237e081432da5c29305ba2d0ed698bfe6e89136a9a2608ddb4e
 103 exp/px/ultra/wgrad.ptx refused
 103 tests/pxstale/acc.ptx bb0669cc81380b3f9e7a3f8c0ba559f130ff48a6a17fd92052c7df6f8d53a57c

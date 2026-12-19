@@ -1409,6 +1409,12 @@ int __mcuda_load(struct __mcuda_module *m, const char *const *kernels, int n)
     (void)m, (void)kernels, (void)n;
     return 0;
 }
+/* (a kernel's frame is the host stack's) */
+int __mcuda_local_bytes(struct __mcuda_module *m, const char *kernel)
+{
+    (void)m, (void)kernel;
+    return 0;
+}
 static int launch1(struct __mcuda_module *m, const char *kernel, const unsigned grid[3], const unsigned block[3],
                    unsigned long shared_bytes, void *stream, void **args);
 

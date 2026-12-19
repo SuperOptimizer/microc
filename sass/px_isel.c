@@ -168,6 +168,7 @@ int px_isel_lscut;
 int px_isel_lsused; /* it was used for a stretch of the last function selected */
 int px_isel_noweb;
 int px_isel_nosink, px_isel_sunk;
+int px_isel_wide, px_isel_widecand;
 long (*px_isel_cplace)(const char *name);
 
 static void fail(struct is *s, const char *why, const struct px_stmt *st)
@@ -2500,6 +2501,28 @@ static void sel(struct is *s, const struct px_stmt *st)
                 E(s, "MOV.64 @0, $1", 2, V(s, st, 0), tmp);
                 return;
             }
+        }
+        /* a + x where x is a 32-bit register widened in the same straight line (cvt.s64.s32 / cvt.u64.u32, x not
+           written since): "IMAD.WIDE d, x, 0x1, a" (.U32 for the unsigned one), as ptxas makes an address of a base
+           and an int index - the widening's upper half (SHF.R.S32.HI) and its register go where nothing else reads
+           it. Where px_compile asks (px_isel_wide: it weighs both) or PX_WIDEADD */
+        for (side = 2; side >= 1 && w64 && !sub && !px_isel_safe; side--) {
+            int x = sx_src(s, st, side), u = 0;
+            const struct px_opnd *oa = arg(s, st, 3 - side);
+            if (x < 0)
+                x = zx_src(s, st, side), u = 1;
+            if (x < 0 || !oa || oa->kind != PX_O_REG)
+                continue;
+            px_isel_widecand++;
+            if (!px_isel_wide && !getenv("PX_WIDEADD"))
+                break;
+            {
+                struct val tmp = R(newv(s, PX_R_B64));
+                E(s, u ? "IMAD.WIDE.U32 @0, $1, 0x1, $2" : "IMAD.WIDE @0, $1, 0x1, $2", 3, tmp, R(s->rb + x),
+                  VR(s, st, 3 - side, PX_R_B64));
+                E(s, "MOV.64 @0, $1", 2, V(s, st, 0), tmp);
+            }
+            return;
         }
         if (b.kind == 1) {
             if (w64 && (b.imm >> 31) != 0 && (b.imm >> 31) != ((px_u64)-1 >> 31))

@@ -16,6 +16,14 @@ static const char ptx[] =
     "\tld.param.u64 %rd1, [p];\n\tcvta.to.global.u64 %rd2, %rd1;\n\tmov.u32 %r1, %tid.x;\n\tmul.wide.u32 %rd3, %r1, 4;\n"
     "\tadd.s64 %rd2, %rd2, %rd3;\n\tld.global.f32 %f1, [%rd2];\n\tadd.f32 %f2, %f1, %f1;\n\tst.global.f32 [%rd2], %f2;\n\tret;\n}\n";
 
+/* a kernel with a 4 KB frame (a local array indexed by the thread: kept in local memory), as mcc writes one; never launched */
+static const char ptx2[] =
+    ".version 7.0\n.target sm_80\n.address_size 64\n\n"
+    ".visible .entry deep(.param .u64 p)\n{\n\t.local .align 4 .b8 __local_depot0[4096];\n\t.reg .b32 %r<3>;\n\t.reg .b64 %rd<6>;\n\t.reg .f32 %f<3>;\n"
+    "\tmov.u64 %rd4, __local_depot0;\n\tld.param.u64 %rd1, [p];\n\tcvta.to.global.u64 %rd2, %rd1;\n\tmov.u32 %r1, %tid.x;\n\tmul.wide.u32 %rd3, %r1, 4;\n"
+    "\tadd.s64 %rd2, %rd2, %rd3;\n\tld.global.f32 %f1, [%rd2];\n\tand.b32 %r2, %r1, 1023;\n\tmul.wide.u32 %rd5, %r2, 4;\n\tadd.s64 %rd4, %rd4, %rd5;\n"
+    "\tst.local.f32 [%rd4], %f1;\n\tld.local.f32 %f2, [%rd4+4];\n\tst.global.f32 [%rd2], %f2;\n\tret;\n}\n";
+
 static int files(const char *dir)
 {
     DIR *d = opendir(dir);
@@ -72,6 +80,14 @@ int main(void)
         p3 = __mcuda_precompile_pending(&m);
         if (p0 != 0 || p1 != 2 || p2 != 0 || p3 != 0 || files(dir) <= n0) {
             printf("FAIL knob in the key: pending %d, with it %d, %d made, %d without; files %d -> %d\n", p0, p1, p2, p3, n0, files(dir));
+            return 1;
+        }
+    }
+    { /* __mcuda_local_bytes: a thread's frame - none for addone, the 4 KB array's for deep; -1 for a name the module lacks */
+        static struct __mcuda_module m2 = {ptx2, 0, "hwpre2", 0};
+        int l0 = __mcuda_local_bytes(&m, "addone"), l1 = __mcuda_local_bytes(&m2, "deep"), l2 = __mcuda_local_bytes(&m, "nothing");
+        if (l0 != 0 || l1 < 4096 || l2 != -1) {
+            printf("FAIL __mcuda_local_bytes: addone %d, deep %d, nothing %d\n", l0, l1, l2);
             return 1;
         }
     }

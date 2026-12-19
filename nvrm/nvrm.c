@@ -2716,6 +2716,15 @@ static nvrm_u64 record_cur(struct nvrm_dev *d, nvrm_u64 tsva)
         return nvrm_submit(d);
     }
     struct chan *c = d->cap ? &d->cap->ch : &d->L->c;
+    /* (nothing since the last release - no launch pending or unsubmitted, no method after it: its value says all is done,
+       no new release and doorbell. A synchronous pageable copy recorded the idle compute channel before and after its
+       copy, each a submission the GPU took its time over: a 760 KB upload at 3.45 GB/s vs libcuda's 5.9) */
+    static int always = -1;
+    if (always < 0)
+        always = getenv("NVRM_RECORD_ALWAYS") ? atoi(getenv("NVRM_RECORD_ALWAYS")) : 0;
+    if (!tsva && !d->cap && !always && c->value && !d->L->pending && !d->L->prev_qmd && c->relpos == c->pbpos &&
+        c->pbstart == c->pbpos)
+        return c->value;
     if (!d->cap)
         pb_room(d, c, 32);
     if (tsva) { /* (the payload and the time it is written: 16 bytes) */

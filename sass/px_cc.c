@@ -44,7 +44,9 @@ static long px_stallsum(const struct px_code *c)
     long s = 0, ns = 0;
     int j;
     memcpy(in, c->in, (size_t)c->n * sizeof *in);
+    ss_pick = 1;
     ss_schedule_insns(in, c->tgt, c->n, &ns);
+    ss_pick = 0;
     for (j = 0; j < c->n; j++)
         s += (long)in[j].stall;
     free(in);
@@ -64,7 +66,9 @@ static double px_pickcost(const struct px_func *f, const struct px_code *c)
     long ns = 0, thr = 1, b = 1;
     double s = 0, ldl = getenv("PX_PICKLDL") ? atof(getenv("PX_PICKLDL")) : 40;
     memcpy(in, c->in, (size_t)c->n * sizeof *in);
+    ss_pick = 1;
     ss_schedule_insns(in, c->tgt, c->n, &ns);
+    ss_pick = 0;
     for (j = 0; j < c->n; j++)
         if (c->tgt && c->tgt[j] >= 0 && c->tgt[j] <= j) {
             dd[c->tgt[j]]++;

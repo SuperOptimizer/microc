@@ -785,6 +785,43 @@ static int stage_xfer(struct dev *v, int q, int x, u64 cv, u64 dst, u64 src, u64
     return r;
 }
 
+/* MCUDA_NVRM_CTIME=1: where a pageable copy's time goes, by direction (0 to the device, 1 from it) and phase (0 before:
+   records, the ring's waits; 1 the engine's submissions; 2 the host's waits for them; 3 the host's memcpy), said at exit */
+static int ct_on = -1;
+static double ct_s[2][4];
+static long ct_n[2];
+static double ct_now(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec + t.tv_nsec * 1e-9;
+}
+static void ct_say(void)
+{
+    int k;
+    for (k = 0; k < 2; k++)
+        if (ct_n[k])
+            fprintf(stderr, "mcuda: nvrm: pageable %s: %ld copies, us each: before %.1f submit %.1f wait %.1f memcpy %.1f\n", k ? "d2h" : "h2d",
+                    ct_n[k], ct_s[k][0] * 1e6 / ct_n[k], ct_s[k][1] * 1e6 / ct_n[k], ct_s[k][2] * 1e6 / ct_n[k], ct_s[k][3] * 1e6 / ct_n[k]);
+}
+static void ct_tick(int k)
+{
+    if (++ct_n[k] % 200 == 0) {
+        ct_say();
+        memset(ct_s, 0, sizeof ct_s), ct_n[0] = ct_n[1] = 0;
+    }
+}
+static int ct(void)
+{
+    if (ct_on < 0) {
+        ct_on = getenv("MCUDA_NVRM_CTIME") && atoi(getenv("MCUDA_NVRM_CTIME"));
+        if (ct_on) {
+            atexit(ct_say);
+        }
+    }
+    return ct_on;
+}
+
 /* the host's memory a copy reads or writes: (rel) without the lock, the staging buffer the copy's (stage_own) */
 static void host_copy(int rel, void *d, const void *s, u64 n)
 {
@@ -823,32 +860,72 @@ static int copy(struct dev *v, struct stream *st, u64 dst, u64 src, u64 n, int f
             if (st)
                 pre_cc(v, st);
             cv = x ? nvrm_record(v->d, 0) : 0; /* (the kernels before, which may read dst: done first) */
+            if (cv && nvrm_chan_done(v->d, 0) >= cv)
+                cv = 0; /* (done already: the engine need not wait for them) */
         }
         stage_own(v);
-        for (off = 0; off < n && !r; off += piece()) {
-            u64 len = n - off < piece() ? n - off : piece();
+        double t0 = ct() ? ct_now() : 0, t1;
+        /* (pieces of an eighth of the copy, a power of 2 from 64 KiB to piece(): the engine's copy of the last one is all
+           that is not beside the CPU's memcpy - a 16 MB upload in 4 MiB pieces 2.45 ms against libcuda's 1.97) */
+        u64 pc = 65536;
+        while (pc * 2 <= n / 8 && pc * 2 <= piece())
+            pc *= 2;
+        for (off = 0; off < n && !r; off += pc) {
+            u64 len = n - off < pc ? n - off : pc;
             int q;
             sp = stage_get(v, len, &sva, rel, &q);
+            if (t0)
+                t1 = ct_now(), ct_s[0][0] += t1 - t0, t0 = t1;
             host_copy(rel, sp, (const void *)(size_t)(src + off), len);
+            if (t0)
+                t1 = ct_now(), ct_s[0][3] += t1 - t0, t0 = t1;
             r = stage_xfer(v, q, x, cv, dst + off, sva, len);
+            if (t0)
+                t1 = ct_now(), ct_s[0][1] += t1 - t0, t0 = t1;
         }
         stage_drop(v);
         if (!r && x && st)
             st->v[x] = v->dlast[x], st->last = x;
+        else if (!r && x && sync) { /* (synchronous: the host waits for the engine - the kernels after are launched after
+                                       it; was the compute channel acquiring the engine's value, recorded and waited for) */
+            u64 t[NCH] = {0};
+            t[x] = v->dlast[x];
+            if (rel)
+                UNLOCK();
+            if (nvrm_chan_wait(v->d, x, t[x], 600000))
+                r = -1;
+            if (t0)
+                t1 = ct_now(), ct_s[0][2] += t1 - t0, t0 = t1;
+            if (rel)
+                LOCK();
+            if (r)
+                r = werr(v);
+        }
         /* (the kernels after see what was copied: the compute channel waits for the engine) */
         else if (!r && x && nvrm_chan_acquire(v->d, 0, x, v->dlast[x]))
             r = nvrm_chan_wait(v->d, x, v->dlast[x], 600000) ? werr(v) : OK;
+        if (t0)
+            ct_tick(0);
     } else if (ss) { /* to malloc's memory: the engine copies the next pieces (as many as the ring holds) while the CPU
                         takes the oldest out (was one at a time, each waited for: 2.5 GB/s against libcuda's 7.1 on a 5060 Ti) */
         int x = ce_on() && n >= 65536 && is_vram(src) ? ce_chan(v, v->stageva) : 0, rel = x && (fl & 2);
-        int np = 2 * STAGE / piece() < 255 ? (int)(2 * STAGE / piece()) : 255;
+        /* (pieces of a quarter of the copy, a power of 2 from 64 KiB to piece(): the engine fills the next while the CPU
+           takes one out. Reading what the engine wrote is slow on some hosts - 760 KB in 186 us where a hot memcpy took
+           21, a Ryzen 5700X - and a 760 KB copy in one piece waited for all of the engine's work first) */
+        u64 pc = 65536;
+        while (pc * 2 <= n / 4 && pc * 2 <= piece())
+            pc *= 2;
+        int np = 2 * STAGE / pc < 255 ? (int)(2 * STAGE / pc) : 255;
         u64 cv = 0, so = 0, dn = 0;
+        double t0 = ct() ? ct_now() : 0, t1;
         if (st && x)
             pre_on(v, st, x);
         else {
             if (st)
                 pre_cc(v, st);
             cv = x ? nvrm_record(v->d, 0) : 0; /* (the kernels before, which may write src: done first) */
+            if (cv && nvrm_chan_done(v->d, 0) >= cv)
+                cv = 0;
         }
         stage_own(v);
         /* (the pieces from the ring's start, each piece() long but the last: at k piece() mod the ring, np of them in
@@ -856,24 +933,33 @@ static int copy(struct dev *v, struct stream *st, u64 dst, u64 src, u64 n, int f
         while (v->sqn)
             stage_pop(v, rel);
         v->rhead = 0;
+        if (t0)
+            t1 = ct_now(), ct_s[1][0] += t1 - t0, t0 = t1;
         while (!r && dn < n) {
             int q;
             u64 len;
             while (!r && so < n && v->sqn < np) {
-                len = n - so < piece() ? n - so : piece();
+                len = n - so < pc ? n - so : pc;
                 sp = stage_get(v, len, &sva, rel, &q);
                 r = stage_xfer(v, q, x, cv, sva, src + so, len);
                 so += len;
             }
             if (r)
                 break;
-            q = v->sqh, len = n - dn < piece() ? n - dn : piece();
+            if (t0)
+                t1 = ct_now(), ct_s[1][1] += t1 - t0, t0 = t1;
+            q = v->sqh, len = n - dn < pc ? n - dn : pc;
             if (rel)
                 UNLOCK();
             if (v->sq[q].val && nvrm_chan_wait(v->d, v->sq[q].ch, v->sq[q].val, 600000))
                 r = -1;
-            else
+            else {
+                if (t0)
+                    t1 = ct_now(), ct_s[1][2] += t1 - t0, t0 = t1;
                 memcpy((void *)(size_t)(dst + dn), v->stage + v->sq[q].off, len);
+                if (t0)
+                    t1 = ct_now(), ct_s[1][3] += t1 - t0, t0 = t1;
+            }
             if (rel)
                 LOCK();
             if (r) {
@@ -885,6 +971,8 @@ static int copy(struct dev *v, struct stream *st, u64 dst, u64 src, u64 n, int f
             dn += len;
         }
         stage_drop(v);
+        if (t0)
+            ct_tick(1);
         if (!r && x && st)
             st->v[x] = v->dlast[x], st->last = x;
         return r;
@@ -894,7 +982,7 @@ static int copy(struct dev *v, struct stream *st, u64 dst, u64 src, u64 n, int f
         memmove((void *)(size_t)dst, (const void *)(size_t)src, n);
         return OK;
     }
-    if (!r && sync && !v->cap && nvrm_sync(v->d))
+    if (!r && sync && !(fl & 2) && !v->cap && nvrm_sync(v->d)) /* (fl 2: the caller waits) */
         r = werr(v);
     return r;
 }
@@ -1533,7 +1621,7 @@ static CUresult do_copy(u64 dst, u64 src, size_t n, int sync, CUhandle s)
         int nb = !sync && !v->cap && st != &v->nullst && (st->flags & 1 /* NON_BLOCKING */);
         if (!nb)
             pre_cc(v, st);
-        r = copy(v, nb ? st : 0, dst, src, n, 2);
+        r = copy(v, nb ? st : 0, dst, src, n, 2 | (sync && !v->cap));
     }
     if (r || !sync || v->cap)
         RET(r);

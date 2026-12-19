@@ -113,6 +113,7 @@ void px_ra_memo_reset(void); /* (px_ra's kept answers forgotten: px_compile, for
 int px_ra_limit(const struct px_func *f); /* (how many registers px_ra may name) */
 /* (not 0: no more registers than this, R0 ... R<n-1>; px_compile's, to try with fewer) */
 extern int px_ra_maxreg;
+extern int px_ra_nofull;
 extern int px_ra_nomincta;
 extern int px_ra_noregion; /* (px_ra.c: 1, no region spilling) */
 extern int px_ra_s2r;     /* 1: the block's index is kept, not read again where it is read (px_cc tries both) */

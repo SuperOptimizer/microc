@@ -178,6 +178,8 @@ static int px_compile1(const struct px_module *m, const struct px_func *f, struc
     int r;
     px_isel_keep(1);
     r = px_compile1k(m, f, out, err);
+    /* (PX_RAFULL: made with every register the threads may have; where that still needs a frame the count stated is
+       two more, over the limit - made again with the 2 kept back, as before) */
     px_isel_keep(0);
     return r;
 }
@@ -219,7 +221,7 @@ static int px_compile1k(const struct px_module *m, const struct px_func *f, stru
    limit, kept while px_compile1p makes the kernel in both orders: its order-3 making selects and allocates the same
    again, under the same switches (p3_flags), and takes the one kept instead (a sixth of own SASS's time, the cubins as
    before). p3_keep: px_compile1p is making both. */
-#define P3_NFL 18
+#define P3_NFL 19
 static struct {
     struct px_mfunc *o;
     const struct px_func *f;
@@ -231,7 +233,7 @@ static void p3_flags(int *v)
     v[0] = px_isel_nopweb, v[1] = px_isel_noweb, v[2] = px_isel_noldhoist, v[3] = px_isel_nols, v[4] = px_isel_lsrmax;
     v[5] = px_isel_loopm0, v[6] = px_isel_nopack, v[7] = px_isel_safe, v[8] = px_isel_forcesv, v[9] = px_isel_reach;
     v[10] = px_ra_nomincta, v[11] = px_ra_noregion, v[12] = px_ra_maxreg, v[13] = px_ra_s2r, v[14] = px_isel_nocoal;
-    v[15] = px_env_gen, v[16] = sass_sm, v[17] = px_isel_lscut;
+    v[15] = px_env_gen, v[16] = sass_sm, v[17] = px_isel_lscut, v[18] = px_ra_nofull;
 }
 static void p3_drop(void)
 {
@@ -1127,7 +1129,7 @@ static int px_compileK(const struct px_module *m, const struct px_func *f, struc
     return r;
 }
 
-int px_compile(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err)
+static int px_compile_in(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err)
 {
     int r;
     px_isel_forget(); /* (f can stand where the last function compiled stood) */
@@ -1627,4 +1629,30 @@ int px_install_texts(const char *const *text, int ntext, const unsigned char *im
     while (nprog)
         px_free(prog[--nprog]);
     return r ? -1 : done;
+}
+
+/* PX_RAFULL=1: a kernel whose threads cap its registers is made with 2 more than the cap allows (reg_limit keeps 2
+   back for the count the cubin states, two over those named), and kept where it came out within the cap: the allocator
+   with 126 left nwc's mxf4 dconv 32x32 at 124 and a 48-byte frame - the frame's own registers - and with 128 found 126
+   and none, which states 128 as ptxas does. Else made again as before. Off by default until timed. */
+int px_compile(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err)
+{
+    int r, cap;
+    if (!getenv("PX_RAFULL") || !atoi(getenv("PX_RAFULL")) || !f->maxntid[0])
+        return px_compile_in(m, f, out, err);
+    px_ra_nofull = 1;
+    cap = px_ra_limit(f);
+    px_ra_nofull = 0;
+    r = px_compile_in(m, f, out, err);
+    if (getenv("PX_RAFULLLOG"))
+        fprintf(stderr, "rafull: %s: %d registers, frame %ld, the cap %d: %s\n", f->name, r ? out->nregs : -1, r ? out->frame : -1L, cap,
+                r && out->nregs <= cap ? "kept" : "made again");
+    if (r && out->nregs <= cap)
+        return r;
+    if (r)
+        px_code_free(out);
+    px_ra_nofull = 1;
+    r = px_compile_in(m, f, out, err);
+    px_ra_nofull = 0;
+    return r;
 }

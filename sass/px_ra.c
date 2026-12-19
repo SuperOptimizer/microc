@@ -283,6 +283,7 @@ static void ord_sort(struct ord *ord, int nord, int npl)
    shared out among those threads, whole warps of them, and the count the cubin states is two more than are
    named. .maxnreg is a limit by itself. */
 int px_ra_maxreg;
+int px_ra_nofull; /* (px_compile1: PX_RAFULL's try needed a frame - made again with the 2 kept back) */
 int px_ra_nomincta; /* 1: .minnctapersm is not kept to (px_compile's last try, where the packs alone are more) */
 int px_ra_noregion; /* 1: no region spilling (ra_region; px_compile tries both) */
 int px_ra_s2r; /* 1: SR_CTAID.* is not read again at each place that reads it (rm_ok) */
@@ -290,6 +291,11 @@ int px_ra_s2r; /* 1: SR_CTAID.* is not read again at each place that reads it (r
 static int reg_limit(const struct px_func *f)
 {
     long lim = NREG - 2, thr = 1, k; /* (the count the cubin states, two more, is at most 255) */
+    /* (PX_RAFULL=1: the threads' share of the register file whole. The cubin states the count allocated where there
+       is no frame, two more where there is: 256 threads, two blocks, 128 as ptxas has them, where the 2 kept back left
+       126 and nwc's mxf4 dconv 32x32 a 48-byte frame (ptxas none). A kernel that still needs a frame is made again
+       with the 2 kept back (px_compile1), as before. Off by default until timed) */
+    const long full = getenv("PX_RAFULL") && atoi(getenv("PX_RAFULL")) && !px_ra_nofull ? 0 : 2;
     if (f->maxnreg && (long)f->maxnreg - 2 < lim)
         lim = (long)f->maxnreg - 2;
     if (f->maxntid[0]) {
@@ -303,8 +309,8 @@ static int reg_limit(const struct px_func *f)
         thr = (getenv("PX_NOEVENW") ? (thr + 31) / 32 * 32 : (thr + 63) / 64 * 64) * (f->minnctapersm && !px_ra_nomincta ? (long)f->minnctapersm : 1);
         /* (the count is taken in eights: 640 threads have 96 each, as ptxas gives them, and a launch with
            102 is refused) */
-        if (65536 / thr / 8 * 8 - 2 < lim)
-            lim = 65536 / thr / 8 * 8 - 2;
+        if (65536 / thr / 8 * 8 - full < lim)
+            lim = 65536 / thr / 8 * 8 - full;
         /* (and a launch takes a block's warps in fours: 288 threads, nine warps, are refused ("too many
            resources requested for launch") with 170 stated and run with 166, which is what ptxas states for
            ultra's weight-gradient kernel - twelve warps of 168; 640 threads, twenty warps, run with 96 and
@@ -314,8 +320,8 @@ static int reg_limit(const struct px_func *f)
                 if (f->maxntid[k])
                     thr *= (long)f->maxntid[k];
             thr = (thr + 127) / 128 * 128;
-            if (65536 / thr / 8 * 8 - 2 < lim)
-                lim = 65536 / thr / 8 * 8 - 2;
+            if (65536 / thr / 8 * 8 - full < lim)
+                lim = 65536 / thr / 8 * 8 - full;
         }
     }
     /* (px_compile tries with fewer) */
@@ -5048,8 +5054,8 @@ void px_ra_memo_reset(void)
 static void mm_key(struct mm_buf *x, const struct px_mfunc *o)
 {
     const void *f = o->f, *t = sass_classes;
-    int g[4];
-    g[0] = px_ra_maxreg, g[1] = px_ra_nomincta, g[2] = px_ra_noregion, g[3] = px_ra_s2r;
+    int g[5];
+    g[0] = px_ra_maxreg, g[1] = px_ra_nomincta, g[2] = px_ra_noregion, g[3] = px_ra_s2r, g[4] = px_ra_nofull;
     mm_put(x, &f, sizeof f);
     mm_put(x, &t, sizeof t);
     mm_put(x, g, sizeof g);

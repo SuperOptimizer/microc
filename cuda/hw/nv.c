@@ -504,6 +504,18 @@ static int ce_on(void)
     return on;
 }
 
+/* the smallest copy between the host and VRAM the copy engines take (MCUDA_NVRM_CEMIN; 0, every size): below it a copy
+   kernel on the compute channel. Was 64 KiB: synchronous copies of 192 B to 32 KiB on an RTX 5060 Ti (vast job 1260),
+   us - pinned h2d 8.2 / 8.0 / 9.7 with kernels, 6.7 / 6.7 / 7.9 on the engine (libcuda 6.0 / 6.4 / 8.7); d2h 7.6 / 6.7 /
+   8.8, 5.4 / 5.4 / 6.8 (libcuda 6.0 / 6.0 / 8.0); pageable h2d 8.4 / 8.5 / 15.1, 7.3 / 7.6 / 13.0 */
+static u64 ce_min(void)
+{
+    static long long m = -1;
+    if (m < 0)
+        m = getenv("MCUDA_NVRM_CEMIN") ? atoll(getenv("MCUDA_NVRM_CEMIN")) : 0;
+    return (u64)m;
+}
+
 /* p in VRAM (the device's own memory, mapped to the host or not) */
 static int is_vram(u64 p)
 {
@@ -866,7 +878,7 @@ static int copy(struct dev *v, struct stream *st, u64 dst, u64 src, u64 n, int f
     } else if (v->cap)
         return ECAPTURE_; /* (host memory the GPU does not see: no part of a graph) */
     else if (ds) { /* from malloc's memory */
-        int x = ce_on() && n >= 65536 && is_vram(dst) ? ce_chan(v, dst) : 0, rel = x && (fl & 2);
+        int x = ce_on() && n >= ce_min() && is_vram(dst) ? ce_chan(v, dst) : 0, rel = x && (fl & 2);
         u64 cv = 0;
         if (st && x)
             pre_on(v, st, x); /* (the stream's work before: done first) */
@@ -922,7 +934,7 @@ static int copy(struct dev *v, struct stream *st, u64 dst, u64 src, u64 n, int f
             ct_tick(0);
     } else if (ss) { /* to malloc's memory: the engine copies the next pieces (as many as the ring holds) while the CPU
                         takes the oldest out (was one at a time, each waited for: 2.5 GB/s against libcuda's 7.1 on a 5060 Ti) */
-        int x = ce_on() && n >= 65536 && is_vram(src) ? ce_chan(v, v->stageva) : 0, rel = x && (fl & 2);
+        int x = ce_on() && n >= ce_min() && is_vram(src) ? ce_chan(v, v->stageva) : 0, rel = x && (fl & 2);
         /* (pieces of a quarter of the copy, a power of 2 from 64 KiB to piece(): the engine fills the next while the CPU
            takes one out. Reading what the engine wrote is slow on some hosts - 760 KB in 186 us where a hot memcpy took
            21, a Ryzen 5700X - and a 760 KB copy in one piece waited for all of the engine's work first) */
@@ -1592,7 +1604,7 @@ static CUresult do_copy(u64 dst, u64 src, size_t n, int sync, CUhandle s)
        copy kernels). A copy kernel writing the host's memory got 2.6-3.6 GB/s where libcuda's copy engine got 14.3 (a
        PCIe 5 host); VRAM to VRAM stays a kernel (194 GB/s against the engine's 72). Asynchronous on a non-blocking
        stream: after that stream's work; synchronous: after all of the device's work, waited for without the lock. */
-    if (!v->cap && ce_on() && n >= 65536 && is_vram(dst) != is_vram(src) && seen(v, dst, n) && seen(v, src, n)) {
+    if (!v->cap && ce_on() && n >= ce_min() && is_vram(dst) != is_vram(src) && seen(v, dst, n) && seen(v, src, n)) {
         int x = ce_chan(v, dst), blk = !sync && !(st != &v->nullst && (st->flags & 1 /* NON_BLOCKING */));
         if (x && !sync && !blk)
             RET(ce_copy(v, st, x, dst, src, n));

@@ -721,6 +721,18 @@ static long *bank0(const struct px_mfunc *o)
     return off;
 }
 
+/* the uniform register an R2UR or a parameter's LDCU writes (-1: neither); an LDCU.64 writes it and the next */
+static int ur_wr(const char *t)
+{
+    if (!strncmp(t, "R2UR UR", 7))
+        return atoi(t + 7);
+    if (!strncmp(t, "LDCU UR", 7))
+        return atoi(t + 7);
+    if (!strncmp(t, "LDCU.64 UR", 10))
+        return atoi(t + 10);
+    return -1;
+}
+
 /* The loads and stores of the values that went to uniform registers (their slots are from UR_BASE), as what
    they are there. Returns the new count; *pi may be another array. */
 static int ur_rewrite(struct px_minsn **pi, int n)
@@ -743,9 +755,36 @@ static int ur_rewrite(struct px_minsn **pi, int n)
             }
         } else if (off >= UR_BASE && (!strncmp(cur.text, "LDL", 3) || !strncmp(cur.text, "STL", 3))) {
             int ur = (int)((off - UR_BASE) / 4), w64 = cur.text[3] == '.';
+            const char *cb;
+            struct px_minsn *ld = m > 0 ? &out[m - 1] : 0;
             if (cur.text[0] == 'L') {
                 sprintf(cur.text, "MOV%s \1" "0, UR%d", w64 ? ".64" : "", ur);
                 out[m++] = cur;
+            } else if (!getenv("PX_NOLDCU") && cur.label < 0 && cur.nop == 1 && !cur.op[0].half && ld && ld->guard < 0 && ld->nop == 1 &&
+                       ld->op[0].def == 1 && ld->op[0].v == cur.op[0].v && !ld->op[0].half && !strncmp(ld->text, w64 ? "LDC.64 \1" "0, c[0x0][0x" : "LDC \1" "0, c[0x0][0x", w64 ? 18 : 15) &&
+                       (cb = strstr(ld->text, "c[0x0][0x")) != 0 && !strchr(cb + 9, '+') && !strchr(cb + 9, 'R')) {
+                /* (a parameter that went to a uniform register: loaded there, LDCU, not "LDC R, c[..]" and R2UR behind it,
+                   a wait for the load in every thread - mega2's map kernels had 30 such pairs in front of the one
+                   element each thread makes, 1.45x ptxas's time. The LDC stays where the register it wrote is read
+                   again (the spill code's cache of it); else it is gone) */
+                int t = cur.op[0].v, more = 0, j, k;
+                char tx[PX_MTEXT];
+                for (j = i + 1; j < n && !more; j++) {
+                    if (in[j].guard == t)
+                        more = 1;
+                    for (k = 0; k < in[j].nop && !more; k++)
+                        if (in[j].op[k].v == t)
+                            more = !in[j].op[k].def || in[j].guard >= 0 || in[j].op[k].def == 3 ? 1 : 2;
+                }
+                sprintf(tx, "LDCU%s UR%d, %.60s", w64 ? ".64" : "", ur, cb);
+                if (more != 1) { /* (the LDC's register read nowhere: the LDCU in its place) */
+                    strcpy(ld->text, tx);
+                    ld->nop = 0;
+                } else {
+                    strcpy(cur.text, tx);
+                    cur.nop = 0;
+                    out[m++] = cur;
+                }
             } else {
                 sprintf(cur.text, "R2UR UR%d, \1" "0", ur);
                 out[m++] = cur;
@@ -3092,7 +3131,7 @@ static void ra_urfold(struct px_mfunc *o)
             urw[m]++;
             if (strstr(o->i[i].text, ".64 ") && strstr(o->i[i].text, ".64 ") < q + 1 && m < 62)
                 urw[m + 1]++;
-            if (strncmp(o->i[i].text, "R2UR ", 5))
+            if (strncmp(o->i[i].text, "R2UR ", 5) && strncmp(o->i[i].text, "LDCU", 4))
                 urw[m] += 2; /* (written by something else: a call's restore, instruction selection's) */
         }
         for (i = 0; i < ni; i++) {
@@ -3161,7 +3200,7 @@ static void ra_urfold(struct px_mfunc *o)
                     ok = 0;
                 for (k = 0; k < o->i[j].nop; k++)
                     has += o->i[j].op[k].v == t;
-                if (!strncmp(o->i[j].text, "R2UR UR", 7) && (atoi(o->i[j].text + 7) == ur || (w64 && atoi(o->i[j].text + 7) == ur + 1)))
+                if (ur_wr(o->i[j].text) >= 0 && (ur_wr(o->i[j].text) == ur || (w64 && ur_wr(o->i[j].text) == ur + 1)))
                     ok = 0;
                 if (!has)
                     continue;
@@ -3179,7 +3218,7 @@ static void ra_urfold(struct px_mfunc *o)
             if (o->i[j].label >= 0 || ends_block(&o->i[j - 1]))
                 break;
             /* (the uniform register written again before the reader: not the value the copy took) */
-            if (!strncmp(o->i[j].text, "R2UR UR", 7) && (atoi(o->i[j].text + 7) == ur || (w64 && atoi(o->i[j].text + 7) == ur + 1)))
+            if (ur_wr(o->i[j].text) >= 0 && (ur_wr(o->i[j].text) == ur || (w64 && ur_wr(o->i[j].text) == ur + 1)))
                 break;
             if (o->i[j].guard == t)
                 ok = 0;
@@ -4876,7 +4915,7 @@ static int bh_up(struct px_mfunc *o, int j, int want)
             !strncmp(y->text, "WARPSYNC", 8) || !strncmp(y->text, "BAR", 3) || bh_conf(&o->i[j], y))
             break;
         /* (nor in front of the copy of a uniform register its value comes from, nor of what a call returns) */
-        if (!strncmp(y->text, "CALL", 4) || !strncmp(y->text, "R2UR", 4) || !strncmp(y->text, "S2R", 3) || !strncmp(y->text, "CS2R", 4))
+        if (!strncmp(y->text, "CALL", 4) || !strncmp(y->text, "R2UR", 4) || !strncmp(y->text, "LDCU", 4) || !strncmp(y->text, "S2R", 3) || !strncmp(y->text, "CS2R", 4))
             break;
         t = o->i[j], o->i[j] = o->i[j - 1], o->i[j - 1] = t;
         j--, want--;

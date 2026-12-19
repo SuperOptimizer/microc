@@ -1225,6 +1225,24 @@ static int lw_writes(const struct sass_ru *ru, const struct sass_ru *me)
     return 0;
 }
 
+/* the first instruction after j on its straight line that reads what j writes, or control flow (which waits for every
+   barrier held): where j's result barrier is waited for at the latest */
+static int first_reader(const struct sp_func *f, int j, const struct sass_ru *rus)
+{
+    int i;
+    for (i = j + 1; i < f->n && i < j + 512; i++) {
+        const struct sass_insn *in = &f->v[i].in;
+        const char *nm;
+        if (in->cls < 0 || lw_writes(&rus[j], &rus[i]))
+            return i;
+        nm = sass_classes[in->cls].name;
+        if (!strncmp(nm, "BRA", 3) || !strncmp(nm, "BSYNC", 5) || !strncmp(nm, "EXIT", 4) || !strncmp(nm, "RET", 3) || !strncmp(nm, "CALL", 4) ||
+            !strncmp(nm, "BAR", 3) || !strncmp(nm, "BRX", 3) || !strncmp(nm, "JM", 2) || !strncmp(nm, "WARPSYNC", 8) || !strncmp(nm, "BREAK", 5))
+            return i;
+    }
+    return i;
+}
+
 /* (SASS_SCHED_RCF=n: control flow is followed, both ways of a branch, and only a writer no more than n
    instructions behind j on some way counts - an instruction takes a cycle at the least, and ptxas gives a load
    in a loop no read barrier for the next round's write of its address. Unset: as described above.) */
@@ -1735,7 +1753,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
     int mmaldanti = getenv("SASS_SCHED_MMALDANTI") ? atoi(getenv("SASS_SCHED_MMALDANTI")) : 1;
     int sjoin = getenv("SASS_SCHED_NOJOIN") ? 0 : getenv("SASS_SCHED_JOIN") ? atoi(getenv("SASS_SCHED_JOIN")) : 2; /* (see below) */
     int shb = getenv("SASS_SCHED_NOSHB") == 0, shw = -1, shr = -1; /* (the barriers the loads from shared memory share) */
-    int gjoin = getenv("SASS_SCHED_GJOIN") ? atoi(getenv("SASS_SCHED_GJOIN")) : 1, shg_w = -1;
+    int gjoin = getenv("SASS_SCHED_GJOIN") ? atoi(getenv("SASS_SCHED_GJOIN")) : 1, shg_w = -1, shg_rd = 0, gjrd = !getenv("SASS_SCHED_NOGJOINRD");
     int ldord = 0;
     unsigned char *nobarld = 0;
     unsigned char *keep = (unsigned char *)calloc((size_t)f->n + 1, 1), *ctls;
@@ -2185,12 +2203,18 @@ int ss_schedule(struct sp_func *f, long *nstalled)
                    each had a barrier of its own, the six ran out and the oldest load was waited for 24 cycles after
                    it was issued; nwc's winding encoder 1051 -> 1021 ms a cube, the GN U-Nets within 1% */
                 int shg = gjoin && !ldord && !strncmp(sass_classes[in->cls].name, "LDG", 3) && (need[i] & 15) == 0;
-                int *sh = shg ? &shg_w : (need[i] & 15) == 1 ? &shr : &shw;
+                int *sh = shg ? &shg_w : (need[i] & 15) == 1 ? &shr : &shw, fr = shg && gjrd ? first_reader(f, j, rus) : 0;
                 shl |= shg;
-                if (shl && *sh >= 0 && (pending & ~w) >> *sh & 1 && !((set | resv) >> *sh & 1)) {
+                /* (a global load joins the loads' shared barrier only if none of those is read before it is: else
+                   their reader waits for this load too, issued just before it - mega2 a4's "map out 32 red" loop
+                   read the first loads of a round after the last ones were issued, all on one barrier: 14.6 ms
+                   against 7.1 where a wait had happened to split them. SASS_SCHED_NOGJOINRD: joins as before) */
+                if (shl && *sh >= 0 && (pending & ~w) >> *sh & 1 && !((set | resv) >> *sh & 1) && (!shg || !gjrd || shg_rd >= fr)) {
                     b = *sh;
                     set |= 1u << b;
                     need[i] |= b << 4;
+                    if (shg && gjrd)
+                        shg_rd = fr;
                     continue;
                 }
                 while (b < 6 && ((pending & ~w) | set | resv) >> b & 1) b++;
@@ -2233,6 +2257,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
                 set |= 1u << b;
                 need[i] |= b << 4;
                 if (shl) *sh = b;
+                if (shg && gjrd) shg_rd = fr;
             }
             if (keep[j]) {
                 /* (it waits for all of ours, and for its own if it is DEPBAR, which says that itself) */

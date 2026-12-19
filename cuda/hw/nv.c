@@ -28,6 +28,7 @@ int hw_sass_cubin(const char *const *text, int ntext, unsigned char **out, size_
 
 static pthread_mutex_t lk = PTHREAD_MUTEX_INITIALIZER;
 static char why[512];
+static pthread_cond_t stcv = PTHREAD_COND_INITIALIZER; /* (a staging buffer let go: stage_drop) */
 #define LOCK() pthread_mutex_lock(&lk)
 #define UNLOCK() pthread_mutex_unlock(&lk)
 /* (e evaluated with the lock still held, then released: "return (UNLOCK(), (e))" ran e - ce_copy, nvrm_busy, st_done -
@@ -63,6 +64,7 @@ struct dev {
     u64 stageva, stagev[2];
     int stagec[2]; /* (the channel stagev[h] is a value of: 0 compute, 1 or 2 an async copy engine's) */
     int half;
+    int stbusy; /* the staging buffer is a copy's (which may have released the lock: stage_own) */
     u64 *ts; /* timestamps of events: 16-byte slots */
     u64 tsva;
     int tsfree[4096], ntsfree, tsnext;
@@ -202,7 +204,7 @@ static int count(void)
 /* ---- device printf (mod.c's __mcuda_nvprintf): records in pinned host memory at NVRM_PRINTF_VA ---- */
 
 /* a string of the device's: where the CPU cannot read it (VRAM it does not map: mcuda's globals), a copy */
-static int copy(struct dev *v, u64 dst, u64 src, u64 n, int sync);
+static int copy(struct dev *v, struct stream *st, u64 dst, u64 src, u64 n, int fl);
 static const char *pf_str(u64 p, int w) /* (w: which buffer: the format's, an argument's) */
 {
     static char b[2][4096];
@@ -216,7 +218,7 @@ static const char *pf_str(u64 p, int w) /* (w: which buffer: the format's, an ar
     if (i == HW_MAXDEV)
         return "(?)";
     n = base + size - p < sizeof b[0] - 1 ? base + size - p : sizeof b[0] - 1;
-    if (copy(&devs[i], (u64)(size_t)b[w], p, n, 1))
+    if (copy(&devs[i], 0, (u64)(size_t)b[w], p, n, 1))
         return "(?)";
     b[w][n] = 0;
     return b[w];
@@ -684,12 +686,34 @@ static int seen(struct dev *v, u64 p, u64 n)
     return 0;
 }
 
-/* (a staging half free: the GPU is done with what it held) */
-static u8 *stage_take(struct dev *v, u64 *va)
+/* the staging buffer, the caller's alone until stage_drop: another thread's copy may have it with the lock released
+   (stage_own waits for it, the lock released meanwhile) */
+static void stage_own(struct dev *v)
+{
+    while (v->stbusy)
+        pthread_cond_wait(&stcv, &lk);
+    v->stbusy = 1;
+}
+static void stage_drop(struct dev *v)
+{
+    v->stbusy = 0;
+    pthread_cond_broadcast(&stcv);
+}
+
+/* (a staging half free: the GPU is done with what it held; rel: waited for without the lock) */
+static u8 *stage_take(struct dev *v, u64 *va, int rel)
 {
     int h = v->half ^= 1;
-    if (v->stagev[h])
-        nvrm_chan_wait(v->d, v->stagec[h], v->stagev[h], 600000);
+    if (v->stagev[h] && nvrm_chan_done(v->d, v->stagec[h]) < v->stagev[h]) {
+        if (rel) {
+            int c = v->stagec[h];
+            u64 t = v->stagev[h];
+            UNLOCK();
+            nvrm_chan_wait(v->d, c, t, 600000);
+            LOCK();
+        } else
+            nvrm_chan_wait(v->d, v->stagec[h], v->stagev[h], 600000);
+    }
     v->stagev[h] = 0, v->stagec[h] = 0;
     *va = v->stageva + (u64)h * STAGE;
     return v->stage + (size_t)h * STAGE;
@@ -717,54 +741,102 @@ static int stage_xfer(struct dev *v, int h, int x, u64 cv, u64 dst, u64 src, u64
     return r;
 }
 
-static int copy(struct dev *v, u64 dst, u64 src, u64 n, int sync)
+/* the host's memory a copy reads or writes: (rel) without the lock, the staging buffer the copy's (stage_own) */
+static void host_copy(int rel, void *d, const void *s, u64 n)
 {
-    int r = OK, ds = seen(v, dst, n), ss = seen(v, src, n);
+    if (rel)
+        UNLOCK();
+    memcpy(d, s, n);
+    if (rel)
+        LOCK();
+}
+
+/* a copy dst <- src. st: a non-blocking stream's (asynchronous): through the copy engines after that stream's work
+   only, its next work after the copy; 0: the caller ordered it on the compute channel (pre_cc), the compute channel's
+   work before it and after it ordered with it. fl: 1 synchronous (the device's work waited for), 2 the lock may be
+   released while the host copies to or from the staging buffer and waits for a half of it (other threads launch and copy
+   meanwhile; recon's uploads on a non-blocking stream waited for every kernel on the compute channel, its kernels for
+   the uploads, and the lock was held through the 16 MiB memcpy: gpu.upload 6.1 s vs libcuda's 5.3) */
+static int copy(struct dev *v, struct stream *st, u64 dst, u64 src, u64 n, int fl)
+{
+    int r = OK, ds = seen(v, dst, n), ss = seen(v, src, n), sync = fl & 1;
     u64 off, sva;
     u8 *sp;
     if (!n)
         return OK;
-    if (ds && ss)
+    if (ds && ss) {
+        if (st)
+            pre_cc(v, st);
         r = gcopy(v, dst, src, n);
-    else if (v->cap)
+    } else if (v->cap)
         return ECAPTURE_; /* (host memory the GPU does not see: no part of a graph) */
     else if (ds) { /* from malloc's memory */
-        int x = ce_on() && n >= 65536 && is_vram(dst) ? ce_chan(v, dst) : 0;
-        u64 cv = x ? nvrm_record(v->d, 0) : 0; /* (the kernels before, which may read dst: done first) */
+        int x = ce_on() && n >= 65536 && is_vram(dst) ? ce_chan(v, dst) : 0, rel = x && (fl & 2);
+        u64 cv = 0;
+        if (st && x)
+            pre_on(v, st, x); /* (the stream's work before: done first) */
+        else {
+            if (st)
+                pre_cc(v, st);
+            cv = x ? nvrm_record(v->d, 0) : 0; /* (the kernels before, which may read dst: done first) */
+        }
+        stage_own(v);
         for (off = 0; off < n && !r; off += STAGE) {
             u64 len = n - off < STAGE ? n - off : STAGE;
-            sp = stage_take(v, &sva);
-            memcpy(sp, (const void *)(size_t)(src + off), len);
+            sp = stage_take(v, &sva, rel);
+            host_copy(rel, sp, (const void *)(size_t)(src + off), len);
             r = stage_xfer(v, v->half, x, cv, dst + off, sva, len);
         }
+        stage_drop(v);
+        if (!r && x && st)
+            st->v[x] = v->dlast[x], st->last = x;
         /* (the kernels after see what was copied: the compute channel waits for the engine) */
-        if (!r && x && nvrm_chan_acquire(v->d, 0, x, v->dlast[x]))
+        else if (!r && x && nvrm_chan_acquire(v->d, 0, x, v->dlast[x]))
             r = nvrm_chan_wait(v->d, x, v->dlast[x], 600000) ? werr(v) : OK;
     } else if (ss) { /* to malloc's memory: piece k+1 copied by the GPU while the CPU takes piece k out of the other half
                         (was one at a time, each waited for: 2.5 GB/s against libcuda's 7.1 on a 5060 Ti) */
         u8 *pp = 0;
         u64 poff = 0, plen = 0;
-        int ph = 0, x = ce_on() && n >= 65536 && is_vram(src) ? ce_chan(v, v->stageva) : 0;
-        u64 cv = x ? nvrm_record(v->d, 0) : 0; /* (the kernels before, which may write src: done first) */
+        int ph = 0, x = ce_on() && n >= 65536 && is_vram(src) ? ce_chan(v, v->stageva) : 0, rel = x && (fl & 2);
+        u64 cv = 0;
+        if (st && x)
+            pre_on(v, st, x);
+        else {
+            if (st)
+                pre_cc(v, st);
+            cv = x ? nvrm_record(v->d, 0) : 0; /* (the kernels before, which may write src: done first) */
+        }
+        stage_own(v);
         for (off = 0; !r; off += STAGE) {
             u64 len = off < n ? (n - off < STAGE ? n - off : STAGE) : 0;
             int h = 0;
             if (len) {
-                sp = stage_take(v, &sva);
+                sp = stage_take(v, &sva, rel);
                 h = v->half;
                 r = stage_xfer(v, h, x, cv, sva, src + off, len);
             }
             if (!r && pp) {
-                if (nvrm_chan_wait(v->d, v->stagec[ph], v->stagev[ph], 600000))
-                    r = werr(v);
+                int c = v->stagec[ph];
+                u64 t = v->stagev[ph];
+                if (rel)
+                    UNLOCK();
+                if (nvrm_chan_wait(v->d, c, t, 600000))
+                    r = -1;
                 else
                     memcpy((void *)(size_t)(dst + poff), pp, plen);
+                if (rel)
+                    LOCK();
+                if (r)
+                    r = werr(v);
                 v->stagev[ph] = 0, v->stagec[ph] = 0;
             }
             pp = len ? sp : 0, ph = h, poff = off, plen = len;
             if (!len)
                 break;
         }
+        stage_drop(v);
+        if (!r && x && st)
+            st->v[x] = v->dlast[x], st->last = x;
         return r;
     } else { /* host to host */
         if (nvrm_sync(v->d))
@@ -1398,12 +1470,17 @@ static CUresult do_copy(u64 dst, u64 src, size_t n, int sync, CUhandle s)
     g = sync && v->cap ? nvrm_graph_pause(v->d) : 0;
     if (g) {
         v->cap = 0;
-        r = copy(v, dst, src, n, sync);
+        r = copy(v, 0, dst, src, n, sync);
         nvrm_graph_resume(v->d, g), v->cap = (struct graph *)v->capg;
         RET(r);
     }
-    pre_cc(v, st);
-    r = copy(v, dst, src, n, 0);
+    {
+        /* (an asynchronous copy on a non-blocking stream: after that stream's work only) */
+        int nb = !sync && !v->cap && st != &v->nullst && (st->flags & 1 /* NON_BLOCKING */);
+        if (!nb)
+            pre_cc(v, st);
+        r = copy(v, nb ? st : 0, dst, src, n, 2);
+    }
     if (r || !sync || v->cap)
         RET(r);
     {
@@ -1429,15 +1506,17 @@ static CUresult nv_MemcpyPeer(CUdeviceptr d, CUhandle dc, CUdeviceptr s, CUhandl
     if (dv->cap || sv->cap)
         RET(ECAPTURE_);
     nvrm_sync(dv->d);
+    stage_own(sv);
     for (off = 0; off < n && !r; off += STAGE) {
         u64 len = n - off < STAGE ? n - off : STAGE;
-        u8 *sp = stage_take(sv, &va);
+        u8 *sp = stage_take(sv, &va, 0);
         r = gcopy(sv, va, s + off, len);
         if (!r && nvrm_sync(sv->d))
             r = EUNKNOWN_;
         if (!r)
-            r = copy(dv, d + off, (u64)(size_t)sp, len, 1);
+            r = copy(dv, 0, d + off, (u64)(size_t)sp, len, 1);
     }
+    stage_drop(sv);
     RET(r);
 }
 static CUresult nv_MemcpyPeerAsync(CUdeviceptr d, CUhandle dc, CUdeviceptr s, CUhandle sc, size_t n, CUhandle st)
@@ -1459,7 +1538,7 @@ static CUresult copy2d(const struct HwMemcpy2D *c, int sync, CUhandle st)
     for (y = 0; y < c->Height && !r; y++) {
         u64 s = (c->srcMemoryType == 1 ? (u64)(size_t)c->srcHost : c->srcDevice) + (c->srcY + y) * c->srcPitch + c->srcXInBytes;
         u64 d = (c->dstMemoryType == 1 ? (u64)(size_t)c->dstHost : c->dstDevice) + (c->dstY + y) * c->dstPitch + c->dstXInBytes;
-        r = copy(v, d, s, c->WidthInBytes, 0);
+        r = copy(v, 0, d, s, c->WidthInBytes, 2);
     }
     if (r || !sync || v->cap)
         RET(r);

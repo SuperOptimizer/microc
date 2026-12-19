@@ -594,7 +594,12 @@ static void *alloc_h(struct nvrm_dev *d, size_t size, int kind, u64 *va, u32 *h,
     static int host2m = -1; /* NVRM_HOST2M=0: large host memory of 4 KB pages only (the fallback, tested) */
     if (host2m < 0)
         host2m = !(getenv("NVRM_HOST2M") && !atoi(getenv("NVRM_HOST2M")));
-    if (kind == NVRM_HOST && !fixed_va && sz > host_chunk() && host2m) {
+    /* (up to 32 GB, NVRM_HOST2M_OVER: the process's own memory, below - the RM's memory took 0.6-2.7 s for 12 GB and its
+       CPU mapping then faulted in at 76 s for 12 GB on a 9950X host, where libcuda took 1.7 s and the own memory 0.9) */
+    static u64 h2over;
+    if (!h2over)
+        h2over = getenv("NVRM_HOST2M_OVER") && atoll(getenv("NVRM_HOST2M_OVER")) > 0 ? (u64)atoll(getenv("NVRM_HOST2M_OVER")) : 32ull << 30;
+    if (kind == NVRM_HOST && !fixed_va && sz > host_chunk() && host2m && sz > h2over) {
         /* Over 4 GB: the RM's own system memory in 2 MB pages, in 1 GB pieces, CPU-mapped and GPU-mapped back to back in one
            UVM range. With 4 KB GPU pages the RM mapped about 34 GB of host memory a process and refused the rest (status
            0x51; OS descriptors or its own memory alike, in 1 or 4 GB pieces); with 2 MB pages 64 GB went (job 141). One
@@ -654,10 +659,24 @@ static void *alloc_h(struct nvrm_dev *d, size_t size, int kind, u64 *va, u32 *h,
     if (kind == NVRM_HOST) {
         static u32 next_h = 0xcf000000; /* (the handle of an OS descriptor is the client's choice) */
         NVOS02_FD m;
-        cpu = mmap((void *)(size_t)v, sz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+        /* NVRM_HOSTMAP: 1 private (not shared memory: no fork's child gets it, MADV_DONTFORK), 2 transparent huge pages,
+           4 populated at the mmap. Default 3: 12 GB pinned in 0.9 s, 1 GB in 0.08 (libcuda 1.65, 0.18; shared 4 KB pages
+           2.0 and 0.21 s), a 5060 Ti on a 9950X host */
+        static int hmap = -1;
+        if (hmap < 0)
+            hmap = getenv("NVRM_HOSTMAP") ? atoi(getenv("NVRM_HOSTMAP")) : 3;
+        cpu = mmap((void *)(size_t)v, sz, PROT_READ | PROT_WRITE,
+                   ((hmap & 1) ? MAP_PRIVATE : MAP_SHARED) | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE | ((hmap & 4) && !(hmap & 2) ? MAP_POPULATE : 0), -1, 0);
         if (cpu == MAP_FAILED || (u64)(size_t)cpu != v) {
             fail("host mmap at 0x%llx: %s", v, strerror(errno));
             return 0;
+        }
+        if (hmap & 1)
+            madvise(cpu, sz, MADV_DONTFORK);
+        if ((hmap & 2) && sz >= (2u << 20)) {
+            madvise(cpu, sz, MADV_HUGEPAGE);
+            if (hmap & 4)
+                madvise(cpu, sz, 23 /* MADV_POPULATE_WRITE */);
         }
         const u64 ch = host_chunk();
         u64 off;

@@ -7448,6 +7448,10 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
        values, converted and stored them, loaded the next two ..., each pair waiting for memory alone, where ptxas
        has all eight loads out first. PX_NOLDHOIST: as before) */
     int ldhoist = !getenv("PX_NOLDHOIST") && !px_isel_noldhoist, farw = getenv("PX_LDHOISTW") ? atoi(getenv("PX_LDHOISTW")) : 64;
+    /* (PX_LDHOISTS=1: loads from shared memory (LDS, LDSM) too, and what makes their addresses. nwc's mxf4 convs had
+       their scale LDS 3 instructions ahead of the products that read them and their LDSMs 4.6, ptxas 45 and 15.5:
+       mega2's 64x32 dconv q1a0f3fb74cf3ead3. Off by default until timed) */
+    int ldhs = getenv("PX_LDHOISTS") && atoi(getenv("PX_LDHOISTS"));
     /* (PX_LDOPEN=n: global loads may come from as far as PX_LDHOISTW while fewer than n are out and unread) */
     int ldcap = getenv("PX_LDOPEN") ? atoi(getenv("PX_LDOPEN")) : 0, ldo[64], nldo = 0;
     /* (the longest straight line ordered as one: PX_STRETCHMAX, 600) */
@@ -7847,7 +7851,7 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                         far_[i] = 1;
                 }
                 hgt[i] = h;
-                if (ldhoist && msp[i] == 3)
+                if (ldhoist && (msp[i] == 3 || (msp[i] == 1 && ldhs)))
                     far_[i] = 1;
                 for (k = 0; k < ru[i].n; k++)
                     if ((ru[i].d[k] & 1) && ru[i].u[k] >= 0 && ru[i].u[k] < c->nu) {

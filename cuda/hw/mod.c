@@ -1840,7 +1840,8 @@ static char *cta_time(const char *t)
    MCUDA_PROF_MARK (default "mma.": a conv's or GEMM's main loop), after the last one, and at its end (every ret / exit a
    branch there, as cta_time does). Lane 0 of each warp adds the three spans to the kernel's table with atom.add: the
    cycles before the first mark (prologue: staging, address arithmetic), from the first to the last (the marked work), and
-   after it (epilogue: statistics, stores), and the count of warps. A warp that reaches no mark counts all as prologue.
+   after it (epilogue: statistics, stores), and the count of warps. A warp that reaches no mark counts all as prologue; one
+   that does not pass the point after the last (a branch around it) counts all after its first mark as marked.
    The launch (prof_launch) zeroes the table, waits for the kernel and adds it to the kernel's record; at exit the
    "#mcuda-phase" lines give the mean cycles a warp for each (MCUDA_PROF_OUT, else standard error). The reads cost a few
    cycles each and one 64-bit register for each of four values. The kernels: as MCUDA_PROF=cta, every launched one. */
@@ -1914,7 +1915,7 @@ static char *phase_time(const char *t)
             puts_(&o, "\n\tmov.u64 %__qh2, %clock64;\n");
     }
     puts_(&o, "$__mcuda_ph_end:\n\tmov.u64 %__qh3, %clock64;\n\tsetp.eq.u64 %__qp0, %__qh1, 0;\n"
-              "\t@%__qp0 mov.u64 %__qh1, %__qh3;\n\t@%__qp0 mov.u64 %__qh2, %__qh3;\n"
+              "\t@%__qp0 mov.u64 %__qh1, %__qh3;\n\tsetp.lt.u64 %__qp0, %__qh2, %__qh1;\n\t@%__qp0 mov.u64 %__qh2, %__qh3;\n"
               "\tmov.u32 %__qu0, %laneid;\n\tsetp.ne.u32 %__qp1, %__qu0, 0;\n\t@%__qp1 bra $__mcuda_ph_ret;\n");
     sprintf(b, "\tld.global.u64 %%__qh4, [__mcuda_pt_%.300s];\n\tsetp.eq.u64 %%__qp0, %%__qh4, 0;\n\t@%%__qp0 bra $__mcuda_ph_ret;\n", pt_kname);
     puts_(&o, b);

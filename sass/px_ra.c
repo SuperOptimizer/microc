@@ -390,6 +390,15 @@ static int copy_of(const struct px_minsn *mi, int v)
 #define UR_FIRST 16
 #define UR_LAST 62
 
+/* PX_UHALF=1: block indices and what is made of them uniform. The block index's test compared 19 characters of the 17 of
+   "S2R \1" "0, SR_CTAID." (its terminator, then past it), so SR_CTAID.X / .Y / .Z never matched; and a 64-bit register
+   written as its two halves (uniform below) */
+static int px_uhalf(void)
+{
+    static int on = -1;
+    if (on < 0) on = getenv("PX_UHALF") && atoi(getenv("PX_UHALF")) > 0;
+    return on;
+}
 static int ur_pure(const struct px_minsn *mi)
 {
     static const char *const ok[] = {"MOV", "SEL", "LOP3", "IADD", "SHF", "IMAD", "PRMT", "LEA", "ISETP", "VIMNMX", "IABS", "POPC", "BREV", "FLO", "PLOP3", 0};
@@ -406,7 +415,7 @@ static int ur_pure(const struct px_minsn *mi)
         return mi->nop == 1 && strstr(mi->text, ", c[0x0][0x") != 0;
     /* (what is the block's: where its shared memory is) */
     if (mi->nop == 1 && (!strcmp(mi->text, "S2R \1" "0, SR_CgaCtaId") || !strcmp(mi->text, "S2R \1" "0, SR_SWINHI") ||
-                         (!getenv("PX_NOUCTAID") && !strncmp(mi->text, "S2R \1" "0, SR_CTAID.", 19))))
+                         (!getenv("PX_NOUCTAID") && !strncmp(mi->text, "S2R \1" "0, SR_CTAID.", px_uhalf() ? 17 : 19))))
         return !getenv("PX_NOULDS");
     if (strchr(mi->text, '['))
         return 0;
@@ -471,10 +480,24 @@ static unsigned char *uniform(const struct px_mfunc *o)
     unsigned char *part = (unsigned char *)calloc((size_t)nv + 1, 1); /* written in part somewhere, or of a pack */
     unsigned char *pure = (unsigned char *)calloc((size_t)nv + 1, 1); /* ur_pure of its one write, + 1 (0: not yet asked) */
     int numd = 0;
+    /* (PX_UHALF: a 64-bit register written as its two halves - "SHF.L.U32 lo, x, n; SHF.R.S32.HI hi, RZ, 0x1f, lo", a
+       sign-extended block index times a stride - is the same in every thread if both writes are, one after the other in a
+       straight line: h0 / h1 the writes of the low and high half, nh all writes. dconv-wgrad mxf4's addresses, the operand
+       pointers plus such offsets, went to the frame and were loaded in the MMA loop: mega2 a4's q5c28be6325adc8fb 6 LDLs an
+       iteration, 64 bytes of frame, ptxas none) */
+    const int uhalf = px_uhalf();
+    int *h0 = uhalf ? (int *)malloc((size_t)(nv + 1) * 3 * sizeof(int)) : 0, *h1 = h0 ? h0 + nv + 1 : 0, *nh = h0 ? h1 + nv + 1 : 0;
+    for (i = 0; h0 && i <= nv; i++)
+        h0[i] = h1[i] = -1, nh[i] = 0;
     for (i = 0; i < o->ni; i++)
         for (k = 0; k < o->i[i].nop; k++)
             if (o->i[i].op[k].def) {
                 int v = o->i[i].op[k].v;
+                if (h0) {
+                    nh[v]++;
+                    if (k == 0 && o->i[i].op[k].def == 1 && wide(o->vkind[v]) && o->vkind[v] != PX_R_B128)
+                        *(o->i[i].op[k].half ? &h1[v] : &h0[v]) = i;
+                }
                 if (nd[v] < 2)
                     nd[v]++;
                 di[v] = i;
@@ -508,6 +531,24 @@ static unsigned char *uniform(const struct px_mfunc *o)
                             ok = 0;
                     if (ok) {
                         u[i] = 1;
+                        ch = 1;
+                    }
+                }
+            for (i = 0; h0 && i < nv; i++)   /* (PX_UHALF: the two halves) */
+                if (!u[i] && nh[i] == 2 && h0[i] >= 0 && h1[i] > h0[i] && h1[i] - h0[i] < 64) {
+                    int ok = 1, j, w;
+                    for (j = h0[i] + 1; j <= h1[i] && ok; j++)
+                        if (o->i[j].label >= 0 || o->i[j - 1].target >= 0)
+                            ok = 0;
+                    for (w = 0; w < 2 && ok; w++) {
+                        const struct px_minsn *mi = &o->i[w ? h1[i] : h0[i]];
+                        ok = mi->guard < 0 && ur_pure(mi);
+                        for (k = 1; k < mi->nop && ok; k++)
+                            if (mi->op[k].def || (mi->op[k].v != i && !u[mi->op[k].v]))
+                                ok = 0;
+                    }
+                    if (ok) {
+                        u[i] = 2; /* (2: written more than once - its halves - as the multi-write ones below) */
                         ch = 1;
                     }
                 }
@@ -691,6 +732,7 @@ static unsigned char *uniform(const struct px_mfunc *o)
     free(part);
     free(pure);
     free(di);
+    free(h0);
     return u;
 }
 

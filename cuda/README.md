@@ -31,6 +31,20 @@ sources. `microbuild test :precommit`.
 | `mux/` | the CPU/GPU choosing library |
 | `tests/` | the run time's tests |
 
+## Profiling (mcudahw, any NVIDIA GPU, no counters)
+
+- `MCUDA_PROFILE=1`: every launch waited for and timed, by kernel.
+- `MCUDA_PROF=1`: a light profiler: each launch timed with events (no waits), one `mcuda-prof` line a kernel at exit
+  (launches, time, sizes, registers, shared memory, occupancy), to `MCUDA_PROF_OUT` (an absolute path) or standard error.
+- `MCUDA_PROF=cta`: as 1, plus each block's start and end by `%globaltimer` (the PTX is instrumented): achieved occupancy.
+- `MCUDA_PROF=phase`: as 1, plus where each kernel's warps spend their cycles, by `%clock64` (the PTX is instrumented, so
+  own SASS and ptxas get the same probes). Each warp reads its SM's cycle counter at entry, before the first instruction
+  whose PTX text holds `MCUDA_PROF_MARK` (default `mma.`: a conv's or GEMM's main loop), after the last one, and at its
+  end; `#mcuda-phase` lines give the mean cycles a warp before the first mark (prologue), from the first to the last, and
+  after (epilogue). A warp that reaches no mark counts everything as prologue.
+
+cta and phase wait for each launch and see only launches outside a CUDA graph's capture (nwc: `NWC_GRAPH=0`).
+
 Site settings stay out of this public repo. `scripts/precommit.sh` (`git config core.hooksPath .githooks`) refuses
 host names, addresses, keys and home paths. Words to refuse beyond its patterns go in `.precommit.local`, which git
 ignores.

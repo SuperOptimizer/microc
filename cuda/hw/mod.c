@@ -1744,15 +1744,16 @@ static int glob_dev(int j)
 #define PT_MAX (1u << 20)
 static const char *pt_kname; /* the kernel the pass is for (job_prep) */
 
-static int pt_on(void)
+static int pt_on(void)   /* 1: MCUDA_PROF=cta; 2: MCUDA_PROF=phase (see phase_time) */
 {
     static int on = -1;
     if (on < 0) {
         const char *v = getenv("MCUDA_PROF");
-        on = v && !strcmp(v, "cta");
+        on = v && !strcmp(v, "cta") ? 1 : v && !strcmp(v, "phase") ? 2 : 0;
     }
     return on;
 }
+static char *phase_time(const char *t);
 
 /* the block's entry of the table in %__pt1, or a branch to skip when there is none */
 static void pt_addr(Str *o, const char *skip)
@@ -1775,6 +1776,8 @@ static char *cta_time(const char *t)
     char b[400];
     if (!pt_kname || !pt_on())
         return 0;
+    if (pt_on() == 2)
+        return phase_time(t);
     for (p = strstr(t, ".entry"); p && !ent; p = strstr(p + 6, ".entry")) {
         q = p + 6;
         while (*q == ' ' || *q == '\t' || *q == '\n')
@@ -1827,6 +1830,98 @@ static char *cta_time(const char *t)
     puts_(&o, "$__mcuda_pt_end:\n\tmov.u32 %__pu0, %laneid;\n\tsetp.ne.u32 %__pp1, %__pu0, 0;\n\t@%__pp1 bra $__mcuda_pt_ret;\n");
     pt_addr(&o, "$__mcuda_pt_ret");
     puts_(&o, "\tmov.u64 %__pt0, %globaltimer;\n\tatom.global.max.u64 %__pt3, [%__pt1+8], %__pt0;\n$__mcuda_pt_ret:\n\tret;\n");
+    puts_(&o, ce);
+    return o.p;
+}
+
+/* ---- MCUDA_PROF=phase: where a kernel's warps spend their cycles, by %clock64 ----
+   An own-stack timing profiler with no counters: it works on any GPU and either SASS (own, ptxas), as the same PTX goes
+   to both. Each warp reads its SM's cycle counter at the kernel's entry, before the first instruction whose text holds
+   MCUDA_PROF_MARK (default "mma.": a conv's or GEMM's main loop), after the last one, and at its end (every ret / exit a
+   branch there, as cta_time does). Lane 0 of each warp adds the three spans to the kernel's table with atom.add: the
+   cycles before the first mark (prologue: staging, address arithmetic), from the first to the last (the marked work), and
+   after it (epilogue: statistics, stores), and the count of warps. A warp that reaches no mark counts all as prologue.
+   The launch (prof_launch) zeroes the table, waits for the kernel and adds it to the kernel's record; at exit the
+   "#mcuda-phase" lines give the mean cycles a warp for each (MCUDA_PROF_OUT, else standard error). The reads cost a few
+   cycles each and one 64-bit register for each of four values. The kernels: as MCUDA_PROF=cta, every launched one. */
+static char *phase_time(const char *t)
+{
+    const char *p, *ent = 0, *ls, *ob, *ce, *q, *m0 = 0, *m1 = 0, *mk = getenv("MCUDA_PROF_MARK");
+    size_t kn = pt_kname ? strlen(pt_kname) : 0, ml;
+    Str o = {0, 0, 0};
+    char b[400];
+    if (!mk || !*mk)
+        mk = "mma.";
+    ml = strlen(mk);
+    for (p = strstr(t, ".entry"); p && !ent; p = strstr(p + 6, ".entry")) {
+        q = p + 6;
+        while (*q == ' ' || *q == '\t' || *q == '\n')
+            q++;
+        if (!strncmp(q, pt_kname, kn) && !isid(q[kn]))
+            ent = p;
+    }
+    if (!ent || !(ob = strchr(ent, '{')) || !(ce = body_end(ob)))
+        return 0;
+    /* the first and the last marked instruction: the start of its line, the end of its statement */
+    for (p = ob + 1; p < ce && (q = strstr(p, mk)) && q < ce; p = q + ml) {
+        const char *l = q;
+        while (l > ob && l[-1] != '\n')
+            l--;
+        if (!m0)
+            m0 = l;
+        m1 = strchr(q, ';');
+        if (!m1 || m1 >= ce)
+            return 0;
+        m1++;
+    }
+    for (ls = ent; ls > t && ls[-1] != '\n'; ls--)
+        ;
+    put(&o, t, (size_t)(ls - t));
+    sprintf(b, ".global .align 8 .u64 __mcuda_pt_%.300s;\n", pt_kname);
+    puts_(&o, b);
+    put(&o, ls, (size_t)(ob + 1 - ls));
+    puts_(&o, "\n\t.reg .b64 %__qh<8>;\n\t.reg .b32 %__qu<2>;\n\t.reg .pred %__qp<2>;\n"
+              "\tmov.u64 %__qh0, %clock64;\n\tmov.u64 %__qh1, 0;\n\tmov.u64 %__qh2, 0;\n");
+    for (p = ob + 1; p < ce;) {
+        if (p == m0)
+            puts_(&o, "\tsetp.eq.u64 %__qp0, %__qh1, 0;\n\t@%__qp0 mov.u64 %__qh1, %clock64;\n");
+        if (p[0] == '/' && p[1] == '/') {
+            q = p;
+            while (q < ce && *q != '\n')
+                q++;
+            put(&o, p, (size_t)(q - p));
+            p = q;
+            continue;
+        }
+        if (!isid(p[-1]) && p[-1] != '.' && p[-1] != '%' && p[-1] != '$') {
+            size_t w = !strncmp(p, "ret", 3) && !isid(p[3]) ? 3 : !strncmp(p, "exit", 4) && !isid(p[4]) ? 4 : 0;
+            if (w) {
+                q = p + w;
+                if (!strncmp(q, ".uni", 4))
+                    q += 4;
+                while (*q == ' ' || *q == '\t')
+                    q++;
+                if (*q == ';') {
+                    puts_(&o, "bra $__mcuda_ph_end;");
+                    p = q + 1;
+                    continue;
+                }
+            }
+        }
+        put(&o, p, 1);
+        p++;
+        if (p == m1)
+            puts_(&o, "\n\tmov.u64 %__qh2, %clock64;\n");
+    }
+    puts_(&o, "$__mcuda_ph_end:\n\tmov.u64 %__qh3, %clock64;\n\tsetp.eq.u64 %__qp0, %__qh1, 0;\n"
+              "\t@%__qp0 mov.u64 %__qh1, %__qh3;\n\t@%__qp0 mov.u64 %__qh2, %__qh3;\n"
+              "\tmov.u32 %__qu0, %laneid;\n\tsetp.ne.u32 %__qp1, %__qu0, 0;\n\t@%__qp1 bra $__mcuda_ph_ret;\n");
+    sprintf(b, "\tld.global.u64 %%__qh4, [__mcuda_pt_%.300s];\n\tsetp.eq.u64 %%__qp0, %%__qh4, 0;\n\t@%%__qp0 bra $__mcuda_ph_ret;\n", pt_kname);
+    puts_(&o, b);
+    puts_(&o, "\tsub.u64 %__qh5, %__qh1, %__qh0;\n\tred.global.add.u64 [%__qh4], %__qh5;\n"
+              "\tsub.u64 %__qh5, %__qh2, %__qh1;\n\tred.global.add.u64 [%__qh4+8], %__qh5;\n"
+              "\tsub.u64 %__qh5, %__qh3, %__qh2;\n\tred.global.add.u64 [%__qh4+16], %__qh5;\n"
+              "\tmov.u64 %__qh5, 1;\n\tred.global.add.u64 [%__qh4+24], %__qh5;\n$__mcuda_ph_ret:\n\tret;\n");
     puts_(&o, ce);
     return o.p;
 }
@@ -4210,6 +4305,7 @@ typedef struct PRec {
     int regs, sstat, nb;
     double occ;
     double cta_ns, span_ns, thrfrac; /* MCUDA_PROF=cta: the blocks' times and the kernels' spans summed, threads a block / a processor's */
+    double ph[4];                    /* MCUDA_PROF=phase: cycles before the first mark, to the last, after it (warps summed), and warps */
     struct PRec *next;
 } PRec;
 #define PR_HASH 1024
@@ -4285,6 +4381,18 @@ static void prof_print(void)
             fprintf(o, "mcuda-prof\t%s\t%lu\t%s\t%s\t%ux%ux%u\t%ux%ux%u\t%d\t%d\t%u\t%.3f\t%s\t-\t%s\n", r->kernel,
                     r->launches, ms, mn, r->grid[0], r->grid[1], r->grid[2], r->block[0], r->block[1], r->block[2],
                     r->regs, r->sstat, r->dyn, r->occ, oa, getenv("MCUDA_SASS") ? getenv("MCUDA_SASS") : "-");
+        }
+    }
+    if (pt_on() == 2) {
+        const char *mk = getenv("MCUDA_PROF_MARK");
+        fprintf(o, "#mcuda-phase v1\tkernel\tlaunches\twarps\tpre_cyc\tmark_cyc\tpost_cyc\tmark\tsass   (mean cycles a warp)\n");
+        for (k = 0; k < PR_HASH; k++) {
+            PRec *r;
+            for (r = pr_tab[k]; r; r = r->next)
+                if (r->ph[3] > 0)
+                    fprintf(o, "mcuda-phase\t%s\t%lu\t%.0f\t%.0f\t%.0f\t%.0f\t%s\t%s\n", r->kernel, r->launches, r->ph[3],
+                            r->ph[0] / r->ph[3], r->ph[1] / r->ph[3], r->ph[2] / r->ph[3], mk && *mk ? mk : "mma.",
+                            getenv("MCUDA_SASS") ? getenv("MCUDA_SASS") : "-");
         }
     }
     if (o != stderr)
@@ -4385,14 +4493,25 @@ static int prof_launch(CUhandle fh, CUhandle module, const char *kernel, const u
         nb = PT_MAX;
     if (e0 && pt_on()) { /* (one launch at a time: the table is the device's) */
         pthread_mutex_lock(&pt_mu);
-        cta = pt_ready(module, kernel) && !hw.MemsetD8Async(pt_buf[hw_cur()], 0, nb * 16, stream);
+        cta = pt_ready(module, kernel) && !hw.MemsetD8Async(pt_buf[hw_cur()], 0, nb * 16 > 32 ? nb * 16 : 32, stream);
         if (!cta)
             pthread_mutex_unlock(&pt_mu);
     }
     if (e0)
         hw.EventRecordWithFlags(e0, stream, 0);
     r = hw.LaunchKernel(fh, grid[0], grid[1], grid[2], block[0], block[1], block[2], dyn, stream, args, 0);
-    if (cta) {
+    if (cta && pt_on() == 2) {
+        unsigned long long ph[4] = {0, 0, 0, 0};
+        int ok = !r && !hw.StreamSynchronize(stream) && !hw.MemcpyDtoH(ph, pt_buf[hw_cur()], sizeof ph);
+        pthread_mutex_unlock(&pt_mu);
+        if (ok) {
+            int k;
+            hw_lock();
+            for (k = 0; k < 4; k++)
+                rec->ph[k] += (double)ph[k];
+            hw_unlock();
+        }
+    } else if (cta) {
         unsigned long long lo = ~0ULL, hi = 0;
         double sum = 0;
         unsigned long k;

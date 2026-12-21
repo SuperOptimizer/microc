@@ -1284,6 +1284,8 @@ static int cc_main(const char *argv0, int argc, char **argv)
             libc = home_path(argv0, "host/lib/libc.a");
             hosted = 1;
         }
+        else if (strcmp(a, "-fno-omit-frame-pointer") == 0 || strcmp(a, "-fomit-frame-pointer") == 0)
+            opt_keep_fp = a[2] == 'n';
         else if (strcmp(a, "-mgeneral-regs-only") == 0)
             opt_no_fp = 1;
         else if (strcmp(a, "-fmcc-skip-asm") == 0)

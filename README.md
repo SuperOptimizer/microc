@@ -989,7 +989,10 @@ element), so the loader delivers about half the samples a second.
 `--target=x86_64-linux-gnu` (a compiler that runs on x86-64 Linux targets it by default): `src/x64.c` selects
 from the same IR into the same machine IR and register allocator as arm64, with its own encoder (loads folded
 into operands, read-modify-write instructions, short branches); `src/x64_asm.h` is an AT&T-syntax assembler
-(integer, SSE2 and system instructions) for `.s` files, top-level and inline assembly. Arguments follow the
+(integer, SSE2 and system instructions, a kernel's among them, and 16- and 32-bit code by `.code16`, `.code32`) for
+`.s` files, top-level and inline assembly. For kernels: `-mgeneral-regs-only` keeps every vector register untouched
+and refuses floating point, `-fno-omit-frame-pointer` gives each function an rbp frame, `mcc elf ld -T script` places
+the image and keeps its debug information (`-S` drops it); micros boots from such a build. Arguments follow the
 System V classification, `va_list` included, so objects interoperate with gcc's. The Linux libc is the same
 source with its own start-up, system calls and thread-local layout.
 

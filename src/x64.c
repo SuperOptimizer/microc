@@ -4003,6 +4003,7 @@ static int has_frame;
    __builtin_frame_address (rsp moves, or rbp is asked for), nor around inline assembly. MCC_NOFPO: always rbp. */
 static int fpo;
 static int opt_nofpo = -1;
+int opt_keep_fp; /* -fno-omit-frame-pointer: every function sets up rbp, so that a stack can be walked at any instruction */
 /* A slot aligned above 16 (an __m256 local, _Alignas(64)): the prologue aligns rsp to realign (push rbp / mov rbp, rsp /
    sub rsp, frame_size / and rsp, -realign) and the spills and slots are addressed from rsp, frame_size below an aligned
    top that is at or below rbp; the saved registers and the incoming arguments stay at rbp. 0: no realignment. Not with
@@ -6382,6 +6383,8 @@ static void encode(MIns *i)
             ea_local(&ea, base + 8 * (i64)n);
             store_reg(arg_gr[n], &ea);
         }
+        if (opt_no_fp)
+            return; /* (-mgeneral-regs-only: nobody passes any, and they are not ours to read) */
         op_rr(O_B8R | O_B8M | 0x84, 0, RAX, RAX); /* test al, al: were any xmm registers used? */
         jf(0x70 | CC_E);
         for (n = 0; n < 8; n++) {
@@ -6551,6 +6554,15 @@ static void asm_emit(MIns *i)
             buf_put(&b, tmp, strlen(tmp));
         }
     }
+    for (k = 0; k < st->nops; k++)
+        if (st->ops[k].out && st->ops[k].text) { /* "=@cc": setcc, and the whole register */
+            char set[64];
+            asm_regname(tmp, regs[k], 1);
+            sprintf(set, "\n\tset%.8s %s\n\tmovzbl %s, ", st->ops[k].text, tmp, tmp);
+            asm_regname(tmp, regs[k], 4);
+            buf_put(&b, set, strlen(set));
+            buf_put(&b, tmp, strlen(tmp));
+        }
     if (opt_asm_text) {
         /* -S: the text is what was asked for */
         buf_put(opt_asm_text, b.p, b.len);
@@ -8555,8 +8567,11 @@ void x64_gen(Func *fn, Obj *o)
     vex3 = opt_avx && !getenv("MCC_NOVEX3");
     prepare();
     select_all();
+    for (k = 0; opt_no_fp && k < mf.nvreg; k++)
+        if (mf.vclass[k] & 1)
+            die("%s: this function needs floating or vector registers, and -mgeneral-regs-only was given", intern_str(obj->syms[f->sym].name));
     if (opt_nofpo < 0)
-        opt_nofpo = getenv("MCC_NOFPO") != 0 || (opt_san & SAN_ADDRESS) != 0; /* (ASan: its backtraces follow rbp) */
+        opt_nofpo = opt_keep_fp || getenv("MCC_NOFPO") != 0 || (opt_san & SAN_ADDRESS) != 0; /* (ASan: its backtraces follow rbp) */
     fpo = !opt_nofpo && opt_level >= 1 && !uses_fp && !uses_alloca;
     for (k = 0; k < mf.n && fpo; k++)
         if (mf.ins[k].op == X_ASM || mf.ins[k].op == X_FRAMEADDR || mf.ins[k].op == X_ALLOCA)
@@ -8716,7 +8731,7 @@ void x64_gen(Func *fn, Obj *o)
         off = (u32)align_up(off + s->size, al);
         s->off = -(i32)off;
     }
-    has_frame = off || outargs || has_calls || uses_args || uses_fp || uses_alloca;
+    has_frame = off || outargs || has_calls || uses_args || uses_fp || uses_alloca || opt_keep_fp;
     frame_size = (u32)align_up(off + outargs, realign ? realign : 16);
 
     text = &o->sec[arm64_text_sec];

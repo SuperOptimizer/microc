@@ -1552,7 +1552,7 @@ struct LCmd {
     LExpr *e;
     LExpr *addr, *align; /* L_OUT */
     LCmd *sub;
-    int discard, has_symbols, nphdrs;
+    int discard, has_symbols, nphdrs, debug;
     const char *phdrs[4];
     Out *out;
     LPat *pats; /* L_IN */
@@ -2441,6 +2441,8 @@ static u32 out_rank(Out *o)
     return !(o->flags & 2) ? 4 : o->flags & 4 ? 0 : !(o->flags & 1) ? 1 : o->type != 8 ? 2 : 3;
 }
 
+static int ld_no_debug; /* -S, -s, --strip-debug */
+
 /* Gives every input section its place: the first pattern in the script that matches wins. */
 static void script_assign(Sec **all, u32 nall)
 {
@@ -2516,6 +2518,23 @@ static void script_assign(Sec **all, u32 nall)
         }
         cmd_take(o->sub, s, o);
     }
+    /* debug information the script says nothing about: kept, after the image, each kind at address 0 */
+    for (k = 0; k < nall && !ld_no_debug; k++) {
+        Sec *s = all[k];
+        LCmd **tail = &script;
+        if (s->taken || (s->flags & 2) || s->type != 1 || !s->size || strncmp(s->name, ".debug_", 7) != 0)
+            continue;
+        while (*tail && !((*tail)->debug && strcmp((*tail)->name, s->name) == 0))
+            tail = &(*tail)->next;
+        if (!*tail) {
+            *tail = o = lcmd(L_OUT);
+            o->name = s->name;
+            o->debug = 1;
+            o->out = new_out(s->name);
+            o->sub = lcmd(L_IN);
+        }
+        cmd_take((*tail)->sub, s, *tail);
+    }
 }
 
 static void script_layout(void)
@@ -2526,12 +2545,14 @@ static void script_layout(void)
     ldot_sec = 0;
     for (c = script; c; c = c->next) {
         Out *o;
-        u64 al, start;
+        u64 al, start, dot = ldot;
         if (c->kind == L_ASSIGN)
             lassign_run(c);
         if (c->kind != L_OUT || c->discard)
             continue;
         o = c->out;
+        if (c->debug)
+            ldot = 0;
         if (c->addr)
             ldot = leval(c->addr).v;
         al = o->align;
@@ -2562,6 +2583,8 @@ static void script_layout(void)
             lchanged = 1;
         o->size = ldot - start;
         ldot_sec = 0;
+        if (c->debug)
+            ldot = dot;
     }
     for (c = script_after; c; c = c->next)
         if (c->kind == L_ASSIGN)
@@ -4366,7 +4389,7 @@ int elf_ld_main(int argc, char **argv)
     int i, whole = 0, relocatable_out = 0, ninputs = 0, version = 0, nlibdirs = 0;
     static const char *const ignored[] = {
         "-EL", "--no-undefined", "-X", "-n", "-N", "--start-group", "--end-group", "-(", "-)", "-nostdlib",
-        "--strip-debug", "-S", "-s", "--gc-sections", "--no-gc-sections", "--fatal-warnings",
+        "--gc-sections", "--no-gc-sections", "--fatal-warnings",
         "--warn-common", "--sort-common", "-d", "--discard-locals", "--discard-none",
         "--no-warn-mismatch", 0};
     static const char *const ignored_prefix[] = {"-m", "--build-id", "--hash-style", "--sort-section", "-O", "-Map=",
@@ -4388,6 +4411,8 @@ int elf_ld_main(int argc, char **argv)
             out = argv[++i];
         else if (strcmp(a, "-T") == 0 && i + 1 < argc)
             script_path = argv[++i];
+        else if (strcmp(a, "-S") == 0 || strcmp(a, "-s") == 0 || strcmp(a, "--strip-debug") == 0)
+            ld_no_debug = 1;
         else if (strncmp(a, "--script=", 9) == 0)
             script_path = a + 9;
         else if (strcmp(a, "-r") == 0 || strcmp(a, "--relocatable") == 0)

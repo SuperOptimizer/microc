@@ -403,6 +403,7 @@ static void patch_rel(u8 *at, int kind, i64 d)
 }
 
 static int x64_settle(Fix *fx, Val v, u8 *at);
+static int x_bits;
 
 /* Settles one fixup if that can be done yet; at the end, everything must be. */
 static int settle(Fix *fx, int final)
@@ -425,7 +426,7 @@ static int settle(Fix *fx, int final)
     a = v.add ? &go->syms[v.add - 1] : 0;
     s = v.sub ? &go->syms[v.sub - 1] : 0;
     if (!a && !s) {
-        if (fx->kind > FX_D8)
+        if (fx->kind > FX_D8 && fx->kind != FX_X32 && fx->kind != FX_X32S) /* (a difference of labels further on is a number too) */
             err("the target is a number, not a label", 0);
         for (k = 0; k < size; k++)
             at[k] = (u8)((u64)v.k >> (8 * k));
@@ -2353,7 +2354,7 @@ static void directive(const char *d)
     for (k = 0; sized[k]; k++)
         if (strcmp(d, sized[k]) == 0) {
             do
-                data(sizes[k], expr());
+                data(opt_arch == ARCH_X64 && strcmp(d, ".word") == 0 ? 1 : sizes[k], expr()); /* (a word is two bytes there) */
             while (accept_ch(','));
             return;
         }
@@ -2492,6 +2493,8 @@ static void directive(const char *d)
         pool();
     } else if (strcmp(d, ".err") == 0 || strcmp(d, ".error") == 0) {
         err(".error", p);
+    } else if (opt_arch == ARCH_X64 && (strcmp(d, ".code16") == 0 || strcmp(d, ".code32") == 0 || strcmp(d, ".code64") == 0)) {
+        x_bits = d[5] == '1' ? 16 : d[5] == '3' ? 32 : 64;
     } else if (strncmp(d, ".cfi_", 5) == 0) {
         p += strlen(p);
     } else {
@@ -2601,6 +2604,7 @@ void gas_begin(Obj *o)
     nfixes = naliases = nlits = 0;
     dot_sym = 0;
     macro_serial = 0;
+    x_bits = 64;
     while (macros) {
         Macro *m = macros;
         u32 k;

@@ -95,6 +95,7 @@ test-x64: x64
 	@SUITE=thr sh tests/x64.sh build/stage$(STAGE)
 	@SUITE=x64c sh tests/x64.sh build/stage$(STAGE)
 	@sh tests/x64as.sh build/stage$(STAGE)
+	@sh tests/x64kern.sh build/stage$(STAGE)
 	@sh tests/x64abi.sh build/stage$(STAGE)
 # Dynamic linking for x86-64 Linux (on an x86-64 Linux machine): our linker, libc.so and loader (tests/dyn.sh)
 test-dyn: x64

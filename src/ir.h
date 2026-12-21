@@ -382,6 +382,7 @@ void inline_save(Func *f);
 int inline_calls(Func *f);
 extern int opt_inline_mode;
 extern int opt_novec;
+extern int opt_keep_fp; /* x64.c: -fno-omit-frame-pointer */
 extern int opt_no_fp; /* -mgeneral-regs-only: no floating point registers, not even to save them */
 void func_stash(Func *f, int mode);
 int func_stashed(u32 sym);

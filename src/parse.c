@@ -433,7 +433,7 @@ static void fetch(Token *t)
             /* [[attributes]]: those written gnu::name become __attribute__((name)), the standard ones are dropped */
             pp_next(&pushback);
             if (pushback.kind == T_LBRACK) {
-                int depth = 2, gnu = 0, any = 0, start = 1, raw = 0, ours = 0;
+                int depth = 2, paren = 0, gnu = 0, any = 0, start = 1, raw = 0, ours = 0;
                 u32 loc = t->loc;
                 Token x;
                 attrq_n = attrq_i = 0;
@@ -468,7 +468,8 @@ static void fetch(Token *t)
                         any = 1;
                         continue;
                     }
-                    if (depth == 2 && t->kind == T_COMMA) {
+                    paren += (t->kind == T_LPAREN) - (t->kind == T_RPAREN);
+                    if (depth == 2 && !paren && t->kind == T_COMMA) { /* (not one between an attribute's arguments) */
                         start = 1;
                         gnu = 0;
                         continue;
@@ -13645,6 +13646,12 @@ static int x64_asm_constraint(const char *cs, AsmOp *o)
 {
     const char *q;
     int kind = 'i';
+    if ((q = strstr(cs, "@cc")) != 0) { /* "=@ccnz": the condition, 0 or 1, as the template leaves the flags */
+        char *t = (char *)xmalloc(strlen(q + 3) + 1);
+        strcpy(t, q + 3);
+        o->text = t;
+        return 'r';
+    }
     for (q = cs; *q; q++) {
         const char *one = strchr("acdb..SD", *q);
         if (*q >= '0' && *q <= '9') {

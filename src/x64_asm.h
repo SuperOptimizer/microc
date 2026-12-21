@@ -1,7 +1,7 @@
 /* x86-64 instructions in AT&T syntax. This is a part of gas.c, which includes it: it uses the
    expression parser, the operand splitter and the fixup list of the assembler. */
 
-enum { XO_NONE, XO_REG, XO_XMM, XO_SEG, XO_IMM, XO_MEM };
+enum { XO_NONE, XO_REG, XO_XMM, XO_SEG, XO_IMM, XO_MEM, XO_CR, XO_DR };
 enum { XR_NONE, XR_PLT, XR_TPOFF, XR_GOTPCREL, XR_GOTTPOFF, XR_TLSGD, XR_TLSLD, XR_DTPOFF };
 
 typedef struct XOp {
@@ -20,6 +20,7 @@ static int xnops;
 static u8 xb[32];
 static int xn, x_need_rex, x_no_rex;
 static XFix xfx[3];
+static int x_bits = 64; /* .code64, .code32, .code16: the processor's mode, which says what an instruction with no prefix means */
 static int nxfx;
 
 static int x64_settle(Fix *fx, Val v, u8 *at)
@@ -107,6 +108,19 @@ static size_t x_reg(const char *s, XOp *o)
         o->size = 16;
         return n;
     }
+    if ((b[0] == 'c' || b[0] == 'd') && b[1] == 'r' && b[2] >= '0' && b[2] <= '9') { /* control and debug registers */
+        k = b[2] - '0';
+        if (b[3] >= '0' && b[3] <= '9' && !b[4])
+            k = k * 10 + b[3] - '0';
+        else if (b[3])
+            return 0;
+        if (k > (b[0] == 'c' ? 15 : 7))
+            return 0;
+        o->kind = (u8)(b[0] == 'c' ? XO_CR : XO_DR);
+        o->reg = (u8)k;
+        o->size = 8;
+        return n;
+    }
     if (b[0] == 'r' && b[1] >= '0' && b[1] <= '9') {
         k = b[1] - '0';
         j = 2;
@@ -162,7 +176,9 @@ static char *x_memreg(char *s, u8 *r, XOp *o)
     XOp t;
     size_t n = 0;
     if (*s != '%' || (n = x_reg(s + 1, &t)) == 0 || t.kind != XO_REG || (t.size != 8 && t.size != 4))
-        err("expected a 64-bit register at", s);
+        err(x_bits == 64 ? "expected a 64-bit register at" : "expected a 32-bit register at", s);
+    if (x_bits != 64 && (t.size != 4 || t.reg > 7))
+        err("expected a 32-bit register at", s);
     if (t.size == 4)
         o->a32 = 1; /* a 32-bit address */
     *r = t.reg;
@@ -189,6 +205,8 @@ static void x_operand(char *s, XOp *o)
             err("syntax error at", p);
         return;
     }
+    if (strcmp(s, "(%dx)") == 0) /* a port, as some write it */
+        s = (char *)"%dx";
     if (*s == '%') {
         n = x_reg(s + 1, o);
         if (!n)
@@ -324,6 +342,12 @@ static void x_modrm(int reg, const XOp *rm)
              rm->rel == XR_TLSGD ? FX_XTLSGD : rm->rel == XR_TLSLD ? FX_XTLSLD : FX_XPC32);
         return;
     }
+    if (!rm->hasbase && !rm->hasindex && x_bits != 64) {
+        /* an address alone: of 16 bits in 16-bit code */
+        xbyte((u32)(reg | (x_bits == 16 ? 6 : 5)));
+        xval(rm->v, x_bits == 16 ? 2 : 4, FX_X32);
+        return;
+    }
     if (!rm->hasbase) {
         xbyte((u32)(reg | 4));
         xbyte((u32)(rm->hasindex ? (rm->scale << 6) | ((rm->index & 7) << 3) | 5 : 0x25));
@@ -344,16 +368,31 @@ static void x_modrm(int reg, const XOp *rm)
         xval(rm->v, 4, kind);
 }
 
+/* the prefix that makes the operands 16 bits wide, or in 16-bit code 32 */
+static void x_opsize(int size)
+{
+    if (size == 8 && x_bits != 64)
+        err("64-bit operands need 64-bit code", 0);
+    if (size == (x_bits == 16 ? 4 : 2))
+        xbyte(0x66);
+}
+
+static void x_rex(u32 rex)
+{
+    if (x_bits != 64)
+        err("this register needs 64-bit code", 0);
+    xbyte(0x40 | rex);
+}
+
 /* pfx: a mandatory prefix or 0; size: 2 and 8 select the operand size; opc: one to three bytes */
 static void x_enc(int pfx, int size, u32 opc, int reg, const XOp *rm)
 {
     int rex = 0;
     if (rm->kind == XO_MEM && rm->seg)
         xbyte(rm->seg);
-    if (rm->kind == XO_MEM && rm->a32)
+    if (rm->kind == XO_MEM && rm->a32 && x_bits != 32)
         xbyte(0x67);
-    if (size == 2)
-        xbyte(0x66);
+    x_opsize(size);
     if (pfx)
         xbyte((u32)pfx);
     if (size == 8)
@@ -371,7 +410,7 @@ static void x_enc(int pfx, int size, u32 opc, int reg, const XOp *rm)
     if (rex || x_need_rex) {
         if (x_no_rex)
             err("%ah, %bh, %ch and %dh cannot be used in this instruction", 0);
-        xbyte((u32)(0x40 | rex));
+        x_rex((u32)rex);
     }
     if (opc > 0xffff)
         xbyte(opc >> 16);
@@ -385,10 +424,9 @@ static void x_enc(int pfx, int size, u32 opc, int reg, const XOp *rm)
 static void x_plusr(int size, u32 opc, int reg)
 {
     int rex = (size == 8 ? 8 : 0) | (reg & 8 ? 1 : 0);
-    if (size == 2)
-        xbyte(0x66);
+    x_opsize(size);
     if (rex || x_need_rex)
-        xbyte((u32)(0x40 | rex));
+        x_rex((u32)rex);
     if (opc > 0xff)
         xbyte(opc >> 8);
     xbyte((opc & 0xff) + (u32)(reg & 7));
@@ -484,14 +522,28 @@ static int x_simple(const char *m)
         { "emms", 0x0f77 }, { "xgetbv", 0x0f01d0 }, { "rdmsr", 0x0f32 }, { "wrmsr", 0x0f30 },
         { "iretq", 0x48cf }, { "swapgs", 0x0f01f8 }, { "sysretq", 0x480f07 }, { "sysretl", 0x0f07 },
         { "fninit", 0xdbe3 }, { "fwait", 0x9b }, { "wait", 0x9b }, { "clts", 0x0f06 }, { "wbinvd", 0x0f09 },
-        { "vzeroupper", 0xc5f877 }, { "xlat", 0xd7 }, { "rdpmc", 0x0f33 }, { 0, 0 }
+        { "vzeroupper", 0xc5f877 }, { "xlat", 0xd7 }, { "rdpmc", 0x0f33 },
+        { "lretq", 0x48cb }, { "lretl", 0xcb }, { "lret", 0xcb }, { "iretl", 0xcf }, { "iret", 0xcf }, { "int1", 0xf1 },
+        { "xsetbv", 0x0f01d1 }, { "stac", 0x0f01cb }, { "clac", 0x0f01ca }, { "invd", 0x0f08 }, { "monitor", 0x0f01c8 },
+        { "mwait", 0x0f01c9 }, { "wbnoinvd", 0xf30f09 }, { 0, 0 }
     };
+    static const char *const longs[] = { "cwtl", "cltd", "cdq", "movsl", "stosl", "lodsl", "cmpsl", "scasl", "lretl", "iretl", 0 };
     int k, sh;
     for (k = 0; t[k].name; k++)
         if (strcmp(t[k].name, m) == 0) {
+            u32 code = t[k].code;
+            if (x_bits != 64 && (code >> 8 == 0x48 || code >> 16 == 0x48 || strcmp(m, "swapgs") == 0))
+                err("this instruction needs 64-bit code:", m);
+            if (x_bits == 16) {
+                if (code >> 8 == 0x66)
+                    code &= 0xff;
+                for (sh = 0; longs[sh]; sh++)
+                    if (strcmp(longs[sh], m) == 0)
+                        xbyte(0x66);
+            }
             for (sh = 24; sh >= 0; sh -= 8)
-                if ((t[k].code >> sh) || !sh)
-                    xbyte((t[k].code >> sh) & 0xff);
+                if ((code >> sh) || !sh)
+                    xbyte((code >> sh) & 0xff);
             return 1;
         }
     return 0;
@@ -654,7 +706,8 @@ static int x_sse(const char *m)
 /* ---- integer instructions ---- */
 
 enum { C_ALU, C_MOV, C_MOVABS, C_TEST, C_LEA, C_XCHG, C_UN, C_INCDEC, C_SHIFT, C_IMUL, C_PUSH, C_POP, C_CALL, C_JMP,
-       C_MOVZ, C_MOVS, C_BT, C_RM2, C_BSWAP, C_XADD, C_SHXD, C_INT, C_RET, C_NOP, C_CX16, C_SYSM };
+       C_MOVZ, C_MOVS, C_BT, C_RM2, C_BSWAP, C_XADD, C_SHXD, C_INT, C_RET, C_NOP, C_CX16,
+       C_SYSM, C_IO, C_FAR, C_SEL, C_XSAVE, C_FSGS, C_RAND };
 
 typedef struct XInsn {
     const char *name;
@@ -681,6 +734,15 @@ static const XInsn x_int_tab[] = {
     { "shld", C_SHXD, 0xa4 }, { "shrd", C_SHXD, 0xac }, { "int", C_INT, 0 }, { "ret", C_RET, 0 }, { "nop", C_NOP, 0 },
     { "cmpxchg16b", C_CX16, 8 }, { "cmpxchg8b", C_CX16, 0 },
     { "lgdt", C_SYSM, 2 }, { "lidt", C_SYSM, 3 }, { "sgdt", C_SYSM, 0 }, { "sidt", C_SYSM, 1 }, { "invlpg", C_SYSM, 7 },
+    { "in", C_IO, 0xe4 }, { "out", C_IO, 0xe6 }, { "ljmp", C_FAR, 5 }, { "lcall", C_FAR, 3 },
+    { "sldt", C_SEL, 0 }, { "str", C_SEL, 1 }, { "lldt", C_SEL, 2 }, { "ltr", C_SEL, 3 },
+    /* memory: the digit; 0x10 in the group 0f c7, else 0f ae; 0x20 with 66; 0x40 with REX.W */
+    { "fxsave64", C_XSAVE, 0x40 }, { "fxrstor64", C_XSAVE, 0x41 }, { "xsave", C_XSAVE, 4 }, { "xsave64", C_XSAVE, 0x44 },
+    { "xrstor", C_XSAVE, 5 }, { "xrstor64", C_XSAVE, 0x45 }, { "xsaveopt", C_XSAVE, 6 }, { "xsaveopt64", C_XSAVE, 0x46 },
+    { "xsavec", C_XSAVE, 0x14 }, { "xsavec64", C_XSAVE, 0x54 }, { "xsaves", C_XSAVE, 0x15 }, { "xsaves64", C_XSAVE, 0x55 },
+    { "xrstors", C_XSAVE, 0x13 }, { "xrstors64", C_XSAVE, 0x53 }, { "clflushopt", C_XSAVE, 0x27 }, { "clwb", C_XSAVE, 0x26 },
+    { "rdfsbase", C_FSGS, 0 }, { "rdgsbase", C_FSGS, 1 }, { "wrfsbase", C_FSGS, 2 }, { "wrgsbase", C_FSGS, 3 },
+    { "rdrand", C_RAND, 6 }, { "rdseed", C_RAND, 7 },
     { 0, 0, 0 }
 };
 
@@ -703,6 +765,8 @@ static void x_jump(const XOp *o, int cc)
     }
     if (x_isconst(o))
         err("the target is a number, not a label", 0);
+    if (x_bits == 16)
+        xbyte(0x66); /* the displacement is of 32 bits here too */
     if (cc < 0) {
         xbyte(0xe9);
     } else {
@@ -710,6 +774,12 @@ static void x_jump(const XOp *o, int cc)
         xbyte((u32)(0x80 | cc));
     }
     xval(v, 4, FX_XPLT32);
+}
+
+/* the size of a general register that fills this mode's */
+static int x_bits_long(void)
+{
+    return x_bits == 64 ? 8 : 4;
 }
 
 static int x_int(const char *m, int sfx)
@@ -747,9 +817,8 @@ static int x_int(const char *m, int sfx)
             x_want(x_isrm(b));
             if (b->kind == XO_REG && b->reg == 0 && (size == 1 || !x_fits8(a))) {
                 /* the short forms for al, ax, eax, rax */
-                if (size == 2)
-                    xbyte(0x66);
-                else if (size == 8)
+                x_opsize(size);
+                if (size == 8)
                     xbyte(0x48);
                 xbyte((u32)(x * 8 + 4 + (size != 1)));
                 x_imm(a, size);
@@ -779,8 +848,18 @@ static int x_int(const char *m, int sfx)
                 x_enc(0, 0, 0x8e, b->reg, a);
             } else {
                 x_want(x_isrm(b));
-                x_enc(0, b->kind == XO_REG && b->size != 4 ? b->size : 0, 0x8c, a->reg, b);
+                x_enc(0, b->kind == XO_REG ? b->size : 0, 0x8c, a->reg, b);
             }
+            break;
+        }
+        if (a->kind == XO_CR || a->kind == XO_DR) {
+            x_want(b->kind == XO_REG && b->size == x_bits_long());
+            x_enc(0, 0, a->kind == XO_CR ? 0x0f20 : 0x0f21, a->reg, b);
+            break;
+        }
+        if (b->kind == XO_CR || b->kind == XO_DR) {
+            x_want(a->kind == XO_REG && a->size == x_bits_long());
+            x_enc(0, 0, b->kind == XO_CR ? 0x0f22 : 0x0f23, b->reg, a);
             break;
         }
         size = x_size(sfx);
@@ -813,9 +892,8 @@ static int x_int(const char *m, int sfx)
         x_want(xnops == 2);
         size = x_size(sfx);
         if (a->kind == XO_IMM && b->kind == XO_REG && b->reg == 0) {
-            if (size == 2)
-                xbyte(0x66);
-            else if (size == 8)
+            x_opsize(size);
+            if (size == 8)
                 xbyte(0x48);
             xbyte(size == 1 ? 0xa8 : 0xa9);
             x_imm(a, size);
@@ -906,9 +984,13 @@ static int x_int(const char *m, int sfx)
     case C_PUSH:
         x_want(xnops == 1);
         if (a->kind == XO_REG) {
-            x_want(a->size == 8 || a->size == 2);
-            x_plusr(a->size == 2 ? 2 : 0, 0x50, a->reg);
+            x_want(a->size == x_bits_long() || a->size == 2);
+            x_plusr(a->size == 8 ? 0 : a->size, 0x50, a->reg);
         } else if (a->kind == XO_IMM) {
+            if (x_bits == 16)
+                x_opsize(sfx);
+            if (x_bits == 16 && sfx != 4)
+                err("push of a constant in 16-bit code: pushl", 0);
             if (x_fits8(a)) {
                 xbyte(0x6a);
                 xval(a->v, 1, 0);
@@ -924,8 +1006,8 @@ static int x_int(const char *m, int sfx)
     case C_POP:
         x_want(xnops == 1);
         if (a->kind == XO_REG) {
-            x_want(a->size == 8 || a->size == 2);
-            x_plusr(a->size == 2 ? 2 : 0, 0x58, a->reg);
+            x_want(a->size == x_bits_long() || a->size == 2);
+            x_plusr(a->size == 8 ? 0 : a->size, 0x58, a->reg);
         } else {
             x_want(x_ismem(a));
             x_enc(0, 0, 0x8f, 0, a);
@@ -938,12 +1020,14 @@ static int x_int(const char *m, int sfx)
             if (e->cls == C_JMP) {
                 x_jump(a, -1);
             } else {
+                if (x_bits == 16)
+                    xbyte(0x66);
                 xbyte(0xe8);
                 xval(a->v, 4, FX_XPLT32);
             }
         } else {
-            x_want(a->star && x_isrm(a) && (a->kind == XO_MEM || a->size == 8));
-            x_enc(0, 0, 0xff, e->cls == C_CALL ? 2 : 4, a);
+            x_want(a->star && x_isrm(a) && (a->kind == XO_MEM || a->size == x_bits_long()));
+            x_enc(0, x_bits == 16 ? 4 : 0, 0xff, e->cls == C_CALL ? 2 : 4, a);
         }
         break;
     case C_MOVZ:
@@ -1015,9 +1099,60 @@ static int x_int(const char *m, int sfx)
         x_want(xnops == 1 && x_ismem(a));
         x_enc(0, x, 0x0fc7, 1, a);
         break;
+    case C_IO: {
+        /* inb %dx, %al; inb $port, %al; outb %al, %dx; the register may be left out with a suffix */
+        XOp *acc = x == 0xe4 ? b : a, *port = x == 0xe4 ? a : b;
+        if (xnops == 1) {
+            x_want(sfx);
+            port = a;
+            size = sfx;
+        } else {
+            x_want(xnops == 2 && acc->kind == XO_REG && acc->reg == 0 && !acc->hi && (!sfx || sfx == acc->size));
+            size = acc->size;
+        }
+        x_want(size != 8);
+        x_opsize(size);
+        if (port->kind == XO_IMM) {
+            xbyte((u32)(x + (size != 1)));
+            xval(port->v, 1, 0);
+        } else {
+            x_want(port->kind == XO_REG && port->size == 2 && port->reg == 2);
+            xbyte((u32)(x + 8 + (size != 1)));
+        }
+        break;
+    }
+    case C_FAR:
+        if (xnops == 2) { /* ljmp $selector, $offset */
+            x_want(x_bits != 64 && a->kind == XO_IMM && b->kind == XO_IMM);
+            size = sfx ? sfx : x_bits / 8;
+            x_opsize(size);
+            xbyte(x == 5 ? 0xea : 0x9a);
+            xval(b->v, size, FX_X32);
+            xval(a->v, 2, 0);
+        } else {
+            x_want(xnops == 1 && a->star && x_ismem(a));
+            x_enc(0, sfx ? sfx : x_bits == 16 ? 2 : 4, 0xff, x, a);
+        }
+        break;
+    case C_SEL:
+        x_want(xnops == 1 && x_isrm(a));
+        x_enc(0, x < 2 && a->kind == XO_REG && a->size != 8 ? a->size : 0, 0x0f00, x, a);
+        break;
+    case C_XSAVE:
+        x_want(xnops == 1 && x_ismem(a));
+        x_enc(x & 0x20 ? 0x66 : 0, x & 0x40 ? 8 : 0, x & 0x10 ? 0x0fc7 : 0x0fae, x & 7, a);
+        break;
+    case C_FSGS:
+        x_want(xnops == 1 && a->kind == XO_REG && a->size >= 4);
+        x_enc(0xf3, a->size, 0x0fae, x, a);
+        break;
+    case C_RAND:
+        x_want(xnops == 1 && a->kind == XO_REG && a->size >= 2);
+        x_enc(0, a->size, 0x0fc7, x, a);
+        break;
     default:
         x_want(xnops == 1 && x_ismem(a));
-        x_enc(0, 0, 0x0f01, x, a);
+        x_enc(0, x_bits == 16 ? sfx : 0, 0x0f01, x, a);
         break;
     }
     return 1;

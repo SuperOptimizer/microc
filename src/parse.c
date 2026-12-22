@@ -10342,6 +10342,8 @@ static i64 const_int_expr(void)
     F->cur = saved;
     if (!type_is_int(e.ty) || !ir_is_const(F, e.v, &v))
         error_at(loc, "integer constant expression required");
+    if (type_ir(e.ty) == IT_I32) /* the value, whatever the IR keeps above it: 0x80000000 is not negative */
+        v = type_is_unsigned(e.ty) ? (u64)(u32)v : (u64)(i64)(i32)(u32)v;
     return (i64)v;
 }
 

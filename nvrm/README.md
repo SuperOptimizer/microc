@@ -15,12 +15,15 @@ by [microc](https://github.com/SuperOptimizer/microc)'s `mcc`, and it reads cubi
 | `smi.c` | `mcuda-smi`: GPUs, memory, utilisation, pstate and processes, like nvidia-smi |
 | `ioctlspy.c` | LD_PRELOAD logger of every `/dev/nvidia*` ioctl, the reference trace of libcuda |
 | `cubench.c` | the same measurements on libcuda (dlopen'ed), for comparison |
+| `gsp.h`, `gsp.c`, `gsp_mem.c`, `gsp_chan.c`, `gsp_vfio.c`, `gsp_abi.h`, `ranges.h` | a card without NVIDIA's kernel driver: its firmware started and spoken to through VFIO, its memory and page tables, and queues for kernels and copies (GeForce RTX 50; not yet run on a real one, `docs/nvrm.md`) |
+| `own.h`, `own.c` | `nvrm.h` on such a card: what `nvrm.c` asks for instead of the kernel's driver |
+| `gsptool.c` | `nvgsp [CARD [FIRMWARE-DIR]]`: starts that firmware, says what card it is, makes page tables, copies and runs a first kernel (`gsp_vadd.h`), stops it |
 | `t/` | the smoke test's kernels |
 | `docs/nvrm.md` | design, measurements, status |
 
 Build and test:
 
-    make MCC=/path/to/mcc SASS=/path/to/sassy     # build/: libnvrm.a nvrmtool mcuda-smi ioctlspy.so cubench
+    make MCC=/path/to/mcc SASS=/path/to/sassy     # build/: libnvrm.a nvrmtool mcuda-smi ioctlspy.so cubench nvgsp
     make test                                     # CPU-side tests, no GPU
     make gpu-test GPU=0                           # smoke test on a GPU
     make hooks                                    # pre-commit check of site details
@@ -30,5 +33,9 @@ names) go in `.precommit.local`. git ignores both files.
 
 Environment: `NVRM_VARAND=0` gives the fixed GPU address layout, for debugging. `NVRM_TIMESLICE_US` sets the
 channel group's timeslice (default 2048; 0 keeps RM's default). `MCUDA_NVRM_SYNC=1` waits for each launch.
+
+Where there is no NVIDIA driver but VFIO has a card, nvrm starts the card itself (`NVRM_GSP=0`: never; `NVRM_GSP=1`: also beside a driver).
+`NVRM_FW` is the directory with the card's firmware for that and for `nvgsp` (default `/lib/firmware/nvidia`);
+`sh scripts/firmware.sh DIR` downloads it (64 MB, NVIDIA's licence).
 
 License: MIT.

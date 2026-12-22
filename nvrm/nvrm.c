@@ -12,6 +12,7 @@
    (SEM_EXECUTE with WFI) in host memory the CPU polls. */
 #define _GNU_SOURCE
 #include "nvrm.h"
+#include "own.h"
 /* the cubin reader is sassy's (github.com/SuperOptimizer/sassy: cubin.h / cubin.c). Vendored in microc at
    nvrm/ beside sass/, the relative path finds it; a standalone build sets NVRM_CUBIN_H (Makefile: SASS=) */
 #ifndef NVRM_CUBIN_H
@@ -207,6 +208,7 @@ struct lane {
 
 struct prof_rec;
 struct nvrm_dev {
+    struct own *own;      /* the card was started by us, not by the kernel's driver (own.h); 0: by that */
     int started;          /* nvrm_start's done (nvrm_open leaves it to the first use that needs a channel: NVRM_LAZY=0, at once) */
     u8 *pts;              /* NVRM_PROF: the launches' timestamps (16 bytes each: payload, GPU ns), in host memory */
     u64 ptsva, plast;     /* (their GPU address; the last record's semaphore value) */
@@ -539,6 +541,10 @@ static u64 va_take(struct nvrm_dev *d, u64 size, u64 align, int region)
    -p): said with a refusal of device memory, so the one that filled the card is named */
 static void gpu_holders(struct nvrm_dev *d, char *out, size_t cap)
 {
+    if (d->own) { /* (one process a card) */
+        snprintf(out, cap, "%d", (int)getpid());
+        return;
+    }
     static struct { u32 idType, id, count; u32 pid[950]; } pp;
     static struct {
         u32 n;
@@ -632,8 +638,23 @@ static u64 alloc_page(size_t size, int kind)
     return vp && size >= (64u << 10) ? 64u << 10 : 4096;
 }
 
+static struct own_mem *own_last; /* (what alloc_h made: to nvrm_alloc) */
+static void *alloc_own(struct nvrm_dev *d, size_t size, int kind, u64 *va)
+{
+    static const int kinds[] = {GSP_VRAM, GSP_VRAM_SEEN, GSP_HOST};
+    char w[256];
+    u64 sz = gsp_mem_size(size), v = fixed_va && kind == NVRM_HOST ? fixed_va : /* (aligned for large pages) */
+             va_take(d, sz, sz >= 2u << 20 ? 2u << 20 : 64u << 10, va_code ? VA_CODE : kind != NVRM_VRAM ? VA_LOW : VA_HIGH);
+    *va = 0;
+    if (!(own_last = own_alloc(d->own, kinds[kind], size, v, w)))
+        return fail("%s", w), (void *)0;
+    *va = v;
+    return kind == NVRM_VRAM ? 0 : (void *)(size_t)v;
+}
 static void *alloc_h(struct nvrm_dev *d, size_t size, int kind, u64 *va, u32 *h, u32 mapflags)
 {
+    if (d->own)
+        return *h = 0, alloc_own(d, size, kind, va);
     u64 page = alloc_page(size, kind);
     u64 sz = (size + page - 1) & ~(page - 1), v;
     void *cpu = 0;
@@ -906,6 +927,7 @@ struct alloc {
     int kind; /* NVRM_*, or 3: host memory registered (the caller's) */
     struct nvrm_dev *d;
     u32 *ph;  /* (host memory in pieces: their handles) */
+    struct own_mem *own; /* (a card of our own's: own.h) */
     int nph;
 };
 static struct alloc *allocs;
@@ -919,7 +941,7 @@ static void track(struct nvrm_dev *d, u64 va, u64 size, u32 h, int kind)
     }
     allocs[nallocs].va = va, allocs[nallocs].size = size, allocs[nallocs].h = h, allocs[nallocs].kind = kind;
     allocs[nallocs].d = d;
-    allocs[nallocs].ph = 0, allocs[nallocs].nph = 0;
+    allocs[nallocs].ph = 0, allocs[nallocs].nph = 0, allocs[nallocs].own = 0;
     nallocs++;
 }
 
@@ -988,6 +1010,8 @@ void *nvrm_alloc(struct nvrm_dev *d, size_t size, int kind, nvrm_u64 *va)
     if (*va) {
         u64 page = alloc_page(size, kind);
         track(d, *va, (size + page - 1) & ~(page - 1), h, kind);
+        if (d->own)
+            allocs[nallocs - 1].own = own_last;
         if (npiece > 0) { /* (made of pieces: host memory over 4 GB, or device memory one object of which was refused) */
             allocs[nallocs - 1].ph = malloc(npiece * sizeof *piece_h);
             memcpy(allocs[nallocs - 1].ph, piece_h, npiece * sizeof *piece_h);
@@ -1033,6 +1057,13 @@ int nvrm_free(struct nvrm_dev *d, nvrm_u64 va)
     NVOS00 o;
     if (i < 0 || allocs[i].va != va)
         return fail("free of 0x%llx: not an allocation", va);
+    if (d->own) {
+        char w[256];
+        if (own_free(d->own, allocs[i].own, w))
+            return fail("free of 0x%llx: %s", va, w);
+        allocs[i] = allocs[--nallocs];
+        return 0;
+    }
     memset(f, 0, sizeof f);
     f[0] = va;
     if (client.major < 590)
@@ -1064,6 +1095,15 @@ int nvrm_host_register(struct nvrm_dev *d, void *p, size_t size)
     static u32 next_h = 0xce000000;
     u64 a = (u64)(size_t)p & ~4095ull, e = ((u64)(size_t)p + size + 4095) & ~4095ull;
     NVOS02_FD m;
+    if (d->own) {
+        char w[256];
+        struct own_mem *o = own_lend(d->own, (void *)(size_t)a, e - a, w);
+        if (!o)
+            return fail("host register 0x%llx: %s", a, w);
+        track(d, a, e - a, 0, 3);
+        allocs[nallocs - 1].own = o;
+        return 0;
+    }
     memset(&m, 0, sizeof m);
     m.p.hRoot = d->root;
     m.p.hObjectParent = d->device;
@@ -1109,6 +1149,8 @@ int nvrm_host_unregister(struct nvrm_dev *d, void *p)
             break;
     if (i < 0 || allocs[i].kind != 3)
         return fail("not registered");
+    if (d->own)
+        return nvrm_free(d, allocs[i].va);
     for (j = 0; j < nallocs; j++)
         there |= j != i && allocs[j].va == allocs[i].va;
     if (there) { /* (the others keep the range: this GPU leaves it) */
@@ -1169,7 +1211,10 @@ static void ring_doorbell(struct nvrm_dev *d, struct chan *c)
     if (rb)
         (void)*c->gpput;  /* (and landed: a read through the same BAR waits for them) */
     __sync_synchronize();
-    d->mmio[0x90 / 4] = c->token;
+    if (d->own)
+        own_bell(d->own, c->token);
+    else
+        d->mmio[0x90 / 4] = c->token;
 }
 
 #define kick(d, c) kick_l(d, c, __LINE__)
@@ -1332,6 +1377,20 @@ static int chan_new_in(struct nvrm_dev *d, struct chan *c, u32 gpfifo_h, u64 gpf
     return 0;
 }
 
+/* the same on a card of our own: what: GSP_KERNELS, GSP_COPIES, GSP_COPY0 + n. c->h: the engine, for own_stopped */
+static int chan_own(struct nvrm_dev *d, struct chan *c, int what)
+{
+    struct gsp_ring r;
+    char w[256];
+    u32 h;
+    if (own_ring(d->own, what, &r, w))
+        return fail("%s", w);
+    c->h = r.engine, c->token = r.token, c->ring = r.ring, c->gpput = r.put, c->gpget = r.put - 1;
+    if (!(c->pb = alloc_h(d, PB_SIZE + 4096, NVRM_HOST, &c->pbva, &h, 0)) || !(c->sem = alloc_h(d, 4096, NVRM_HOST, &c->semva, &h, 0)))
+        return -1;
+    return 0;
+}
+
 static int query_gr(struct nvrm_dev *d)
 {
     struct { u32 index, data; } info[5] = {{0xc, 0}, {0x14, 0}, {0x17, 0}, {0x20, 0}, {0xd, 0}};
@@ -1375,6 +1434,8 @@ static int query_gr(struct nvrm_dev *d)
 int nvrm_mem_info(struct nvrm_dev *d, nvrm_u64 *total, nvrm_u64 *free_)
 {
     struct { u32 n; u32 l[2 * 128]; } fb;
+    if (d->own)
+        return own_left(d->own, total, free_), *total ? 0 : -1;
     memset(&fb, 0, sizeof fb);
     fb.n = 2;
     fb.l[0] = 0x9;  /* HEAP_SIZE (KiB): the usable part, as libcuda counts the total (TOTAL_RAM_SIZE, 0x8, has the reserved too) */
@@ -1391,6 +1452,8 @@ int nvrm_pstate(struct nvrm_dev *d)
 {
     u32 ps = 0;
     int i;
+    if (d->own)
+        return own_pstate(d->own);
     if (rm_control(d, d->subdevice, 0x20802068 /* PERF_GET_CURRENT_PSTATE */, &ps, sizeof ps))
         return -1;
     for (i = 0; i < 16; i++)
@@ -1510,12 +1573,15 @@ void nvrm_forget(void)
        allocators go on, the parent's mappings are still here) */
     memset(&client, 0, sizeof client);
     nallocs = 0;
+    own_forget();
 }
 
 int nvrm_count(void)
 {
     static nv_card_info cards[64];
     char node[32];
+    if (own_wanted())
+        return own_count();
     int fd = open("/dev/nvidiactl", O_RDWR | O_CLOEXEC), i, n = 0;
     if (fd < 0)
         return 0;
@@ -1560,6 +1626,13 @@ int nvrm_driver_ok(char *why, int n)
     char b[512] = "";
     int major = 0, minor = 0, k;
     const char *any = getenv("NVRM_ANY_DRIVER");
+    if (own_wanted()) {
+        if (own_count() > 0)
+            return 1;
+        if (why && n > 0)
+            snprintf(why, n, "NVRM_GSP: vfio has no NVIDIA GPU");
+        return 0;
+    }
     FILE *f = fopen("/sys/module/nvidia/version", "r");
     if (f) {
         if (fgets(b, sizeof b, f))
@@ -1590,6 +1663,27 @@ int nvrm_driver_ok(char *why, int n)
 
 /* GPU ordinal identified: its client, device and subdevice, classes, the GR's shape, name and UUID, but no address space
    or channels (nvrm_start's): what the device's attributes and memory need, at a few RM calls. 0 or -1 (why). */
+static int ident_own(struct nvrm_dev *d, int ordinal)
+{
+    struct own_card c;
+    char w[256];
+    if (!(d->own = own_open(ordinal, w)))
+        return fail("GPU %d without the kernel's driver: %s", ordinal, w);
+    own_card(d->own, &c);
+    d->fd_ctl = d->fd_uvm = d->fd_uvm2 = d->fd_dev = d->minor = -1;
+    d->compute_class = GSP_COMPUTE_B, d->gpfifo_class = GSP_GPFIFO_B, d->dma_class = GSP_COPY_B, d->qmdver = 5;
+    d->sm_version = c.shape.sm_version, d->gpcs = c.shape.gpcs, d->tpc_per_gpc = c.shape.tpc_per_gpc, d->sm_per_tpc = c.shape.sm_per_tpc;
+    d->warps_per_sm = c.shape.warps_per_sm, d->sms = c.shape.sms;
+    d->pci_domain = c.domain, d->pci_bus = c.bus, d->pci_slot = c.dev, d->buswidth = c.bus_width, d->l2 = c.l2;
+    d->bar1 = c.seen ? c.seen : 1;
+    memcpy(d->uuid.uuid, c.uuid, 16);
+    snprintf(d->name, sizeof d->name, "%s", c.name), snprintf(d->drv, sizeof d->drv, "%s", c.version);
+    snprintf(d->desc, sizeof d->desc,
+             "%s, sm_version 0x%x, %u GPCs x %u TPCs x %u SMs, %u warps/SM; compute 0x%x, gpfifo 0x%x, copy 0x%x; its firmware %s, started by nvrm",
+             c.chip, d->sm_version, d->gpcs, d->tpc_per_gpc, d->sm_per_tpc, d->warps_per_sm, d->compute_class, d->gpfifo_class, d->dma_class, d->drv);
+    return 0;
+}
+
 int nvrm_ident(int ordinal, struct nvrm_dev **out, char *why)
 {
     static nv_card_info cards[64];
@@ -1601,6 +1695,12 @@ int nvrm_ident(int ordinal, struct nvrm_dev **out, char *why)
     if (!d)
         return fail("out of memory");
     d->L = d->ln, d->nln = 1;
+    if (own_wanted()) {
+        if (ident_own(d, ordinal))
+            return free(d), -1;
+        *out = d;
+        return 0;
+    }
     if (client.refs) { /* (one client, one UVM address space for the process: every GPU's objects in it) */
         d->fd_ctl = client.fd_ctl, d->fd_uvm = client.fd_uvm, d->fd_uvm2 = client.fd_uvm2, d->root = client.root;
         snprintf(d->drv, sizeof d->drv, "%s", client.drv);
@@ -1749,6 +1849,14 @@ int nvrm_start(struct nvrm_dev *d, char *why)
         return 0;
     d->started = 1; /* (before its own allocations, which would start it again) */
     why_buf = why;
+    if (d->own) {
+        char w[256];
+        if (chan_own(d, &d->L->c, GSP_KERNELS) || chan_own(d, &d->dc, GSP_COPIES))
+            return -1;
+        if (own_run(d->own, w))
+            return fail("%s", w);
+        goto lmem;
+    }
     {
         NV_VASPACE_ALLOC vp;
         UVM_REGISTER_GPU_PARAMS rg;
@@ -1823,6 +1931,7 @@ int nvrm_start(struct nvrm_dev *d, char *why)
                 fprintf(stderr, "mcuda: nvrm: the timeslice of %llu us refused (%s)\n", (unsigned long long)us, why_buf ? why_buf : "");
         }
     }
+lmem:
     /* local memory (the stack): 0x400 bytes a thread for every warp the GPU holds */
     {
         u64 slm = 0x400;
@@ -1840,7 +1949,9 @@ int nvrm_start(struct nvrm_dev *d, char *why)
                 wait_ms = getenv("NVRM_OOM_WAIT_MS") ? atol(getenv("NVRM_OOM_WAIT_MS")) : 15000;
             alloc_quiet = 1;
             while (!nvrm_alloc(d, d->lmem_size, NVRM_VRAM, &d->lmem_va) && !d->lmem_va) {
-                if (waited == 0) {
+                if (d->own)
+                    wait_ms = 0; /* (nobody else is there who could give some back) */
+                if (waited == 0 && wait_ms) {
                     char who[700];
                     gpu_holders(d, who, sizeof who);
                     fprintf(stderr, "mcuda: nvrm: the device is full (its processes, pid and memory: %s); waiting up to %ld ms for its memory\n",
@@ -1937,7 +2048,7 @@ int nvrm_set_lane(struct nvrm_dev *d, int i)
         struct lane *l = &d->ln[d->nln];
         u32 cs = d->ctxshare, hn;
         volatile u32 *nt;
-        if (!(getenv("NVRM_LANESC") && !atoi(getenv("NVRM_LANESC")))) { /* (a subcontext of its own: channels of one
+        if (!d->own && !(getenv("NVRM_LANESC") && !atoi(getenv("NVRM_LANESC")))) { /* (a subcontext of its own: channels of one
                                      subcontext run one at a time; NVRM_LANESC=0, measuring: the device's) */
             NV_CTXSHARE_ALLOC cp;
             memset(&cp, 0, sizeof cp);
@@ -1946,7 +2057,9 @@ int nvrm_set_lane(struct nvrm_dev *d, int i)
             if (!(cs = rm_alloc(d, d->group, FERMI_CONTEXT_SHARE_A, &cp, sizeof cp)))
                 cs = d->ctxshare;
         }
-        if (d->nln == 1 + (int)(0x1c0000 / 0x10000) ||
+        hn = 0, nt = 0;
+        if (d->own ? chan_own(d, &l->c, GSP_KERNELS) :
+            d->nln == 1 + (int)(0x1c0000 / 0x10000) ||
             chan_new_in(d, &l->c, d->hfifo, d->fifova, d->fifocpu, 0x40000 + 0x10000ull * (u64)(d->nln - 1),
                         (hn = note_new(d, &nt)) ? hn : d->hnote,
                         d->compute_class, d->group, cs, 0)) {
@@ -1989,6 +2102,15 @@ int nvrm_open(int ordinal, struct nvrm_dev **out, char *why)
 
 void nvrm_close(struct nvrm_dev *d)
 {
+    if (d->own) {
+        int i, n = 0;
+        own_close(d->own); /* (and all of its memory) */
+        for (i = 0; i < nallocs; i++)
+            if (allocs[i].d != d)
+                allocs[n++] = allocs[i];
+        nallocs = n, d->own = 0, d->started = 0;
+        return;
+    }
     /* (the client's objects go with the fds: when the last device is closed) */
     close(d->fd_dev);
     if (--client.refs == 0) {
@@ -2241,7 +2363,7 @@ struct nvrm_kernel *nvrm_module_kernel(struct nvrm_module *m, const char *name, 
         if (wait_ms < 0)
             wait_ms = getenv("NVRM_OOM_WAIT_MS") ? atol(getenv("NVRM_OOM_WAIT_MS")) : 15000;
         alloc_quiet = 1;
-        while (lmem_grow(m->d, k->slm + 0x240) && waited < wait_ms)
+        while (lmem_grow(m->d, k->slm + 0x240) && waited < (m->d->own ? 0 : wait_ms))
             usleep(200000), waited += 200;
         alloc_quiet = 0;
         if (k->slm + 0x240 > m->d->lmem_slm)
@@ -3130,8 +3252,31 @@ int nvrm_sync(struct nvrm_dev *d)
 }
 
 /* the channels' error notifier: what RM writes when one of them faults (NvNotification: time, info32, info16, status) */
+static int faulted_own(struct nvrm_dev *d)
+{
+    struct gsp_rc r;
+    char w[256], wb[32];
+    const char *who = "copy";
+    if (d->fault)
+        return 1;
+    if (!own_stopped(d->own, &r, w))
+        return 0;
+    d->fault = 1;
+    if (!r.type)
+        return fail("%s", w), 1;
+    for (int i = 0; i < d->nln; i++)
+        if (r.engine == d->ln[i].c.h && r.channel == (d->ln[i].c.token & 0xffff))
+            snprintf(wb, sizeof wb, "lane %d", i), who = wb;
+    for (int k = 0; k < 2; k++)
+        if (d->ac[k].h && r.engine == d->ac[k].h && r.channel == (d->ac[k].token & 0xffff))
+            snprintf(wb, sizeof wb, "async copy %d", k), who = wb;
+    fail("the GPU stopped the channel (%s): %s", who, w);
+    return 1;
+}
 static int faulted(struct nvrm_dev *d)
 {
+    if (d->own)
+        return faulted_own(d);
     volatile u32 *n = d->note;
     const char *who = "compute (lane 0) or copy";
     char wb[32];
@@ -3297,7 +3442,7 @@ static int ac_make(struct nvrm_dev *d)
     else
         for (n = 0; n < 10; n++)
             want[nw++] = n;
-    if (getenv("NVRM_VERBOSE"))
+    if (getenv("NVRM_VERBOSE") && !d->own)
         for (n = 0; n < 10; n++) {
             struct { u32 type; u8 caps[2]; u8 pad[2]; } cp;
             struct { u32 type, mask; } pm;
@@ -3326,6 +3471,16 @@ static int ac_make(struct nvrm_dev *d)
         int mi, ok = 0, mode = 0;
         const char *am = getenv("NVRM_ACMODE");
         g = 0;
+        if (d->own) {
+            ok = !chan_own(d, &d->ac[k], GSP_COPY0 + want[n]);
+            why_buf = wb;
+            if (ok)
+                goto made;
+            if (getenv("NVRM_VERBOSE"))
+                fprintf(stderr, "nvrm: COPY%d: %s\n", want[n], mine);
+            memset(&d->ac[k], 0, sizeof d->ac[k]);
+            continue;
+        }
         for (mi = 0; mi < 8 && !ok; mi++) {
             u32 cs = 0, hn;
             volatile u32 *nt;
@@ -3384,6 +3539,7 @@ static int ac_make(struct nvrm_dev *d)
             continue;
         }
         why_buf = wb;
+made:
         mth(&d->ac[k], SUBC_COPY, NVC6C0_SET_OBJECT, 1);
         pb_put(&d->ac[k], d->dma_class);
         d->ac[k].value++;

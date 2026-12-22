@@ -184,6 +184,104 @@ nwc already replays each step as a CUDA graph (`src/jit.c`, `graphs_on()`), so i
   does, with zero-padded oversize parameter blocks. An unknown driver is refused, naming the version: no guessing.
   Each version gets its own `ioctlspy` trace of libcuda running the vadd program, as the reference.
 
+## Without the kernel driver
+
+Since NVIDIA's Turing the resource manager (what the RM API talks to) runs on a processor of the card's own, the GSP, as
+firmware that NVIDIA publishes. The kernel driver starts it and passes messages on. `gsp.c` does both from a
+program, with the card given to it by VFIO: on Linux (`vfio-pci`), and on micros, which has no NVIDIA driver.
+GB20x only (GeForce RTX 50), the only cards we have to try.
+
+| step | state |
+|---|---|
+| 1. start the firmware, exchange messages, stop it | written and tested against a card that is made up (`tests/fakecard.c`); **not yet run on a real one** |
+| 2. memory: page tables, VRAM and GPU addresses | the same: written and tested against the made-up card |
+| 3. channels: compute and copy, the vector-add smoke test | the same (the made-up card knows only the one kernel) |
+| 4. on a real card | to do |
+| 5. the same API as `nvrm.h`, so that mcuda runs on it | the same: `nvrm.h`, and CUDA programs with mcuda, on the made-up card |
+| 6. real work: nwc, mega | to do |
+| 7. more than one process a card | to do |
+
+What happens at a start: the card's own boot is waited for (a reset, if somebody's firmware is still in it); the firmware
+(64 MB) with its page lists, two message queues and the first messages are laid out in memory; the FSP, the card's
+security processor, is told where, and checks and starts NVIDIA's signed first program (the FMC), which sets the card's
+protected memory up and starts the resource manager; that sends some registers to be written and says that it is done.
+From then on objects and controls are messages, with the same classes and structures as through the kernel driver.
+
+**Memory** (`gsp_mem.c`). Nobody else keeps account of the card's memory or of its addresses, so this does. What is free
+at first is what the firmware does not say it keeps. The page tables are those of a GB20x: 57 bits in six levels, with
+pages of 512 MB, 2 MB, 64 KB and 4 KB, of which the largest that fits is taken. They are in the card's memory, near its start,
+where the CPU reaches them through BAR1 even if that is only 256 MB. A buffer is in the card's memory (in pieces, when it is
+fragmented), in the part of it that the CPU sees, or in the computer's. The card remembers translations, so after every
+change it is told to forget them, and that is waited for before memory or a table is used for something else. The firmware
+is told of the tables in two ways: an address space that it manages itself gets ours above its own 512 MB at 4 GB
+(`gsp_mem_share`), and one that is ours alone gets all (`gsp_mem_attach`).
+
+**Channels** (`gsp_chan.c`). `gsp_open` makes the card ready for work: two queues, one for kernels (`gsp_launch`) and one for
+copies (`gsp_copy`), whose work is done in the order in which it was given, whichever queue it went to; `gsp_wait` waits. The
+firmware makes the channels but no memory for them, so each ring, USERD, instance block and the buffers for the graphics
+engine's state are ours. First comes the "golden image", the state that every context starts from: a channel of the firmware's
+own address space gets a compute object, the firmware makes the image, and the channel goes again. Seven of the nine
+buffers it was told of are shared by all later contexts and stay; the main one and the patch one are each context's own.
+Then an address space of ours, a group with one context, and in it the two channels. Work is an entry in a ring, a new end of
+the ring in USERD, and the doorbell; each piece ends with a number written to the computer's memory, which is what is
+waited for. We give the firmware no place for notes about errors, so it tells us of each by message: a channel that
+was stopped (nothing mapped at an address, a bad instruction) is said by the next wait, with the address, and is the end of
+the queues, not of the firmware. A launch here is the smallest that does something: 448 bytes of stack a thread, no constants of the program's own. The
+full one is `nvrm.c`'s.
+
+**`nvrm.h` on it** (`own.c`). `nvrm.c` stays what it is: modules, launches, lanes, graphs, all that is commands in a ring. Only
+where it asks the kernel's driver for something, it asks `own.c` if we started the card: what card it is, memory, channels, the doorbell, errors.
+It starts the card itself if there is no `/dev/nvidiactl` and VFIO has a card of NVIDIA's; `NVRM_GSP=1` and `NVRM_GSP=0` say so or forbid it.
+The firmware is in the directory `NVRM_FW`, or `/lib/firmware/nvidia`; a program needs nothing else, and does not see a difference but these:
+- One process has the card, and starts it. Its firmware ends with the process: at `nvrm_close`, or at `exit`. If the process is killed, VFIO takes the card from it
+  (it reaches no memory any more, and is reset), and the next one resets it if it has to.
+- An address is the same for the CPU and the card, as with the kernel's driver. The computer's memory is lent to the card where it is; it has to be locked
+  (`ulimit -l`). It does not go to the child of a fork. Memory of the program's own (`nvrm_host_register`) does, so there a program that forks and then writes
+  to it may, without an I/O MMU, write to another page than the card reads.
+- The card's memory that the CPU sees (`NVRM_VRAM_MAPPED`) is as much as BAR1 is large, less what the page tables and rings take; what does not fit is in the computer's.
+  BAR1 is mapped with writes combined where the system lets us (`resource1_wc`), else one write at a time.
+- The lanes of nvrm are channels of one group, each with a context of its own; copies beside them have copy engines that take no turns with the kernels.
+- When memory is short nobody is waited for: there is nobody else.
+- After an error the card's channels are gone, as with the kernel's driver; `nvrm_close` and a new `nvrm_open` start it again.
+
+**Versions.** 570.144 (linux-firmware) and 570.190 (what tinygrad uses). They differ in one structure and one size (the
+table in `gsp.c`); another version is refused.
+
+**Trying it.** The card and its sound function have to be `vfio-pci`'s, and no process may use them. Then, as root:
+
+    sh scripts/firmware.sh fw && build/nvgsp 0000:01:00.0 fw
+
+It should name the card, its memory and its engines, map memory of three kinds, copy 8 MB, add a million numbers
+with a kernel (`t/vadd.cu`, its code in `gsp_vadd.h`), and say "stopped in order". Without an I/O MMU the bootloader and
+the like have to be in one piece of memory: `sysctl vm.nr_hugepages=8` on Linux.
+
+**How it is checked.**
+- `make test`: `tests/t_gsp.c` against the made-up card, which follows every address that it is given and complains of
+  what a card would trip over; slow answers, scattered memory, messages of all sizes, 25 ways for the card to fail and
+  12 for the firmware's files. For the memory (`tests/t_gsp_mem.c`) it walks the page tables as a card would, and remembers
+  each entry that it saw until it is told to forget: thousands of buffers are looked at before, while and after they
+  are there. What the card was told is compared line by line with what tinygrad's own code told the
+  same made-up card (`tests/gsp_tinygrad.txt`). The differences are listed, with reasons, in `t_gsp.c`: we
+  do as NVIDIA's driver does there, and the card is kept from memory at the end. The page tables for the same mappings are
+  the same, entry by entry; tinygrad has no 64 KB pages, those are checked against NVIDIA's headers and the made-up card only.
+- For the channels (`tests/t_gsp_chan.c`, `tests/fakechan.h`) the made-up card checks what it is asked for: the order, the sizes,
+  that each buffer is where it is said to be and is mapped. Then it does the work as a card does, all through the page
+  tables: ring, commands, copies, semaphores and launches, of which it knows the one kernel, by its code. Thousands of
+  dependent steps go through both queues, more than any of the rings holds; six errors stop them; and
+  the memory may end anywhere on the way. What the firmware was told until the golden image is there is compared with tinygrad's own code (`tests/gsp_golden.txt`).
+- `tests/gsp_check.sh`: every structure's size and fields, and the page tables' entries, against NVIDIA's headers (open-gpu-kernel-modules at both
+  versions), the comparisons with tinygrad again, with NVIDIA's firmware too, and `gsp_vadd.h` against
+  what `nvrmtool` makes. It needs those sources.
+- `tests/t_own.c`: `nvrm.h`'s functions on the made-up card (`tests/fakevfio.c` puts it in the place of `gsp_vfio.c`; linked before mcuda's library, it runs CUDA programs, too, as far
+  as their kernels are the two that it knows): memory of all kinds, 9000 launches, 8 lanes and 2 copy engines that wait for each other,
+  a graph, errors on each channel, two cards, programs that end, that fork, that use it from several threads.
+- `tests/t_vfio.c`: `gsp_vfio.c` with QEMU's teaching device, which does DMA, and
+  with devices that have memory behind a BAR; memory lent and taken back, parts of the BAR seen elsewhere: under Linux with and without an I/O MMU, and
+  under micros.
+
+What only a real card can show: that the FSP accepts it, that the firmware makes a golden image from what we tell it, that its engines find their way through the page tables and run the kernel, that a VFIO reset is enough after a program that died, and the
+times.
+
 ## 4. Plan: making it mcuda's back end (sm_80/86/89/120)
 
 mcuda's hardware back end calls libcuda through one table (`cuda/hw/hw.h` `HW_DRIVER`: 77 functions, plus 3 by

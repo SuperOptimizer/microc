@@ -6,7 +6,8 @@
 # git has no configure step that must run: its Makefile is the configuration, and it is run here, by mcc's make and
 # mbox's sh with nothing but DIR/bin on PATH, in a copy of the tree. No Perl, Python, Tcl, gettext, expat, OpenSSL or
 # Rust: the commands that are C (all the usual ones) and the few that are shell scripts; HTTPS through the libcurl of
-# rootfs/mkulibs.sh (git-remote-http, with its BearSSL), ssh through the image's ssh client; SHA-1 and SHA-256 are git's own.
+# rootfs/mkulibs.sh (git-remote-http, with its BearSSL), ssh through the image's ssh client
+# (without that libcurl, no HTTP); SHA-1 and SHA-256 are git's own.
 set -e
 MCC=$1; D=$2
 VERSION=${GIT_VERSION:-2.56.1}
@@ -17,7 +18,8 @@ Z=$E/git-$VERSION
 case $MCC in /*) ;; *) MCC=$(pwd)/$MCC;; esac
 mkdir -p $D/linux-x64; D=$(cd $D && pwd)
 X=$D/linux-x64/ext
-[ -f $X/lib/libcurl.a ] && [ -f $X/lib/libz.a ] || { echo "mkgit: no libcurl.a and libz.a in $X/lib (ARCH=x86_64 rootfs/mkulibs.sh)" >&2; exit 1; }
+[ -f $X/lib/libz.a ] || { echo "mkgit: no libz.a in $X/lib (ARCH=x86_64 rootfs/mkulibs.sh)" >&2; exit 1; }
+NOCURL=; [ -f $X/lib/libcurl.a ] || { NOCURL=1; echo "mkgit: no libcurl.a in $X/lib: this git will not speak HTTP" >&2; }
 O=$D/linux-x64/obj/git
 PATH=$D/bin; LC_ALL=C; export PATH LC_ALL
 rm -rf $O $D/linux-x64/git
@@ -52,7 +54,7 @@ ZLIB_PATH = $X
 CURL_CFLAGS = -DCURL_STATICLIB -I$X/include
 CURL_LDFLAGS = $X/lib/libcurl.a
 CURL_CONFIG = false
-NO_CURL =
+NO_CURL = $NOCURL
 XEOF
 make SHELL=$D/bin/sh -j${JOBS:-8} all
 make SHELL=$D/bin/sh DESTDIR=$D/linux-x64/git install

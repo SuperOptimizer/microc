@@ -13939,8 +13939,8 @@ static Sym *unroll_var(const Token *t, u32 n, i64 *val)
         else if (depth == 0 && kd == T_ASSIGN && !eq)
             eq = k;
     }
-    if (!eq || t[eq - 1].kind != T_IDENT)
-        return 0;
+    if (!eq || t[eq - 1].kind != T_IDENT || (eq > 1 && (t[eq - 2].kind == T_DOT || t[eq - 2].kind == T_ARROW)))
+        return 0; /* (a field, "p->n = 0", is not the variable n: that one was set to the loop's first value) */
     s = lookup(t[eq - 1].v);
     if (!s || s->kind != SK_VAR || !s->local || s->cv || s->byref || s->real || !type_is_int(s->ty) || type_size(s->ty) > 8)
         return 0;
@@ -13976,8 +13976,8 @@ static Sym *unroll_var_tid(const Token *t, u32 n, i64 *val)
             eq = k;
             break;
         }
-    if (!eq || t[eq - 1].kind != T_IDENT)
-        return 0;
+    if (!eq || t[eq - 1].kind != T_IDENT || (eq > 1 && (t[eq - 2].kind == T_DOT || t[eq - 2].kind == T_ARROW)))
+        return 0; /* (a field, "p->n = 0", is not the variable n: that one was set to the loop's first value) */
     k = eq + 1;
     /* (int) / (unsigned) / (unsigned int) threadIdx.x */
     if (k + 2 < n && t[k].kind == T_LPAREN) {

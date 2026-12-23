@@ -10,8 +10,8 @@
 set -e
 MCC=$1; D=$2
 [ -n "$MCC" ] && [ -d "$D/bin" ] || { echo "usage: rootfs/mkulibs.sh MCC DIR" >&2; exit 2; }
-case $MCC in /*) ;; *) MCC=$PWD/$MCC;; esac
-case $D in /*) ;; *) D=$PWD/$D;; esac
+case $MCC in /*|?:*) ;; *) MCC=$PWD/$MCC;; esac
+case $D in /*|?:*) ;; *) D=$PWD/$D;; esac
 PATH=$D/bin; export PATH
 E=${EXT:-$PWD/build/ext}; P=$PWD/libc/ext
 X=$D/linux/ext; O=$X/obj; I=$X/include; L=$X/lib

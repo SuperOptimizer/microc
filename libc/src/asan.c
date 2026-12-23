@@ -39,7 +39,12 @@ extern void *(*__mcc_asan_realloc)(void *, unsigned long, void *);
 extern void *(*__mcc_asan_memalign)(unsigned long, unsigned long, void *);
 #endif
 
+#ifdef __mcc_windows__
+#define SHADOW_OFF 0x600000000000UL /* (above the library's arena, below the DLLs: lower down lie Windows' own page at 0x7ffe0000,
+                                       stacks and heaps. A forked child has no shadow there) */
+#else
 #define SHADOW_OFF 0x7fff8000UL
+#endif
 #define SH(a) ((signed char *)(((unsigned long)(a) >> 3) + SHADOW_OFF))
 #define ASAN_HEAP_LEFT ((signed char)0xfa)
 #define ASAN_HEAP_RIGHT ((signed char)0xfb)
@@ -168,7 +173,9 @@ static void init(void)
     /* the shadow of the user half of the address space: 16 TB of address space, pages made as they are touched */
     s = mmap((void *)SHADOW_OFF, 0x100000000000UL, 3, 0x02 | 0x20 | 0x4000 | 0x100000, -1, 0);
     if (s != (void *)SHADOW_OFF) {
-        out("==mcc-asan==: cannot map the shadow memory at 0x7fff8000\n");
+        out("==mcc-asan==: cannot map the shadow memory at ");
+        outx(SHADOW_OFF);
+        out("\n");
         _exit(1);
     }
     parse_options();

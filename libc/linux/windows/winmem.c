@@ -51,6 +51,20 @@ static int is_free(char *a, long n)
     return 1;
 }
 
+/* [p, p + n), reserved, gets its memory as it is touched; 0: too many regions, and it is given back */
+static int region_lazy(long p, long n)
+{
+    __lock(&rlock);
+    struct region *r = region_new();
+    if (r) {
+        r->size = n; r->view = r->section = r->off = 0; r->prot = 4; r->shared = 0; r->lazy = 1;
+        __atomic_store_n(&r->base, (char *)p, __ATOMIC_RELEASE);
+    }
+    __unlock(&rlock);
+    if (!r) K(VirtualFree, p, 0, 0x8000);
+    return r != 0;
+}
+
 int __w_lazy_fault(char *a)
 {
     /* (no lock: the thread that faults may hold it. An entry is complete before its base is stored) */
@@ -236,6 +250,10 @@ long __w_mmap(long addr, long n, long prot, long fl, long fd, long off)
         p = addr;
     } else if (noreplace && addr) {
         if (!is_free((char *)addr, n)) return -EEXIST;
+        if (prot && anon && (fl & 0x4000)) { /* (the sanitizer's shadow: 16 TB) */
+            p = K(VirtualAlloc, addr, n, RESERVE, 4);
+            return !p ? -EEXIST : region_lazy(p, n) ? p : -ENOMEM;
+        }
         p = K(VirtualAlloc, addr, n, prot || !anon ? COMMIT | RESERVE : RESERVE, prot || !anon ? 4 : 1);
         if (!p) return -EEXIST;
     } else {
@@ -251,15 +269,7 @@ long __w_mmap(long addr, long n, long prot, long fl, long fd, long off)
         if (!p && commit && anon) { /* MAP_NORESERVE, or more than Windows will promise: committed as it is touched */
             p = reserve(whole, RESERVE, 4);
             if (!p) return -ENOMEM;
-            __lock(&rlock);
-            struct region *r = region_new();
-            if (r) {
-                r->size = whole; r->view = r->section = r->off = 0; r->prot = 4; r->shared = 0; r->lazy = 1;
-                __atomic_store_n(&r->base, (char *)p, __ATOMIC_RELEASE);
-            }
-            __unlock(&rlock);
-            if (!r) { K(VirtualFree, p, 0, 0x8000); return -ENOMEM; }
-            return p;
+            return region_lazy(p, whole) ? p : -ENOMEM;
         }
         if (!p) return -ENOMEM;
     }

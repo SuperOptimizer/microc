@@ -231,11 +231,11 @@ typedef struct CUmemAllocationProp_st {
     CUmemAllocationHandleType requestedHandleTypes;
     CUmemLocation location;
     void *win32HandleMetaData;
-    struct {
-        unsigned int compressionType : 8;
-        unsigned int gpuDirectRDMACapable : 1;
-        unsigned int usage : 16;
-        unsigned int reserved : 7;
+    struct { /* (as the driver has it: 8 bytes, on Linux and on Windows) */
+        unsigned char compressionType;
+        unsigned char gpuDirectRDMACapable;
+        unsigned short usage;
+        unsigned char reserved[4];
     } allocFlags;
 } CUmemAllocationProp;
 

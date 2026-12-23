@@ -142,6 +142,31 @@ static long map_section(long section, long off, long n, long view, U4 pageprot, 
     return p + view;
 }
 
+/* A file, shared, at a, where memory was reserved (PROT_NONE). Windows gives a reservation back whole or not at all and
+   maps only where nothing is reserved: the reservation goes, the file is mapped, and what was left and right of it is
+   reserved again. (Between the two another allocation of ours may come to lie there: then this fails.) */
+static long map_over(char *a, long n, struct ofd *o, long off)
+{
+    struct minfo m;
+    char *lo = 0, *hi = 0;
+    if ((L(a) | off) & 65535) return -EINVAL;
+    if (!K(VirtualQuery, L(a), L(&m), sizeof m)) return -EINVAL;
+    if (m.state == RESERVE && m.type == 0x20000) {
+        for (lo = hi = m.abase; K(VirtualQuery, L(hi), L(&m), sizeof m) && m.abase == lo && m.state != FREE; hi += m.size)
+            if (m.state != RESERVE) return -ENOMEM;
+        if (a + n > hi) return -ENOMEM;
+    } else if (m.state != FREE) return -ENOMEM;
+    const long s = K(CreateFileMappingW, o->h, L(__w_inherit), 4, L((U8)(off + n) >> 32), (off + n) & 0xffffffffL, 0);
+    if (!s) return -EACCES;
+    if (lo) K(VirtualFree, L(lo), 0, 0x8000);
+    const long p = map_section(s, off, n, 0, 4, 1, L(a));
+    const int ok = p == L(a);
+    if (!ok) K(CloseHandle, s);
+    if (lo && lo < a) K(VirtualAlloc, L(lo), ok ? a - lo : hi - lo, RESERVE, 1);
+    if (hi && hi > a + n && ok) K(VirtualAlloc, L(a + n), hi - (a + n), RESERVE, 1);
+    return ok ? p : -ENOMEM;
+}
+
 long __w_mmap(long addr, long n, long prot, long fl, long fd, long off)
 {
     const int anon = (fl & 0x20) != 0, fixed = (fl & 0x10) != 0, noreplace = (fl & 0x100000) != 0;
@@ -178,6 +203,14 @@ long __w_mmap(long addr, long n, long prot, long fl, long fd, long off)
         } else if (o->kind != F_MEM && !(o->kind == F_DEV && o->pos == DEV_ZERO)) { __w_drop(o); return -ENODEV; }
         __w_drop(o);
     }
+    if (fixed && !anon && (fl & 1)) { /* a file over what was reserved for it (cuMemMap on the CPU's run time) */
+        struct ofd *o = __w_fd(fd);
+        if (!o) return -EBADF;
+        p = o->kind == F_FILE ? map_over((char *)addr, n, o, off) : -ENODEV;
+        __w_drop(o);
+        if (p > 0 && prot != 3) __w_mprotect((char *)p, n, prot);
+        return p;
+    }
     if (fixed) {
         struct minfo m;
         long done = 0;
@@ -189,7 +222,11 @@ long __w_mmap(long addr, long n, long prot, long fl, long fd, long off)
             if (k > n - done) k = n - done;
             if (m.state == FREE) p = K(VirtualAlloc, L(a), k, prot || !anon ? COMMIT | RESERVE : RESERVE, prot || !anon ? 4 : 1);
             else {
-                if (m.type == MAPPED) return -EINVAL;
+                if (m.type == MAPPED) { /* whole views go; Windows keeps one of which a part is asked for */
+                    __w_munmap(a, k);
+                    if (K(VirtualQuery, L(a), L(&m), sizeof m) && m.state == FREE) continue;
+                    return -EINVAL;
+                }
                 if (m.state == COMMIT) K(VirtualFree, L(a), k, 0x4000);
                 p = prot || !anon ? K(VirtualAlloc, L(a), k, COMMIT, 4) : 1;
             }

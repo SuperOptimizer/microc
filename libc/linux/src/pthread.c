@@ -163,6 +163,22 @@ void pthread_exit(void *result)
         __syscall(93, 0, 0, 0, 0, 0, 0);
 }
 
+#ifdef __mcc_windows__
+/* A thread that a DLL made and that ran our code (windows/windll.c) ends: what pthread_exit does for one of ours. */
+void __thread_leave(struct __pthread *td)
+{
+    run_destructors(td);
+    __tls_thread_exit();
+    __lock(&__thread_list_lock);
+    td->prev->next = td->next;
+    if (td->next)
+        td->next->prev = td->prev;
+    td->fs = 0;
+    __unlock(&__thread_list_lock);
+    __malloc_thread_exit();
+}
+#endif
+
 static int thread_start(void *p)
 {
     struct __pthread *td = p;

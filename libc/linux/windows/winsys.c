@@ -1441,6 +1441,11 @@ void __w_take_slot(void)
     while ((t = (U4)K0(TlsAlloc)) < 63 && ng < 64) got[ng++] = t;
     if (t != 63) missing(mods[0], "(TLS slot 63 is taken)");
     while (ng) K(TlsFree, got[--ng]);
+
+    /* Windows runs a program without a window in front at the lower clock it calls efficient (measured: integer
+       arithmetic 2.4 s, 1.2 s with this), unless the program says that it is not to: ProcessPowerThrottling, no
+       throttling of the execution speed. */
+    { const U4 speed[3] = {1, 1, 0}; K(SetProcessInformation, -1, 4, L(speed), sizeof speed); }
 }
 
 /* an argument that names a file the way Windows' shells write it: the program looks for slashes */

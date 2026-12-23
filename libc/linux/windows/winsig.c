@@ -154,8 +154,8 @@ static void last_words(void *p)
     if (c) { __atomic_store_n(c, 0, __ATOMIC_SEQ_CST); K(WakeByAddressAll, L(c)); }
     for (;;) K(ExitThread, 0);
 }
-/* the thread ends, off its stack, which goes too if named; then whoever waits for its id is told */
-void __w_thread_end(char *unmap, long n)
+/* a thread is no longer one of ours: also one that a DLL made (windll.c) */
+void __w_thread_leave(void)
 {
     struct wth *t = &__w_me;
     t->insys = 1;
@@ -164,6 +164,12 @@ void __w_thread_end(char *unmap, long n)
     if (t->sigev) K(CloseHandle, t->sigev);
     if (t->timer) K(CloseHandle, t->timer);
     if (t->h) K(CloseHandle, t->h);
+}
+/* the thread ends, off its stack, which goes too if named; then whoever waits for its id is told */
+void __w_thread_end(char *unmap, long n)
+{
+    struct wth *t = &__w_me;
+    __w_thread_leave();
     if (!mine.oldhi) { /* the program's first thread */
         if (t->clear) { __atomic_store_n(t->clear, 0, __ATOMIC_SEQ_CST); K(WakeByAddressAll, L(t->clear)); }
         __win_set_fs(0);

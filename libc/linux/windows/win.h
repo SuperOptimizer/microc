@@ -117,6 +117,7 @@ void *__win_fs(void);
 extern __thread struct wth __w_me;
 #define ME() (__win_fs() ? &__w_me : (struct wth *)0)
 void __w_thread_enter(long h);
+void __w_thread_leave(void);
 [[noreturn]] void __w_thread_end(char *unmap, long n);
 int __w_sig(void);          /* a signal waits for this thread: the call it is in ends with EINTR */
 long __w_sigev(void);       /* an event set when one comes */

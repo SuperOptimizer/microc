@@ -126,6 +126,10 @@ static int open_driver(void)
             if (dflt && !nvrm_driver_ok(nw, sizeof nw))
                 drv = "libcuda"; /* (not asked for: quietly) */
         }
+#ifdef __mcc_windows__
+        /* (NVIDIA's Linux kernel driver, nvrm's, is not there on Windows: nvcuda.dll, and our own code for the kernels all the same) */
+        setenv("MCUDA_SASS", "own", 0);
+#endif
         if (drv && !strcmp(drv, "nvrm") && !nvrm_driver_ok(nw, sizeof nw)) {
             /* a kernel driver whose RM interface nvrm does not know (nvrm/nvrm.c: 580 to 621): libcuda, said once */
             fprintf(stderr, "mcuda: MCUDA_DRIVER=nvrm: %s; libcuda instead (NVRM_ANY_DRIVER=1: nvrm anyway)\n", nw);

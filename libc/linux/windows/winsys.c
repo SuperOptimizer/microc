@@ -1561,6 +1561,7 @@ static void start1(void *p)
         K(WideCharToMultiByte, 65001, 0, L(ev), -1, L(s), L(3 * k + 1), 0, 0);
         if (!strncmp(s, "Path=", 5) || !strncmp(s, "PATH=", 5)) s = path_in(s + 5);
         if (!strncmp(s, "HOME=", 5)) { home = 1; for (char *q = s; *q; q++) if (*q == '\\') *q = '/'; }
+        if (!strncmp(s, "TMPDIR=", 7)) for (char *q = s; *q; q++) if (*q == '\\') *q = '/';
         if (!strncmp(s, "USERPROFILE=", 12)) prof = s + 12;
         sp[nsp++] = L(s);
     }

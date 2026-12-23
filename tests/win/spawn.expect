@@ -2,8 +2,8 @@ spawn 0
 child: arguments ok, input typed, env a value, 9 closed
 status 33
 long 0
-20000 arguments of 99
-1 arguments of 3
+20000 arguments of 99, now Zy
+1 arguments of 3, now Zy
 exec'd status 0
 nothing there: 1
 redirected 4 to a file

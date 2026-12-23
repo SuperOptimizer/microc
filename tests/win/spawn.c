@@ -23,7 +23,12 @@ static int child(int c, char **v)
 int main(int c, char **v)
 {
     if (c > 1 && !strcmp(v[1], "-child")) return child(c, v);
-    if (c > 1 && !strcmp(v[1], "-long")) return printf("%d arguments of %zu\n", c - 2, strlen(v[2])), 0;
+    if (c > 1 && !strcmp(v[1], "-long")) { /* (they are the program's own to write to, and a forked child's) */
+        v[0][0] = v[2][0] = 'Z';
+        if (!fork()) { printf("%d arguments of %zu, now %.2s\n", c - 2, strlen(v[2]), v[2]); fflush(stdout); _exit(0); }
+        wait(0);
+        return 0;
+    }
     if (c > 1 && !strcmp(v[1], "-exec")) { char *a[] = {v[0], "-long", "xyz", 0}; execv("/proc/self/exe", a); return 1; }
     setvbuf(stdout, 0, _IOLBF, 0);
     char *av[NA + 2] = {v[0]}, *env[] = {"GIVEN=a value", 0}, b[256];

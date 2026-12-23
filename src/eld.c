@@ -1266,6 +1266,13 @@ void eld_link(const char *out_path, const char *entry)
         w64(ph + 40, tls_end - tls_start);
         w64(ph + 48, tls_align);
     }
+    if (opt_windows) {
+        Sym *w = lookup("__win_iat", 0);
+        e = lookup(entry, 0);
+        if (!e || e->def == UNDEF || !w || w->def == UNDEF)
+            die("a Windows program needs %s and the C library's __win_iat", entry);
+        pe_write(out_path, out.p, sym_addr(e), sym_addr(w));
+    } else
     os_write_file(out_path, out.p, out.len, 1);
     buf_free(&out);
     buf_free(&symtab);

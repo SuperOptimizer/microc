@@ -4357,7 +4357,7 @@ static void op_rr(u32 op, int w, u32 reg, u32 rm)
 static void op_mem(u32 op, int w, u32 reg, const EA *ea, u32 immbytes)
 {
     if (ea->fs)
-        b1(0x64);
+        b1(opt_windows ? 0x65 : 0x64);
     if (XHI(reg)) {
         u32 n = ea->sym != NOSLOT ? legacy_evex(op, w, reg, NOREG, NOREG, 1) : legacy_evex(op, w, reg, ea->idx, ea->base, 1);
         evex_tail(n, reg, ea, immbytes);
@@ -4420,7 +4420,7 @@ static void vex_rr(u32 enc, u32 reg, u32 vvvv, u32 rm)
 static void vex_mem(u32 enc, u32 reg, u32 vvvv, const EA *ea, u32 immbytes)
 {
     if (ea->fs)
-        b1(0x64);
+        b1(opt_windows ? 0x65 : 0x64);
     if (XE_Z(enc) || XHI(reg) || XHI(vvvv)) {
         u32 n = ea->sym != NOSLOT ? evex_prefix(enc, reg, vvvv, NOREG, NOREG) : evex_prefix(enc, reg, vvvv, ea->idx, ea->base);
         evex_tail(n, reg, ea, immbytes);
@@ -6298,7 +6298,7 @@ static void encode(MIns *i)
         if (i->cc == 1) {
             /* mov %fs:0, dr; add sym@gottpoff(%rip), dr: the offset from the thread pointer is in a slot */
             dr = dst(i->d, SCR0);
-            ea_base(&ea, NOREG, 0);
+            ea_base(&ea, NOREG, opt_windows ? WIN_TP : 0);
             ea.fs = 1;
             op_mem(0x8b, 1, dr, &ea, 0);
             ea_base(&ea, NOREG, 0);
@@ -6314,7 +6314,7 @@ static void encode(MIns *i)
         }
         /* the thread pointer is at fs:0; the thread's copy of the object lies a fixed way below it */
         dr = dst(i->d, SCR0);
-        ea_base(&ea, NOREG, 0);
+        ea_base(&ea, NOREG, opt_windows ? WIN_TP : 0);
         ea.fs = 1;
         op_mem(0x8b, 1, dr, &ea, 0);
         ea_base(&ea, dr, 0);

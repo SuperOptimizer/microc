@@ -170,6 +170,10 @@ int pthread_create(pthread_t *t, const pthread_attr_t *attr, void *(*fn)(void *)
 {
     size_t stack = attr && attr->__stacksize ? round_up(attr->__stacksize, 4096) : DEFAULT_STACK;
     size_t guard = attr ? round_up(attr->__guardsize, 4096) : DEFAULT_GUARD;
+#ifdef __mcc_windows__
+    const size_t wstack = stack; /* (Windows makes the stack: the mapping holds the thread's own data alone) */
+    stack = guard = 0;
+#endif
     size_t size = round_up(guard + stack + sizeof(struct __pthread) + __tls.bias + __tls.memsz + __tls.align, 4096);
     char *map = 0, *tp;
     struct __pthread *td;
@@ -210,7 +214,11 @@ int pthread_create(pthread_t *t, const pthread_attr_t *attr, void *(*fn)(void *)
     td->map = map;
     td->map_size = size;
     td->guard = guard;
+#ifdef __mcc_windows__
+    td->stack_size = wstack;
+#else
     td->stack_size = (size_t)((char *)td - map) - guard;
+#endif
     td->fn = fn;
     td->arg = arg;
     td->state = attr && attr->__detached ? T_DETACHED : T_JOINABLE;

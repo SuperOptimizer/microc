@@ -801,6 +801,8 @@ static int x86_option(const char *a)
     return 0;
 }
 
+int opt_windows;
+
 static void target_macros(void)
 {
     static const char *const linux_defs[] = {
@@ -869,6 +871,8 @@ static void target_macros(void)
         pp_define("__FAST_MATH__");
     if (opt_fp_contract)
         pp_define("__MCC_FP_CONTRACT__"); /* a * b + c may be one rounding (-ffp-contract=fast, -ffast-math): tests/c/vec2.c */
+    if (opt_windows)
+        pp_define("__mcc_windows__"); /* (beside __linux__: the library and its headers are the Linux ones) */
     if (getenv("MCC_NOLDGV"))
         pp_define("__MCC_NOLDGV"); /* mcuda_device.h: __ldg of the vector types field by field (for the GPU A/B) */
     if (getenv("MCC_WMMASOFT"))
@@ -1253,6 +1257,14 @@ static int cc_main(const char *argv0, int argc, char **argv)
                 lx_lib = home_path(argv0, "linux-x64/lib");
                 lx_ext_include = home_path(argv0, "linux-x64/ext/include");
                 lx_ext_lib = home_path(argv0, "linux-x64/ext/lib");
+                opt_windows = strstr(a, "windows") != 0;
+                if (opt_windows) {
+                    lx_include = home_path(argv0, "windows-x64/include");
+                    lx_lib = home_path(argv0, "windows-x64/lib");
+                    lx_ext_include = home_path(argv0, "windows-x64/ext/include");
+                    lx_ext_lib = home_path(argv0, "windows-x64/ext/lib");
+                    sysroot = 0;
+                }
             } else if (strncmp(a + 9, "aarch64", 7) == 0 || strncmp(a + 9, "arm64", 5) == 0) {
                 /* (from an x86-64 Linux, which compiles for itself unless told otherwise: aarch64 and its C library,
                    not this machine's GNU one) */

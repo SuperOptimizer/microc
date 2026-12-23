@@ -420,6 +420,10 @@ enum { TARGET_MACOS, TARGET_LINUX };
 extern int opt_target;
 enum { ARCH_ARM64, ARCH_X64 };
 extern int opt_arch; /* ARCH_X64 only with TARGET_LINUX */
+extern int opt_windows; /* with TARGET_LINUX and ARCH_X64: a Windows program (pe.c) on our own C library, whose sources and
+                           calling convention stay Linux's; the thread pointer is in a slot of the TEB, not at %fs:0 */
+#define WIN_TP 0x1678 /* %gs:WIN_TP: TEB.TlsSlots[63], which the C library reserves (winsys.c) */
+void pe_write(const char *path, const u8 *elf, u64 entry, u64 iat);
 extern int opt_avx;  /* x86-64: AVX may be used for vector types (-mavx, -march=...) (parse.c) */
 extern int opt_f16c;
 extern int opt_avx512; /* x86-64: 64-byte vectors in zmm registers (EVEX), -mavx512f */ /* x86-64: F16C converts _Float16 (-mf16c, -march=...) (parse.c) */

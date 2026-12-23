@@ -140,7 +140,11 @@ void __tls_fill(char *tp)
 char *__tls_tp(void)
 {
     char *fs;
+#ifdef __mcc_windows__
+    __asm__("movq %%gs:0x1678, %0" : "=r"(fs));
+#else
     __asm__("movq %%fs:0, %0" : "=r"(fs));
+#endif
     return fs;
 }
 

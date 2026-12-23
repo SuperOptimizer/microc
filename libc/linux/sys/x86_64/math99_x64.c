@@ -13,8 +13,8 @@ __asm__(".text\n.balign 16\n"
     "lrint:\nllrint:\nlrintl:\nllrintl:\n cvtsd2si %xmm0, %rax\n ret\n"
     ".globl lrintf\n.type lrintf,%function\n.globl llrintf\n.type llrintf,%function\n"
     "lrintf:\nllrintf:\n cvtss2si %xmm0, %rax\n ret\n"
-    ".type __math_getmxcsr,%function\n__math_getmxcsr:\n stmxcsr -4(%rsp)\n movl -4(%rsp), %eax\n ret\n"
-    ".type __math_setmxcsr,%function\n__math_setmxcsr:\n movl %edi, -4(%rsp)\n ldmxcsr -4(%rsp)\n ret\n");
+    ".type __math_getmxcsr,%function\n__math_getmxcsr:\n pushq %rax\n stmxcsr (%rsp)\n popq %rax\n ret\n"
+    ".type __math_setmxcsr,%function\n__math_setmxcsr:\n pushq %rdi\n ldmxcsr (%rsp)\n popq %rdi\n ret\n");
 
 unsigned __math_getmxcsr(void);
 void __math_setmxcsr(unsigned);

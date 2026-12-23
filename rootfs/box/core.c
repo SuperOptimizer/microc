@@ -817,6 +817,16 @@ int seq_main(int argc, char **argv)
 }
 
 /* ---- readlink [-f|-e|-m] [-n] [-z] FILE...        realpath [-e|-m] [-s] [-q] [-z] [--relative-to=DIR] [--relative-base=DIR] FILE... */
+/* how long the name of a drive is that begins a whole path: "C:" (2) in a Windows program, else there is none */
+static size_t drive(const char *p)
+{
+#ifdef __mcc_windows__
+    return isalpha((unsigned char)p[0]) && p[1] == ':' ? 2 : 0;
+#else
+    (void)p;
+    return 0;
+#endif
+}
 /* the path with no link, no . and no .. in it. mode: 'e' all of it must be there, 'f' all but the last part, 'm' none of it,
    's' as 'm' and links are not followed */
 static char *canon(const char *path, int mode)
@@ -824,19 +834,23 @@ static char *canon(const char *path, int mode)
     Buf out, rest;
     char *work, cwd[4096];
     int links = 0;
-    size_t at = 0;
+    size_t at = 0, root = 0; /* (root: how much of out ".." cannot take away) */
     memset(&out, 0, sizeof out);
     memset(&rest, 0, sizeof rest);
     if (!*path) {
         errno = ENOENT;
         return 0;
     }
-    if (path[0] != '/') {
+    if (drive(path)) {
+        bput(&out, path, root = drive(path));
+        path += root;
+    } else if (path[0] != '/') {
         if (!getcwd(cwd, sizeof cwd))
             return 0;
         bputs(&out, cwd);
-        if (out.n == 1)
-            out.n = 0; /* "/" */
+        root = drive(cwd);
+        if (out.n == root + 1)
+            out.n = root; /* "/" */
     }
     work = xstrdup(path);
     for (;;) {
@@ -852,9 +866,9 @@ static char *canon(const char *path, int mode)
         if (e - p == 1 && p[0] == '.')
             continue;
         if (e - p == 2 && p[0] == '.' && p[1] == '.') {
-            while (out.n && out.s[out.n - 1] != '/')
+            while (out.n > root && out.s[out.n - 1] != '/')
                 out.n--;
-            if (out.n)
+            if (out.n > root)
                 out.n--;
             continue;
         }
@@ -888,8 +902,12 @@ static char *canon(const char *path, int mode)
             sprintf(nw, "%s%s", t, e);
             free(work);
             work = nw;
-            at = 0;
-            out.n = t[0] == '/' ? 0 : keep;
+            at = drive(t);
+            out.n = t[0] == '/' ? (root = 0) : keep;
+            if (at) {
+                out.n = 0;
+                bput(&out, t, root = at);
+            }
         } else if (!S_ISDIR(s.st_mode) && *e && mode != 'm') {
             const char *q = e;
             while (*q == '/')
@@ -912,7 +930,7 @@ static char *canon(const char *path, int mode)
         }
     }
     free(work);
-    if (!out.n)
+    if (out.n == root)
         bputc(&out, '/');
     return bstr(&out);
 }

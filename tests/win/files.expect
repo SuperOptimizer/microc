@@ -1,0 +1,15 @@
+a path of 1, made 1
+entry <file: with*odd?"names"|.>
+renamed over an open file 0
+the old one still reads 5, the name gives second
+removed while open 0, gone -1
+still written 1
+appended onetwo
+link 1 to ap reads onetwo
+written 16777216
+16 readers, 0 wrong, position 77
+held -1 1, free when its holder ended 0
+shared 5 6 7 8, private 3
+exe 0
+status 1 meminfo 1 cpuinfo 1 maps 1
+cpus 1

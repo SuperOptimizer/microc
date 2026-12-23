@@ -1,0 +1,17 @@
+segv 1 at 0x1234
+fpe 1
+ill 1
+read-only page 1 at +5
+stack overflow 1
+raised 2
+blocked 0 then 1
+alarm -1 1 1
+alarm in a loop 1
+read of a pipe -1 1
+broken pipe -1 1
+to a thread 1
+child ended by 15
+child handled it: 7
+killed 9
+deaths 11 15 6
+no such process 1

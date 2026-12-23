@@ -23,6 +23,9 @@ if [ "$1" = --unit ]; then
     if ! "$D/mcc" --target=x86_64-windows $std $flags -o $W/$b/$b.exe $src 2> $W/$b/err; then
         echo "FAIL $s/$t ($flags compile): $(head -n 1 $W/$b/err)"; exit 0
     fi
+    if [ -f tests/$s/${t}_so.c ] && ! "$D/mcc" --target=x86_64-windows $flags -fPIC -shared -o $W/$b/$t.so tests/$s/${t}_so.c 2> $W/$b/err; then
+        echo "FAIL $s/$t ($flags shared object): $(head -n 1 $W/$b/err)"; exit 0
+    fi
     cp tests/$s/$t.expect $W/$b/want
     case $s in c|c99|c89) ;; *) echo "exit 0" >> $W/$b/want;; esac
     k=0; good=1

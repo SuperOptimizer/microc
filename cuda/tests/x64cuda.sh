@@ -13,9 +13,11 @@
 #           ldg, which reads a uint2 at an address that is a multiple of 4 and not of 8: ld.global.nc.v2.u32
 #           faults there on a real device ("misaligned address"), the CPU's run time does not mind.
 #   X64_OS=windows   Windows programs instead (DIR/windows-x64, libc/mkwinlibc.sh), run from a Linux under WSL: X64_DIR is a
-#           directory of Windows' (/mnt/c/...)
+#           directory of Windows' (/mnt/c/...). On Windows itself (Git Bash, or our own sh) it is so without being asked, and they are run
+#           in X64_OUT
 #   JOBS=N  so many programs built at a time, and without GPU=1 run at a time (default 1)
 D=$1; shift
+NATIVE=; case $(uname -s) in MINGW*|MSYS*|CYGWIN*|Windows) NATIVE=1; X64_OS=windows;; esac
 S=cuda/tests/cuda; T=${X64_OUT:-build/x64cuda}
 JOBS=${JOBS:-1}
 R=${X64_DIR:-/root/x64}/cuda
@@ -27,7 +29,7 @@ if [ "$X64_OS" != windows ] && { [ -z "$X64_SSH" ] || [ "$X64_SSH" = local ]; };
 fi
 [ -f $L/lib/libmcuda.a ] || { echo "cuda/tests/x64cuda.sh: no $L/lib/libmcuda.a (make x64 cuda)"; exit 1; }
 rm -rf $T; mkdir -p $T
-if [ "$X64_OS" = windows ]; then rm -rf $R && mkdir -p $R && ln -s $R $T/run; fi # (linked where they run: a copy over WSL's file system took most of the time)
+if [ "$X64_OS" = windows ] && [ -z "$NATIVE" ]; then rm -rf $R && mkdir -p $R && ln -s $R $T/run; fi # (linked where they run: a copy over WSL's file system took most of the time)
 mkdir -p $T/run/t $T/out
 backend=cpu; label="cuda (x86-64)"
 if [ -n "$GPU" ]; then backend=gpu; label="cuda (x86-64, GPU)"; fi
@@ -78,7 +80,7 @@ cp $S/x_*.ptx $T/run/t/ 2>/dev/null
 cat > $T/run/run.sh <<XEOF
 mkdir -p out cache
 export MCUDA_BACKEND=$backend MCUDA_CACHE=\$PWD/cache
-if [ "$X64_OS" = windows ]; then MCUDA_CACHE=\$(wslpath -m \$PWD/cache); export WSLENV="\$WSLENV:MCUDA_BACKEND:MCUDA_CACHE:MCUDA_SASS:MCUDA_VERBOSE"; fi
+if [ "$X64_OS" = windows ] && [ -z "$NATIVE" ]; then MCUDA_CACHE=\$(wslpath -m \$PWD/cache); export WSLENV="\$WSLENV:MCUDA_BACKEND:MCUDA_CACHE:MCUDA_SASS:MCUDA_VERBOSE"; fi
 one() {
     t=\$1
     if [ \$2 = prog ]; then timeout ${SECS:-300} ./\$t > out/\$t.out 2> out/\$t.err

@@ -1145,6 +1145,7 @@ __attribute__((noinline)) static long call_path(long n, long a, long b, long c, 
             K(MultiByteToWideChar, 65001, 0, L(__w_me.name), -1, L(w), 32);
             K(SetThreadDescription, -2, L(w));
         } else if (a == 16) strcpy((char *)b, __w_me.name);
+        else if (a == 1 && !__w_me.vf) return __w_pdeathsig(b, __syscall(110, 0, 0, 0, 0, 0, 0));
         return 0;
     case 133: case 259: { /* mknod, mknodat: a FIFO or a file */
         if (n == 133) { c = b; b = a; a = -100; }

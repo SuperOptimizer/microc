@@ -43,6 +43,7 @@ void __win_cb_unhandled(void);
 void __win_cb_ctrl(void);
 void __win_cb_timer(void);
 void __win_cb_sigthread(void);
+void __win_cb_parent(void);
 void __win_thread_entry(void);
 
 #define BIT(s) (1ul << ((s) - 1))
@@ -533,18 +534,22 @@ static long kill_one(long pid, long sig)
     return r;
 }
 struct pe32 { U4 size, usage, pid, p0; U8 heap; U4 module, threads, parent, pri, flags; W exe[260]; };
-/* a process and what descends from it stands for a process group */
+/* a process and what descends from it stands for a process group. A child is one that names it as its parent and began
+   while it ran (__w_lived) */
 static long kill_tree(long pid, long sig, int depth)
 {
     long n = 0;
+    U8 born, died, b, d;
+    if (!__w_lived(pid, &born, &died)) return 0;
     const long s = K(CreateToolhelp32Snapshot, 2, 0);
     if (s != BAD && depth < 20) {
         struct pe32 e = {.size = sizeof e};
         for (int ok = (int)K(Process32FirstW, s, L(&e)); ok; ok = (int)K(Process32NextW, s, L(&e)))
-            if (e.parent == (U4)pid && e.pid != (U4)pid && e.pid) n += kill_tree(e.pid, sig, depth + 1);
+            if (e.parent == (U4)pid && e.pid != (U4)pid && e.pid && __w_lived(e.pid, &b, &d) && !d && b >= born && (!died || b <= died))
+                n += kill_tree(e.pid, sig, depth + 1);
     }
     if (s != BAD) K(CloseHandle, s);
-    if (depth || pid != K0(GetCurrentProcessId)) n += kill_one(pid, sig) == 0;
+    if (!died && (depth || pid != K0(GetCurrentProcessId))) n += kill_one(pid, sig) == 0;
     return n;
 }
 long __w_kill(long pid, long sig)
@@ -670,6 +675,26 @@ long __w_itimer(long which, const long *v, long *old)
     return 0;
 }
 
+/* ---- prctl(PR_SET_PDEATHSIG): the parent's end, waited for by one of Windows' own threads. It outlives an execve as it
+   does on Linux: this process stands for the program then, and one killed takes that along (__w_exec) ---- */
+static struct { long wait, parent; volatile int sig; } pdeath;
+void __win_parent(void)
+{
+    const int s = pdeath.sig;
+    if (s == SIGKILL) __w_die(s);
+    if (s) __w_kill(K0(GetCurrentProcessId), s);
+}
+long __w_pdeathsig(long sig, long parent)
+{
+    if (sig < 0 || sig > 64) return -EINVAL;
+    pdeath.sig = (int)sig;
+    if (sig && !pdeath.wait) {
+        if (!pdeath.parent) pdeath.parent = K(OpenProcess, 0x100000 /* SYNCHRONIZE */, 0, parent);
+        if (pdeath.parent) K(RegisterWaitForSingleObject, L(&pdeath.wait), pdeath.parent, L(__win_cb_parent), 0, 0xffffffffL, 8 /* once */);
+    }
+    return 0;
+}
+
 /* at the start, and in a forked child */
 void __w_sig_init(void)
 {
@@ -687,6 +712,7 @@ void __w_sig_fork(void)
     threads = 0;
     t->tid = 0; t->h = t->ioev = t->sigev = t->timer = 0; t->pending = 0; t->waitaddr = 0;
     memset(tim, 0, sizeof tim);
+    memset(&pdeath, 0, sizeof pdeath);
     __w_thread_enter(0);
     __w_sig_init();
     for (int s = 1; s <= 64; s++) any |= !(BIT(s) & SYNC) && act[s].sa_handler != SIG_DFL;

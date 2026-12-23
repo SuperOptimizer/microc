@@ -136,6 +136,7 @@ long __w_sigwait(unsigned long set, siginfo_t *si, const struct timespec *t);
 long __w_sigsuspend(unsigned long mask);
 void __w_signals_handled(void (*f)(long h, void *), void *ctx);
 void __w_chld_watch(void);
+long __w_pdeathsig(long sig, long parent);
 
 /* ---- processes ---- */
 long __w_fork(void);
@@ -143,6 +144,7 @@ void __w_fork_child(const unsigned char *blob);
 long __w_exec(const char *path, char **argv, char **envp);
 long __w_waitpid(long pid, int *st, long opt, long *ru);
 long __w_pid_handle(long pid); /* of a child, or 0 */
+int __w_lived(long pid, U8 *born, U8 *died); /* died: 0 while it runs */
 void __w_sigchld_all(void (*f)(long h));
 [[noreturn]] void __w_exit(int code);
 extern const char *__w_forked_dlls[8];

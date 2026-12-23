@@ -62,6 +62,32 @@ long __w_pid_handle(long pid)
     __unlock(&clock_);
     return h;
 }
+/* When a process began and ended (0: it has not): of a child, of one of the last that were waited for, else of whatever
+   has that number now. Windows gives numbers out again soon, and a process keeps its parent's when that is long gone: only
+   the times tell a child from a stranger. */
+static struct { long pid; U8 born, died; } gone[64];
+static unsigned ngone;
+static int times(long h, U8 *born, U8 *died)
+{
+    U8 t[4] = {0};
+    if (!(int)K(GetProcessTimes, h, L(&t[0]), L(&t[1]), L(&t[2]), L(&t[3]))) return 0;
+    *born = t[0]; *died = K(WaitForSingleObject, h, 0) == 0 ? t[1] : 0;
+    return 1;
+}
+int __w_lived(long pid, U8 *born, U8 *died)
+{
+    int r = 0;
+    __lock(&clock_);
+    for (struct child *c = children; c && !r; c = c->next) if (c->pid == pid && c->h) r = times(c->h, born, died);
+    for (unsigned i = ngone; i-- && ngone - i <= 64 && !r; ) if (gone[i % 64].pid == pid) *born = gone[i % 64].born, *died = gone[i % 64].died, r = 1;
+    __unlock(&clock_);
+    if (r) return 1;
+    const long h = K(OpenProcess, 0x101000 /* to ask, to wait */, 0, pid);
+    if (!h) return 0;
+    r = times(h, born, died);
+    K(CloseHandle, h);
+    return r;
+}
 /* an exit code as wait has it: below 256 the program's own; ours for a signal; Windows' for its exceptions */
 static int status_of(U4 code)
 {
@@ -111,6 +137,7 @@ long __w_waitpid(long pid, int *st, long opt, long *ru)
             if (!(opt & 0x1000000)) { /* WNOWAIT */
                 *p = c->next;
                 if (c->wh) K(UnregisterWait, c->wh);
+                if (c->h && times(c->h, &gone[ngone % 64].born, &gone[ngone % 64].died)) gone[ngone++ % 64].pid = r;
                 if (c->h) K(CloseHandle, c->h);
                 __w_free(c);
             }

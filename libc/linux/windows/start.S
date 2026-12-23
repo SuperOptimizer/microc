@@ -103,6 +103,11 @@ __win_cb_timer:
 __win_cb_child:
 	leaq __win_child(%rip), %rax
 	jmp callback
+	.globl __win_cb_parent
+	.type __win_cb_parent, %function
+__win_cb_parent:
+	leaq __win_parent(%rip), %rax
+	jmp callback
 	.globl __win_cb_sigthread
 	.type __win_cb_sigthread, %function
 __win_cb_sigthread:

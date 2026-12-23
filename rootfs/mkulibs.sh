@@ -5,7 +5,8 @@
 # libc/ext/SOURCES.txt, unpacked under build/ext by libc/ext/fetch.sh (EXT=dir names another place); nothing of theirs is run:
 # the config headers are written by hand in libc/ext and the file lists are below. Only MCC and the tools in
 # DIR/bin are used. zstd, blosc and curl's resolver use pthreads; THREADS=0 builds them without (one thread, locks compiled away).
-# LIBS="z zstd ..." builds a subset. ARCH=x86_64 builds for x86-64 Linux instead, into DIR/linux-x64/ext.
+# LIBS="z zstd ..." builds a subset. ARCH=x86_64 builds for x86-64 Linux instead, into DIR/linux-x64/ext, and ARCH=windows for
+# x86-64 Windows, into DIR/windows-x64/ext.
 set -e
 MCC=$1; D=$2
 [ -n "$MCC" ] && [ -d "$D/bin" ] || { echo "usage: rootfs/mkulibs.sh MCC DIR" >&2; exit 2; }
@@ -18,6 +19,10 @@ CC="$MCC --target=aarch64-linux-gnu"
 if [ "$ARCH" = x86_64 ]; then # for x86-64 Linux, into DIR/linux-x64/ext
     X=$D/linux-x64/ext; O=$X/obj; I=$X/include; L=$X/lib
     CC="$MCC --target=x86_64-linux-gnu -mno-glibc" # (-mno-glibc: an mcc that runs on glibc builds against glibc otherwise)
+fi
+if [ "$ARCH" = windows ]; then
+    X=$D/windows-x64/ext; O=$X/obj; I=$X/include; L=$X/lib
+    CC="$MCC --target=x86_64-windows"
 fi
 if [ -n "$GLIBC" ]; then # for x86-64 Linux with the GNU C library whose headers are under $GLIBC/usr/include, into DIR/glibc/ext
     X=$D/glibc/ext; O=$X/obj; I=$X/include; L=$X/lib
@@ -120,7 +125,7 @@ fi
 if want bearssl; then
     # BearSSL 0.6, curl's TLS: every file of src/ (the x86 and POWER ones compile to nothing here)
     Z=$E/bearssl-0.6; objs=
-    brx=; [ "$ARCH" = x86_64 ] && brx="-DBR_i386=0 -DBR_amd64=0" # the code for x86 is all intrinsics, which this compiler has not
+    brx=; case $ARCH in x86_64|windows) :;; *) false;; esac && brx="-DBR_i386=0 -DBR_amd64=0" # the code for x86 is all intrinsics, which this compiler has not
     for d in $Z/src $Z/src/*; do
         [ -d $d ] || continue
         set --

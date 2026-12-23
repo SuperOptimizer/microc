@@ -12,8 +12,8 @@
 #   GPU_SKIP="mx spmma ldg"   programs left out with GPU=1. By default mx and spmma, which are for sm_120a (a Blackwell GPU; build them with MCUDA_ARCH=1200a), and
 #           ldg, which reads a uint2 at an address that is a multiple of 4 and not of 8: ld.global.nc.v2.u32
 #           faults there on a real device ("misaligned address"), the CPU's run time does not mind.
-#   X64_OS=windows   Windows programs instead (DIR/windows-x64, libc/mkwinlibc.sh), run from a Linux under WSL: X64_SSH="sh -c",
-#           X64_DIR a directory of Windows' (/mnt/c/...)
+#   X64_OS=windows   Windows programs instead (DIR/windows-x64, libc/mkwinlibc.sh), run from a Linux under WSL: X64_DIR is a
+#           directory of Windows' (/mnt/c/...)
 #   JOBS=N  so many programs built at a time, and without GPU=1 run at a time (default 1)
 D=$1; shift
 S=cuda/tests/cuda; T=${X64_OUT:-build/x64cuda}
@@ -22,11 +22,13 @@ R=${X64_DIR:-/root/x64}/cuda
 CC="$D/mcc --target=x86_64-linux-gnu -mno-glibc"
 L=$D/linux-x64/cuda
 if [ "$X64_OS" = windows ]; then CC="$D/mcc --target=x86_64-windows"; L=$D/windows-x64/cuda; fi
-if [ -z "$X64_SSH" ] || [ "$X64_SSH" = local ]; then
+if [ "$X64_OS" != windows ] && { [ -z "$X64_SSH" ] || [ "$X64_SSH" = local ]; }; then
     echo "cuda/tests/x64cuda.sh: set X64_SSH (how to reach an x86-64 Linux machine)"; exit 1
 fi
 [ -f $L/lib/libmcuda.a ] || { echo "cuda/tests/x64cuda.sh: no $L/lib/libmcuda.a (make x64 cuda)"; exit 1; }
-rm -rf $T; mkdir -p $T/run/t $T/out
+rm -rf $T; mkdir -p $T
+if [ "$X64_OS" = windows ]; then rm -rf $R && mkdir -p $R && ln -s $R $T/run; fi # (linked where they run: a copy over WSL's file system took most of the time)
+mkdir -p $T/run/t $T/out
 backend=cpu; label="cuda (x86-64)"
 if [ -n "$GPU" ]; then backend=gpu; label="cuda (x86-64, GPU)"; fi
 if [ "$GPU" = amd ]; then backend=amd; label="cuda (x86-64, AMD GPU)"; fi
@@ -95,7 +97,9 @@ while read t kind; do
 done < tests
 wait
 XEOF
-(cd $T/run && tar cf - .) | $X64_SSH "rm -rf $R && mkdir -p $R && cd $R && tar xf - 2>/dev/null && sh run.sh && tar cf - out; cd .. && rm -rf $R" | (cd $T && tar xf -)
+if [ "$X64_OS" = windows ]; then (cd $T/run && sh run.sh); cp $T/run/out/* $T/out/
+else (cd $T/run && tar cf - .) | $X64_SSH "rm -rf $R && mkdir -p $R && cd $R && tar xf - 2>/dev/null && sh run.sh && tar cf - out; cd .. && rm -rf $R" | (cd $T && tar xf -)
+fi
 pass=0
 while read t kind; do
     same=0

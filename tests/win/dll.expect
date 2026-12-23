@@ -1,0 +1,6 @@
+many 204 171798691988000 249750
+a DLL's qsort with our comparison: ok
+threads of a DLL's: calls 200, bad 0, destructors 200
+0 no such shared object: nosuch.dll
+0 undefined symbol: nosuch
+in a forked child: 7; dlclose 0

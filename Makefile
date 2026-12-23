@@ -128,6 +128,21 @@ desk-install: tools x64 cuda
 	@[ ! -d $(EXT)/zlib-1.4 ] || [ -f build/stage$(STAGE)/linux-x64/ext/lib/libz.a ] || EXT=$(EXT) ARCH=x86_64 THREADS=$(THREADS) build/stage$(STAGE)/bin/sh rootfs/mkulibs.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
 	@EXTFROM=$(EXTFROM) NOEXT=$(NOEXT) sh rootfs/mkinstall.sh build/stage$(STAGE)/mcc $(DEST)
 DEST =
+# windows: the C library for x86-64 Windows programs (mcc --target=x86_64-windows), and the third-party libraries if their
+# sources are in build/ext. win-install: the toolchain for use on Windows itself (rootfs/mkwininstall.sh; REPLACE=1: over an
+# earlier one), e.g. from WSL make win-install DEST=/mnt/c/tools/mcc. test-windows: the C tests as Windows programs (WSL)
+windows: $(MCC) $(LIBC)
+	@sh libc/mkwinlibc.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
+	@[ ! -d $(EXT)/zlib-1.4 ] || [ -f build/stage$(STAGE)/windows-x64/ext/lib/libzstd.a ] || { [ -d build/stage$(STAGE)/bin ] || $(MAKE) tools; \
+	  EXT=$(EXT) ARCH=windows THREADS=$(THREADS) build/stage$(STAGE)/bin/sh rootfs/mkulibs.sh build/stage$(STAGE)/mcc build/stage$(STAGE); }
+win-install: windows
+	@[ -n "$(DEST)" ] || { echo "make win-install DEST=<directory on a Windows drive>"; exit 2; }
+	@REPLACE=$(REPLACE) sh rootfs/mkwininstall.sh build/stage$(STAGE)/mcc $(DEST)
+REPLACE =
+test-windows: windows
+	@sh tests/win.sh build/stage$(STAGE)
+	@sh tests/winself.sh build/stage$(STAGE)
+.PHONY: windows win-install test-windows
 # dlcheck: the same check on this machine (build/dlcheck FILE.so ...: copies of a driver's libraries)
 dlcheck: $(MCC)
 	@build/stage$(STAGE)/mcc -Ilibc/linux -o build/dlcheck libc/linux/dlcheck.c && echo "build/dlcheck"

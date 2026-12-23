@@ -1,17 +1,18 @@
 #!/bin/sh
-# win.sh DIR [test...]: the C execute tests as x86-64 Windows programs, compiled in Linux (WSL) by DIR/mcc
-# --target=x86_64-windows and run on the Windows around it: tests/c, tests/c99, tests/c89, tests/x64c and tests/thr
+# win.sh DIR [test...]: the C execute tests as x86-64 Windows programs, compiled by DIR/mcc --target=x86_64-windows, on
+# Windows itself (in Git Bash) or in Linux (WSL), and run on that Windows: tests/c, tests/c99, tests/c89, tests/x64c and tests/thr
 # (as tests/x64.sh has them, five sets of flags for each) and tests/win, what the Windows layer of the library
 # does (libc/linux/windows). J at a time (default: all but four of the CPUs).
 # The programs find the shell and the tools (mbox) built the same way.
-#   WIN_DIR=/mnt/c/...   a directory on a Windows drive this may use (default: win/t in the user's own directory)
+#   WIN_DIR=/mnt/c/...   a directory on a Windows drive this may use, /c/... in Git Bash (default: win/t in the user's
+#                        own directory)
 #   SUITES="c thr"       only these       RUNS=n   each program n times
 D=$1; shift
 D=$(cd "$D" && pwd)
-W=${WIN_DIR:-/mnt/c/Users/$(basename "$(wslpath "$(cmd.exe /c 'echo %USERPROFILE%' 2>/dev/null | tr -d '\r')")")/win/t}
-case $(uname -r) in *icrosoft*) ;; *) echo "tests/win.sh: not in WSL"; exit 1;; esac
+. tests/winenv.sh || exit 1
 J=${J:-$(($(nproc) > 6 ? $(nproc) - 4 : 2))}
 S=${SUITES:-c c99 c89 x64c thr win}
+gone() { [ ! -e $1 ] || rm -rf $1 2> /dev/null || $W/bin/rm.exe -rf $1; } # (Git's rm stops at names longer than Windows' 260)
 if [ "$1" = --unit ]; then
     s=$2; t=$3; n=$4
     t0=$(($(date +%s%N) / 1000000))
@@ -19,7 +20,7 @@ if [ "$1" = --unit ]; then
     case $n in 1) flags=;; 2) flags=-O0;; 3) flags=-Os;; 4) flags=-O3;; 5) flags="-O3 -ffast-math";; esac
     b=$s-$t.$n
     src=tests/$s/$t.c; [ -f tests/$s/${t}_2.c ] && src="$src tests/$s/${t}_2.c"
-    rm -rf $W/$b; mkdir $W/$b # (it runs in a directory of its own, which is its /tmp too)
+    gone $W/$b; mkdir $W/$b # (it runs in a directory of its own, which is its /tmp too)
     if ! "$D/mcc" --target=x86_64-windows $std $flags -o $W/$b/$b.exe $src 2> $W/$b/err; then
         echo "FAIL $s/$t ($flags compile): $(head -n 1 $W/$b/err)"; exit 0
     fi
@@ -31,13 +32,13 @@ if [ "$1" = --unit ]; then
     k=0; good=1
     while [ $k -lt ${RUNS:-1} ]; do
         k=$((k + 1))
-        { (cd $W/$b && PATH=$W/bin:/mnt/c/Windows/System32:/usr/bin:/bin TMP=$W/$b WSLENV=PATH/l:TMP/p timeout 300 ./$b.exe < /dev/null 2> stderr); echo "exit $?"; } > $W/$b/out
+        { (cd $W/$b && PATH=$WINPATH TMP=$W/$b WSLENV=PATH/l:TMP/p timeout 300 ./$b.exe < /dev/null 2> stderr); echo "exit $?"; } > $W/$b/out
         cmp -s $W/$b/out $W/$b/want || { good=0; break; }
     done
     # what cannot be here is told apart, and counted apart: neither passed nor failed
     if [ $good = 0 ] && [ "$(tail -n 1 $W/$b/out)" = "exit 0" ] && head -n 1 $W/$b/out | grep -q -e 'no AVX-512.*skipped' -e 'skipped: no AVX-512'; then
         echo "N/A $s/$t ($flags): this CPU has no AVX-512"
-    elif [ $good = 1 ]; then echo ok; rm -rf $W/$b
+    elif [ $good = 1 ]; then echo ok; gone $W/$b
     else echo "FAIL $s/$t ($flags): $(tail -n 1 $W/$b/out) $(head -n 1 $W/$b/stderr)"; fi
     echo "$(($(date +%s%N) / 1000000 - t0)) $b" >> $W/times
     exit 0

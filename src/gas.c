@@ -2350,6 +2350,7 @@ static void directive(const char *d)
     static const u8 sizes[] = {0, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3};
     u32 k, name, s;
     i64 n, x, y;
+    u64 size;
 
     for (k = 0; sized[k]; k++)
         if (strcmp(d, sized[k]) == 0) {
@@ -2477,7 +2478,8 @@ static void directive(const char *d)
     } else if (strcmp(d, ".size") == 0) {
         s = obj_named_sym(go, name_arg());
         accept_ch(',');
-        go->syms[s].size = (u64)const_expr();
+        size = (u64)const_expr(); /* (. in it adds a symbol: syms may move) */
+        go->syms[s].size = size;
     } else if (strcmp(d, ".set") == 0 || strcmp(d, ".equ") == 0 || strcmp(d, ".equiv") == 0) {
         name = name_arg();
         accept_ch(',');

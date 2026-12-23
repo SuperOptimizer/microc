@@ -615,7 +615,11 @@ void __w_start_fds(const unsigned char *blob, long nblob)
     if (tr && tr->args) {
         extern char *__w_given_args;
         extern long __w_given_nargs;
-        __w_given_args = (char *)K(MapViewOfFile, tr->args, 4, 0, 0, 0);
+        /* (a copy: a program may write to its arguments, and a forked child has only this library's memory) */
+        char *m = (char *)K(MapViewOfFile, tr->args, 4, 0, 0, 0), *q = m;
+        for (U4 i = 0; q && i < tr->nargs; i++) q += strlen(q) + 1;
+        if (m && (__w_given_args = __w_alloc((size_t)(q - m) + 1)) != 0) memcpy(__w_given_args, m, (size_t)(q - m));
+        if (m) K(UnmapViewOfFile, L(m));
         __w_given_nargs = tr->nargs;
         K(CloseHandle, tr->args);
     }

@@ -27,6 +27,9 @@ void *__win_dllsym(const char *dll, const char *name); /* of another DLL, loaded
 #define L(x) ((long)(x))
 #define BAD ((long)-1)
 #define ARRAY(a) ((long)(sizeof(a) / sizeof *(a)))
+/* GetLastError, and WSAGetLastError, which is the same: from where they read it. (Called by name, the first call's lookup
+   would leave its own error there) */
+static inline U4 __w_last(void) { U4 e; __asm__ volatile("movl %%gs:0x68, %0" : "=r"(e)); return e; }
 extern const long __w_inherit[3]; /* a SECURITY_ATTRIBUTES: the handle may be passed to a child (only those named are) */
 long __w_err(void);               /* GetLastError as a negated errno */
 long __w_errno(U4 windows_error);
@@ -144,6 +147,10 @@ void __w_sigchld_all(void (*f)(long h));
 extern const char *__w_forked_dlls[8];
 void __win_switch(char *hi, char *lo, void (*fn)(void *), void *arg); /* runs fn on another stack; never returns */
 void __win_set_stack(char *hi, char *lo);
+char *__win_set_zone(char *base, long bytes);
+#define ZONE 0x10000L /* below a stack's end: the guard page that tells of its overflow, and room to handle that in */
+#define ZONE_KEPT 0xC000L
+void __w_zone(char *lo); /* makes [lo - ZONE, lo) that */
 void __win_set_fs(void *fs);
 char **__w_start_args(long *sp, long max, const W *cl);
 void __w_take_slot(void);

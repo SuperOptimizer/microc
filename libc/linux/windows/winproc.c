@@ -134,6 +134,8 @@ void __w_exit(int code)
         t->vf->pid = child_add(0, 0, 1, code & 255);
         longjmp(t->vf->jb, 1);
     }
+    /* (a socket its process ends without closing is reset: the other end would lose what it has not read) */
+    for (int i = 0; i < __w_fds.top; i++) if (__w_fds.o[i] && __w_fds.o[i]->kind == F_SOCK) { __w_sock_close(__w_fds.o[i]->h); __w_fds.o[i] = 0; }
     for (;;) K(ExitProcess, code & 255);
 }
 
@@ -159,7 +161,7 @@ static long create(const W *app, W *cmd, W *env, const W *cwd, struct sinfo *si,
     for (int i = 0; i < 6; i++) {
         /* (a program written a moment ago may be in a virus scanner's hands) */
         if ((int)K(CreateProcessW, L(app), L(cmd), 0, 0, hl->n > 0, 0x80400 | fl, L(env), L(cwd), L(si), L(pi))) { r = 0; break; }
-        const U4 e = (U4)K0(GetLastError);
+        const U4 e = __w_last();
         r = e == 193 || e == 216 ? -ENOEXEC : e == 740 ? -EACCES : __w_errno(e);
         if (e != 32) break;
         K(Sleep, 10 << i);
@@ -237,7 +239,8 @@ static W *env_block(char **envp)
 /* what stands behind the descriptors in lpReserved2, for a program of ours */
 struct trailer { char magic[8]; U4 nfd; U4 nargs; long args; /* a section with the arguments, or 0 */ };
 static const char magic_fds[8] = "MCCWIN01", magic_fork[8] = "MCCFORK1";
-struct forkblob { char magic[8]; long parent, ready; };
+/* (none: the descriptors a Microsoft C run time, which ws2_32 brings in, reads there when it starts) */
+struct forkblob { long none; char magic[8]; long parent, ready; };
 
 static int exists(const W *w) { return (U4)K(GetFileAttributesW, L(w)) != ~0u; }
 static long find_program(const char *path, W *w)
@@ -477,7 +480,7 @@ long __w_fork(void)
     struct hlist *hl = __w_alloc(sizeof *hl);
     struct sinfo si = {0};
     struct pinfo pi = {0};
-    struct forkblob b = {{0}, 0, 0};
+    struct forkblob b = {0, {0}, 0, 0};
     W app[PATHW];
     long r;
     fk.fs = __win_fs(); fk.lo = t->lo; fk.hi = t->hi; fk.insys = t->insys;
@@ -516,6 +519,7 @@ static void fork_failed(int why) { for (;;) K(ExitProcess, 0xF0 + why); }
 static void child_goes_on(long parent, long ready)
 {
     __win_set_stack(fk.hi, fk.lo);
+    __win_set_zone(fk.lo - ZONE, ZONE_KEPT);
     __win_set_fs(fk.fs);
     __w_me.insys = fk.insys;
     forklock = 0;

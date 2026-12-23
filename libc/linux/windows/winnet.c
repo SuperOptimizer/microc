@@ -52,7 +52,7 @@ static long nerr(int e)
     }
     return -EIO;
 }
-static long wsa(void) { return nerr((int)S(WSAGetLastError, 0)); }
+static long wsa(void) { return nerr((int)__w_last()); }
 
 /* addresses: only the number of IPv6's family differs, and a path is one of Windows' */
 static long addr_in(const void *a, long n, unsigned char *b)
@@ -102,7 +102,7 @@ static long wait_for(long s, int ev, long ms)
     }
 }
 
-void __w_sock_close(long s) { S(closesocket, s); }
+void __w_sock_close(long s) { start(); S(closesocket, s); }
 static long sock_new(long s, int fl, int fam, int type)
 {
     U4 one = 1;
@@ -130,6 +130,7 @@ long __w_sock_rw(struct ofd *o, int wr, char *buf, long n, int fl, void *addr, i
     const int wf = fl & 7; /* OOB, PEEK, DONTROUTE are the same */
     unsigned char a[128];
     long done = 0, an = 0;
+    start();
     if (n > 0x7ffff000) n = 0x7ffff000;
     if (wr && addr && (an = addr_in(addr, *alen, a)) < 0) return an;
     for (;;) {

@@ -412,3 +412,13 @@ void __w_maps_handles(void (*f)(long h, void *), void *ctx)
 {
     for (int i = 0; i < nregion; i++) if (regions[i].base && regions[i].section) f(regions[i].section, ctx);
 }
+
+/* A stack's overflow: Windows tells of it (0xC00000FD) when a guard page is met near the beginning of what the thread's
+   block calls its reservation, and gives the pages kept back to the handler. */
+void __w_zone(char *lo)
+{
+    U4 old;
+    K(VirtualFree, L(lo - ZONE), ZONE, 0x4000); /* MEM_DECOMMIT */
+    K(VirtualAlloc, L(lo - 4096), 4096, 0x1000, 0x104);
+    K(VirtualProtect, L(lo - 4096), 4096, 0x104, L(&old));
+}

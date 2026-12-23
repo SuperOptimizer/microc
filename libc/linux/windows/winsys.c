@@ -78,7 +78,7 @@ long __w_errno(U4 e)
     default: return -EIO;
     }
 }
-long __w_err(void) { return __w_errno((U4)K0(GetLastError)); }
+long __w_err(void) { return __w_errno(__w_last()); }
 /* what a virus scanner or an indexer does to a file just written passes in a moment: again, up to about a tenth of a second */
 static int busy(U4 e, int *tries)
 {
@@ -203,6 +203,9 @@ long __w_path(long dir, const char *p, W *out)
     for (W *q = t + n; *q; q++) {
         if (*q == '/') *q = '\\';
         else if (*q < 32 || *q == ':' || *q == '*' || *q == '?' || *q == '"' || *q == '<' || *q == '>' || *q == '|') *q |= 0xF000;
+        /* (a point or a space at a name's end, which Windows would drop) */
+        else if ((*q == '.' || *q == ' ') && (!q[1] || q[1] == '/' || q[1] == '\\') && q > t + n && q[-1] != '\\' &&
+                 !(*q == '.' && q[-1] == '.' && (q == t + n + 1 || q[-2] == '\\'))) *q |= 0xF000;
     }
     if (t[0] == '\\' && t[1] == '\\' && (t[2] == '.' || t[2] == ('?' | 0xF000)) && t[3] == '\\') { /* \\?\ and \\.\ as they are */
         for (W *q = t; *q; q++) if (*q >= 0xF000 && *q < 0xF080) *q &= 0xFF;
@@ -330,7 +333,7 @@ long __w_name(long dir, const char *p, W *w, int last)
     const long e = __w_path(dir, p, w);
     if (e) return e;
     const U4 at = (U4)K(GetFileAttributesW, L(w));
-    if (at == ~0u) { const U4 er = (U4)K0(GetLastError); if (er == 2 || er == 53 || er == 123) return 0; }
+    if (at == ~0u) { const U4 er = __w_last(); if (er == 2 || er == 53 || er == 123) return 0; }
     else if (!last || !(at & 0x400)) return 0;
     return follow(w, last);
 }
@@ -375,7 +378,7 @@ __attribute__((noinline)) static long do_open(long dir, const char *path, long f
     for (;;) {
         h = K(CreateFileW, L(w), access, 7, L(__w_inherit), disp, (fl & 0100) && !(mode & 0200) ? 1 : 0x80, 0);
         if (h != BAD) break;
-        const U4 er = (U4)K0(GetLastError);
+        const U4 er = __w_last();
         if (!busy(er, &tries)) return acc && er == 5 && at != ~0u && (at & 1) ? -EACCES : __w_errno(er);
     }
     const long type = K(GetFileType, h);
@@ -412,9 +415,9 @@ static long prw(struct ofd *o, int wr, char *buf, long n, long pos)
         struct ov ov = {0, 0, (U4)(pos + done), (U4)((U8)(pos + done) >> 32), ev};
         U4 did = 0, e = 0;
         int ok = (int)(wr ? K(WriteFile, h, L(buf + done), k, L(&did), L(&ov)) : K(ReadFile, h, L(buf + done), k, L(&did), L(&ov)));
-        if (!ok && (e = (U4)K0(GetLastError)) == 997) {
+        if (!ok && (e = __w_last()) == 997) {
             ok = (int)K(GetOverlappedResult, h, L(&ov), L(&did), 1);
-            if (!ok) e = (U4)K0(GetLastError);
+            if (!ok) e = __w_last();
         }
         if (!ok) {
             if (e == 998 && !wr && __w_lazy_fault(buf + done)) { __w_touch(buf + done, k); continue; }
@@ -507,7 +510,7 @@ int __w_pipe_state(struct ofd *o)
 {
     U4 avail = 0, i[10];
     if ((o->flags & 3) != 1) {
-        if (!(int)K(PeekNamedPipe, o->h, 0, 0, 0, L(&avail), 0)) return (U4)K0(GetLastError) == 109 ? 0x10 : 1; /* POLLHUP */
+        if (!(int)K(PeekNamedPipe, o->h, 0, 0, 0, L(&avail), 0)) return __w_last() == 109 ? 0x10 : 1; /* POLLHUP */
         return avail ? 1 : 0;
     }
     if (pipe_info(o->h, i)) return 4;
@@ -571,7 +574,7 @@ long __w_rw(struct ofd *o, int wr, char *buf, long n)
         const long k = n - done > 0x40000000 ? 0x40000000 : n - done;
         did = 0;
         if (!(int)(wr ? K(WriteFile, o->h, L(buf + done), k, L(&did), 0) : K(ReadFile, o->h, L(buf + done), k, L(&did), 0))) {
-            const U4 e = (U4)K0(GetLastError);
+            const U4 e = __w_last();
             if (e == 998 && !wr && __w_lazy_fault(buf + done)) { __w_touch(buf + done, k); continue; }
             const long r = __w_errno(e);
             if (done || (!wr && (r == -EPIPE || !r))) return done;
@@ -681,7 +684,7 @@ __attribute__((noinline)) static long do_stat(long dir, const char *path, struct
     if (e) return e;
     long h = K(CreateFileW, L(w), 0x80, 7, 0, 3, 0x02000000 | (nofollow ? 0x00200000 : 0), 0);
     if (h == BAD) {
-        const U4 er = (U4)K0(GetLastError);
+        const U4 er = __w_last();
         if (er == 2 && __w_len(w) + 5 < PATHW) { /* the program "x" is x.exe */
             memcpy(w + __w_len(w), (const W[]){'.', 'e', 'x', 'e', 0}, 10);
             h = K(CreateFileW, L(w), 0x80, 7, 0, 3, 0x02000000, 0);
@@ -904,7 +907,7 @@ static long do_futex(int *a, long op, int val, const struct timespec *t)
     for (;;) {
         const long k = shared ? 1 : left < 0 ? 0xffffffffL : left;
         if ((int)K(WaitOnAddress, L(a), L(&val), 4, k)) break;
-        if ((U4)K0(GetLastError) != 1460) break;
+        if (__w_last() != 1460) break;
         if (!shared) { r = -ETIMEDOUT; break; }
         if (__atomic_load_n(a, __ATOMIC_SEQ_CST) != val) break;
         if (left >= 0 && --left <= 0) { r = -ETIMEDOUT; break; }
@@ -923,12 +926,15 @@ static char *stack_hi, *stack_lo, *stack_now;
 static long stack_limit(long want)
 {
     if (!stack_hi) return -EINVAL;
-    if (want > STACK_MAX - 65536 || want < 0) want = STACK_MAX - 65536;
+    if (want > STACK_MAX - 2 * ZONE || want < 0) want = STACK_MAX - 2 * ZONE;
     char *lo = (char *)(L(stack_hi - want) & ~65535L);
     if (lo >= stack_now) return 0;
+    U4 old;
     if (!K(VirtualAlloc, L(lo), stack_now - lo, 0x1000, 4)) return -ENOMEM;
+    K(VirtualProtect, L(stack_now - ZONE), ZONE, 4, L(&old));
     stack_now = lo;
-    if (ME() && __w_me.hi == stack_hi) { __w_me.lo = lo; __win_set_stack(stack_hi, lo); }
+    __w_zone(lo);
+    if (ME() && __w_me.hi == stack_hi) { __w_me.lo = lo; __win_set_stack(stack_hi, lo); __win_set_zone(lo - ZONE, ZONE_KEPT); }
     return 0;
 }
 
@@ -941,10 +947,10 @@ __attribute__((noinline)) static long rename_to(const W *w, const W *w2, long fl
     for (;;) {
         const long h = K(CreateFileW, L(w), 0x00010000, 7, 0, 3, 0x02200000, 0);
         U4 e;
-        if (h == BAD) e = (U4)K0(GetLastError);
+        if (h == BAD) e = __w_last();
         else {
             const int ok = (int)K(SetFileInformationByHandle, h, 22, L(&ri), sizeof ri);
-            e = ok ? 0 : (U4)K0(GetLastError);
+            e = ok ? 0 : __w_last();
             K(CloseHandle, h);
             if (ok) return 0;
             if ((e == 87 || e == 50 || e == 1) && (int)K(MoveFileExW, L(w), L(w2), (flags & 1) ? 0 : 1)) return 0;
@@ -972,7 +978,7 @@ static long unlink_at(const W *w, int dir)
         if (dir ? !isdir : isdir && !islink) return dir ? -ENOTDIR : -EISDIR;
         if (at & 1) K(SetFileAttributesW, L(w), (at & ~1u) ? at & ~1u : 0x80);
         if ((int)(isdir ? K(RemoveDirectoryW, L(w)) : K(DeleteFileW, L(w)))) return 0;
-        const U4 e = (U4)K0(GetLastError);
+        const U4 e = __w_last();
         if (!busy(e, &tries)) { if (at & 1) K(SetFileAttributesW, L(w), at); return __w_errno(e); }
     }
 }
@@ -982,7 +988,7 @@ static long lock_range(struct ofd *o, long op, long off, long n) /* op: 1 exclus
     if (op & 8) { K(UnlockFileEx, o->h, 0, (U4)n, (U4)((U8)n >> 32), L(&ov)); return 0; }
     for (;;) {
         if ((int)K(LockFileEx, o->h, ((op & 1) ? 2 : 0) | 1, 0, (U4)n, (U4)((U8)n >> 32), L(&ov))) return 0;
-        const U4 e = (U4)K0(GetLastError);
+        const U4 e = __w_last();
         if (e != 33 && e != 997) return __w_errno(e);
         if (!(op & 2)) return -EAGAIN;
         /* (waiting inside LockFileEx would keep every other use of the handle waiting too) */
@@ -1051,7 +1057,7 @@ __attribute__((noinline)) static long call_path(long n, long a, long b, long c, 
     }
     case 258:
         if ((r = __w_name(a, (const char *)b, w, 0))) return r;
-        return (int)K(CreateDirectoryW, L(w), 0) ? 0 : (U4)K0(GetLastError) == 5 && (U4)K(GetFileAttributesW, L(w)) != ~0u ? -EEXIST : __w_err();
+        return (int)K(CreateDirectoryW, L(w), 0) ? 0 : __w_last() == 5 && (U4)K(GetFileAttributesW, L(w)) != ~0u ? -EEXIST : __w_err();
     case 263:
         if ((r = __w_name(a, (const char *)b, w, 0))) return r;
         return unlink_at(w, (c & 0x200) != 0);
@@ -1077,7 +1083,7 @@ __attribute__((noinline)) static long call_path(long n, long a, long b, long c, 
         if (k + __w_len(w2) < PATHW) memcpy(full + k, w2, (__w_len(w2) + 1) * 2);
         const U4 at = (U4)K(GetFileAttributesW, L(full));
         if ((int)K(CreateSymbolicLinkW, L(w), L(w2), 2 | (at != ~0u && (at & 16) ? 1 : 0)) & 255) return 0;
-        return (U4)K0(GetLastError) == 1314 ? lx_make(w, t) : __w_err();
+        return __w_last() == 1314 ? lx_make(w, t) : __w_err();
     }
     case 267: {
         char t[PATHW * 3];
@@ -1371,7 +1377,7 @@ static long call(long n, long a, long b, long c, long d, long e, long f)
         if (d) {
             U8 *l = (U8 *)d;
             l[0] = l[1] = ~0ul;
-            if (b == 3) l[0] = (U8)(stack_hi - stack_now), l[1] = STACK_MAX - 65536;
+            if (b == 3) l[0] = (U8)(stack_hi - stack_now), l[1] = STACK_MAX - 2 * ZONE;
             if (b == 7) l[0] = l[1] = NFD;
         }
         return 0;
@@ -1572,7 +1578,7 @@ void __win_start(void)
     struct { U4 cb, p0; void *res, *desk, *title; U4 pos[7], flags; unsigned short show, nblob; U4 p1; const unsigned char *blob; long std[3]; } si = {.cb = 104};
     U4 m;
     K(GetStartupInfoW, L(&si));
-    if (si.nblob == 24 && !memcmp(si.blob, "MCCFORK1", 8)) __w_fork_child(si.blob);
+    if (si.nblob == 32 && !memcmp(si.blob + 8, "MCCFORK1", 8)) __w_fork_child(si.blob);
     __w_take_slot();
     __w_sig_init();
     __w_start_fds(si.blob, si.blob ? si.nblob : 0);
@@ -1587,6 +1593,8 @@ void __win_start(void)
     stack_now = stack_hi - STACK_MIN;
     stack_lo = (char *)s;
     if (!K(VirtualAlloc, L(stack_now), STACK_MIN, 0x1000, 4)) K(ExitProcess, 127);
+    __w_zone(stack_now);
+    __win_set_zone(stack_now - ZONE, ZONE_KEPT);
     __win_switch(stack_hi, stack_now, start1, 0);
 }
 

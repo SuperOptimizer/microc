@@ -117,7 +117,7 @@ long __w_gettid(void)
     const long t = K0(GetCurrentThreadId);
     return (U4)t == main_tid ? K0(GetCurrentProcessId) : t;
 }
-struct wstart { int (*fn)(void *); void *arg, *fs; int *ctid; char *hi, *lo; long h; unsigned long mask; char *oldhi, *oldlo, *unmap; long unmapn; };
+struct wstart { int (*fn)(void *); void *arg, *fs; int *ctid; char *hi, *lo; long h; unsigned long mask; char *oldhi, *oldlo, *unmap; long unmapn; char *oldbase; };
 void __win_get_stack(char **hi_lo);
 
 static void on_own_stack(void *p)
@@ -138,6 +138,11 @@ void __win_thread_main(struct wstart *s)
     struct wth *t = &__w_me;
     t->clear = mine.ctid; t->mask = mine.mask; t->lo = mine.lo; t->hi = mine.hi;
     __w_thread_enter(mine.h);
+    if (mine.hi - mine.lo >= 3 * ZONE) { /* (the library's own stacks have the room: STACK_MORE in pthread.c) */
+        t->lo = mine.lo += ZONE;
+        __w_zone(mine.lo);
+        mine.oldbase = __win_set_zone(mine.lo - ZONE, ZONE_KEPT);
+    }
     __win_switch(mine.hi, mine.lo, on_own_stack, &mine);
 }
 static void last_words(void *p)
@@ -165,6 +170,10 @@ void __w_thread_end(char *unmap, long n)
         for (;;) K(ExitThread, 0);
     }
     mine.unmap = unmap; mine.unmapn = n;
+    if (mine.oldbase) {
+        if (!unmap) K(VirtualAlloc, L(mine.lo - ZONE), ZONE, 0x1000, 4); /* (the stack may be another thread's next) */
+        __win_set_zone(mine.oldbase, 0);
+    }
     __win_switch(mine.oldhi - 4096, mine.oldlo, last_words, &mine);
     __builtin_trap();
 }
@@ -202,13 +211,15 @@ static long xsave_size(void)
 }
 static int ours(U8 rip) { return (rip >= (U8)__ehdr_start && rip < (U8)_end) || (rip >= ARENA_LO && rip < ARENA_HI); }
 
-/* c, stopped at some instruction of thread t, is to go on in the handler of si's signal */
-static int push_frame(struct wth *t, struct ctx *c, const siginfo_t *si, int trap, U8 err)
+/* c, stopped at some instruction of thread t, is to go on in the handler of si's signal. With live: this is an exception's
+   handler on that very stack, below c's end of it, and what Windows keeps there (c itself) is needed until it goes on */
+static int push_frame(struct wth *t, struct ctx *c, int live, const siginfo_t *si, int trap, U8 err)
 {
     const int sig = si->si_signo;
     const struct sigaction *a = &act[sig];
     const long n = (long)sizeof(struct frame) + xsave_size();
-    char *sp = (char *)c->rsp - 128;
+    char *sp = (char *)c->rsp - 128, *const now = (char *)__builtin_frame_address(0) - 16384;
+    if (live && now < sp && sp - now < 1 << 20) sp = now;
     if ((a->sa_flags & SA_ONSTACK) && t->alt && !(t->altfl & 2) && !(sp >= t->alt && sp < t->alt + t->altn)) sp = t->alt + t->altn;
     else if (t->hi && sp < t->hi && sp >= t->lo && sp - n - 4096 < t->lo) return 0; /* no room for it */
     struct frame *f = (struct frame *)(L(sp - n) & ~63L);
@@ -314,7 +325,7 @@ long __win_exception(void **ptrs)
     struct wth *t = ME();
     if (r->code == 0x80000003) c->rip++;
     if (act[sig].sa_handler == SIG_IGN && sig == SIGTRAP) return -1;
-    if (!t || act[sig].sa_handler == SIG_DFL || act[sig].sa_handler == SIG_IGN || (t->mask & BIT(sig)) || !push_frame(t, c, &si, trap, err)) {
+    if (!t || act[sig].sa_handler == SIG_DFL || act[sig].sa_handler == SIG_IGN || (t->mask & BIT(sig)) || !push_frame(t, c, 1, &si, trap, err)) {
         report(sig, (U8)si.si_addr, c->rip);
         __w_die(sig);
     }
@@ -390,7 +401,7 @@ static void nudge(struct wth *t)
             siginfo_t si;
             memset(&si, 0, sizeof si);
             si.si_signo = sig;
-            if (push_frame(t, &c, &si, 0, 0)) {
+            if (push_frame(t, &c, 0, &si, 0, 0)) {
                 if (t->pending & BIT(sig)) t->pending &= ~BIT(sig); else ppending &= ~BIT(sig);
                 KP(set, t->h, L(&c));
             }
@@ -497,7 +508,7 @@ static long kill_one(long pid, long sig)
     }
     long mine = __w_pid_handle(pid);
     const long h = mine ? mine : K(OpenProcess, 0x101001, 0, pid); /* (to end it, to ask, to wait) */
-    if (!h) return (U4)K0(GetLastError) == 5 ? -EPERM : -ESRCH;
+    if (!h) return __w_last() == 5 ? -EPERM : -ESRCH;
     const int gone = K(WaitForSingleObject, h, 0) == 0;
     long r = 0;
     if (gone) r = mine ? 0 : -ESRCH;

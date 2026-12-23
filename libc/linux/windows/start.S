@@ -154,6 +154,16 @@ __win_set_stack:
 	movq %rsi, %gs:0x10
 	ret
 	.size __win_set_stack, . - __win_set_stack
+/* void __win_set_zone(char *base, long bytes): where the stack's reservation begins (that of the first is what Windows
+   frees at the thread's end), and what is kept back for the handler of its overflow. The old base is returned. */
+	.globl __win_set_zone
+	.type __win_set_zone, %function
+__win_set_zone:
+	movq %gs:0x1478, %rax
+	movq %rdi, %gs:0x1478
+	movl %esi, %gs:0x1748
+	ret
+	.size __win_set_zone, . - __win_set_zone
 	.globl __win_get_stack
 	.type __win_get_stack, %function
 __win_get_stack:

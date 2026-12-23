@@ -701,6 +701,22 @@ static void glob_entry(const char *name, void *vctx)
     }
 }
 
+/* how long the name of a drive is that begins s: "C:" (2) of C:/x in a Windows program, else there is none */
+static size_t drive(const char *s)
+{
+#ifdef __mcc_windows__
+    return (s[0] | 32) >= 'a' && (s[0] | 32) <= 'z' && s[1] == ':' && (s[2] == '/' || s[2] == '\\') ? 2 : 0;
+#else
+    (void)s;
+    return 0;
+#endif
+}
+/* is the colon at p, in the text that begins at s, a drive's? */
+static int drive_colon(const char *s, const char *p)
+{
+    return p > s && (p - 1 == s || is_space((u8)p[-2])) && drive(p - 1);
+}
+
 /* Files matching pat, taken to lie under dir (a prefix ending in a slash, or empty). */
 static void glob_into(const char *dir, const char *pat, Names *out)
 {
@@ -772,14 +788,16 @@ static void abs_path(Buf *out, const char *w, size_t wl)
     const char *p, *e;
     size_t base;
     memset(&b, 0, sizeof b);
-    if (w[0] != '/') {
+    if (w[0] != '/' && !drive(w)) {
         put_str(&b, cwd);
         buf_u8(&b, '/');
     }
     buf_put(&b, w, wl);
     buf_u8(&b, 0);
-    base = out->len;
-    for (p = (const char *)b.p; *p;) {
+    p = (const char *)b.p;
+    buf_put(out, p, drive(p));
+    p += drive(p);
+    for (base = out->len; *p;) {
         while (*p == '/')
             p++;
         e = p;
@@ -1333,7 +1351,7 @@ static i64 find_file(const char *name, const char **path)
     static long vpath_gen = -1;
     i64 m = os_mtime(name, 0);
     const char *p, *e;
-    if (m || name[0] == '/')
+    if (m || name[0] == '/' || drive(name))
         return m;
     if (vpath_gen != var_generation) {
         free(vpath);
@@ -1345,7 +1363,7 @@ static i64 find_file(const char *name, const char **path)
         while (*p == ':' || is_space((u8)*p))
             p++;
         e = p;
-        while (*e && *e != ':' && !is_space((u8)*e))
+        while (*e && (*e != ':' || drive_colon(p, e)) && !is_space((u8)*e))
             e++;
         if (e == p)
             break;
@@ -1460,6 +1478,7 @@ static const char *next_nest(const char **s, size_t *len)
 /* The first of the given characters that is not inside a reference. */
 static char *find_top(char *s, const char *set)
 {
+    const char *all = s;
     for (; *s; s++) {
         if (*s == '$') {
             if (s[1] == '(' || s[1] == '{') {
@@ -1470,7 +1489,7 @@ static char *find_top(char *s, const char *set)
             } else if (s[1]) {
                 s++;
             }
-        } else if (strchr(set, *s)) {
+        } else if (strchr(set, *s) && !(*s == ':' && drive_colon(all, s))) {
             return s;
         }
     }
@@ -1713,6 +1732,8 @@ static void do_rule(Reader *r, char *line)
             return;
         }
         colon = strchr(x, ':');
+        while (colon && drive_colon(x, colon))
+            colon = strchr(colon + 1, ':');
         if (!colon)
             fatal("missing separator", 0, 0);
         expanded = 1;
@@ -2340,7 +2361,7 @@ static void read_makefile(const char *name, int optional, int top)
     u8 *data = os_read_file(name, &len);
     char *found = 0, *text;
     Include *inc;
-    if (!data && name[0] != '/' && !top) {
+    if (!data && name[0] != '/' && !drive(name) && !top) {
         int k;
         char *flags = xexpand("$(MAKEFLAGS)");
         decode_flags(flags, 2);

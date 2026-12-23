@@ -28,6 +28,10 @@ printf 'all: m.exe d.exe g.so\nm.exe: m.o libf.a\n\ttwo/mcc.exe -o $@ m.o -L. -l
 PATH=$WINPATH WSLENV=PATH/l two/mcc.exe make -s -j4; is "make -j4" $? 0
 is "objects and an archive linked" "$(./m.exe)" 42
 is "a shared object" "$(./d.exe)" 9
+# names with a drive: a rule's targets and prerequisites (as -MMD writes headers), $(abspath), our realpath
+printf 'all: $(CURDIR)/p.o q.o\n\t@echo $(patsubst $(CURDIR)/%%,%%,$^ $(abspath s/../t) $(abspath $(CURDIR)/s/../t))\n$(CURDIR)/p.o q.o: $(CURDIR)/f.c \\\n $(CURDIR)/g.c ; @:\n' > drive.mk
+is "make: names with a drive" "$(PATH=$WINPATH WSLENV=PATH/l two/mcc.exe make -s -f drive.mk 2>&1)" "p.o q.o t t"
+is "realpath: a name with a drive" "$(PATH=$WINPATH WSLENV=PATH/l bin/sh.exe -c 'realpath "$(pwd)/two/../f.c"')" "$(PATH=$WINPATH WSLENV=PATH/l bin/sh.exe -c 'realpath f.c')"
 # .size's ". - f" adds symbols while a symbol is being written (the table moves as it grows)
 for how in dot ten; do
     awk -v how=$how 'BEGIN { print "\t.text"; for (i = 0; i < 300; i++) printf "\t.globl f%d\n\t.type f%d, %%function\nf%d:\n\tleaq slot+%d(%%rip), %%r11\n\tjmp *(%%r11)\n\t.size f%d, %s\n", i, i, i, 8 * i, i, how == "dot" ? ". - f" i : "10" }' > $how.S

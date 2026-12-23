@@ -1,6 +1,11 @@
 /* x86-64 only: inline assembly (constraints, modifiers, register variables, clobbers) */
 #include <stdio.h>
 #include <string.h>
+#ifdef __mcc_windows__ /* (the instruction reaches Windows' kernel, whose calls are others: through the library) */
+#include <unistd.h>
+static long sys3(long n, long a, long b, long c) { return syscall(n, a, b, c); }
+static long sys6(long n, long a, long b, long c, long d, long e, long f) { return syscall(n, a, b, c, d, e, f); }
+#else
 static long sys3(long n, long a, long b, long c)
 {
     long r;
@@ -16,6 +21,7 @@ static long sys6(long n, long a, long b, long c, long d, long e, long f)
     __asm__ volatile("syscall" : "=a"(r) : "0"(n), "D"(a), "S"(b), "d"(c), "r"(r10), "r"(r8), "r"(r9) : "rcx", "r11", "memory");
     return r;
 }
+#endif
 static unsigned long rdtsc(void)
 {
     unsigned lo, hi;

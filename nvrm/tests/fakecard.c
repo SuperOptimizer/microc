@@ -17,7 +17,7 @@
 typedef gsp_u8 u8;
 typedef gsp_u32 u32;
 typedef gsp_u64 u64;
-enum { PG = 4096, N = 1 << 17, ALL = N + (1 << 17) /* those from N on: lent */, FIRST = 0x500000 /* the first page's number: beyond 4 GB */, SLOTS = 63, OUT = 4096, KNOW = 1 << 18 };
+enum { PG = 4096, N = 1 << 17, ALL = N + (1 << 20) /* those from N on: lent (4 GB) */, FIRST = 0x500000 /* the first page's number: beyond 4 GB */, SLOTS = 63, OUT = 4096, KNOW = 1 << 18 };
 
 struct rec { u32 fn, result, n; u8 *p; };
 struct chan;
@@ -62,6 +62,10 @@ struct fake {
     u64 common[12];
     struct { const void *code; size_t size; int kind; } prog[8];
     int nprog;
+    u32 (*run)(void *arg, const struct fake_launch *l, u64 *at);
+    void *run_arg;
+    struct run { u64 va, at, size, page, kind; } *here, *next; /* (fake_mirror: what is in this process; and what will be) */
+    int nhere, nnext, room, mirror_room, listing, mirrored;
     u64 time;
     int moved;
     size_t mapped;
@@ -280,12 +284,20 @@ u64 fake_look(struct fake *f, u64 va, int *host, u64 *size)
     }
 }
 /* All of them from the first on: the pages, neighbours together, into the log */
-struct run { u64 va, at, size, page, kind; };
+static void listed(struct fake *f, struct run *r)
+{
+    if (!f->listing) { note(f, "pages of 0x%llx at 0x%llx: 0x%llx, for 0x%llx, as 0x%llx", r->page, r->va, r->at, r->size, r->kind); return; }
+    if ((r->kind & 0xfff) == 0x60d) return; /* the computer's */
+    struct run *last = f->nnext ? &f->next[f->nnext - 1] : 0;
+    if (last && last->va + last->size == r->va && last->at + last->size == r->at) { last->size += r->size; return; }
+    if (f->nnext == f->room && !(f->next = realloc(f->next, (size_t)(f->room = 2 * f->room + 64) * sizeof *f->next))) perror("the list of pages"), exit(2);
+    f->next[f->nnext++] = *r;
+}
 static void run(struct fake *f, struct run *r, u64 va, u64 e, int l)
 {
     u64 n = 1ull << level[l].shift;
     if (r->size && (!e || va != r->va + r->size || n != r->page || (e & ~GSP_ENTRY_AT) != r->kind || (e & GSP_ENTRY_AT) != r->at + r->size))
-        note(f, "pages of 0x%llx at 0x%llx: 0x%llx, for 0x%llx, as 0x%llx", r->page, r->va, r->at, r->size, r->kind), r->size = 0;
+        listed(f, r), r->size = 0;
     if (!e) return;
     if (!r->size) r->va = va, r->at = e & GSP_ENTRY_AT, r->page = n, r->kind = e & ~GSP_ENTRY_AT;
     r->size += n;
@@ -315,6 +327,63 @@ int fake_tables(struct fake *f)
     run(f, &r, 0, 0, 0);
     return n;
 }
+static int same(struct run *a, struct run *b) { return a->va == b->va && a->at == b->at && a->size == b->size; }
+static int is_there(struct fake *f, u64 va, u64 at) /* the byte at va is the card's at that place (somebody may look at it there) */
+{
+    volatile char *here = (char *)(size_t)va, *there = f->vram + at;
+    unsigned char in[1];
+    if (mincore((void *)(size_t)(va & ~(u64)(PG - 1)), PG, in)) return 0;
+    char was = *there;
+    *there = (char)~was;
+    int is = *here == (char)~was;
+    *there = was;
+    return is && *here == was;
+}
+static struct fake *mirrors; /* (each card has addresses of its own: one at a time) */
+static void unmirror(struct fake *f)
+{
+    for (int i = 0; i < f->nhere; i++) if (f->here[i].kind) munmap((void *)(size_t)f->here[i].va, f->here[i].size);
+    f->nhere = f->mirrored = 0;
+    if (mirrors == f) mirrors = 0;
+}
+void fake_mirror(struct fake *f)
+{
+    if (mirrors != f && mirrors) unmirror(mirrors);
+    mirrors = f;
+    struct run r = {0}, *old = f->here;
+    int i = 0, j = 0, n = f->nhere;
+    if (f->mirrored == f->forgot + 1) return; /* (nothing changed that the card knows of) */
+    f->mirrored = f->forgot + 1, f->listing = 1, f->nnext = 0;
+    if (f->rooted) walk(f, f->root, 0, 0, &r);
+    run(f, &r, 0, 0, 0), f->listing = 0;
+    for (int k = 0; k < n; k++) { /* (both are in the order of their addresses) */
+        while (i < f->nnext && f->next[i].va < old[k].va) i++;
+        if (old[k].kind && !(i < f->nnext && same(&f->next[i], &old[k]))) munmap((void *)(size_t)old[k].va, old[k].size);
+    }
+    for (int k = 0; k < f->nnext; k++) { /* kind: it is there because of us */
+        struct run *p = &f->next[k];
+        while (j < n && old[j].va < p->va) j++;
+        if (j < n && same(&old[j], p) && (old[j].kind || is_there(f, p->va, p->at))) { p->kind = old[j].kind; continue; }
+        void *at = (void *)(size_t)p->va;
+        void *q = mmap(at, p->size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_NORESERVE | MAP_FIXED_NOREPLACE, f->fd, (off_t)p->at);
+        p->kind = q == at;
+        if (q == at) continue;
+        if (q != MAP_FAILED) munmap(q, p->size);
+        /* somebody looks at a part of it: around that */
+        for (u64 o = 0, k; o < p->size; o += k) {
+            k = PG;
+            if (is_there(f, p->va + o, p->at + o)) continue;
+            q = mmap((char *)at + o, PG, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_NORESERVE | MAP_FIXED_NOREPLACE, f->fd, (off_t)(p->at + o));
+            if (q == (char *)at + o) continue;
+            if (q != MAP_FAILED) munmap(q, PG);
+            complain(f, "0x%llx is the card's, and something else in this process", p->va + o);
+            break;
+        }
+    }
+    f->here = f->next, f->nhere = f->nnext, f->next = old, f->nnext = 0;
+    int t = f->room; f->room = f->mirror_room, f->mirror_room = t;
+}
+void fake_runner(struct fake *f, u32 (*fn)(void *arg, const struct fake_launch *l, u64 *at), void *arg) { f->run = fn, f->run_arg = arg; }
 void *fake_window(struct fake *f)
 {
     size_t n = f->mapped = (size_t)f->mb << 20; /* (all of it: the engines see it) */
@@ -752,6 +821,7 @@ void fake_set(struct fake *f, const char *name, unsigned v)
     else if (!strcmp(name, "forgetting")) f->busy = v ? 3 : 0;
     else if (!strcmp(name, "dry")) f->dry = (int)v;
     else if (!strcmp(name, "many")) f->many = (int)v;
+    else if (!strcmp(name, "strange")) f->nprog = 0;
     else if (!strcmp(name, "calls")) f->calls = (int)v, f->strict = 0;
     else complain(f, "no setting %s", name);
 }
@@ -770,6 +840,7 @@ struct fake *fake_new(void)
 void fake_del(struct fake *f)
 {
     for (; f->oh != f->ot; f->oh++) free(f->out[f->oh % OUT].p);
+    unmirror(f), free(f->here), free(f->next);
     if (f->vram) munmap(f->vram, f->mapped), close(f->fd);
     fake_log(f, 0), free(f->ch), free(f);
 }

@@ -195,7 +195,7 @@ GB20x only (GeForce RTX 50), the only cards we have to try.
 |---|---|
 | 1. start the firmware, exchange messages, stop it | written and tested against a card that is made up (`tests/fakecard.c`); **not yet run on a real one** |
 | 2. memory: page tables, VRAM and GPU addresses | the same: written and tested against the made-up card |
-| 3. channels: compute and copy, the vector-add smoke test | the same (the made-up card knows only the one kernel) |
+| 3. channels: compute and copy, the vector-add smoke test | the same (the made-up card knows two programs itself, and runs others through a function that a test gives it) |
 | 4. on a real card | to do |
 | 5. the same API as `nvrm.h`, so that mcuda runs on it | the same: `nvrm.h`, and CUDA programs with mcuda, on the made-up card |
 | 6. real work: nwc, mega | to do |
@@ -272,9 +272,9 @@ the like have to be in one piece of memory: `sysctl vm.nr_hugepages=8` on Linux.
 - `tests/gsp_check.sh`: every structure's size and fields, and the page tables' entries, against NVIDIA's headers (open-gpu-kernel-modules at both
   versions), the comparisons with tinygrad again, with NVIDIA's firmware too, and `gsp_vadd.h` against
   what `nvrmtool` makes. It needs those sources.
-- `tests/t_own.c`: `nvrm.h`'s functions on the made-up card (`tests/fakevfio.c` puts it in the place of `gsp_vfio.c`; linked before mcuda's library, it runs CUDA programs, too, as far
-  as their kernels are the two that it knows): memory of all kinds, 9000 launches, 8 lanes and 2 copy engines that wait for each other,
-  a graph, errors on each channel, two cards, programs that end, that fork, that use it from several threads.
+- `tests/t_own.c`: `nvrm.h`'s functions on the made-up card (`tests/fakevfio.c` puts it in the place of `gsp_vfio.c`; linked before mcuda's library, it runs CUDA programs, too: any, with
+  microcuda's `tests/gsp/card.c`, which gives it mcuda's CPU engine for their kernels' PTX: their results are then the engine's, not our machine code's): memory of all kinds, 9000 launches, 8 lanes and 2 copy engines that wait for each other,
+  a graph, errors on each channel, programs that somebody else runs on the card's memory (`fake_runner`, `fake_mirror`), two cards, programs that end, that fork, that use it from several threads.
 - `tests/t_vfio.c`: `gsp_vfio.c` with QEMU's teaching device, which does DMA, and
   with devices that have memory behind a BAR; memory lent and taken back, parts of the BAR seen elsewhere: under Linux with and without an I/O MMU, and
   under micros.

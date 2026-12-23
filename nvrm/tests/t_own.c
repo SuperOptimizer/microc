@@ -435,6 +435,61 @@ static int child(int how)
     CHECK(((char *)(size_t)va)[5] == 1 && !nvrm_sync(d), "the parent's memory: %s", why);
     return bad;
 }
+/* programs that somebody else runs, who finds the card's memory where the card has it (fake_runner, fake_mirror) */
+static u32 ran, its_error;
+static u32 runs(void *f, const struct fake_launch *l, gsp_u64 *at)
+{
+    struct args p;
+    memcpy(&p, l->bank + 224, 28);
+    fake_mirror(f), ran++;
+    CHECK(l->code && l->size >= 0x39c && l->shared >= 0x400 && l->block[0] == 128 && l->block[1] == 1 && l->grid[1] == 1 && l->grid[2] == 1, "the launch: %u bytes, %u shared, blocks of %u", l->size, l->shared, l->block[0]);
+    if (its_error) return *at = 0x1234567000, its_error;
+    const float *a = (float *)(size_t)p.a, *b = (float *)(size_t)p.b;
+    float *c = (float *)(size_t)p.c;
+    for (u32 i = 0; i < (u32)p.n && i < l->grid[0] * 128; i++) c[i] = a[i] + b[i];
+    return 0;
+}
+static void is_strange(struct fake *f, int n) { (void)n, fake_set(f, "window", window), fake_set(f, "strange", 1), fake_runner(f, runs, f); }
+static int there(u64 va) { return !msync((void *)(size_t)(va & ~4095ull), 4096, MS_ASYNC); } /* is anything at that address in this process? */
+static void others(void)
+{
+    enum { N = 1 << 20, B = N * 4 };
+    fakevfio_new = is_strange, fakevfio_count = 2;
+    for (int k = 0; k < 3; k++) { /* the memory's kinds */
+        struct nvrm_dev *d[2] = {dev(0), dev(1)};
+        u64 va[2][4] = {{0}}, h[2], more[2];
+        float *host[2];
+        if (!d[0] || !d[1]) return;
+        for (int i = 0; i < 2; i++) CHECK(!nvrm_start(d[i], why), "start: %s", why);
+        struct nvrm_kernel *v[2] = {kernel(d[0], "vadd"), kernel(d[1], "vadd")};
+        ran = 0;
+        for (int r = 0; r < 6; r++) for (int i = 0; i < 2; i++) { /* the two take turns; and each time the memory is another */
+            host[i] = nvrm_alloc(d[i], 3 * B, NVRM_HOST, &h[i]);
+            for (int j = 0; j < 3; j++) nvrm_alloc(d[i], B + (size_t)(r * 100000), k, &va[i][j]);
+            fill(host[i], host[i] + N, host[i] + 2 * N, N, r + i);
+            nvrm_copy(d[i], va[i][0], h[i], B), nvrm_copy(d[i], va[i][1], h[i] + B, B);
+            CHECK(!nvrm_copy_wait(d[i], nvrm_copy(d[i], va[i][2], h[i] + 2 * B, B), 2000), "copies: %s", why);
+            CHECK(!vadd(d[i], v[i], va[i][0], va[i][1], va[i][2], N - r) && !nvrm_sync(d[i]), "vadd: %s", why);
+            CHECK(there(va[i][2]), "the memory is not there");
+            CHECK(!nvrm_copy_wait(d[i], nvrm_copy(d[i], h[i] + 2 * B, va[i][2], B), 2000), "back: %s", why);
+            int w = wrong(host[i] + 2 * N, N, r + i);
+            CHECK(w == r && (!r || host[i][3 * N - 1] == -1), "kind %d, round %d, card %d: %d wrong", k, r, i, w);
+            for (int j = 0; j < 3; j++) nvrm_free(d[i], va[i][j]);
+            nvrm_free(d[i], h[i]);
+            nvrm_alloc(d[i], B, NVRM_HOST, &more[i]);
+            host[i] = (float *)(size_t)more[i];
+            CHECK(!vadd(d[i], v[i], more[i], more[i], more[i], 5) && !nvrm_sync(d[i]), "after that: %s", why);
+            CHECK(!there(va[i][2]), "freed memory is still there");
+            nvrm_free(d[i], more[i]);
+        }
+        CHECK(ran == 24, "%u launches", ran);
+        its_error = 31;
+        CHECK(!vadd(d[0], v[0], 0, 0, 0, 200) && nvrm_sync(d[0]) && nvrm_fault(d[0]) && !nvrm_fault(d[1]), "its error is not told");
+        its_error = 0;
+        shut(d[1]), shut(d[0]);
+    }
+    fakevfio_new = fresh, fakevfio_count = 1;
+}
 static void ends(void)
 {
     char how[4];
@@ -473,6 +528,7 @@ int main(int argc, char **argv)
     DO(nonsense(), "firmware that talks nonsense")
     DO(alone(), "own.h: what fails leaves nothing; 4 threads")
     DO(two(), "two cards")
+    DO(others(), "programs that another runs, on two cards in turn")
     DO(ends(), "programs that end, and that fork")
     dup2(err, 2);
     char t[4096];

@@ -16,13 +16,20 @@ void fake_del(struct fake *f);
 /* settings by name: vram (MB), fault, running (somebody's firmware is in it already, and it may reach memory), slow (it takes a few looks for
    everything), late (messages are read and come one by one, with others before them), scatter (pages all over the memory), dev,
    window (MB: how much of its memory the CPU sees), regions (its memory is not all for us), full (so many more pages of the
-   computer's, and then none), forgetting (somebody has just told it to forget), many (engines: more than one list), dry (copies are only counted: dry_mb), calls (the
-   log has only messages, and ends with the first object that is freed) */
+   computer's, and then none), forgetting (somebody has just told it to forget), many (engines: more than one list), dry (copies are only counted: dry_mb), strange (it knows
+   no program any more), calls (the log has only messages, and ends with the first object that is freed) */
 void fake_set(struct fake *f, const char *name, unsigned v);
 int fake_get(struct fake *f, const char *name); /* bad: complaints; pages: of the computer's memory that it still has; forgot: how often its translations; root: it has page tables; resets, master, up, objects; system, small_heap: as it was told;
    golden: there is a golden image; launches, copies, bells (of the door), waits (of one queue for the other), stops: of the channels */
 enum { FAKE_VADD, FAKE_EMPTY };
 void fake_code(struct fake *f, const void *code, size_t size, int kind); /* a program that it knows by its code: t/vadd.cu's c[i] = a[i] + b[i], or *p = 1 */
+/* All other programs: run does what they do. 0, or the error that stops the channel, and where (*at) */
+struct fake_launch { gsp_u64 code; const gsp_u32 *bank; gsp_u32 size /* of the bank */, shared, grid[3], block[3]; };
+void fake_runner(struct fake *f, gsp_u32 (*run)(void *arg, const struct fake_launch *l, gsp_u64 *at), void *arg);
+/* What the page tables have in the card's memory, at the same addresses in this process, where nothing else is; what they
+   no longer have, away: for run, which then reads and writes it as the card would. Another card's are away then, too. Of the computer's memory only
+   what is lent at its own address is there: that it is already */
+void fake_mirror(struct fake *f);
 void fake_log(struct fake *f, const char *path); /* what it is told goes there: addresses as what is there */
 void fake_bus(struct fake *f, struct gsp_bus *b);
 

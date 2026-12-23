@@ -1,7 +1,7 @@
 /* tests/fakechan.h - the channels of the card in fakecard.c, which this is a part of: what the firmware is asked for when
    they are made, and then the engines behind them. They read the ring, the commands and the launches as a card does, by
    the page tables; so what is not mapped, or was mapped elsewhere before, is found out. Of programs it knows two,
-   t/vadd.cu's c[i] = a[i] + b[i] and *p = 1, and wants to see their code. */
+   t/vadd.cu's c[i] = a[i] + b[i] and *p = 1, and wants to see their code; the others are fake_runner's. */
 enum { CHANNELS = 40, GR_RUNLIST = 3, METHODS = 0x5000, WARPS = 24, SMS = 2, TPCS = 5, GPCS = 3, LIVE = 26 /* SMs */, KNOWN = 12 };
 /* the copy engines' runlists: the first two are the graphics engine's as well */
 static const u32 copy_runlist[5] = {GR_RUNLIST, GR_RUNLIST, 7, 8, 9};
@@ -263,7 +263,7 @@ static int launch(struct fake *f, struct chan *c, u64 at, u64 *next)
     if (move(f, cb, bank, min32(n, sizeof bank), 0) || move(f, prog, code, sizeof code, 0)) return -1;
     int kind = -1;
     for (int i = 0; i < f->nprog && kind < 0; i++) if (!memcmp(code, f->prog[i].code, f->prog[i].size)) kind = f->prog[i].kind; /* (the end of the first is another's start) */
-    if (kind < 0) return stopped(f, c, 13, prog), -1; /* (no such instruction) */
+    if (kind < 0 && !f->run) return stopped(f, c, 13, prog), -1; /* (no such instruction) */
     if (bank[188] != c->reg[1][0x2a4 / 4] || bank[189] != c->reg[1][0x2a0 / 4] || bank[190] != c->reg[1][0x7b4 / 4] || bank[191] != c->reg[1][0x7b0 / 4] || !bank[189] || !bank[191] || bank[189] == bank[191]) complain(f, "the windows are not the same");
     if (memcmp(bank + 216, block, 12) || memcmp(bank + 220, grid, 12) || bank[223] != 0xfffdc0) complain(f, "bank 0 says another grid");
     /* the program */
@@ -278,6 +278,16 @@ static int launch(struct fake *f, struct chan *c, u64 at, u64 *next)
         if (x != (i < 3 ? c->at[i] : f->common[i])) complain(f, "buffer %d of the engine's state is at 0x%llx, not 0x%llx", i, x, i < 3 ? c->at[i] : f->common[i]);
     }
     f->launches++;
+    if (kind < 0) {
+        struct fake_launch l = {prog, bank, n, (u32)bits(q, 1162, 1152) * 128, {grid[0], grid[1], grid[2]}, {block[0], block[1], block[2]}};
+        u64 bad = 0;
+        for (int i = 1; i < 8; i++) if (bits(q, 1856 + i * 4, 1856 + i * 4)) { /* its other banks: are they there? */
+            u64 b = bits(q, 1394 + i * 64, 1376 + i * 64) << 38 | bits(q, 1375 + i * 64, 1344 + i * 64) << 6, size = bits(q, 1407 + i * 64, 1395 + i * 64) * 16;
+            if (!size || !see(f, b, &k) || !see(f, b + size - 1, &k)) return stopped(f, c, 31, b), -1;
+        }
+        u32 e = f->run(f->run_arg, &l, &bad);
+        if (e) return stopped(f, c, e, bad), -1;
+    }
     for (u64 i = 0; i < min32(count, total > ~0u ? ~0u : (u32)total); i++) { /* (its index is the x one only) */
         float v[2];
         if (i >= (u64)grid[0] * block[0]) break;

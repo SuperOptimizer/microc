@@ -26,6 +26,7 @@ struct nvrm_kinfo {
     unsigned psize;                     /* bytes of parameters */
     unsigned short poff[NVRM_MAXPARAMS], psz[NVRM_MAXPARAMS]; /* each one's offset and size */
     unsigned regs, local, static_shared, max_threads, max_dynamic;
+    nvrm_u64 code;                      /* where its program is */
 };
 
 /* memory kinds */

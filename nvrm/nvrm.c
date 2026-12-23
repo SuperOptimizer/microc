@@ -2307,6 +2307,7 @@ struct nvrm_kernel *nvrm_module_kernel(struct nvrm_module *m, const char *name, 
     k->image_va = m->va;
     k->image = m->cpu;
     k->prog_off = m->secoff[text];
+    k->info.code = k->image_va + k->prog_off;
     k->prog_size = m->c.sec[text].size;
     k->regs = (m->c.sec[text].info >> 24) & 0xff; /* sh_info's top byte: the register count */
     k->barriers = (m->c.sec[text].flags >> 20) & 0x1f;

@@ -46,6 +46,8 @@ static void *serve(void *a)
     close(s);
     return 0;
 }
+/* an accept that another thread ends by shutdown */
+static void *stop(void *a) { usleep(50000); return (void *)(long)shutdown((int)(long)a, SHUT_RDWR); }
 int main(void)
 {
     setvbuf(stdout, 0, _IOLBF, 0);
@@ -89,6 +91,17 @@ int main(void)
     setsockopt(d, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
     const ssize_t n = recv(d, b, 1, 0);
     printf("receive's limit %zd %d\n", n, errno == EAGAIN || errno == EINVAL);
+    {
+        const int m = socket(AF_INET, SOCK_STREAM, 0);
+        void *sr = 0;
+        listen(m, 4);
+        pthread_create(&c[0], 0, stop, (void *)(long)m);
+        errno = 0;
+        const int f = accept(m, 0, 0), e = errno;
+        pthread_join(c[0], &sr);
+        printf("shutdown %ld ends accept %d %d\n", (long)sr, f, e == EINVAL);
+        close(m);
+    }
     close(l);
     const int q = socket(AF_INET, SOCK_STREAM, 0);
     errno = 0;

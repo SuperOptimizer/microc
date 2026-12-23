@@ -5,5 +5,6 @@ poll 0 after its time 1
 socketpair 0
 from a child bbc, then the end 0
 receive's limit -1 1
+shutdown 0 ends accept -1 1
 refused -1 1
 localhost 0 127.0.0.1

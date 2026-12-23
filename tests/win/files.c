@@ -110,6 +110,7 @@ int main(void)
     printf("exe %d\n", access(b, X_OK));
     printf("status %d meminfo %d", strstr(text("/proc/self/status"), "VmRSS:") != 0, strstr(text("/proc/meminfo"), "MemAvailable:") != 0);
     printf(" cpuinfo %d maps %d\n", strstr(text("/proc/cpuinfo"), " avx2 ") != 0, strstr(text("/proc/self/maps"), "r-xp") != 0);
+    printf("authorities %d\n", strstr(text("/etc/ssl/certs/ca-certificates.crt"), "-----BEGIN CERTIFICATE-----\nMII") != 0);
     printf("cpus %d\n", sysconf(_SC_NPROCESSORS_ONLN) > 0);
     return 0;
 }

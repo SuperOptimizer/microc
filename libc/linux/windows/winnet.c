@@ -352,7 +352,7 @@ long __w_poll(void *fds, long n, long ms)
     for (long i = 0; i < n; i++) {
         o[i] = p[i].fd < 0 ? 0 : __w_fd(p[i].fd);
         if (o[i] && o[i]->kind == F_SOCK) { nsock++; start(); }
-        else if (o[i] && o[i]->kind == F_PIPE) nother++;
+        else if (o[i] && (o[i]->kind == F_PIPE || o[i]->kind == F_FIFO)) nother++;
         else if (o[i] && o[i]->kind == F_CHAR && (p[i].ev & IN)) con = o[i]->h;
     }
     for (;;) {
@@ -370,6 +370,7 @@ long __w_poll(void *fds, long n, long ms)
             else switch (o[i]->kind) {
                 case F_SOCK: r = from_w(w[q++].rev, p[i].ev); break;
                 case F_PIPE: { const int s = __w_pipe_state(o[i]); r = s & (p[i].ev | ERR | HUP); break; }
+                case F_FIFO: r = __w_fifo_state(o[i]) & (p[i].ev | ERR); break;
                 case F_CHAR: {
                     U4 m;
                     r = p[i].ev & OUT;

@@ -10,6 +10,9 @@
 #include <mntent.h>
 #endif
 #include <signal.h>
+#ifdef __mcc_windows__
+#include <spawn.h>
+#endif
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -123,9 +126,17 @@ int system(const char *cmd)
     int status;
     if (!cmd)
         return 1;
+#ifdef __mcc_windows__
+    {
+        char *argv[] = {(char *)"sh", (char *)"-c", (char *)cmd, 0};
+        if (posix_spawn(&pid, "/bin/sh", 0, 0, argv, environ))
+            return 127 << 8;
+    }
+#else
     pid = fork();
     if (pid < 0)
         return -1;
+#endif
     if (pid == 0) {
 #ifdef __MCC_POSIX__
         execlp("sh", "sh", "-c", cmd, (char *)0); /* the shell on PATH: the toolchain's own when it leads */
@@ -736,10 +747,21 @@ char *dirname(char *path)
     return path;
 }
 
+/* how long the name of a drive is before a whole path: "C:" (2) in a Windows program, else there is none */
+static size_t drive(const char *p)
+{
+#ifdef __mcc_windows__
+    return (p[0] | 32) >= 'a' && (p[0] | 32) <= 'z' && p[1] == ':' ? 2 : 0;
+#else
+    (void)p;
+    return 0;
+#endif
+}
+
 char *realpath(const char *path, char *out)
 {
     char work[PATH_MAX], res[PATH_MAX], link[PATH_MAX];
-    size_t rl = 0;
+    size_t rl = 0, root; /* (root: how much of res ".." cannot take away) */
     int loops = 0;
     char *p;
     if (!path || !*path) {
@@ -750,14 +772,18 @@ char *realpath(const char *path, char *out)
         errno = ENAMETOOLONG;
         return 0;
     }
-    if (path[0] != '/') {
+    root = drive(path);
+    if (root)
+        memcpy(res, path, rl = root);
+    else if (path[0] != '/') {
         if (!getcwd(res, sizeof res))
             return 0;
+        root = drive(res);
         rl = strlen(res);
-        if (rl == 1)
-            rl = 0;
+        if (rl == root + 1)
+            rl = root;
     }
-    strcpy(work, path);
+    strcpy(work, path + (drive(path) ? root : 0));
     p = work;
     while (*p) {
         char *e;
@@ -774,7 +800,7 @@ char *realpath(const char *path, char *out)
             continue;
         }
         if (n == 2 && p[0] == '.' && p[1] == '.') {
-            while (rl > 0 && res[--rl] != '/')
+            while (rl > root && res[--rl] != '/')
                 ;
             p = e;
             continue;
@@ -804,14 +830,16 @@ char *realpath(const char *path, char *out)
             memmove(link + l, e, rest + 1);
             strcpy(work, link);
             p = work;
-            if (work[0] == '/')
-                rl = 0;
+            if (drive(work))
+                memcpy(res, work, rl = root = drive(work)), p += root;
+            else if (work[0] == '/')
+                rl = root = 0;
             continue;
         }
         rl += n + 1;
         p = e;
     }
-    if (rl == 0)
+    if (rl == root)
         res[rl++] = '/';
     res[rl] = 0;
     if (!out)

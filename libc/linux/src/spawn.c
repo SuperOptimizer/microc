@@ -72,9 +72,67 @@ int posix_spawnattr_setflags(posix_spawnattr_t *a, short flags) { a->flags = fla
 int posix_spawnattr_getflags(const posix_spawnattr_t *a, short *flags) { *flags = (short)a->flags; return 0; }
 
 
+/* in the child: an errno, if the program did not start */
+static int run(const char *path, const posix_spawn_file_actions_t *fa, char *const argv[], char *const envp[], int p)
+{
+    int k;
+    for (k = 0; fa && k < fa->n; k++) {
+        const struct posix_spawn_act *a = &fa->act[k];
+        int fd;
+        if (a->what == A_CLOSE)
+            close(a->fd);
+        else if (a->what == A_DUP2) {
+            if (dup2(a->fd, a->newfd) < 0)
+                return errno;
+        } else {
+            if ((fd = open(a->path, a->oflag, a->mode)) < 0)
+                return errno;
+            if (fd != a->fd) {
+                if (dup2(fd, a->fd) < 0)
+                    return errno;
+                close(fd);
+            }
+        }
+    }
+    if (p)
+        execvpe(path, argv, envp ? envp : environ);
+    else
+        execve(path, argv, envp ? envp : environ);
+    return errno;
+}
+
+#ifdef __mcc_windows__
+/* Windows has no fork: the library's copies the memory (linux/windows/winproc.c), which a program's start need not
+   wait for. This child is the caller itself with descriptors of its own, until the program starts. */
+struct job { const char *path; const posix_spawn_file_actions_t *fa; char *const *argv, *const *envp; int p, e; };
+static int child(void *arg)
+{
+    struct job *j = (struct job *)arg;
+    j->e = run(j->path, j->fa, j->argv, j->envp, j->p);
+    return 127;
+}
+long __clone_raw(int (*fn)(void *), void *stack, long flags, void *arg, int *ptid, void *fs, int *ctid);
 static int spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *fa, char *const argv[], char *const envp[], int p)
 {
-    int pf[2], e = 0, k;
+    struct job j = {path, fa, argv, envp, p, 0};
+    int was = errno;
+    long c = __clone_raw(child, 0, 0x4100 | 17 /* CLONE_VM | CLONE_VFORK | SIGCHLD */, &j, 0, 0, 0);
+    errno = was;
+    if (c < 0)
+        return (int)-c;
+    if (j.e) {
+        waitpid((pid_t)c, 0, 0);
+        errno = was;
+        return j.e;
+    }
+    if (pid)
+        *pid = (pid_t)c;
+    return 0;
+}
+#else
+static int spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *fa, char *const argv[], char *const envp[], int p)
+{
+    int pf[2], e = 0;
     pid_t c;
     ssize_t n;
     if (pipe(pf) != 0)
@@ -88,30 +146,7 @@ static int spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t 
     }
     if (c == 0) {
         close(pf[0]);
-        for (k = 0; fa && k < fa->n; k++) {
-            const struct posix_spawn_act *a = &fa->act[k];
-            int fd;
-            if (a->what == A_CLOSE)
-                close(a->fd);
-            else if (a->what == A_DUP2) {
-                if (dup2(a->fd, a->newfd) < 0)
-                    goto fail;
-            } else {
-                if ((fd = open(a->path, a->oflag, a->mode)) < 0)
-                    goto fail;
-                if (fd != a->fd) {
-                    if (dup2(fd, a->fd) < 0)
-                        goto fail;
-                    close(fd);
-                }
-            }
-        }
-        if (p)
-            execvpe(path, argv, envp ? envp : environ);
-        else
-            execve(path, argv, envp ? envp : environ);
-    fail:
-        e = errno;
+        e = run(path, fa, argv, envp, p);
         n = write(pf[1], &e, sizeof e);
         (void)n;
         _exit(127);
@@ -127,6 +162,7 @@ static int spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t 
         *pid = c;
     return 0;
 }
+#endif
 
 int posix_spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *fa, const posix_spawnattr_t *attr,
                 char *const argv[], char *const envp[])

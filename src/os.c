@@ -14,6 +14,9 @@
 #include <sys/sysctl.h>
 #endif
 #include <sys/wait.h>
+#ifdef __mcc_windows__
+#include <spawn.h>
+#endif
 #include <unistd.h>
 #ifdef __linux__
 #include <sys/resource.h>
@@ -201,6 +204,24 @@ int os_run(char **argv, char **envp, int out_fd, int close_fd)
     int id;
     fflush(stdout);
     fflush(stderr);
+#ifdef __mcc_windows__ /* (fork copies the memory there; what cannot be started takes the way below, which says so) */
+    {
+        posix_spawn_file_actions_t fa;
+        pid_t pid = -1;
+        int e;
+        posix_spawn_file_actions_init(&fa);
+        if (out_fd >= 0) {
+            posix_spawn_file_actions_adddup2(&fa, out_fd, 1);
+            posix_spawn_file_actions_addclose(&fa, out_fd);
+        }
+        if (close_fd >= 0)
+            posix_spawn_file_actions_addclose(&fa, close_fd);
+        e = posix_spawn(&pid, argv[0], &fa, 0, argv, envp);
+        posix_spawn_file_actions_destroy(&fa);
+        if (e == 0)
+            return (int)pid;
+    }
+#endif
     id = (int)fork();
     if (id < 0)
         die("cannot start a process");

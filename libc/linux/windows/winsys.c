@@ -334,6 +334,7 @@ long __w_name(long dir, const char *p, W *w, int last)
     else if (!last || !(at & 0x400)) return 0;
     return follow(w, last);
 }
+static int is_fifo(const W *w, U4 at);
 static long last_number(const char *p) { long v = 0; for (p = strrchr(p, '/') + 1; *p >= '0' && *p <= '9'; p++) v = v * 10 + *p - '0'; return v; }
 static long open_dir(const W *w, long fl)
 {
@@ -364,6 +365,9 @@ __attribute__((noinline)) static long do_open(long dir, const char *path, long f
     if (at != ~0u && (at & 0x400) && (fl & 0400000)) { char t[8]; const long l = link_target(w, t, sizeof t); if (l >= 0 || l == -ERANGE) return -ELOOP; }
     if (path[strlen(path) - 1] == '/') return at == ~0u ? -ENOENT : -ENOTDIR;
     const int acc = (int)(fl & 3);
+    const int fifo = is_fifo(w, at);
+    if (fifo && acc != 2) return -ENXIO;
+    if (fifo) fl &= ~01000L;
     /* (append: the right to append alone makes every write go to the end, whoever holds the handle) */
     const long access = (acc != 1 ? 0x80000000L : 0) | (acc == 0 ? 0 : (fl & 02000) ? 0x120104L : 0x40000000L);
     const long disp = (fl & 0300) == 0300 ? 1 : (fl & 0100) ? 4 : 3;
@@ -383,7 +387,7 @@ __attribute__((noinline)) static long do_open(long dir, const char *path, long f
         if (t != h && t != BAD) K(CloseHandle, t);
         if (r) { K(CloseHandle, h); return r; }
     }
-    return __w_fdnew(h, type == 1 ? F_FILE : type == 3 ? F_PIPE : F_CHAR, (int)fl & ~01700, __w_dup(w));
+    return __w_fdnew(h, fifo ? F_FIFO : type == 1 ? F_FILE : type == 3 ? F_PIPE : F_CHAR, (int)fl & ~01700, __w_dup(w));
 }
 
 /* ---- reading and writing. read and write go through the handle, whose position Windows shares with whoever else has
@@ -423,6 +427,81 @@ static long prw(struct ofd *o, int wr, char *buf, long n, long pos)
     if (p == BAD) { K(SetFilePointerEx, h, keep, 0, 0); __unlock(&o->lock); }
     return done ? done : r;
 }
+#define LOCKED 0x4000000000000000L /* locks lie where nobody reads: Windows' are enforced */
+/* ---- FIFOs: a file (its attribute "system", its first bytes a mark) that holds a ring, the same for whoever opens it;
+   the head is moved under a lock on the file. Who else has it open is not known, so it has no end of file, and only
+   opening it for both reading and writing (as the pools of jobs of make do) is served: ENXIO otherwise ---- */
+#define FIFO_CAP 65536
+struct fifo { char magic[8]; U8 r, w; };
+static const char fifo_magic[9] = "MCCFIFO1";
+static long lock_range(struct ofd *o, long op, long off, long n);
+static long at_rw(long h, int wr, void *p, long n, long pos)
+{
+    struct ov ov = {0, 0, (U4)pos, (U4)((U8)pos >> 32), 0};
+    U4 did = 0;
+    if (!(int)(wr ? K(WriteFile, h, L(p), n, L(&did), L(&ov)) : K(ReadFile, h, L(p), n, L(&did), L(&ov)))) return __w_err();
+    return (long)did == n ? 0 : -EIO;
+}
+static int is_fifo(const W *w, U4 at)
+{
+    struct fifo f;
+    if (at == ~0u || (at & 0x414) != 4) return 0;
+    const long h = K(CreateFileW, L(w), 0x80000000L, 7, 0, 3, 0x80, 0);
+    if (h == BAD) return 0;
+    const long r = at_rw(h, 0, &f, sizeof f, 0);
+    K(CloseHandle, h);
+    return !r && !memcmp(f.magic, fifo_magic, 8);
+}
+static long fifo_make(const W *w)
+{
+    struct fifo f = {{0}, 0, 0};
+    const long h = K(CreateFileW, L(w), 0x40000000L, 7, 0, 1, 4, 0);
+    if (h == BAD) return __w_err();
+    memcpy(f.magic, fifo_magic, 8);
+    const long r = at_rw(h, 1, &f, sizeof f, 0);
+    K(CloseHandle, h);
+    return r;
+}
+int __w_fifo_state(struct ofd *o)
+{
+    struct fifo f;
+    if (at_rw(o->h, 0, &f, sizeof f, 0)) return 8;
+    return (f.w != f.r ? 1 : 0) | (f.w - f.r < FIFO_CAP ? 4 : 0);
+}
+static long fifo_rw(struct ofd *o, int wr, char *buf, long n)
+{
+    long done = 0;
+    if (!n) return 0;
+    for (;;) {
+        struct fifo f;
+        long k = 0, r = 0;
+        /* (looked at first without the lock, so that who waits is not in the way) */
+        if (__w_fifo_state(o) & (wr ? 4 : 1)) {
+            if ((r = lock_range(o, 3, LOCKED, 1))) return done ? done : r;
+            r = at_rw(o->h, 0, &f, sizeof f, 0);
+            if (!r) {
+                k = wr ? FIFO_CAP - (long)(f.w - f.r) : (long)(f.w - f.r);
+                if (k > n - done) k = n - done;
+                U8 *at = wr ? &f.w : &f.r;
+                for (long i = 0; i < k && !r;) {
+                    const long p = (long)((*at + (U8)i) % FIFO_CAP), m = k - i < FIFO_CAP - p ? k - i : FIFO_CAP - p;
+                    r = at_rw(o->h, wr, buf + done + i, m, L(sizeof f) + p);
+                    i += m;
+                }
+                *at += (U8)k;
+                if (!r && k) r = at_rw(o->h, 1, &f, sizeof f, 0);
+            }
+            lock_range(o, 8, LOCKED, 1);
+            if (r) return done ? done : r;
+            done += k;
+        }
+        if (wr ? done == n : done > 0) return done;
+        if (o->flags & 04000) return done ? done : -EAGAIN;
+        const struct timespec ms = {0, 2000000};
+        if (__w_sleep(&ms) == -EINTR) return done ? done : -EINTR;
+    }
+}
+
 static long pipe_info(long h, U4 *i) { long io[2]; return (int)K(NtQueryInformationFile, h, L(io), L(i), 40, 24); }
 int __w_pipe_state(struct ofd *o)
 {
@@ -459,6 +538,7 @@ long __w_rw(struct ofd *o, int wr, char *buf, long n)
     if ((o->flags & 3) == (wr ? 0 : 1) && o->kind != F_CHAR) return o->kind == F_DIR ? -EISDIR : -EBADF;
     switch (o->kind) {
     case F_DIR: return -EISDIR;
+    case F_FIFO: return fifo_rw(o, wr, buf, n);
     case F_DEV:
         if (wr) return o->pos == DEV_FULL ? -ENOSPC : n;
         if (o->pos == DEV_RANDOM) return __syscall(318, L(buf), n, 0, 0, 0, 0);
@@ -610,6 +690,7 @@ __attribute__((noinline)) static long do_stat(long dir, const char *path, struct
     }
     long r = stat_h(h, st);
     K(CloseHandle, h);
+    if (!r && is_fifo(w, (U4)K(GetFileAttributesW, L(w)))) st->st_mode = S_IFIFO | 0644, st->st_size = 0;
     if (!r && path[strlen(path) - 1] == '/' && !S_ISDIR(st->st_mode)) r = -ENOTDIR;
     if (!r && nofollow) {
         char t[PATHW];
@@ -630,7 +711,7 @@ static long do_fstat(long fd, struct stat *st)
         if (h != BAD) K(CloseHandle, h);
     } else {
         memset(st, 0, sizeof *st);
-        st->st_mode = o->kind == F_PIPE ? S_IFIFO | 0600 : o->kind == F_SOCK ? S_IFSOCK | 0777 : o->kind == F_MEM ? S_IFREG | 0444 : S_IFCHR | 0620;
+        st->st_mode = o->kind == F_PIPE || o->kind == F_FIFO ? S_IFIFO | 0600 : o->kind == F_SOCK ? S_IFSOCK | 0777 : o->kind == F_MEM ? S_IFREG | 0444 : S_IFCHR | 0620;
         st->st_blksize = 4096; st->st_nlink = 1; st->st_ino = (U8)o->h;
         if (o->kind == F_CHAR) st->st_rdev = 0x103;
     }
@@ -909,7 +990,6 @@ static long lock_range(struct ofd *o, long op, long off, long n) /* op: 1 exclus
         if (__w_sleep(&ms) == -EINTR) return -EINTR;
     }
 }
-#define LOCKED 0x4000000000000000L /* locks lie where nobody reads: Windows' are enforced */
 static long do_fcntl(long fd, long cmd, long arg)
 {
     struct fdtab *t = tab();
@@ -1060,6 +1140,14 @@ __attribute__((noinline)) static long call_path(long n, long a, long b, long c, 
             K(SetThreadDescription, -2, L(w));
         } else if (a == 16) strcpy((char *)b, __w_me.name);
         return 0;
+    case 133: case 259: { /* mknod, mknodat: a FIFO or a file */
+        if (n == 133) { c = b; b = a; a = -100; }
+        if ((r = __w_name(a, (const char *)b, w, 0))) return r;
+        if ((c & S_IFMT) == S_IFIFO) return fifo_make(w);
+        if ((c & S_IFMT) && (c & S_IFMT) != S_IFREG) return -EPERM;
+        r = __syscall(257, a, b, 0301, c & 07777, 0, 0);
+        return r < 0 ? r : __w_close(r);
+    }
     default: return -ENOSYS;
     }
 }
@@ -1143,7 +1231,7 @@ static long call(long n, long a, long b, long c, long d, long e, long f)
     }
     case 74: case 75: case 277: case 306:
         if (!(o = __w_fd(a))) return -EBADF;
-        r = o->kind == F_PIPE || o->kind == F_SOCK ? -EINVAL : 0;
+        r = o->kind == F_PIPE || o->kind == F_SOCK || o->kind == F_FIFO ? -EINVAL : 0;
         if (o->kind == F_FILE && (o->flags & 3)) r = (int)K(FlushFileBuffers, o->h) ? 0 : __w_err();
         __w_drop(o);
         return r;

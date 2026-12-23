@@ -1200,6 +1200,9 @@ int scanf(const char *fmt, ...)
 /* ---- what POSIX and common practice add ---- */
 
 #include <sys/wait.h>
+#ifdef __mcc_windows__
+#include <spawn.h>
+#endif
 
 
 int fileno(FILE *f) { return f->fd; }
@@ -1425,7 +1428,21 @@ FILE *popen(const char *cmd, const char *mode)
         close(p[1]);
         return 0;
     }
+#ifdef __mcc_windows__ /* (a fork there copies the memory) */
+    {
+        char *argv[] = {(char *)"sh", (char *)"-c", (char *)cmd, 0};
+        posix_spawn_file_actions_t fa;
+        posix_spawn_file_actions_init(&fa);
+        posix_spawn_file_actions_adddup2(&fa, p[reading ? 1 : 0], reading ? 1 : 0);
+        posix_spawn_file_actions_addclose(&fa, p[0]);
+        posix_spawn_file_actions_addclose(&fa, p[1]);
+        if (posix_spawn(&pid, "/bin/sh", &fa, 0, argv, environ))
+            pid = -1;
+        posix_spawn_file_actions_destroy(&fa);
+    }
+#else
     pid = fork();
+#endif
     if (pid < 0) {
         close(p[reading ? 1 : 0]);
         fclose(f);

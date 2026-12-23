@@ -49,7 +49,7 @@ int __w_fork_maps(long parent);                             /* and its mappings,
 void __w_maps_handles(void (*f)(long h, void *), void *ctx);
 
 /* ---- descriptors ---- */
-enum { F_FILE, F_CHAR, F_PIPE, F_DIR, F_MEM, F_SOCK, F_DEV };
+enum { F_FILE, F_CHAR, F_PIPE, F_DIR, F_MEM, F_SOCK, F_DEV, F_FIFO };
 enum { DEV_ZERO, DEV_FULL, DEV_RANDOM };
 struct ofd {
     long h;
@@ -73,6 +73,7 @@ long __w_close(long fd);
 long __w_rw(struct ofd *o, int wr, char *buf, long n);
 void __w_fd_fork(void);
 int __w_pipe_state(struct ofd *o); /* bits of poll */
+int __w_fifo_state(struct ofd *o);
 
 /* ---- paths ---- */
 #define PATHW 4096

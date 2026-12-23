@@ -7,21 +7,8 @@
    The driver functions that take a function of ours (cuLaunchHostFunc, cuStreamAddCallback, a graph's host nodes ...)
    are known by name and pass it through __win_callback: a program calls them as on Linux. */
 #include <dlfcn.h>
-#include <stdint.h>
-#include <string.h>
-#include "../src/thread.h"
-#undef __syscall
-
-typedef unsigned short W;
-typedef uint32_t U4;
-long __wincall(void *fn, long n, const long *args);
-void *__win_sym(const char *name);
-void __win_set_fs(void *fs);
-extern void *__win_iat[3];
-#define K(name, ...) __extension__({ static void *p_; if (!p_) p_ = __win_sym(#name); \
-    const long a_[] = {__VA_ARGS__}; __wincall(p_, (long)(sizeof a_ / sizeof *a_), a_); })
-#define L(x) ((long)(x))
-#define CALL(fn, ...) __extension__({ const long a_[] = {__VA_ARGS__}; __wincall(fn, (long)(sizeof a_ / sizeof *a_), a_); })
+#include "win.h"
+#define CALL KP
 
 void __win_tocall(void);  /* rax: the DLL's function; called as Linux calls */
 void __win_fromcall(void); /* rax: our function; called as Windows calls */
@@ -62,7 +49,11 @@ static struct { void *fn, *piece; } *memo[2];
 static unsigned nmemo[2], capmemo[2];
 static volatile int lock;
 
-static void *walloc(size_t n) { return (void *)K(VirtualAlloc, 0, L(n), 0x3000, 4); }
+static void *walloc(size_t n) /* (mmap's: a forked child has it at the same place) */
+{
+    const long p = __w_mmap(0, L(n), 3, 0x22, -1, 0);
+    return p < 0 && p > -4096 ? 0 : (void *)p;
+}
 
 static struct page *new_page(void *common)
 {
@@ -77,7 +68,7 @@ static struct page *new_page(void *common)
         c[7] = 0xff; c[8] = 0x25; memcpy(c + 9, &j, 4);
         c[13] = c[14] = c[15] = 0xcc;
     }
-    if (!(int)K(VirtualProtect, L(p->code), 4096, 0x20, L(&old))) { K(VirtualFree, L(p), 0, 0x8000); return 0; }
+    if (!(int)K(VirtualProtect, L(p->code), 4096, 0x20, L(&old))) { __w_munmap((char *)p, sizeof *p); return 0; }
     K(FlushInstructionCache, -1, L(p->code), 4096);
     return p;
 }
@@ -98,7 +89,7 @@ static void *piece(int way, void *fn) /* the lock held */
         if (!n) return 0;
         memo[way] = n; capmemo[way] = oc ? 2 * oc : 512;
         for (unsigned i = 0; i < oc; i++) if (o[i].fn) memo[way][slot_of(way, o[i].fn)] = o[i];
-        if (o) K(VirtualFree, L(o), 0, 0x8000);
+        if (o) __w_munmap((char *)o, L(oc * sizeof *o));
     }
     h = slot_of(way, fn);
     if (!memo[way][h].fn) {
@@ -147,6 +138,7 @@ static void detach(void *p) /* (a callback of Windows' at the thread's end) */
     struct __pthread *td = p;
     if (!td || K(RtlDllShutdownInProgress, 0) & 255) return; /* (the process ends: the locks may be a dead thread's) */
     __thread_leave(td);
+    __w_thread_leave();
     void *map = td->map;
     __win_set_fs(0);
     K(VirtualFree, L(map), 0, 0x8000);
@@ -162,7 +154,7 @@ void __win_attach(void)
     if (here - low > 0x400000) low = here - 0x400000;
     for (volatile char *q = here; (char *)q > low; q -= 4096) (void)*q;
     const size_t size = (sizeof(struct __pthread) + __tls.bias + __tls.memsz + __tls.align + 4095) & ~4095ul;
-    char *map = walloc(size);
+    char *map = (char *)K(VirtualAlloc, 0, L(size), 0x3000, 4);
     if (!map) __win_sym("memory for a thread of a DLL's"); /* (says so and ends the program) */
     char *tp = (char *)((unsigned long)(map + size - __tls.bias - __tls.memsz) & ~(__tls.align - 1));
     struct __pthread *td = (struct __pthread *)((unsigned long)(tp - sizeof *td) & ~15ul);
@@ -181,6 +173,7 @@ void __win_attach(void)
     td->state = T_DETACHED;
     __win_set_fs(td->fs);
     __thread_enter(td);
+    __w_thread_enter(0);
     __lock(&fls_lock);
     if (fls == ~0u) fls = (U4)K(FlsAlloc, L(__win_callback((void *)detach)));
     __unlock(&fls_lock);
@@ -352,33 +345,4 @@ int __win_dlclose(void *handle)
 {
     /* (Windows counts the requests; the entry stays, for the next dlopen of it and for a handle used after the last) */
     return (int)K(FreeLibrary, ((struct lib *)handle)->h) ? 0 : -1;
-}
-
-/* ---- a file mapped at a place of the caller's (mmap: MAP_SHARED | MAP_FIXED) over a PROT_NONE mapping, a reservation ----
-   Windows gives a reservation back whole or not at all, and maps a file only where nothing is reserved: the reservation
-   is given back, the file mapped, and what was left and right of it reserved again. (Between the two another thread's
-   allocation may come to lie there: then this fails.) Nothing may be committed in it. h: the file; the address, or -errno. */
-long __win_map_fixed(char *a, long n, long h, long off, long prot)
-{
-    struct { char *base, *abase; U4 aprot, p0; uint64_t size; U4 state, prot, type, p1; } m;
-    char *lo = 0, *hi = 0;
-    U4 old;
-    if (((long)a | off) & 65535) return -22;
-    if (!K(VirtualQuery, L(a), L(&m), sizeof m)) return -22;
-    if (m.state == 0x2000 && m.type == 0x20000) {
-        lo = m.abase;
-        for (hi = lo; K(VirtualQuery, L(hi), L(&m), sizeof m) && m.abase == lo && m.state != 0x10000; hi += m.size)
-            if (m.state != 0x2000) return -12;
-        if (a + n > hi) return -12;
-    } else if (m.state != 0x10000) return -12;
-    const long map = K(CreateFileMappingW, h, 0, 4, (off + n) >> 32, (off + n) & 0xffffffffL, 0);
-    if (!map) return -13;
-    if (lo) K(VirtualFree, L(lo), 0, 0x8000);
-    const long p = K(MapViewOfFileEx, map, 2, off >> 32, off & 0xffffffffL, n, L(a));
-    if (lo && lo < a) K(VirtualAlloc, L(lo), p ? a - lo : hi - lo, 0x2000, 1);
-    if (hi > a + n && p) K(VirtualAlloc, L(a + n), hi - (a + n), 0x2000, 1);
-    K(CloseHandle, map);
-    if (!p) return -12;
-    K(VirtualProtect, p, n, (prot & 2) ? 4 : (prot & 1) ? 2 : 1, L(&old));
-    return p;
 }

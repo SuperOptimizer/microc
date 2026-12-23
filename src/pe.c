@@ -6,7 +6,8 @@
 #include <string.h>
 
 #define PE_LEAD 0x10000 /* the image starts this far below the first segment (an image base is a multiple of 64 KB) */
-#define PE_STACK 0x800000 /* committed whole: the code does not probe the stack page by page as a guard page wants */
+#define PE_STACK 0x100000 /* reserved; Windows runs the start and the end of a thread on it, the program has its own (winsys.c) */
+#define PE_COMMIT 0x40000 /* there from the first: the code does not probe the stack page by page as a guard page wants */
 
 static u32 g32(const u8 *p) { return (u32)p[0] | (u32)p[1] << 8 | (u32)p[2] << 16 | (u32)p[3] << 24; }
 static u64 g64(const u8 *p) { return (u64)g32(p) | (u64)g32(p + 4) << 32; }
@@ -96,7 +97,7 @@ void pe_write(const char *path, const u8 *elf, u64 entry, u64 iat)
     p16(h + 68, 3); /* console */
     p16(h + 70, 0x8100); /* no execution of data; terminal server aware */
     p64(h + 72, PE_STACK);
-    p64(h + 80, PE_STACK);
+    p64(h + 80, PE_COMMIT);
     p64(h + 88, 0x100000);
     p64(h + 96, 0x1000);
     p32(h + 108, 16);

@@ -104,6 +104,9 @@ int os_pipe(int fd[2]);
 long os_read(int fd, void *buf, size_t n);
 long os_write(int fd, const void *buf, size_t n);
 void os_close(int fd);
+#ifdef __mcc_windows__
+int os_self(char *path, size_t cap);
+#endif
 int os_getpid(void);
 int os_exists(const char *path);
 int os_mkfifo(const char *path);

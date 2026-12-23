@@ -125,6 +125,12 @@ static char *self_dir(const char *argv0)
     const char *slash = strrchr(argv0, '/'), *path, *e;
     char *probe;
     size_t n;
+#ifdef __mcc_windows__
+    /* (who starts it there may give the bare name of what is not on PATH: WSL does) */
+    static char exe[4096];
+    if (!dir && !slash && os_self(exe, sizeof exe))
+        slash = strrchr(argv0 = exe, '/');
+#endif
     if (dir)
         return dir;
     if (slash)

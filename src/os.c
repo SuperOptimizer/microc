@@ -252,6 +252,15 @@ int os_pipe(int fd[2]) { return pipe(fd); }
 long os_read(int fd, void *buf, size_t n) { return (long)read(fd, buf, n); }
 long os_write(int fd, const void *buf, size_t n) { return (long)write(fd, buf, n); }
 void os_close(int fd) { close(fd); }
+#ifdef __mcc_windows__
+/* this program's own path */
+int os_self(char *path, size_t cap)
+{
+    long n = (long)readlink("/proc/self/exe", path, cap - 1);
+    path[n > 0 ? n : 0] = 0;
+    return n > 0;
+}
+#endif
 int os_getpid(void) { return (int)getpid(); }
 int os_exists(const char *path) { return access(path, F_OK) == 0; }
 int os_mkfifo(const char *path) { return mkfifo(path, 0600); }

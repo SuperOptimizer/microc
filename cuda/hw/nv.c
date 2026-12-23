@@ -395,6 +395,24 @@ static int dev_open(int i)
     return OK;
 }
 
+/* (hw.h) */
+void (*hw_see_kernel)(unsigned long long code, const char *name, const char *const *text, int ntext,
+                      unsigned long long (*global)(void *module, const char *name), void *module);
+static unsigned long long seen_global(void *m, const char *name)
+{
+    nvrm_u64 va, size;
+    return nvrm_module_global((struct nvrm_module *)m, name, &va, &size) ? 0 : va;
+}
+static void tell_kernel(struct nvrm_module *m, struct nvrm_kernel *k, const char *name, const char *const *text, int ntext)
+{
+    if (hw_see_kernel)
+        hw_see_kernel(nvrm_kernel_info(k)->code, name, text, ntext, seen_global, m);
+}
+void nv_seen(CUhandle m, CUhandle f, const char *name, const char *const *text, int ntext)
+{
+    tell_kernel(((struct mod *)m)->m, ((struct func *)f)->k, name, text, ntext);
+}
+
 /* the device made ready for work (D(): every call that allocates, copies, loads or launches): nvrm starts its channels
    and local memory, the copy kernels are loaded, the staging and timestamp buffers made. Not at open: a process that only
    asks about the GPU (nwc's precompile workers, 27 at once in a cold run) takes none of its memory */
@@ -436,6 +454,8 @@ static int dev_live(int i)
         return EUNKNOWN_;
     }
     free(cubin);
+    tell_kernel(m, v->cp16, "__nvrm_cp16", tx, 1), tell_kernel(m, v->cp1, "__nvrm_cp1", tx, 1);
+    tell_kernel(m, v->set16, "__nvrm_set16", tx, 1), tell_kernel(m, v->set1, "__nvrm_set1", tx, 1);
     if (!pfbuf) {
         if ((pfbuf = nvrm_alloc_host_at(v->d, NVRM_PRINTF_VA, NVRM_PRINTF_SIZE))) {
             ((u64 *)pfbuf)[1] = NVRM_PRINTF_SIZE - 64;

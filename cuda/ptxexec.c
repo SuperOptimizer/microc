@@ -730,6 +730,13 @@ static u64 jit_exits[OP_COUNT]; /* MCUDA_STATS: how often the translated code le
         RD.u = z_.u; \
     }
 
+/* %globaltimer: nanoseconds */
+static u64 global_ns(void)
+{
+    u64 t = mc_ticks(), hz = mc_tickhz();
+    return hz == 1000000000UL ? t : t / hz * 1000000000UL + t % hz * 1000000000UL / hz;
+}
+
 static int run(Blk *b, Thr *t)
 {
     Ins *ip = t->ip;
@@ -853,7 +860,7 @@ static int run(Blk *b, Thr *t)
             ret = RUN_PARK;
             goto out;
         case OP_CLOCK:
-            RD.u = b->icount + n;
+            RD.u = ip->aux ? global_ns() : b->icount + n; /* (%globaltimer; else %clock: instructions) */
             ip++;
             break;
         case OP_ACTIVEMASK:

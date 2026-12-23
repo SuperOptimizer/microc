@@ -1393,6 +1393,7 @@ static const struct {
                 {"%aggr_smem_size", FX_TOTAL_SMEM, 0},
                 {"%clock", -1, 0},
                 {"%clock64", -1, 0},
+                {"%globaltimer", -2, 0},
                 {"%is_explicit_cluster", FX_ZERO, 0},
                 {"%cluster_ctarank", FX_ZERO, 0},
                 {"%cluster_nctarank", FX_ONE, 0},
@@ -1631,7 +1632,7 @@ static s32 S(P *p, Opd *o, int t)
         return symaddr(p, o->sym, o->off);
     case O_SPECIAL:
         if (o->fx < 0)
-            perr(p, "%%clock can only be the source of a mov", 0);
+            perr(p, "%%clock or %%globaltimer can only be the source of a mov", 0);
         return cslot(p, (u32)o->fx, 0);
     case O_NAME:
         perr(p, "unknown name %s", astrn(&p->tmp, o->name, o->nlen));
@@ -2997,7 +2998,7 @@ static void instruction(P *p, const char *w, s32 pred, int pneg)
         mn_done(p, m);
         nops(p, n, 2);
         if (o[1].kind == O_SPECIAL && o[1].fx < 0)
-            emit(p, OP_CLOCK, 0, D(p, &o[0]), 0, 0, 0, 0);
+            emit(p, OP_CLOCK, o[1].fx == -2, D(p, &o[0]), 0, 0, 0, 0);
         else if (o[1].kind == O_SYM || o[1].kind == O_SPECIAL)
             emit(p, OP_MOV, 0, D(p, &o[0]), S(p, &o[1], t), 0, 0, 0);
         else if (t == T_PRED || tbits(t) <= 64)

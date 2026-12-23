@@ -16,6 +16,9 @@ microc vendors microcuda at `cuda/`, pinned in its `deps.lock` (`mkdeps.sh`), ne
     sh cuda/mkcuda.sh MCC DIR [hw]        # build and install mcuda (and mcudahw) with MCC into DIR
     sh cuda/tests/cuda.sh DIR             # the CPU run time's tests; tests/*.sh for the rest (GPU ones skip without one)
 
+    sh cuda/tests/gspcard.sh DIR          # programs on nvrm's made-up card: all of the GPU's way but the machine code,
+                                          # whose place the CPU engine takes (no GPU needed)
+
 Standalone, with [microbuild](https://github.com/SuperOptimizer/microbuild): `microbuild` builds `build/cudahw` (mcudahw, the
 run time on NVIDIA's driver) by the same script in a microc-shaped tree of copies (`scripts/stage.sh`; `MCC`, and
 `SASS`/`NVRM`/`LIBC` checkouts, default `../sassy`, `../nvrm`, `../microlibc`): the same bytes as microc's for the same

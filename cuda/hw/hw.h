@@ -154,6 +154,12 @@ CUdeviceptr hw_symbol(const void *p, size_t *left);
 int hw_symbol_sync(const void *p, size_t n, int async, CUhandle s);
 /* The function of the kernel whose host stub is at p, 0 if unknown. */
 CUhandle hw_kernel_of(const void *p);
+/* A card that is made up, and runs the PTX itself (tests/gsp), sets this: it is told of each kernel that the run time loads
+   with nvrm, once it is there - where its code is, the texts it was made of, and by global() where its variables are
+   (0 if it is not in the module). nv_seen: calls it, for a module and a function of nv.c's. */
+extern void (*hw_see_kernel)(unsigned long long code, const char *name, const char *const *text, int ntext,
+                             unsigned long long (*global)(void *module, const char *name), void *module);
+void nv_seen(CUhandle module, CUhandle f, const char *name, const char *const *text, int ntext);
 void hw_precompile(int n); /* MCUDA_PRECOMPILE: mod.c */
 
 /* lib.c: the device library, pieces of PTX by the name of the function each defines; made by mklib.py */

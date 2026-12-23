@@ -3210,6 +3210,15 @@ static void kload_x(Kern *K, int mod, int item, const SpecKey *sk, const Kern *g
         r = hw.ModuleGetFunction(&K->f, K->module, J.kname);
         if (r)
             fprintf(stderr, "mcuda: %s: not in its own module (error %d)\n", J.kname, r);
+        else if (hw_see_kernel) { /* (a card that is made up: hw.h) */
+            const char **tx = (const char **)xrealloc(0, (size_t)(J.ntext + 1) * sizeof *tx);
+            int n = 0;
+            for (j = 0; j < J.ntext; j++)
+                if (J.texts[j].p)
+                    tx[n++] = J.texts[j].p;
+            nv_seen(K->module, K->f, J.kname, tx, n);
+            free(tx);
+        }
     }
     if (!r && J.nkg) {
         CUdeviceptr gt = 0, *addr = (CUdeviceptr *)xrealloc(0, (size_t)J.nkg * sizeof *addr);

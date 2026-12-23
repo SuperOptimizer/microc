@@ -21,6 +21,11 @@ void __malloc_thread_exit(void); /* stdlib.c: the thread's cache of free blocks 
 #define DEFAULT_STACK 0x800000
 #define DEFAULT_GUARD 0x1000
 #define NCACHED 8
+#ifdef __mcc_windows__
+#define STACK_MORE 0x20000 /* Windows' own calls run on the thread's stack too */
+#else
+#define STACK_MORE 0
+#endif
 
 static volatile int nthreads = 1; /* threads that have not ended */
 
@@ -33,7 +38,7 @@ static size_t round_up(size_t n, size_t to) { return (n + to - 1) & ~(to - 1); }
 
 static size_t default_map_size(void)
 {
-    return round_up(DEFAULT_GUARD + DEFAULT_STACK + sizeof(struct __pthread) + __tls.bias + __tls.memsz + __tls.align,
+    return round_up(DEFAULT_GUARD + DEFAULT_STACK + STACK_MORE + sizeof(struct __pthread) + __tls.bias + __tls.memsz + __tls.align,
                     4096);
 }
 
@@ -170,11 +175,7 @@ int pthread_create(pthread_t *t, const pthread_attr_t *attr, void *(*fn)(void *)
 {
     size_t stack = attr && attr->__stacksize ? round_up(attr->__stacksize, 4096) : DEFAULT_STACK;
     size_t guard = attr ? round_up(attr->__guardsize, 4096) : DEFAULT_GUARD;
-#ifdef __mcc_windows__
-    const size_t wstack = stack; /* (Windows makes the stack: the mapping holds the thread's own data alone) */
-    stack = guard = 0;
-#endif
-    size_t size = round_up(guard + stack + sizeof(struct __pthread) + __tls.bias + __tls.memsz + __tls.align, 4096);
+    size_t size = round_up(guard + stack + STACK_MORE + sizeof(struct __pthread) + __tls.bias + __tls.memsz + __tls.align, 4096);
     char *map = 0, *tp;
     struct __pthread *td;
     long r;
@@ -214,11 +215,7 @@ int pthread_create(pthread_t *t, const pthread_attr_t *attr, void *(*fn)(void *)
     td->map = map;
     td->map_size = size;
     td->guard = guard;
-#ifdef __mcc_windows__
-    td->stack_size = wstack;
-#else
     td->stack_size = (size_t)((char *)td - map) - guard;
-#endif
     td->fn = fn;
     td->arg = arg;
     td->state = attr && attr->__detached ? T_DETACHED : T_JOINABLE;

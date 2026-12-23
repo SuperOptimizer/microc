@@ -10,7 +10,7 @@ rm -rf $D/include && cp -R $L/linux/include $D/include
 # syscall.S without the Linux calls: up to __clone_raw but for __syscall
 awk '/\.globl __syscall/{s=1} /\/\* jmp_buf/{s=0} /\/\* long __clone_raw/{exit} !s' $X/syscall.S > $T/regs.S
 pids=; objs=
-for f in $T/regs.S $L/linux/windows/start.S $L/linux/windows/winsys.c $X/math_x64.c $X/math99_x64.c $X/string_x64.c $L/linux/src/*.c \
+for f in $T/regs.S $L/linux/windows/start.S $L/linux/windows/win*.c $X/math_x64.c $X/math99_x64.c $X/string_x64.c $L/linux/src/*.c \
          $L/src/string.c $L/src/ctype.c $L/src/fmt.c $L/src/stdlib.c $L/src/strtod.c $L/src/math.c $L/src/math99.c $L/src/mathgnu.c \
          $L/src/mathd.c $L/src/mathx.c $L/src/mathf.c $L/src/stdio.c $L/src/misc.c $L/src/f16.c $L/src/int128.c $L/src/prof.c $L/src/ubsan.c $L/src/asan.c; do
     o=$T/$(basename ${f%.*}).o

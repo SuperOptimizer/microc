@@ -195,6 +195,10 @@ test-ulibs: ulibs
 cuda: tools
 	$(if $(MBT),@$(MBRUN) :cuda)
 	@$(if $(MBT),:,build/stage$(STAGE)/bin/sh cuda/mkcuda.sh build/stage$(STAGE)/mcc build/stage$(STAGE))
+# for x86-64 Windows, its C library with it: build/stage0/windows-x64; tests: X64_OS=windows cuda/tests/x64cuda.sh
+cuda-windows: cuda
+	@sh libc/mkwinlibc.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
+	@CUDA_FLAVOURS=windows-x64 sh cuda/mkcuda.sh build/stage$(STAGE)/mcc build/stage$(STAGE)
 test-cuda: cuda
 	@build/stage$(STAGE)/bin/sh cuda/tests/cuda.sh build/stage$(STAGE)
 # the same run time and tests for x86-64 Linux, on the x86-64 machine (X64_SSH, X64_DIR)
@@ -290,4 +294,4 @@ STAGE = 0
 clean:
 	rm -rf build
 
-.PHONY: test-smi bootstrap-linux test-pxdiff test-pxhost test-dyn desk-install dlcheck hostfs test-hostfs test-x64-cuda all libc test tools test-tools test-threads ulibs test-ulibs cuda test-cuda test-mangle test-lto test-cuerr bootstrap clean
+.PHONY: cuda-windows test-smi bootstrap-linux test-pxdiff test-pxhost test-dyn desk-install dlcheck hostfs test-hostfs test-x64-cuda all libc test tools test-tools test-threads ulibs test-ulibs cuda test-cuda test-mangle test-lto test-cuerr bootstrap clean

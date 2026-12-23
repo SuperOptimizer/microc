@@ -25,6 +25,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include <dlfcn.h>
+#include <spawn.h>
 #include <pthread.h>
 #include <fcntl.h>
 #include <errno.h>
@@ -3518,6 +3519,7 @@ static int pre_spawn(int n, double t0)
     unsigned long seen = 0, made = 0, bad = 0, a, b, d;
     FILE *f = fopen("/proc/self/cmdline", "rb"), *in;
     pid_t pid[64];
+    posix_spawn_file_actions_t acts;
     if (!f)
         return 0;
     while ((c = fgetc(f)) != EOF) {
@@ -3542,16 +3544,15 @@ static int pre_spawn(int n, double t0)
     if (pipe(fd) != 0)
         return 0;
     sprintf(fdv, "%d", fd[1]);
+    setenv("MCUDA_PRECOMPILE_FD", fdv, 1);
+    posix_spawn_file_actions_init(&acts);
+    posix_spawn_file_actions_addclose(&acts, fd[0]);
     for (k = 0; k < n; k++) {
-        pid[k] = fork();
-        if (pid[k] == 0) {
-            sprintf(part, "%d/%d", k, n);
-            setenv("MCUDA_PRECOMPILE_PART", part, 1);
-            setenv("MCUDA_PRECOMPILE_FD", fdv, 1);
-            close(fd[0]);
-            execv("/proc/self/exe", argv);
-            _exit(127);
-        }
+        /* (this process only waits from here on: its environment may as well be the child's. posix_spawn, not fork: Windows) */
+        sprintf(part, "%d/%d", k, n);
+        setenv("MCUDA_PRECOMPILE_PART", part, 1);
+        if (posix_spawn(&pid[k], "/proc/self/exe", &acts, 0, argv, environ) != 0)
+            pid[k] = 0, bad++;
     }
     close(fd[1]);
     in = fdopen(fd[0], "r");

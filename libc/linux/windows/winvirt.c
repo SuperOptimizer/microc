@@ -243,6 +243,39 @@ static void localtime_(struct text *t)
     str(t, "\n");
 }
 
+/* the certificate authorities that Windows trusts for servers, as PEM (libcurl's CURL_CA_BUNDLE) */
+struct certctx { U4 enc, p0; const unsigned char *der; U4 n; };
+struct usage { U4 n, p0; const char **oid; };
+static int for_servers(const struct certctx *c)
+{
+    union { struct usage u; char b[4096]; } x;
+    U4 cb = sizeof x;
+    if (!(int)KD("crypt32.dll", CertGetEnhancedKeyUsage, L(c), 0, L(&x), L(&cb))) return 0;
+    if (!x.u.n) return __w_last() == 0x80092004u; /* CRYPT_E_NOT_FOUND: not limited; else good for nothing */
+    for (U4 i = 0; i < x.u.n; i++) if (!strcmp(x.u.oid[i], "1.3.6.1.5.5.7.3.1")) return 1;
+    return 0;
+}
+static void authorities(struct text *t)
+{
+    static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const long store = KD("crypt32.dll", CertOpenSystemStoreW, 0, L(((const W[]){'R', 'O', 'O', 'T', 0})));
+    long c = 0;
+    if (!store) return;
+    while ((c = KD("crypt32.dll", CertEnumCertificatesInStore, store, c)) != 0) {
+        const struct certctx *x = (const struct certctx *)c;
+        if (!(x->enc & 1) || !for_servers(x)) continue;
+        str(t, "-----BEGIN CERTIFICATE-----\n");
+        for (U4 i = 0; i < x->n; i += 3) {
+            const U4 k = x->n - i, v = (U4)x->der[i] << 16 | (k > 1 ? (U4)x->der[i + 1] << 8 : 0) | (k > 2 ? x->der[i + 2] : 0);
+            const char q[4] = {b64[v >> 18], b64[v >> 12 & 63], k > 1 ? b64[v >> 6 & 63] : '=', k > 2 ? b64[v & 63] : '='};
+            put(t, q, 4);
+            if (i % 48 == 45 && k > 3) str(t, "\n");
+        }
+        str(t, "\n-----END CERTIFICATE-----\n");
+    }
+    KD("crypt32.dll", CertCloseStore, store, 0);
+}
+
 long __w_virtual(const char *path)
 {
     struct text t = {0, 0, 0};
@@ -269,6 +302,7 @@ long __w_virtual(const char *path)
         else if (!strcmp(path, "/etc/passwd")) users(&t, 0);
         else if (!strcmp(path, "/etc/group")) users(&t, 1);
         else if (!strcmp(path, "/etc/localtime")) localtime_(&t);
+        else if (!strcmp(path, "/etc/ssl/certs/ca-certificates.crt")) authorities(&t);
         else return -ENOENT;
     } else if (!strncmp(path, "/proc/", 6)) {
         const char *p = path + 6;

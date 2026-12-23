@@ -60,7 +60,8 @@ struct ofd {
     int kind, flags;     /* flags: open's */
     long par;            /* F_FILE: a second, overlapped handle, for pread and pwrite */
     long find, pos;      /* F_DIR: the search, how many names were given; F_MEM: the position; F_DEV: which */
-    int eof, fam, type;  /* F_SOCK: the family and type */
+    volatile int eof;    /* F_DIR; F_SOCK: a listener (its pos is 1) that was shut down */
+    int fam, type;       /* F_SOCK: the family and type */
     W *path;
     char *mem;
     long memlen, rcvto, sndto; /* F_SOCK: time limits in ms, 0 none */

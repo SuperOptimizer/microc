@@ -86,14 +86,15 @@ static int from_w(int r, int asked)
     int e = (r & 0x300 ? IN | 0x40 : 0) | (r & 0x10 ? OUT | 0x100 : 0) | (r & 1 ? ERR : 0) | (r & 2 ? HUP | (asked & IN) : 0) | (r & 4 ? NVAL : 0);
     return e & (asked | ERR | HUP | NVAL);
 }
-/* waits until the socket can be read or written, or ms are over (< 0: never) */
-static long wait_for(long s, int ev, long ms)
+/* waits until the socket can be read or written, or ms are over (< 0: never), or shutdown ends a listener's accept (EINVAL) */
+static long wait_for(const struct ofd *o, int ev, long ms)
 {
     const long end = ms >= 0 ? K0(GetTickCount64) + ms : 0;
     for (;;) {
-        struct wpfd p = {s, to_w(ev), 0};
+        struct wpfd p = {o->h, to_w(ev), 0};
         long k = 100; /* (a signal is looked for as often) */
         if (__w_sig()) return -EINTR;
+        if (o->eof) return -EINVAL;
         if (ms >= 0) { k = end - K0(GetTickCount64); if (k > 100) k = 100; if (k < 0) k = 0; }
         const int r = (int)S(WSAPoll, L(&p), 1, k);
         if (r < 0) return wsa();
@@ -147,7 +148,7 @@ long __w_sock_rw(struct ofd *o, int wr, char *buf, long n, int fl, void *addr, i
         if (e == -EAGAIN) {
             if (nb) return done ? done : e;
             const long lim = wr ? o->sndto : o->rcvto;
-            e = wait_for(o->h, wr ? OUT : IN, lim ? lim : -1);
+            e = wait_for(o, wr ? OUT : IN, lim ? lim : -1);
             if (!e) continue;
             return done ? done : e;
         }
@@ -259,7 +260,7 @@ long __w_net(long n, long a, long b, long c, long d, long e, long f)
         if (r == -EINVAL || r == -EALREADY) r = -EALREADY;
         if (r == -EAGAIN) {
             if (nb) { r = -EINPROGRESS; break; }
-            if ((r = wait_for(o->h, OUT, o->sndto ? o->sndto : -1))) { if (r == -EAGAIN) r = -EINPROGRESS; break; }
+            if ((r = wait_for(o, OUT, o->sndto ? o->sndto : -1))) { if (r == -EAGAIN) r = -EINPROGRESS; break; }
             int er = 0, n4 = 4;
             S(getsockopt, o->h, 0xffff, 0x1007, L(&er), L(&n4));
             r = nerr(er);
@@ -268,6 +269,7 @@ long __w_net(long n, long a, long b, long c, long d, long e, long f)
     case 43: case 288:
         for (;;) {
             al = 128;
+            if (o->eof) { r = -EINVAL; break; }
             const long s = S(accept, o->h, L(ad), L(&al));
             if (s != BAD) {
                 r = sock_new(s, n == 288 ? (int)d : 0, o->fam, 1);
@@ -277,16 +279,27 @@ long __w_net(long n, long a, long b, long c, long d, long e, long f)
             }
             r = wsa();
             if (r == -ECONNRESET) continue;
-            if (r != -EAGAIN || nb || (r = wait_for(o->h, IN, o->rcvto ? o->rcvto : -1))) break;
+            if (r != -EAGAIN || nb || (r = wait_for(o, IN, o->rcvto ? o->rcvto : -1))) break;
         }
         break;
     case 44: { int len = (int)f; r = __w_sock_rw(o, 1, (char *)b, c, (int)d, (void *)e, e ? &len : 0); break; }
     case 45: r = __w_sock_rw(o, 0, (char *)b, c, (int)d, (void *)e, (int *)f); break;
     case 46: r = do_msg(o, 1, (struct msg *)b, (int)c); break;
     case 47: r = do_msg(o, 0, (struct msg *)b, (int)c); break;
-    case 48: r = (int)S(shutdown, o->h, b) ? wsa() : 0; break;
+    case 48:
+        r = (int)S(shutdown, o->h, b) ? wsa() : 0;
+        if (o->pos && r == -ENOTCONN) { if (b != 1) o->eof = 1; r = 0; } /* a listener: Linux ends its accepts, Windows knows no such thing */
+        break;
     case 49: r = addr_in((void *)b, c, ad); if (r >= 0) r = (int)S(bind, o->h, L(ad), r) ? wsa() : 0; break;
-    case 50: r = (int)S(listen, o->h, b) ? wsa() : 0; break;
+    case 50:
+        r = (int)S(listen, o->h, b) ? wsa() : 0;
+        if (r == -EINVAL) { /* no address yet: Linux takes any and a free port */
+            memset(ad, 0, sizeof ad);
+            *(unsigned short *)ad = o->fam == 10 ? 23 : 2;
+            if (o->fam != 1 && !(int)S(bind, o->h, L(ad), o->fam == 10 ? 28 : 16)) r = (int)S(listen, o->h, b) ? wsa() : 0;
+        }
+        if (!r) o->pos = 1, o->eof = 0;
+        break;
     case 51: case 52:
         r = (int)(n == 51 ? S(getsockname, o->h, L(ad), L(&al)) : S(getpeername, o->h, L(ad), L(&al))) ? wsa() : 0;
         if (r == -EINVAL && n == 51) { /* not bound yet: Linux says 0.0.0.0:0 */

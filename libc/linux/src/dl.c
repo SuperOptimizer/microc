@@ -1019,10 +1019,23 @@ static void debug_list(int state)
     _dl_debug_state();
 }
 
+#ifdef __mcc_windows__
+/* Windows' own DLLs (windows/windll.c), "libcuda.so.1" and its like among them; everything else is ELF here too */
+void *__win_dlopen(const char *path); /* 0: no DLL is meant, or it is not there */
+int __win_dlhandle(void *handle);
+void *__win_dlsym(void *handle, const char *name);
+int __win_dlclose(void *handle);
+#endif
+
 void *dlopen(const char *path, int flags)
 {
     Lib *l, *first, *old_tail, *o;
     int i;
+#ifdef __mcc_windows__
+    void *w = __win_dlopen(path);
+    if (w)
+        return w;
+#endif
     pthread_mutex_lock(&dl_lock);
     if (dl_debug())
         fprintf(stderr, "dl: dlopen %s\n", path ? path : "(this program)");
@@ -1093,6 +1106,13 @@ static void *sym_for(void *handle, const char *name, u8 *ra)
     Sym *s;
     void *p = 0;
     int i, have = 0, native;
+#ifdef __mcc_windows__
+    if (__win_dlhandle(handle)) {
+        if (!(p = __win_dlsym(handle, name)))
+            dl_err("undefined symbol", name);
+        return p;
+    }
+#endif
     pthread_mutex_lock(&dl_lock);
     /* who asks: an object built for the GNU C library means that library's names when it asks for "the program's" or
        "the next" (NVIDIA's driver finds eventfd so), whatever kind the program is */
@@ -1182,6 +1202,10 @@ int dlclose(void *handle)
         dl_err("dlclose of no object", 0);
         return -1;
     }
+#ifdef __mcc_windows__
+    if (__win_dlhandle(handle))
+        return __win_dlclose(handle);
+#endif
     pthread_mutex_lock(&dl_lock);
     if (l->libc || l->is_app || !l->refs || --l->refs)
         goto out;

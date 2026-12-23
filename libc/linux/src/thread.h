@@ -65,6 +65,9 @@ extern volatile int __thread_list_lock;
 extern int __libc_threaded; /* a second thread has been made */
 struct __pthread *__thread_self(void);
 void __thread_enter(struct __pthread *td); /* first thing a new thread does */
+#ifdef __mcc_windows__
+void __thread_leave(struct __pthread *td); /* last thing of a thread not made by pthread_create (windll.c) */
+#endif
 void __tls_fill(char *tp);                 /* a fresh copy of the image at thread pointer tp */
 
 long __syscall(long number, long a, long b, long c, long d, long e, long f);

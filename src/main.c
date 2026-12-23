@@ -1020,6 +1020,13 @@ static int cc_main(const char *argv0, int argc, char **argv)
     lx_lib = home_path(argv0, "linux-x64/lib");
     lx_ext_include = home_path(argv0, "linux-x64/ext/include");
     lx_ext_lib = home_path(argv0, "linux-x64/ext/lib");
+#ifdef __mcc_windows__ /* (and one that runs on Windows for Windows) */
+    opt_windows = 1;
+    lx_include = home_path(argv0, "windows-x64/include");
+    lx_lib = home_path(argv0, "windows-x64/lib");
+    lx_ext_include = home_path(argv0, "windows-x64/ext/include");
+    lx_ext_lib = home_path(argv0, "windows-x64/ext/lib");
+#endif
 #ifdef __GLIBC__
     sysroot = ""; /* and one built against the GNU C library builds against it */
 #endif
@@ -1914,10 +1921,15 @@ static int cc_main(const char *argv0, int argc, char **argv)
                 path = (char *)xmalloc(strlen(lx_lib) + 16);
             }
             sprintf(path, dynamic && !static_pie ? "%s/libc.so" : "%s/libc.a", lx_lib);
-            if (dynamic && !static_pie && !os_exists(path))
+            if (opt_windows && link_mode == 's') /* (no libc.so there: what the object lacks is looked up when a program loads it, dl.c) */
+                path = 0;
+            else if (dynamic && !static_pie && !os_exists(path))
                 die("%s is not there: the shared C library is built by mklxlibc.sh for x86-64 (make x64)", path);
-            eld_add_file(path, 0);
+            if (path)
+                eld_add_file(path, 0);
         }
+        if (opt_windows && (dynamic ? link_mode != 's' : eld_wants_dyn()))
+            die("a program for Windows is linked statically (-shared makes an object for dlopen)");
         if (dynamic || eld_wants_dyn())
             eld_link_dyn(out_path ? out_path : "a.out", entry);
         else

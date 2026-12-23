@@ -7,7 +7,7 @@
 # For x86-64 Linux, DIR/linux-x64/cuda/lib has besides libmcuda.a: libmcudahw.a, the run time on NVIDIA's driver
 # built on mcc's own C library, and libcudart.a, which is both and takes the GPU when the driver finds one
 # (cuda/mux/mkmux.sh).
-# The same for x86-64 Windows, in DIR/windows-x64/cuda/lib, when DIR/windows-x64 holds its C library (libc/mkwinlibc.sh).
+# The same for x86-64 Windows, in DIR/windows-x64/cuda/lib, with CUDA_FLAVOURS=windows-x64, after its C library (libc/mkwinlibc.sh).
 #
 # cuda/mkcuda.sh MCC DIR hw: build mcudahw instead, the same run time on NVIDIA's driver (cuda/hw), for the machine
 # this runs on, an x86-64 Linux with the driver: the kernels then run on its GPU. MCC must compile for that
@@ -39,11 +39,11 @@ if [ "$3" = hw ]; then
     ar rcs $D/cudahw/lib64/libstdc++.a $T/empty.o
     exit 0
 fi
-#   CUDA_FLAVOURS   only these of: host linux linux-x64 windows-x64
+#   CUDA_FLAVOURS   which are made (windows-x64 only when it is named here: make cuda-windows)
 rm -rf $D/cuda/include && mkdir -p $D/cuda/include
 cp -R cuda/include/. $D/cuda/include/
 if [ -d cuda/devinc ]; then cp -R cuda/devinc/. $D/cuda/include/; fi
-for flavour in ${CUDA_FLAVOURS:-host linux linux-x64 windows-x64}; do
+for flavour in ${CUDA_FLAVOURS:-host linux linux-x64}; do
     T=$D/$flavour/obj/cuda
     L=$D/$flavour/cuda
     if [ $flavour = host ]; then CC="$MCC --hosted"; AS="$MCC as"; asm=cuda/fp_darwin.s

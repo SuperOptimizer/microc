@@ -6090,8 +6090,9 @@ static void range_fold(Func *f)
         for (v = 1; v < n; v++) {
             Ins *i = &f->ins[v];
             u32 a, b;
-            if (!i->blk || !rg_ty(i->ty) || zero[v] || i->op == OP_PHI)
-                continue; /* (a phi's a, b are where its arguments are and how many) */
+            if (!i->blk || !rg_ty(i->ty) || zero[v] ||
+                !(i->op == OP_SHR || i->op == OP_SAR || i->op == OP_SHL || i->op == OP_AND || i->op == OP_ADD || i->op == OP_OR || i->op == OP_XOR))
+                continue; /* (of others a and b need not be values: a phi's are where its arguments are and how many) */
             a = RV(i->a);
             b = RV(i->b);
             if ((i->op == OP_SHR || i->op == OP_SAR || i->op == OP_SHL || i->op == OP_AND) && a < n && zero[a] == 1)

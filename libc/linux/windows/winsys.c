@@ -17,6 +17,7 @@ long __wincall(void *fn, long n, const long *args);
 void __win_thread_entry(void);
 void __win_set_fs(void *fs);
 void __libc_start(long *sp);
+long __win_map_fixed(char *a, long n, long h, long off, long prot); /* windll.c */
 extern const char __ehdr_start[];
 
 void *__win_iat[3] = {(void *)1, 0, 0}; /* GetProcAddress, LoadLibraryA (in .data: the loader writes them) */
@@ -368,9 +369,21 @@ static long do_mmap(long addr, long n, long prot, long fl, long fd, long off)
         if (p) return p;
         if (shw) return -EACCES;
     }
+    if (fixed && !anon && (fl & 1)) { /* (windll.c) */
+        struct ofd *o = fd_get(fd);
+        if (!o) return -EBADF;
+        p = o->kind == F_FILE ? __win_map_fixed((char *)addr, n, o->h, off, prot) : -ENODEV;
+        ofd_drop(o);
+        return p;
+    }
     if (fixed) {
         struct minfo m;
         if (!K(VirtualQuery, addr, L(&m), sizeof m)) return -EINVAL;
+        if (m.state != 0x10000 && m.type == 0x40000) { /* a mapped file: it goes, nothing takes its place but pages of its own */
+            do_munmap((char *)addr, n);
+            m.state = 0x10000;
+        }
+        if (m.state == 0x10000 && !prot) return (p = K(VirtualAlloc, addr, n, 0x2000, 1)) ? p : -ENOMEM;
         if (m.state != 0x10000) {
             K(VirtualFree, addr, n, 0x4000);
             p = K(VirtualAlloc, addr, n, 0x1000, 4);
@@ -707,6 +720,11 @@ void __win_start(void)
     while ((t = (U4)K0(TlsAlloc)) < 63 && ng < 64) got[ng++] = t;
     if (t != 63) __win_sym("TLS slot 63 (taken)");
     while (ng) K(TlsFree, got[--ng]);
+
+    /* Windows runs a program without a window in front at the lower clock it calls efficient (measured: integer
+       arithmetic 2.4 s, 1.2 s with this), unless the program says that it is not to: ProcessPowerThrottling, no
+       throttling of the execution speed. */
+    { const U4 speed[3] = {1, 1, 0}; K(SetProcessInformation, -1, 4, L(speed), sizeof speed); }
 
     for (int i = 0; i < 3; i++) {
         const long h = K(GetStdHandle, -10 - i);

@@ -353,3 +353,32 @@ int __win_dlclose(void *handle)
     /* (Windows counts the requests; the entry stays, for the next dlopen of it and for a handle used after the last) */
     return (int)K(FreeLibrary, ((struct lib *)handle)->h) ? 0 : -1;
 }
+
+/* ---- a file mapped at a place of the caller's (mmap: MAP_SHARED | MAP_FIXED) over a PROT_NONE mapping, a reservation ----
+   Windows gives a reservation back whole or not at all, and maps a file only where nothing is reserved: the reservation
+   is given back, the file mapped, and what was left and right of it reserved again. (Between the two another thread's
+   allocation may come to lie there: then this fails.) Nothing may be committed in it. h: the file; the address, or -errno. */
+long __win_map_fixed(char *a, long n, long h, long off, long prot)
+{
+    struct { char *base, *abase; U4 aprot, p0; uint64_t size; U4 state, prot, type, p1; } m;
+    char *lo = 0, *hi = 0;
+    U4 old;
+    if (((long)a | off) & 65535) return -22;
+    if (!K(VirtualQuery, L(a), L(&m), sizeof m)) return -22;
+    if (m.state == 0x2000 && m.type == 0x20000) {
+        lo = m.abase;
+        for (hi = lo; K(VirtualQuery, L(hi), L(&m), sizeof m) && m.abase == lo && m.state != 0x10000; hi += m.size)
+            if (m.state != 0x2000) return -12;
+        if (a + n > hi) return -12;
+    } else if (m.state != 0x10000) return -12;
+    const long map = K(CreateFileMappingW, h, 0, 4, (off + n) >> 32, (off + n) & 0xffffffffL, 0);
+    if (!map) return -13;
+    if (lo) K(VirtualFree, L(lo), 0, 0x8000);
+    const long p = K(MapViewOfFileEx, map, 2, off >> 32, off & 0xffffffffL, n, L(a));
+    if (lo && lo < a) K(VirtualAlloc, L(lo), p ? a - lo : hi - lo, 0x2000, 1);
+    if (hi > a + n && p) K(VirtualAlloc, L(a + n), hi - (a + n), 0x2000, 1);
+    K(CloseHandle, map);
+    if (!p) return -12;
+    K(VirtualProtect, p, n, (prot & 2) ? 4 : (prot & 1) ? 2 : 1, L(&old));
+    return p;
+}

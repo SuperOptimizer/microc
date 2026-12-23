@@ -24,6 +24,9 @@ struct HwMemcpy2D { /* CUDA_MEMCPY2D */
     size_t dstPitch;
     size_t WidthInBytes, Height;
 };
+/* (the driver's structures have no `long`, which is 4 bytes to a Windows DLL: this one, a UUID's 16 bytes, handles and
+   size_t are all that passes) */
+_Static_assert(sizeof(struct HwMemcpy2D) == 128 && offsetof(struct HwMemcpy2D, dstXInBytes) == 56, "CUDA_MEMCPY2D");
 
 /* The driver's functions that are used: member, the driver's name, parameters. */
 #define HW_DRIVER(X) \

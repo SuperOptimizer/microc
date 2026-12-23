@@ -1,6 +1,7 @@
 /* Signals in a Windows program: from exceptions, from the program itself, from timers, between processes and threads. */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <setjmp.h>
 #include <signal.h>
@@ -8,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/time.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -36,6 +38,49 @@ static int status(void (*f)(void))
 static void segv(void) { signal(SIGSEGV, SIG_DFL); *(volatile int *)16 = 1; }
 static void term(void) { raise(SIGTERM); }
 static void ab(void) { abort(); }
+/* PR_SET_PDEATHSIG through an execve; a group's kill reaches what a dead leader left */
+static int alive(const char *f) 
+{
+    const int d = open(f, O_RDONLY);
+    const long a = lseek(d, 0, SEEK_END);
+    usleep(400000);
+    const int r = lseek(d, 0, SEEK_END) != a;
+    close(d);
+    return r;
+}
+static void ticker(const char *f)
+{
+    char cmd[200];
+    snprintf(cmd, sizeof cmd, "i=0; while [ $i -lt 100 ]; do i=$((i + 1)); echo x >> %s; sleep 0.05; done", f);
+    execl("/bin/sh", "sh", "-c", cmd, (char *)0);
+    _exit(127);
+}
+static void families(void)
+{
+    int st;
+    pid_t p = fork();
+    if (!p) {
+        if (!fork()) { prctl(PR_SET_PDEATHSIG, SIGKILL); ticker("pd.txt"); }
+        for (;;) pause();
+    }
+    while (access("pd.txt", F_OK)) usleep(20000);
+    printf("the grandchild runs: %d\n", alive("pd.txt"));
+    kill(p, SIGKILL);
+    waitpid(p, &st, 0);
+    usleep(300000);
+    printf("after its parent's end: %d\n", alive("pd.txt"));
+    if (!(p = fork())) {
+        setpgid(0, 0);
+        if (!fork()) ticker("pg.txt");
+        while (access("pg.txt", F_OK)) usleep(20000);
+        _exit(0);
+    }
+    waitpid(p, &st, 0);
+    printf("left behind: %d, ", alive("pg.txt"));
+    printf("killed %d, ", kill(-p, SIGKILL));
+    usleep(300000);
+    printf("then %d\n", alive("pg.txt"));
+}
 int main(void)
 {
     setvbuf(stdout, 0, _IOLBF, 0);
@@ -103,5 +148,7 @@ int main(void)
     printf("killed %d\n", WTERMSIG(s));
     printf("deaths %d %d %d\n", status(segv), status(term), status(ab));
     printf("no such process %d\n", kill(k, 0) == -1 && errno == ESRCH);
+    unlink("pd.txt"); unlink("pg.txt");
+    families();
     return 0;
 }

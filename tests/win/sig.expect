@@ -15,3 +15,6 @@ child handled it: 7
 killed 9
 deaths 11 15 6
 no such process 1
+the grandchild runs: 1
+after its parent's end: 0
+left behind: 1, killed 0, then 0

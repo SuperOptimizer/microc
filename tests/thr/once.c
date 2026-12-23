@@ -25,8 +25,8 @@ static void init2(void) { atomic_fetch_add(&inits, 100); }
 
 static void destroy(void *p)
 {
-    atomic_fetch_add(&destroyed, 1);
     atomic_fetch_add(&destroyed_sum, *(int *)p);
+    atomic_fetch_add(&destroyed, 1); /* last: main waits for this count, then reads the sum */
     free(p);
 }
 

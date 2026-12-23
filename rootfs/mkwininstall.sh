@@ -42,6 +42,7 @@ else
     echo "mkwininstall: without cuda (it is not built for Windows in $X)"
 fi
 MCC="$MCC" OBJ=${OBJ:-build/winbox} sh rootfs/mkwinbox.sh "$N/bin"
+cp "$N/mcc.exe" "$N/bin/make.exe"   # (mcc is make, by that name: scripts and system("make") find it on PATH)
 if [ -f "$N/windows-x64/ext/lib/libzstd.a" ] && [ -d microbuild/src ]; then
     $CC -std=c23 -O2 -D_GNU_SOURCE -isystem "$X/ext/include" -o "$N/microbuild.exe" microbuild/src/*.c -L"$X/ext/lib" -lzstd
 fi

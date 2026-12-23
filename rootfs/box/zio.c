@@ -611,7 +611,7 @@ static int zcodec_list(const ZCodec *c, const char *name, int fd, off_t fsize, i
 
 int zcodec_main(const ZCodec *c, int argc, char **argv, int decompress, int tostdout)
 {
-    int i, keep = c->keep, force = 0, test = 0, level = c->level, st = 0, nfiles = 0, quiet = 0, list = 0, verbose = 0, nlisted = 0;
+    int i, keep = c->keep, rm = 0, force = 0, test = 0, level = c->level, st = 0, nfiles = 0, quiet = 0, list = 0, verbose = 0, nlisted = 0;
     unsigned long long tc = 0, tu = 0;
     const char *oname_given = 0;
     char **files = xmalloc((size_t)(argc + 1) * sizeof *files);
@@ -639,7 +639,7 @@ int zcodec_main(const ZCodec *c, int argc, char **argv, int decompress, int tost
             else if (!strcmp(a, "--keep"))
                 keep = 1;
             else if (!strcmp(a, "--rm"))
-                keep = 0;
+                keep = 0, rm = 1;
             else if (!strcmp(a, "--force"))
                 force = 1;
             else if (!strcmp(a, "--test"))
@@ -804,7 +804,7 @@ int zcodec_main(const ZCodec *c, int argc, char **argv, int decompress, int tost
             tv[1].tv_sec = sb.st_mtime;
             tv[1].tv_usec = 0;
             utimes(oname, tv);
-            if (!keep && !oname_given)
+            if (!keep && (!oname_given || rm)) /* (-o FILE keeps the source, unless --rm asks) */
                 unlink(name);
         }
         free(oname);

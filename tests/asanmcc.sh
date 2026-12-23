@@ -1,16 +1,19 @@
 #!/bin/sh
-# asanmcc.sh MCC: mcc's own -fsanitize=address (src/asan.c, libc/src/asan.c) on x86-64 Linux, static. Each case of
+# asanmcc.sh MCC: mcc's own -fsanitize=address (src/asan.c, libc/src/asan.c) on x86-64 Linux, static, and on Windows (Git Bash). Each case of
 # tests/asanmcc/cases.c must end with exit 1 and the right report; the clean run with none.
 # (tests/asan.sh is something else: mcc itself built with the system compiler's sanitizer.)
 MCC=$1
 T=${TMPDIR:-/tmp}/mccasan.$$
 pass=0; fail=0
-[ "$(uname -sm)" = "Linux x86_64" ] || { echo "asanmcc: skipped (x86-64 Linux only)"; exit 0; }
-L=$(dirname "$MCC")
-[ -f $L/linux-x64/lib/libc.a ] || { echo "asanmcc: skipped (no C library for x86-64 Linux: make x64)"; exit 0; }
+L=$(dirname "$MCC"); X=
+case $(uname -sm) in
+"Linux x86_64") [ -f $L/linux-x64/lib/libc.a ] || { echo "asanmcc: skipped (no C library for x86-64 Linux: make x64)"; exit 0; };;
+MINGW*|MSYS*) [ -f $L/windows-x64/lib/libc.a ] || { echo "asanmcc: skipped (no C library for Windows)"; exit 0; }; X=.exe;;
+*) echo "asanmcc: skipped (x86-64 Linux and Windows only)"; exit 0;;
+esac
 mkdir -p $T
 for O in -O0 -O2 "-O2 -static"; do
-    if ! "$MCC" $O -g -fsanitize=address -o $T/c tests/asanmcc/cases.c 2>$T/err; then
+    if ! "$MCC" $O -g -fsanitize=address -o $T/c$X tests/asanmcc/cases.c 2>$T/err; then
         echo "FAIL: asanmcc $O: compile: $(head -3 $T/err)"; fail=$((fail + 1)); continue
     fi
     if [ "$($T/c 2>&1)" = clean ]; then pass=$((pass + 1)); else echo "FAIL: asanmcc $O: the clean run: $($T/c 2>&1 | head -5)"; fail=$((fail + 1)); fi

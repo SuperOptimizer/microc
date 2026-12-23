@@ -313,6 +313,31 @@ static void faults(void)
         shut(d);
     }
 }
+/* a card that does nothing: what is said of it (once in a process), of a lane that keeps its launches and of one that does not */
+static void hangs(void)
+{
+    char t[4096];
+    struct nvrm_dev *d = dev(0);
+    struct nvrm_kernel *k = d ? kernel(d, "vadd") : 0;
+    FILE *f = tmpfile();
+    u64 h;
+    if (!k || !f) { CHECK(0, "no room"); shut(d); return; }
+    nvrm_alloc(d, 4096, NVRM_HOST, &h);
+    CHECK(!nvrm_set_lane(d, 3) && !nvrm_set_lane(d, 0), "lanes: %s", why);
+    fake_set(fakevfio_card[0], "fault", FAKE_HANGS);
+    nvrm_set_lane(d, 3), vadd(d, k, h, h + 1024, h + 2048, 8), nvrm_submit(d);
+    nvrm_set_lane(d, 0), vadd(d, k, h, h + 1024, h + 2048, 8), nvrm_submit(d);
+    fflush(stderr);
+    int was = dup(2);
+    dup2(fileno(f), 2);
+    u64 s = nvrm_wait(d, nvrm_record(d, 0), 50);
+    fflush(stderr), dup2(was, 2), close(was);
+    ssize_t n = pread(fileno(f), t, sizeof t - 1, 0);
+    t[n > 0 ? n : 0] = 0, fclose(f);
+    CHECK(s == (u64)-1 && strstr(t, "hang: lane 0") && strstr(t, "hang: lane 3") && strstr(t, "launch 2 ") && strstr(t, "vadd, heads a submission"), "%s: %s", why, t);
+    fake_set(fakevfio_card[0], "fault", 0);
+    nvrm_close(d), bad += fakevfio_bad, fakevfio_bad = 0;
+}
 /* the firmware talks nonsense: that is an error, too, and stays one */
 static void nonsense(void)
 {
@@ -525,6 +550,7 @@ int main(int argc, char **argv)
         DO(graphs(), "a graph with copies in it, 4 times")
     }
     DO(faults(), "errors: whose they are, and after them")
+    DO(hangs(), "a card that does nothing")
     DO(nonsense(), "firmware that talks nonsense")
     DO(alone(), "own.h: what fails leaves nothing; 4 threads")
     DO(two(), "two cards")

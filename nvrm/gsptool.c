@@ -2,8 +2,10 @@
    the card copy and add something, and stops it again (gsp.h; docs/nvrm.md, "Without the kernel driver").
      nvgsp serve [CARD [DIR]]   has the card for all programs (of the same user, or root's) that want it, until it is
                           stopped (Ctrl-C, SIGTERM): then more than one can have it at a time (share.h)
+     nvgsp look [CARD]    says how it is, and changes nothing but that VFIO may reset it
      nvgsp [CARD [DIR]]   CARD: a PCI address, or #N, the N-th NVIDIA GPU that vfio-pci has (default #0)
-                          DIR: the firmware (default: NVRM_FW, or /lib/firmware/nvidia); scripts/firmware.sh gets it */
+                          DIR: the firmware (default: NVRM_FW, or /lib/firmware/nvidia); scripts/firmware.sh gets it
+   If the card fails, it says how far it was; NVRM_GSP_LOG=DIR: and leaves the firmware's own logs there. */
 #include "share.h"
 #include "gsp_vadd.h"
 #include <signal.h>
@@ -112,6 +114,20 @@ static int work(struct gsp *g, const struct gsp_bus *bus)
     return e || wrong;
 }
 
+static int look(const char *card)
+{
+    struct gsp_bus b;
+    char why[256];
+    if (gsp_vfio_open(&b, card, why)) return fprintf(stderr, "nvgsp: %s: %s\n", card, why), 1;
+    b.note = say;
+    gsp_look(&b);
+    for (int i = 0; i < 6; i++) if (b.bar[i]) printf("BAR%d at %llx\n", i, b.bar[i]);
+    printf("the CPU sees %llu MB of its memory%s\n", b.vram_size >> 20, b.combined ? ", and writes there in lines" : "");
+    gsp_u32 v = b.rd(b.at, 0);
+    gsp_vfio_close(&b);
+    return v == 0xffffffff || !v;
+}
+
 static volatile int end;
 static void ended(int s) { (void)s, end = 1; }
 
@@ -123,14 +139,15 @@ int main(int argc, char **argv)
     char why[256] = "";
     struct gsp_bus b;
     int bad = 0;
-    if (argc > 3 || card[0] == '-') return fprintf(stderr, "usage: nvgsp [serve] [PCI-ADDRESS | #N [FIRMWARE-DIR]]\n"), 2;
+    if (argc > 1 && argc < 4 && !strcmp(argv[1], "look")) return look(argc > 2 ? argv[2] : "#0");
+    if (argc > 3 || card[0] == '-') return fprintf(stderr, "usage: nvgsp look [CARD] | [serve] [PCI-ADDRESS | #N [FIRMWARE-DIR]]\n"), 2;
     if (!dir) dir = "/lib/firmware/nvidia";
     if (server) {
         signal(SIGINT, ended), signal(SIGTERM, ended);
         return serve(card, dir, &end, say, why) ? fprintf(stderr, "nvgsp: %s: %s\n", card, why), 1 : 0;
     }
     if (gsp_vfio_open(&b, card, why)) return fprintf(stderr, "nvgsp: %s: %s\n", card, why), 1;
-    b.say = say;
+    b.say = b.note = say;
     gsp_u64 t = b.now(b.at);
     struct gsp *g = gsp_start(&b, dir, why);
     if (!g) return fprintf(stderr, "nvgsp: %s\n", why), gsp_vfio_close(&b), 1;

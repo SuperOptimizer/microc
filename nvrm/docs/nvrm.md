@@ -261,7 +261,19 @@ it starts the card itself as before, which works while nobody else has it. Nothi
 **Versions.** 570.144 (linux-firmware) and 570.190 (what tinygrad uses). They differ in one structure and one size (the
 table in `gsp.c`); another version is refused.
 
-**Trying it.** The card and its sound function have to be `vfio-pci`'s, and no process may use them. Then, as root:
+**Trying it, with the kit.** `make kit MICROC=DIR MICROS=DIR` packs static programs, micros and 80 of mcuda's test programs into `cardkit.tar.xz` (15 MB).
+On the machine with the card, as root, in the unpacked directory (all below it is about 500 MB, and the firmware is fetched into it):
+
+    sh cardtest.sh                        which cards there are, and what is in the way; changes nothing
+    sh cardtest.sh 0000:01:00.0 --take    takes the card from its driver, tries it, gives it back
+
+- It does nothing if there is no I/O MMU, if something else is in the card's IOMMU group, or if a program uses the card (it says which); and a card that a screen hangs on only with `--force`.
+- The tries, first on Linux, then on micros in a virtual machine that has the card (KVM, OVMF and python3 have to be there): the registers read, the firmware started twice, `nvrmtool`'s launches and copies, a
+  program killed while it works, a server with three programs of which one is killed, the CUDA programs (compared with what they have to say).
+- All of it is in one log: each step of the start with its time, and, when the firmware does not answer, why, the registers and the queues. What the firmware itself logs is NVIDIA's to read: it is kept in `firmware-logs/`.
+  `NVRM_VERBOSE=1` makes any program say the same, `NVRM_GSP_LOG=DIR` is where the firmware's logs go, `nvgsp look` only reads registers.
+
+**By hand.** The card and its sound function have to be `vfio-pci`'s, and no process may use them. Then, as root:
 
     sh scripts/firmware.sh fw && build/nvgsp 0000:01:00.0 fw
 
@@ -295,6 +307,9 @@ the like have to be in one piece of memory: `sysctl vm.nr_hugepages=8` on Linux.
 - `tests/t_vfio.c`: `gsp_vfio.c` with QEMU's teaching device, which does DMA, and
   with devices that have memory behind a BAR; memory lent and taken back, parts of the BAR seen elsewhere: under Linux with and without an I/O MMU, and
   under micros.
+
+- The kit: with `FAKE=fake` it has the made-up card (`sh cardtest.sh fake`), and has run so on Linux and in micros. Taking a card and giving it back was tried in a virtual machine, with a virtio
+  display and a sound device in one slot as the card: in use, on the console, stopped half-way, in a group with others, without an I/O MMU.
 
 What only a real card can show: that the FSP accepts it, that the firmware makes a golden image from what we tell it, that its engines find their way through the page tables and run the kernel, that a VFIO reset is enough after a program that died, and the
 times.

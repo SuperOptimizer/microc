@@ -2,6 +2,7 @@
 #   make [MCC=path/to/mcc] [SASS=path/to/sassy]   libnvrm.a, nvrmtool, mcuda-smi, ioctlspy.so, cubench, nvgsp
 #   make test                                     CPU-side tests (no GPU needed)
 #   make gpu-test [GPU=0]                         smoke test on a GPU the process can have to itself
+#   make kit MICROC=DIR [MICROS=DIR]              cardkit.tar.xz: to try nvrm without NVIDIA's driver on another machine
 # SASS: sassy's sources (github.com/SuperOptimizer/sassy; or a microc checkout's sass/): the cubin reader for the library,
 # the whole PTX-to-SASS compiler for nvrmtool. Site settings (paths, hosts) go in config.mk, which git ignores.
 -include config.mk
@@ -61,12 +62,17 @@ test: $(B)/t_cpu $(B)/t_gsp $(B)/t_own $(B)/t_share $(B)/mcuda-smi $(B)/nvgsp
 	$(B)/t_gsp
 	$(B)/t_own
 	$(B)/t_share
+	for s in kit/cardtest.sh kit/mkkit.sh; do sh -n $$s || exit 1; done
 	sh scripts/precommit.sh --all
 gpu-test: $(B)/nvrmtool $(B)/mcuda-smi
 	sh tests/gpu_smoke.sh $(B) $(GPU)
 
+# All that a machine with a card needs, in one file, to try nvrm on it. MICROC, MICROS: checkouts, built (MICROS may be left out); FAKE=fake: with the made-up card
+KIT ?= $(B)/cardkit.tar.xz
+kit: | $(B)
+	MCC='$(filter /%,$(MCC))' sh kit/mkkit.sh '$(MICROC)' '$(MICROS)' $(KIT) $(FAKE)
 hooks:   # the pre-commit check of site details (scripts/precommit.sh)
 	git config core.hooksPath .githooks
 clean:
 	rm -rf $(B)
-.PHONY: all test gpu-test hooks clean
+.PHONY: all test gpu-test kit hooks clean

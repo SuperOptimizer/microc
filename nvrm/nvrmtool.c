@@ -125,26 +125,26 @@ static int run(const char *path, int N, int gpu)
         a[i] = x[i] = i, b[i] = y[i] = 2 * i + 1, c[i] = z[i] = -1;
     prm.a = va, prm.b = vb, prm.c = vc, prm.n = n;
     nvrm_launch(d, kv, grid, block, &prm, 28);
-    if (nvrm_wait(d, nvrm_submit(d), 2000))
+    if (nvrm_wait(d, nvrm_submit(d), 10000))
         return fprintf(stderr, "nvrmtool: vadd (vram) timed out; semaphore %llu\n", nvrm_done(d)), 1;
     bad |= check(c, n, "VRAM (CPU-mapped)");
     /* 2: in host memory */
     prm.a = ha, prm.b = hb, prm.c = hc;
     nvrm_launch(d, kv, grid, block, &prm, 28);
-    if (nvrm_wait(d, nvrm_submit(d), 2000))
+    if (nvrm_wait(d, nvrm_submit(d), 10000))
         return fprintf(stderr, "nvrmtool: vadd (host) timed out\n"), 1;
     bad |= check(z, n, "host memory");
     /* 3: VRAM by the copy engine: host -> VRAM, vadd, VRAM -> host */
     memset(z, 0xff, n * 4);
     nvrm_copy(d, da, ha, n * 4);
     v = nvrm_copy(d, db, hb, n * 4);
-    if (nvrm_copy_wait(d, v, 2000))
+    if (nvrm_copy_wait(d, v, 10000))
         return fprintf(stderr, "nvrmtool: copy engine timed out\n"), 1;
     prm.a = da, prm.b = db, prm.c = dc;
     nvrm_launch(d, kv, grid, block, &prm, 28);
-    if (nvrm_wait(d, nvrm_submit(d), 2000))
+    if (nvrm_wait(d, nvrm_submit(d), 10000))
         return fprintf(stderr, "nvrmtool: vadd (vram) timed out\n"), 1;
-    if (nvrm_copy_wait(d, nvrm_copy(d, hc, dc, n * 4), 2000))
+    if (nvrm_copy_wait(d, nvrm_copy(d, hc, dc, n * 4), 10000))
         return fprintf(stderr, "nvrmtool: copy back timed out\n"), 1;
     bad |= check(z, n, "VRAM (copy engine)");
     if (bad)
@@ -152,7 +152,7 @@ static int run(const char *path, int N, int gpu)
     /* timings (the empty kernel, 1 block of 32) */
     for (i = 0; i < 100; i++) {
         nvrm_launch(d, ke, g1, b32, &zero, 8);
-        if (nvrm_wait(d, v = nvrm_submit(d), 2000))
+        if (nvrm_wait(d, v = nvrm_submit(d), 10000))
             return fprintf(stderr, "nvrmtool: empty launch %d timed out: semaphore %llu of %llu\n", i, nvrm_done(d), v), 1;
     }
     t0 = now();
@@ -213,7 +213,7 @@ static int run(const char *path, int N, int gpu)
         nvrm_graph_end(d, g);
         for (i = 0; i < 3; i++) {
             memset(z, 0xff, n * 4);
-            if (nvrm_wait(d, nvrm_graph_launch(d, g), 2000))
+            if (nvrm_wait(d, nvrm_graph_launch(d, g), 10000))
                 return fprintf(stderr, "nvrmtool: vadd graph timed out\n"), 1;
             if (check(z, n, "graph replay"))
                 return 1;
@@ -222,13 +222,13 @@ static int run(const char *path, int N, int gpu)
     t0 = now();
     for (i = 0; i < 1000; i++) {
         nvrm_launch(d, ke, g1, b32, &zero, 8);
-        nvrm_wait(d, nvrm_submit(d), 2000);
+        nvrm_wait(d, nvrm_submit(d), 10000);
     }
     t1 = now();
     printf("launch+sync round trip    %9.3f us\n", (t1 - t0) * 1e6 / 1000);
     t0 = now();
     for (i = 0; i < 10000; i++)
-        nvrm_wait(d, v, 2000);
+        nvrm_wait(d, v, 10000);
     t1 = now();
     printf("sync, idle (poll)         %9.3f us\n", (t1 - t0) * 1e6 / 10000);
     /* copy engine bandwidth, VRAM to VRAM */
@@ -398,7 +398,7 @@ int main(int argc, char **argv)
         /* (no kernel: the channels alone, a semaphore round trip and the copy engine) */
         t0 = now();
         for (i = 0; i < 1000; i++)
-            if (nvrm_wait(d, nvrm_record(d, 0), 2000))
+            if (nvrm_wait(d, nvrm_record(d, 0), 10000))
                 return fprintf(stderr, "nvrmtool: the compute channel does not answer\n"), 1;
         printf("semaphore round trip      %9.3f us\n", (now() - t0) * 1e6 / 1000);
         if (nvrm_alloc(d, 256u << 20, NVRM_VRAM, &a), nvrm_alloc(d, 256u << 20, NVRM_VRAM, &b), a && b) {

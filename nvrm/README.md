@@ -19,6 +19,7 @@ by [microc](https://github.com/SuperOptimizer/microc)'s `mcc`, and it reads cubi
 | `own.h`, `own.c` | `nvrm.h` on such a card: what `nvrm.c` asks for instead of the kernel's driver |
 | `share.h`, `share.c`, `serve.c` | such a card for several processes at once: its server, and what they say to each other |
 | `gsptool.c` | `nvgsp [CARD [FIRMWARE-DIR]]`: starts that firmware, says what card it is, makes page tables, copies and runs a first kernel (`gsp_vadd.h`), stops it. `nvgsp serve` starts it for all programs that want it, until it is stopped |
+| `kit/` | what tries all that on a machine with a card, and writes a log: `cardtest.sh` takes the card from its driver and gives it back, `run.c` does the tries, `mkkit.sh` packs them |
 | `t/` | the smoke test's kernels |
 | `docs/nvrm.md` | design, measurements, status |
 
@@ -27,6 +28,7 @@ Build and test:
     make MCC=/path/to/mcc SASS=/path/to/sassy     # build/: libnvrm.a nvrmtool mcuda-smi ioctlspy.so cubench nvgsp
     make test                                     # CPU-side tests, no GPU
     make gpu-test GPU=0                           # smoke test on a GPU
+    make kit MICROC=DIR MICROS=DIR                # one file with all that a machine with a card needs for a try
     make hooks                                    # pre-commit check of site details
 
 Local settings (MCC, SASS) go in `config.mk`. Words the pre-commit check should refuse (machine names, user

@@ -234,7 +234,7 @@ struct own *own_open(int n, char *why)
     if (!gsp_vfio_name(addr, name) && (alone = join(o, name, why)) < 0) return free(o), (struct own *)0;
     if (!alone) goto have;
     if (gsp_vfio_open(&o->bus, addr, why)) return free(o), (struct own *)0;
-    if (v && atoi(v)) o->bus.say = tell;
+    if (v && atoi(v)) o->bus.say = o->bus.note = tell;
     if (!(o->g = gsp_start(&o->bus, fw && *fw ? fw : "/lib/firmware/nvidia", why))) return gsp_vfio_close(&o->bus), free(o), (struct own *)0;
     if (!(o->u = gsp_open_bare(o->g))) {
         said(o, why), gsp_stop(o->g, no), gsp_vfio_close(&o->bus), free(o);

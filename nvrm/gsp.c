@@ -61,6 +61,9 @@ struct gsp {
     volatile struct gsp_queue *cmd, *stat;
     volatile u32 *cmd_read, *stat_read;  /* how far the GSP has read of the commands, and we of what it says */
     u32 cmd_seq, stat_seq;
+    char *logs;                          /* what the firmware writes for its makers */
+    u64 t0, t;                           /* when the start began, and its last step ended */
+    int trouble;                         /* it was far enough for the card's state to say something */
     struct gsp_static info;
     struct gsp_rc rc[64];                /* the channels that were stopped: the first is always there, of the others the last */
     unsigned stopped;
@@ -100,6 +103,56 @@ static int more(struct gsp *g, struct poll *p) /* (one more look after the time 
     g->b.wait(g->b.at, 50);
     FENCE();
     return 1;
+}
+
+/* ---- for whoever looks for a fault ---- */
+static void note(const struct gsp_bus *b, const char *f, ...)
+{
+    char t[256];
+    va_list a;
+    if (!b->note) return;
+    va_start(a, f), vsnprintf(t, sizeof t, f, a), va_end(a);
+    b->note(b->at, t);
+}
+static void step(struct gsp *g, const char *what)
+{
+    u64 t = g->b.now(g->b.at);
+    note(&g->b, "%8.1f ms  %s", (double)(t - g->t) / 1000, what);
+    g->t = t;
+}
+void gsp_look(const struct gsp_bus *b)
+{
+    static const struct { const char *name; u32 at; } r[] = {
+        {"BOOT_0", PMC_BOOT_0}, {"BOOT_42", PMC_BOOT_42}, {"boot (0xff: done)", THERM_SCRATCH}, {"memory, MB", VRAM_MB}, {"WPR2 end", WPR2_ADDR_HI},
+        {"FSP scratch 0", FSP_SCRATCH}, {"FSP scratch 1", FSP_SCRATCH + 4}, {"FSP scratch 2", FSP_SCRATCH + 8}, {"FSP scratch 3", FSP_SCRATCH + 12},
+        {"FSP queue head", FSP_QUEUE_HEAD}, {"FSP queue tail", FSP_QUEUE_TAIL}, {"FSP answers head", FSP_MSGQ_HEAD}, {"FSP answers tail", FSP_MSGQ_TAIL},
+        {"GSP HWCFG2", GSP_HWCFG2}, {"GSP CPUCTL", GSP_CPUCTL}, {"GSP mailbox 0", GSP_MAILBOX0}, {"GSP mailbox 1", GSP_MAILBOX1}
+    };
+    note(b, "%04x:%02x:%02x.%x is %08x, subsystem %08x, revision %02x; command and status %08x", b->domain, b->bus, b->dev, b->fn,
+         b->cfg(b->at, 0, 4), b->cfg(b->at, 0x2c, 4), b->cfg(b->at, 8, 1), b->cfg(b->at, 4, 4));
+    for (size_t i = 0; i < sizeof r / sizeof *r; i++) note(b, "%-18s %06x: %08x", r[i].name, r[i].at, b->rd(b->at, r[i].at));
+}
+static const char *const log_name[LOGS] = {"LOGINIT", "LOGINTR", "LOGRM", "LOGMNOC", "LOGKRNL"};
+static void trouble(struct gsp *g) /* before the reset takes it all away */
+{
+    char path[512];
+    const char *dir = getenv("NVRM_GSP_LOG");
+    if (!g->b.note) return;
+    note(&g->b, "%.1f ms after the start: %s", (double)(g->b.now(g->b.at) - g->t0) / 1000, g->why);
+    gsp_look(&g->b);
+    if (!g->stat) return;
+    note(&g->b, "messages: %u sent, the next goes to %u, it has read up to %u; %u received, it writes at %u", g->cmd_seq, g->cmd->write, g->cmd_read ? *g->cmd_read : 0, g->stat_seq, g->stat->write);
+    for (int i = 0; g->logs && i < LOGS; i++) {
+        const char *l = g->logs + i * LOG;
+        u64 n;
+        memcpy(&n, l, 8);
+        note(&g->b, "%s: %llu words", log_name[i], n);
+        if (!n || !dir || !*dir) continue; /* (what they mean, NVIDIA's tools know) */
+        snprintf(path, sizeof path, "%.480s/%s.bin", dir, log_name[i]);
+        int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+        if (fd < 0 || write(fd, l, LOG) != LOG) note(&g->b, "%.200s: %s", path, strerror(errno));
+        if (fd >= 0) close(fd);
+    }
 }
 
 /* ---- memory for the card ---- */
@@ -405,7 +458,6 @@ static int queues(struct gsp *g)
 {
     const u32 np = 2 * QUEUE / PG, lists = (np * 8 + PG - 1) / PG, n = np + lists; /* (the lists have themselves, too) */
     struct mem *m = dma(g, (size_t)n * PG, 0), *a, *l, *logs;
-    static const char *const name[] = {"LOGINIT", "LOGINTR", "LOGRM", "LOGMNOC", "LOGKRNL", "RMARGS"};
     if (!m || !(a = dma(g, sizeof(struct gsp_rm_args), 1)) || !(l = dma(g, PG, 1)) || !(logs = dma(g, LOGS * LOG, 1))) return -1;
     memcpy(m->p, m->page, n * 8);
     struct gsp_rm_args *r = a->p;
@@ -416,12 +468,12 @@ static int queues(struct gsp *g)
     g->stat_read = (volatile u32 *)((volatile char *)g->cmd + sizeof q);
     struct gsp_region *t = l->p;
     for (int i = 0; i <= LOGS; i++) {
-        for (const char *c = name[i]; *c; c++) t[i].id = t[i].id << 8 | (u8)*c;
+        for (const char *c = i < LOGS ? log_name[i] : "RMARGS"; *c; c++) t[i].id = t[i].id << 8 | (u8)*c;
         t[i].at = i < LOGS ? logs->page[i * (LOG / PG)] : a->page[0], t[i].size = i < LOGS ? LOG : PG, t[i].kind = 1, t[i].loc = 1;
         /* (a log starts with how far it is written, then where its own pages are) */
         if (i < LOGS) memcpy((char *)logs->p + i * LOG + 8, logs->page + i * (LOG / PG), LOG / PG * 8);
     }
-    g->libos = l->page[0];
+    g->libos = l->page[0], g->logs = logs->p;
     return 0;
 }
 /* What the firmware reads before anything else. It cannot have its answer yet. */
@@ -528,7 +580,9 @@ static int booted(struct gsp *g) /* The FSP starts by itself; it tests the memor
 static int start(struct gsp *g, const char *fw)
 {
     struct mem *m;
+    g->t0 = g->t = g->b.now(g->b.at);
     if (which(g)) return -1;
+    g->trouble = 1;
     int up = booted(g);
     if (!up || rd(g, WPR2_ADDR_HI)) { /* somebody's firmware is in there: only a reset ends that */
         g->b.master(g->b.at, 0);
@@ -536,19 +590,28 @@ static int start(struct gsp *g, const char *fw)
         g->b.wait(g->b.at, 100000);
         if (!booted(g)) return fail(g, "the card's own boot does not end after a reset (0x%x; 0x%x)", rd(g, THERM_SCRATCH), rd(g, FSP_SCRATCH));
         if (rd(g, WPR2_ADDR_HI)) return fail(g, "firmware runs on the card, even after a reset");
-    }
+        step(g, up ? "a reset, for somebody's firmware was in it, and the card's own boot" : "a reset, for its own boot did not end, and that");
+    } else step(g, "the card's own boot was over");
     if (g->b.master(g->b.at, 1)) return fail(g, "the card cannot be let at memory");
     g->vram = (u64)rd(g, VRAM_MB) << 20;
     if (g->vram < 1ull << 30 || g->vram > 1ull << 40) return fail(g, "the card says that it has %llu MB", g->vram >> 20);
     if (!(m = dma(g, sizeof *g->fmc_args, 1))) return -1;
     g->fmc_args = m->p, g->fmc_args_at = m->page[0];
-    if (load(g, fw) || queues(g) || first_messages(g) || chain_of_trust(g) || first_answer(g)) return -1;
+    if (load(g, fw)) return g->trouble = 0, -1; /* (that is not the card's fault) */
+    step(g, "the firmware's files read");
+    if (queues(g) || first_messages(g)) return -1;
+    step(g, "queues, and the first messages in them");
+    if (chain_of_trust(g)) return -1;
+    step(g, "the FSP has taken the first program, and that has started the firmware");
+    if (first_answer(g)) return -1;
+    step(g, "the firmware is up");
     wr(g, BAR1_BLOCK, 0), wr(g, FUNC_BAR1_BLOCK, 0); /* BAR1 is the card's memory as it is */
     long r = call(g, RPC_STATIC_INFO, &g->info, sizeof g->info, 0, 0);
     return r > 0 ? fail(g, "the firmware does not say what card it is: status 0x%lx", r) : (int)r;
 }
 static void end(struct gsp *g) /* The card must not reach the memory when that is somebody else's again. */
 {
+    if (g->dead && g->trouble) trouble(g);
     g->b.master(g->b.at, 0);
     if (g->dead) g->b.reset(g->b.at);
     for (int i = 0; i < g->nmem; i++) g->b.dma_free(g->b.at, g->mem[i].p, g->mem[i].size), free(g->mem[i].page);
@@ -572,6 +635,7 @@ int gsp_stop(struct gsp *g, char *why)
         for (struct poll p = begin(g, 5000000); !(rd(g, GSP_CPUCTL) & HALTED);)
             if (!more(g, &p)) { fail(g, "the firmware does not halt"); break; }
     int bad = g->dead ? -1 : 0;
+    if (!bad) step(g, "since then; it has ended");
     if (bad) memcpy(why, g->why, sizeof g->why);
     return end(g), bad;
 }

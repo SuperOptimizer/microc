@@ -37,6 +37,8 @@ struct gsp_bus {
     void (*wait)(void *at, unsigned us);
     gsp_u64 (*now)(void *at);                                     /* us */
     void (*say)(void *at, const char *line);                      /* what the card reports by itself; may be 0 */
+    void (*note)(void *at, const char *line);                     /* for whoever looks for a fault: how long each step of a start took, and after a failure
+                                                                     how the card is, before it is reset; may be 0 */
     gsp_u64 bar[6];                                               /* where the CPU has the BARs */
     volatile void *vram;                                          /* BAR1: the card's memory from its start, as far */
     gsp_u64 vram_size;                                            /* as the CPU sees it; 0: not at all */
@@ -61,6 +63,9 @@ long gsp_rm_free(struct gsp *g, gsp_u32 client, gsp_u32 parent, gsp_u32 object);
 /* what the firmware has to say by itself meanwhile (errors: gsp_bus.say). 0, or -1 */
 int gsp_poll(struct gsp *g);
 const char *gsp_why(struct gsp *g);
+
+/* The registers that say how far a card is, to b->note. Nothing is changed */
+void gsp_look(const struct gsp_bus *b);
 
 const struct gsp_static *gsp_info(struct gsp *g);
 const char *gsp_chip(struct gsp *g);     /* "GB206" */

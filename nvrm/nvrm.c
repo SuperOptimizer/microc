@@ -3365,10 +3365,10 @@ static void hang_dump(struct nvrm_dev *d)
                     fprintf(stderr, "nvrm: hang:   entry %u: from line %u, value %llu, done at %llu\n", e, c->kh[e % 16].line,
                             (unsigned long long)c->kh[e % 16].val, (unsigned long long)c->kh[e % 16].ev);
         if (j < d->nln && now < c->value)
-            for (u64 v = now - 1; v <= now + 3 && v <= c->value; v++) {
+            for (u64 v = now ? now - 1 : 0; v <= now + 3 && v <= c->value; v++) {
                 int hi = (int)(v % 64);
                 struct lane *l = &d->ln[j];
-                if (l->hist[hi].v != v)
+                if (l->hist[hi].v != v || !l->hist[hi].slot) /* (nothing yet: before the first launch) */
                     continue;
                 u8 *sl = l->hist[hi].slot;
                 u32 pl = sl[68] | sl[69] << 8 | sl[70] << 16 | (u32)sl[71] << 24; /* (RELEASE_SEMAPHORE0_PAYLOAD, bits 544..) */

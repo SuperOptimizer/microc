@@ -54,7 +54,7 @@ static int up(char *why)
     char no[256];
     if (sv.g) return 0;
     if (gsp_vfio_open(&sv.b, sv.card, why)) return -1;
-    sv.b.say = sv.say, sv.errors = 0;
+    sv.b.say = sv.b.note = sv.say, sv.errors = 0;
     if ((sv.g = gsp_start(&sv.b, sv.fw, why))) {
         if ((sv.first = gsp_open_first(sv.g))) return 0;
         snprintf(why, 256, "%.255s", gsp_why(sv.g)), gsp_stop(sv.g, no), sv.g = 0;

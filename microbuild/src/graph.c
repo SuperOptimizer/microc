@@ -255,7 +255,11 @@ static void rule_c(Target *t) {
     if (onestep) resolve_srcs(t, "srcs", &srcs);
     for (int i = 0; i < t->objs.n; i++) spush(&objs, t->objs.v[i]);
     link_inputs(t, &objs, &libs);
-    char *out = outpath(t, attr_str(t, "out", lib ? fmt("lib%s.a", t->name) : t->name));
+    const char *file = attr_str(t, "out", lib ? fmt("lib%s.a", t->name) : t->name);
+#ifdef __mcc_windows__ /* (a program is started by its name with .exe there) */
+    if (bin && (strlen(file) < 4 || strcmp(file + strlen(file) - 4, ".exe"))) file = fmt("%s.exe", file);
+#endif
+    char *out = outpath(t, file);
     if (lib) {
         static const char *const def[] = {"$cc", "ar", "$out", "$objs", NULL};
         tmpl_default(t, "ar", &tmpl, def);
@@ -275,7 +279,9 @@ static void rule_c(Target *t) {
     for (int i = 0; i < libs.n; i++) spush(&a->inputs, libs.v[i]);
     add_out(a, t, out);
     if (onestep && has_mmd(&copts)) {
-        a->depfile = fmt("%s.d", out);
+        size_t stem = strlen(out); /* (mcc's name for it: an extension's place, x.exe's is x.d) */
+        if (stem > 4 && !strcmp(out + stem - 4, ".exe")) stem -= 4;
+        a->depfile = fmt("%.*s.d", (int)stem, out);
         add_out(a, t, a->depfile);
     }
     spush(&t->outs, out);

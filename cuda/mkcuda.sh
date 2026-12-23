@@ -7,6 +7,7 @@
 # For x86-64 Linux, DIR/linux-x64/cuda/lib has besides libmcuda.a: libmcudahw.a, the run time on NVIDIA's driver
 # built on mcc's own C library, and libcudart.a, which is both and takes the GPU when the driver finds one
 # (cuda/mux/mkmux.sh).
+# The same for x86-64 Windows, in DIR/windows-x64/cuda/lib, when DIR/windows-x64 holds its C library (libc/mkwinlibc.sh).
 #
 # cuda/mkcuda.sh MCC DIR hw: build mcudahw instead, the same run time on NVIDIA's driver (cuda/hw), for the machine
 # this runs on, an x86-64 Linux with the driver: the kernels then run on its GPU. MCC must compile for that
@@ -38,16 +39,18 @@ if [ "$3" = hw ]; then
     ar rcs $D/cudahw/lib64/libstdc++.a $T/empty.o
     exit 0
 fi
+#   CUDA_FLAVOURS   only these of: host linux linux-x64 windows-x64
 rm -rf $D/cuda/include && mkdir -p $D/cuda/include
 cp -R cuda/include/. $D/cuda/include/
 if [ -d cuda/devinc ]; then cp -R cuda/devinc/. $D/cuda/include/; fi
-for flavour in host linux linux-x64; do
+for flavour in ${CUDA_FLAVOURS:-host linux linux-x64 windows-x64}; do
     T=$D/$flavour/obj/cuda
     L=$D/$flavour/cuda
     if [ $flavour = host ]; then CC="$MCC --hosted"; AS="$MCC as"; asm=cuda/fp_darwin.s
         # on a Mac the kernels run on its GPU, through Metal (cuda/metal.c, cuda/msl.c)
         if [ "$(uname -s)" = Darwin ]; then CC="$CC -DMC_METAL"; fi
     elif [ $flavour = linux-x64 ]; then CC="$MCC --target=x86_64-linux-gnu -mno-glibc"; asm= # (cuda/fp_c.c instead)
+    elif [ $flavour = windows-x64 ]; then CC="$MCC --target=x86_64-windows"; asm=
     else CC="$MCC --target=aarch64-linux-gnu"; AS="$MCC --target=aarch64-linux-gnu -c"; asm=cuda/fp_linux.s; fi
     [ -d $D/$flavour/lib ] || continue
     mkdir -p $T $L/lib
@@ -76,7 +79,7 @@ for flavour in host linux linux-x64; do
         done
         cp $L/lib/libmcuda.a $D/cuda/lib64/libcudart.a
     fi
-    if [ $flavour = linux-x64 ]; then
+    if [ $flavour = linux-x64 ] || [ $flavour = windows-x64 ]; then
         # the same three for x86-64 Linux, beside its libmcuda.a (mkhostfs.sh makes the image's /usr/cuda/lib64 of them)
         echo 'int __mcuda_nothing_here;' > $T/empty.c
         $CC -c $T/empty.c -o $T/empty.o
@@ -85,6 +88,6 @@ for flavour in host linux linux-x64; do
             $MCC ar $L/lib/lib$l.a $T/empty.o 2>/dev/null || ${AR:-llvm-ar} rcs $L/lib/lib$l.a $T/empty.o
         done
         # libcudart.a: this run time and the GPU's (cuda/hw on mcc's own C library), chosen when the program runs
-        sh cuda/mux/mkmux.sh "$MCC" $D
+        sh cuda/mux/mkmux.sh "$MCC" $D $flavour
     fi
 done

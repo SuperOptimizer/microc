@@ -1,20 +1,21 @@
 #!/bin/sh
-# mkmux.sh MCC DIR: for x86-64 Linux and mcc's own C library, the GPU's run time (cuda/hw: mcudahw) and the
+# mkmux.sh MCC DIR [linux-x64 | windows-x64]: for x86-64 Linux and mcc's own C library, the GPU's run time (cuda/hw: mcudahw) and the
 # library that holds it and the CPU's and chooses when the program runs (cuda/mux/mux.c). cuda/mkcuda.sh calls it
 # after it has made DIR/linux-x64/cuda/lib/libmcuda.a, whose objects are in DIR/linux-x64/obj/cuda. Makes, in
 # DIR/linux-x64/cuda/lib:
 #   libmcudahw.a   the GPU's run time alone: NVIDIA's driver is loaded by the C library's dlopen
 #                  (libc/linux/src/dl.c), cublasLt is our own kernel (cuda/hw/ltk.cu)
 #   libcudart.a    both run times and the choice
+# (for x86-64 Windows the same in DIR/windows-x64: dlopen gives it nvcuda.dll)
 #   HOSTCC   a compiler for programs of this machine (default: MCC --hosted), for cuda/mux/symprefix.c
 set -e
 LC_ALL=C; export LC_ALL   # (the globs below, the sources' order and the SASS stamp, are the same in every locale)
-MCC=$1; D=$2
+MCC=$1; D=$2; F=${3:-linux-x64}
 HOSTCC=${HOSTCC:-$MCC --hosted}
-CC="$MCC --target=x86_64-linux-gnu -mno-glibc"
-C=$D/linux-x64/obj/cuda
-H=$D/linux-x64/obj/cudahw
-L=$D/linux-x64/cuda/lib
+case $F in windows*) CC="$MCC --target=x86_64-windows";; *) CC="$MCC --target=x86_64-linux-gnu -mno-glibc";; esac
+C=$D/$F/obj/cuda
+H=$D/$F/obj/cudahw
+L=$D/$F/cuda/lib
 rm -rf $H && mkdir -p $H/cpu $H/gpu
 # the GPU's run time; its device library is PTX, made by programs of this machine (mklib.sh)
 sh cuda/hw/mklib.sh "$MCC" $D $H/lib.c

@@ -1083,7 +1083,7 @@ static void zst_enc(ZIn *in, ZOut *out, int level)
                     pos += best;
                     lstart = pos;
                 } else
-                    pos++;
+                    pos += 1 + ((pos - lstart) >> 8); /* (data without matches is gone through faster and faster, as the original does) */
             }
             pos = end;
             memcpy(e->lit + nlit, e->buf + lstart, end - lstart);

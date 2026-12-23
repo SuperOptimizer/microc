@@ -44,6 +44,13 @@ void *fake_window(struct fake *f); /* the card's memory, as far as the CPU sees 
    them: where it is, in the card's memory or (*host) the computer's; how large the page is. ~0: nowhere */
 gsp_u64 fake_look(struct fake *f, gsp_u64 va, int *host, gsp_u64 *page);
 void *fake_at(struct fake *f, gsp_u64 at); /* the computer's memory that the card sees there */
+/* For programs in other processes, whom a server has the card for: their memory, from fake_foreign_at on, is where page(n)
+   says, page by page; and their doorbell */
+void fake_foreign(struct fake *f, char *(*page)(gsp_u64 n));
+gsp_u64 fake_foreign_at(void);
+void fake_away(struct fake *f, gsp_u64 at, gsp_u64 n);
+void fake_rung(struct fake *f, gsp_u32 v);
+int fake_file(struct fake *f); /* its memory, as a file */
 int fake_tables(struct fake *f); /* how many page tables there are; it complains of those that are empty */
 const char *fake_said(struct fake *f); /* the last line of gsp_bus.say */
 #endif

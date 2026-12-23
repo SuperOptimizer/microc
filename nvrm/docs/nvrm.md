@@ -199,7 +199,7 @@ GB20x only (GeForce RTX 50), the only cards we have to try.
 | 4. on a real card | to do |
 | 5. the same API as `nvrm.h`, so that mcuda runs on it | the same: `nvrm.h`, and CUDA programs with mcuda, on the made-up card |
 | 6. real work: nwc, mega | to do |
-| 7. more than one process a card | to do |
+| 7. more than one process a card | the same: a server (`nvgsp serve`), and processes that have the made-up card through it |
 
 What happens at a start: the card's own boot is waited for (a reset, if somebody's firmware is still in it); the firmware
 (64 MB) with its page lists, two message queues and the first messages are laid out in memory; the FSP, the card's
@@ -233,7 +233,7 @@ full one is `nvrm.c`'s.
 where it asks the kernel's driver for something, it asks `own.c` if we started the card: what card it is, memory, channels, the doorbell, errors.
 It starts the card itself if there is no `/dev/nvidiactl` and VFIO has a card of NVIDIA's; `NVRM_GSP=1` and `NVRM_GSP=0` say so or forbid it.
 The firmware is in the directory `NVRM_FW`, or `/lib/firmware/nvidia`; a program needs nothing else, and does not see a difference but these:
-- One process has the card, and starts it. Its firmware ends with the process: at `nvrm_close`, or at `exit`. If the process is killed, VFIO takes the card from it
+- One process has the card, and starts it, unless the card has a server (below). Its firmware ends with the process: at `nvrm_close`, or at `exit`. If the process is killed, VFIO takes the card from it
   (it reaches no memory any more, and is reset), and the next one resets it if it has to.
 - An address is the same for the CPU and the card, as with the kernel's driver. The computer's memory is lent to the card where it is; it has to be locked
   (`ulimit -l`). It does not go to the child of a fork. Memory of the program's own (`nvrm_host_register`) does, so there a program that forks and then writes
@@ -241,8 +241,22 @@ The firmware is in the directory `NVRM_FW`, or `/lib/firmware/nvidia`; a program
 - The card's memory that the CPU sees (`NVRM_VRAM_MAPPED`) is as much as BAR1 is large, less what the page tables and rings take; what does not fit is in the computer's.
   BAR1 is mapped with writes combined where the system lets us (`resource1_wc`), else one write at a time.
 - The lanes of nvrm are channels of one group, each with a context of its own; copies beside them have copy engines that take no turns with the kernels.
-- When memory is short nobody is waited for: there is nobody else.
+- When memory is short nobody is waited for: there is nobody else. (With a server there is, and it is as with the kernel's driver.)
 - After an error the card's channels are gone, as with the kernel's driver; `nvrm_close` and a new `nvrm_open` start it again.
+
+**More than one process** (`share.h`, `serve.c`). `nvgsp serve [CARD [DIR]]` starts the card and keeps it until it is stopped; it says where its socket
+is: `/run/nvrm/` and the card's address, or in the directory `NVRM_SERVE`. A program that finds that socket (`own_open`) has the card through it; without it, or with `NVRM_SERVE=0`,
+it starts the card itself as before, which works while nobody else has it. Nothing else in `nvrm.c` differs.
+- Each program has an address space, a group of channels and errors of its own, under a client number of its own; the server keeps account of the card's memory for all, and
+  makes the golden image once. So the same address is something else in each, and what stops one's channels is told to that one only.
+- The server is asked for memory, channels and the like. For work it is not needed: a program has the card's memory (BAR1), the doorbell's page and a page where the server writes errors
+  mapped itself. The firmware tells of errors without an interrupt, so the server looks every 2 ms while anybody is there.
+- The computer's memory that a program asks for is a file without a name (`memfd_create`) that both have mapped, and the server lends it to the card. So when the program is killed it is still there until
+  its channels have ended. Memory of the program's own (`nvrm_host_register`) it makes known to the I/O MMU itself, at an address that the server chooses, or, without an I/O MMU, says where it is;
+  there, and only there, a program that is killed may lose a page to somebody else a moment before the card has stopped writing to it.
+- A program that ends, in whatever way, is noticed (its socket, or its process): its channels end, then its memory goes. If the firmware does not do that, the card is stopped, all others are
+  told, and the next that comes has it started again.
+- Programs that share a card trust each other: each could write to all of the card's memory, and gets memory as another left it. The socket is for the server's user, and root, only.
 
 **Versions.** 570.144 (linux-firmware) and 570.190 (what tinygrad uses). They differ in one structure and one size (the
 table in `gsp.c`); another version is refused.
@@ -275,6 +289,9 @@ the like have to be in one piece of memory: `sysctl vm.nr_hugepages=8` on Linux.
 - `tests/t_own.c`: `nvrm.h`'s functions on the made-up card (`tests/fakevfio.c` puts it in the place of `gsp_vfio.c`; linked before mcuda's library, it runs CUDA programs, too: any, with
   microcuda's `tests/gsp/card.c`, which gives it mcuda's CPU engine for their kernels' PTX: their results are then the engine's, not our machine code's): memory of all kinds, 9000 launches, 8 lanes and 2 copy engines that wait for each other,
   a graph, errors on each channel, programs that somebody else runs on the card's memory (`fake_runner`, `fake_mirror`), two cards, programs that end, that fork, that use it from several threads.
+- `tests/t_share.c`: a server and up to eight other processes on the made-up card, with and without an I/O MMU: six at once with memory of all kinds at the same addresses, errors on each kind of
+  channel beside programs that go on, programs that are killed while they work (and leave neither memory nor objects behind), one that waits for memory, one that forks, the end of the firmware and of the server. With an argument the card is smaller
+  (`t_share 1024`, in MB, the least), which is how it has run inside micros, where a file in memory that is mapped shared takes all of its size.
 - `tests/t_vfio.c`: `gsp_vfio.c` with QEMU's teaching device, which does DMA, and
   with devices that have memory behind a BAR; memory lent and taken back, parts of the BAR seen elsewhere: under Linux with and without an I/O MMU, and
   under micros.

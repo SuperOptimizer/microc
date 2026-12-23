@@ -2,7 +2,7 @@
    they are made, and then the engines behind them. They read the ring, the commands and the launches as a card does, by
    the page tables; so what is not mapped, or was mapped elsewhere before, is found out. Of programs it knows two,
    t/vadd.cu's c[i] = a[i] + b[i] and *p = 1, and wants to see their code; the others are fake_runner's. */
-enum { CHANNELS = 40, GR_RUNLIST = 3, METHODS = 0x5000, WARPS = 24, SMS = 2, TPCS = 5, GPCS = 3, LIVE = 26 /* SMs */, KNOWN = 12 };
+enum { GR_RUNLIST = 3, METHODS = 0x5000, WARPS = 24, SMS = 2, TPCS = 5, GPCS = 3, LIVE = 26 /* SMs */, KNOWN = 12 };
 /* the copy engines' runlists: the first two are the graphics engine's as well */
 static const u32 copy_runlist[5] = {GR_RUNLIST, GR_RUNLIST, 7, 8, 9};
 /* the sizes of the graphics engine's state, as the firmware says them: by its list's index */
@@ -44,7 +44,7 @@ static void stopped(struct fake *f, struct chan *c, u32 error, u64 at)
     struct { struct gsp_rc r; u8 more[8]; } m = {{0}, {0}};
     m.r.engine = c->engine, m.r.channel = (u32)c->id, m.r.type = error, m.r.scope = 1, m.r.at_lo = (u32)at, m.r.at_hi = (u32)(at >> 32);
     say(f, EV_RC_TRIGGERED, 0, &m, sizeof m);
-    for (int i = 0; i < CHANNELS; i++) if (&f->ch[i] == c || (c->group && f->ch[i].group == c->group)) f->ch[i].on = 0; /* (the whole group) */
+    for (int i = 0; i < f->nch; i++) if (&f->ch[i] == c || (c->group && f->ch[i].client == c->client && f->ch[i].group == c->group)) f->ch[i].on = 0; /* (the whole group) */
     f->stops++;
 }
 static int move(struct fake *f, u64 va, void *p, u64 n, int out) /* 0; or it stopped the channel */
@@ -61,7 +61,7 @@ static int move(struct fake *f, u64 va, void *p, u64 n, int out) /* 0; or it sto
 /* ---- as the firmware sees them ---- */
 static struct chan *channel(struct fake *f, u32 client, u32 handle)
 {
-    for (int i = 0; i < CHANNELS; i++) if (f->ch[i].used && f->ch[i].client == client && f->ch[i].handle == handle) return &f->ch[i];
+    for (int i = 0; i < f->nch; i++) if (f->ch[i].used && f->ch[i].client == client && f->ch[i].handle == handle) return &f->ch[i];
     return 0;
 }
 static u32 class_of(struct fake *f, u32 client, u32 handle)
@@ -92,11 +92,11 @@ static u32 new_channel(struct fake *f, struct gsp_alloc *a, struct gsp_channel *
     const struct gsp_desc *d[3] = {&p->instance, &p->userd, &p->methods};
     for (int i = 0; i < 3; i++) for (int j = 0; j < i; j++) if (d[i]->at < d[j]->at + d[j]->size && d[j]->at < d[i]->at + d[i]->size) return complain(f, "a channel's parts are in one place"), 0x1f;
     if (f->fault == FAKE_NO_CHANNEL && in_group) return 0x51; /* no resources */
-    while (c->used) if (++c == f->ch + CHANNELS) return 0x51;
+    while (c->used) if (++c == f->ch + f->nch) return 0x51;
     if (p->flags >> 21 & 1) id = (p->flags >> 12 & 511) * 8 + (p->flags >> 8 & 7);
-    for (int i = 0; i < CHANNELS; i++) if (f->ch[i].used && f->ch[i].runlist == list && f->ch[i].id == (int)id) { if (p->flags >> 21 & 1) return 0x51; id += 2, i = -1; }
+    for (int i = 0; i < f->nch; i++) if (f->ch[i].used && f->ch[i].runlist == list && f->ch[i].id == (int)id) { if (p->flags >> 21 & 1) return 0x51; id += 2, i = -1; }
     memset(c, 0, sizeof *c);
-    for (int i = 0; i < CHANNELS && in_group; i++) if (f->ch[i].used && f->ch[i].client == a->client && f->ch[i].group == a->parent) c->place = f->ch[i].place & 7, memcpy(c->at, f->ch[i].at, 3 * sizeof *c->at);
+    for (int i = 0; i < f->nch && in_group; i++) if (f->ch[i].used && f->ch[i].client == a->client && f->ch[i].group == a->parent) c->place = f->ch[i].place & 7, memcpy(c->at, f->ch[i].at, 3 * sizeof *c->at);
     c->used = 1, c->id = (int)id, c->client = a->client, c->handle = a->object, c->group = in_group ? a->parent : 0, c->runlist = list, c->engine = in_group ? 1 : p->engine, c->share = p->ctxshare;
     c->ring = p->ring, c->entries = p->entries, c->userd = p->userd.at, c->instance = p->instance.at, c->methods = p->methods.at, c->methods_end = p->methods.at + p->methods.size;
     memset(f->vram + p->instance.at, 0x5a, PG), memset(f->vram + p->methods.at, 0x5a, p->methods.size); /* (theirs now) */
@@ -117,7 +117,7 @@ static u32 new_object(struct fake *f, struct gsp_alloc *a) /* what may be under 
     if (!(c = channel(f, a->client, a->parent))) return 0x57;
     if (a->cls == 0xcab5) { c->has |= 2; return 0; }
     if (c->engine != 1) return 0x22; /* not that engine's */
-    for (int i = 0; i < CHANNELS && c->group; i++) if (f->ch[i].used && &f->ch[i] != c && f->ch[i].client == c->client && f->ch[i].has & 1 && f->ch[i].share == c->share) complain(f, "two channels for kernels have one context: they would take turns");
+    for (int i = 0; i < f->nch && c->group; i++) if (f->ch[i].used && &f->ch[i] != c && f->ch[i].client == c->client && f->ch[i].has & 1 && f->ch[i].share == c->share) complain(f, "two channels for kernels have one context: they would take turns");
     if ((c->place & 5) != 5) return complain(f, "the compute engine is not told where its state goes"), 0x40;
     if (f->fault == FAKE_NO_GOLDEN) return 0x65; /* a timeout */
     if (!f->golden) {
@@ -132,6 +132,7 @@ static u32 promote(struct fake *f, struct gsp_control *k, struct gsp_promote *p)
 {
     struct chan *c = channel(f, p->of, p->object);
     u32 seen = 0;
+    use(f, p->of);
     note(f, "promote: engine %u, client 0x%x (0x%x), object 0x%x, %u buffers", p->engine, p->of, p->client, p->object, p->n);
     if (!c || k->client != p->of || p->engine != 1 || p->n > 16) return 0x1f;
     for (u32 i = 0; i < 16; i++) {
@@ -147,7 +148,7 @@ static u32 promote(struct fake *f, struct gsp_control *k, struct gsp_promote *p)
             if (e->size < need || e->attr != 4 || e->initialize != 1 || e->unmapped != !e->va) return complain(f, "buffer %u: 0x%llx bytes, not 0x%llx", e->id, e->size, need), 0x1f;
             if (e->at % align || e->size % (align > PG ? align : PG) || !ours(f, e->at, e->size)) return complain(f, "buffer %u at 0x%llx", e->id, e->at), 0x1f;
             if (c->place >> e->id & 1 && e->id < 3 && c->group) complain(f, "buffer %u has a place already", e->id);
-            for (int j = 0; j < CHANNELS; j++) if (&f->ch[j] == c || (c->group && f->ch[j].used && f->ch[j].client == c->client && f->ch[j].group == c->group)) f->ch[j].place |= 1u << e->id, f->ch[j].at[e->id] = e->at; /* (the group has one state) */
+            for (int j = 0; j < f->nch; j++) if (&f->ch[j] == c || (c->group && f->ch[j].used && f->ch[j].client == c->client && f->ch[j].group == c->group)) f->ch[j].place |= 1u << e->id, f->ch[j].at[e->id] = e->at; /* (the group has one state) */
         } else if (e->size || e->attr || e->initialize || e->unmapped) return complain(f, "buffer %u has an address and more", e->id), 0x1f;
         if (e->va) {
             int host, had = f->rooted;
@@ -171,7 +172,7 @@ static u32 schedule(struct fake *f, struct gsp_control *k)
     const u8 *p = (u8 *)(k + 1);
     int n = 0;
     if (k->size != 2 || p[0] != 1 || p[1]) return 0x1f;
-    for (int i = 0; i < CHANNELS; i++) {
+    for (int i = 0; i < f->nch; i++) {
         struct chan *c = &f->ch[i];
         if (!c->used || c->client != k->client || c->group != k->object) continue;
         if (c->has & 1 && (c->address & 0xe7d) != 0xe7d) return complain(f, "the compute engine is not told all addresses of its state (0x%x)", c->address), 0x40;
@@ -231,8 +232,8 @@ static long channels_control(struct fake *f, struct gsp_control *c, u32 cls)
 static void gone(struct fake *f, u32 client, u32 handle) /* the channel of that number, and all that is under an object */
 {
     struct chan *c = channel(f, client, handle);
-    if (c) c->used = c->on = 0;
-    if (class_of(f, client, handle) == 0x90f1 && f->rooted && f->root_of == client) complain(f, "an address space is freed that the card uses");
+    if (c) c->used = c->on = 0, f->freed = 1;
+    if (class_of(f, client, handle) == 0x90f1 && space(f, client) >= 0) complain(f, "an address space is freed that the card uses");
     for (int i = find(f, client, handle); i >= 0; i = -1) f->obj[i] = f->obj[--f->nobj];
     for (int i = 0; i < f->nobj; i++) if (f->obj[i].client == client && f->obj[i].parent == handle && f->obj[i].handle != handle) gone(f, client, f->obj[i].handle), i = -1;
 }
@@ -385,15 +386,16 @@ static int entry_done(struct fake *f, struct chan *c, u64 e) /* 0; 1: it has to 
 }
 static void work(struct fake *f) /* all that can be done now, or with "slow" one entry */
 {
-    int more = 1, left = f->slow ? 1 : 1 << 30;
+    int more = 1, left = f->slow ? 1 : f->foreign ? 4 : 1 << 30; /* (other processes can go on giving it more) */
     if (f->fault == FAKE_HANGS) return;
     while (more) {
         more = 0;
-        for (int i = CHANNELS - 1; i >= 0 && left; i--) { /* (the later channel first: nobody said that they take turns) */
+        for (int i = f->nch - 1; i >= 0 && left; i--) { /* (the later channel first: nobody said that they take turns) */
             struct chan *c = busy = &f->ch[i];
             u32 put;
             u64 e;
             if (!c->used || !c->on || !c->reg[0][0x7fe]) continue;
+            use(f, c->client);
             memcpy(&put, f->vram + c->userd + 0x8c, 4);
             if (put >= c->entries) { complain(f, "the ring's end is at %u of %u", put, c->entries), stopped(f, c, 32, 0); continue; }
             if (put == c->get) { c->reg[0][0x7fe] = 0; continue; }
@@ -411,7 +413,7 @@ static void doorbell(struct fake *f, u32 v)
 {
     f->bells++;
     if (!(v >> 30 & 1) || v >> 31 || v >> 12 & 15) complain(f, "the doorbell 0x%x", v);
-    for (int i = 0; i < CHANNELS; i++) {
+    for (int i = 0; i < f->nch; i++) {
         struct chan *c = &f->ch[i];
         if (!c->used || c->id != (int)(v & 0xfff) || c->runlist != (v >> 16 & 127)) continue;
         if (!c->on && !f->stops) complain(f, "the doorbell of a channel that does not run");

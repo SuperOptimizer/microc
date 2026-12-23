@@ -17,7 +17,7 @@
 typedef gsp_u8 u8;
 typedef gsp_u32 u32;
 typedef gsp_u64 u64;
-enum { PG = 4096, N = 1 << 17, ALL = N + (1 << 20) /* those from N on: lent (4 GB) */, FIRST = 0x500000 /* the first page's number: beyond 4 GB */, SLOTS = 63, OUT = 4096, KNOW = 1 << 18 };
+enum { PG = 4096, N = 1 << 17, ALL = N + (1 << 20) /* those from N on: lent (4 GB) */, FIRST = 0x500000 /* the first page's number: beyond 4 GB */, SLOTS = 63, OUT = 4096, KNOW = 1 << 18, MOST = 256 };
 
 struct rec { u32 fn, result, n; u8 *p; };
 struct chan;
@@ -46,7 +46,7 @@ struct fake {
     u32 fn, have;
     struct rec out[OUT];
     u32 oh, ot;
-    struct { u32 client, handle, parent, cls, flags; } obj[256];
+    struct { u32 client, handle, parent, cls, flags; } obj[4096];
     u32 seqreg[4];
     /* the memory, and the page tables in it: where the first is; the entry that is the firmware's own; and which entries
        the card remembers, by where they are */
@@ -70,6 +70,11 @@ struct fake {
     int moved;
     size_t mapped;
     int rooted, nknow, busy, forgot; /* (rooted: it was told of tables; the first may be at 0) */
+    /* the address spaces that it was told of; root, rooted and root_of: the one that is looked at now (use) */
+    struct { u32 client; u64 root; } space[MOST];
+    int nspace, nch, most, freed;
+    u64 mirror_root;
+    char *(*foreign)(u64 page); /* the pages from FIRST + ALL on: other processes' */
 };
 
 static void complain(struct fake *f, const char *t, ...)
@@ -165,7 +170,9 @@ static char *mem(struct fake *f, u64 at)
 {
     static char none[PG];
     u64 i = at / PG - FIRST;
+    char *p;
     if (!f->master) return complain(f, "it may not reach memory (0x%llx)", at), memset(none, 0, PG), none;
+    if (i >= ALL && f->foreign && (p = f->foreign(i - ALL))) return p + at % PG;
     if (i >= ALL || !f->page[i]) return complain(f, "there is no memory at 0x%llx", at), memset(none, 0, PG), none;
     return f->page[i] + at % PG;
 }
@@ -239,6 +246,17 @@ static u64 know(struct fake *f, u64 at) /* the entry as the card remembers it, f
     return f->know[i];
 }
 static void forget(struct fake *f) { memset(f->know_at, 0, sizeof f->know_at), f->nknow = 0, f->forgot++; }
+static int space(struct fake *f, u32 client)
+{
+    int i = f->nspace;
+    while (i-- && f->space[i].client != client) {}
+    return i;
+}
+static void use(struct fake *f, u32 client) /* look at its addresses from now on, if it has any */
+{
+    int i = space(f, client);
+    if (i >= 0) f->rooted = 1, f->root_of = client, f->root = f->space[i].root;
+}
 static u64 table(struct fake *f, u64 e) /* where the table is that the entry is for; 0: there is none */
 {
     if (!e) return 0;
@@ -322,7 +340,8 @@ static int walk(struct fake *f, u64 at, int l, u64 va, struct run *r)
 int fake_tables(struct fake *f)
 {
     struct run r = {0};
-    int n = f->rooted ? walk(f, f->root, 0, 0, &r) : 0;
+    int n = f->rooted && !f->nspace ? walk(f, f->root, 0, 0, &r) : 0;
+    for (int i = 0; i < f->nspace; i++) n += walk(f, f->space[i].root, 0, 0, &r), run(f, &r, 0, 0, 0);
     if (f->own_at != 1 && *entry(f, f->own_at) != f->own) complain(f, "the firmware's own entry is gone: 0x%llx", *entry(f, f->own_at));
     run(f, &r, 0, 0, 0);
     return n;
@@ -352,8 +371,8 @@ void fake_mirror(struct fake *f)
     mirrors = f;
     struct run r = {0}, *old = f->here;
     int i = 0, j = 0, n = f->nhere;
-    if (f->mirrored == f->forgot + 1) return; /* (nothing changed that the card knows of) */
-    f->mirrored = f->forgot + 1, f->listing = 1, f->nnext = 0;
+    if (f->mirrored == f->forgot + 1 && f->mirror_root == f->root) return; /* (nothing changed that the card knows of) */
+    f->mirrored = f->forgot + 1, f->mirror_root = f->root, f->listing = 1, f->nnext = 0;
     if (f->rooted) walk(f, f->root, 0, 0, &r);
     run(f, &r, 0, 0, 0), f->listing = 0;
     for (int k = 0; k < n; k++) { /* (both are in the order of their addresses) */
@@ -383,6 +402,16 @@ void fake_mirror(struct fake *f)
     f->here = f->next, f->nhere = f->nnext, f->next = old, f->nnext = 0;
     int t = f->room; f->room = f->mirror_room, f->mirror_room = t;
 }
+void fake_foreign(struct fake *f, char *(*page)(u64 n)) { f->foreign = page; }
+u64 fake_foreign_at(void) { return (u64)(FIRST + ALL) * PG; }
+void fake_away(struct fake *f, u64 at, u64 n) /* these pages of another process are gone: does it remember them? */
+{
+    for (int i = 0; f->master && f->nknow && i < KNOW; i++) {
+        u64 e = f->know[i], x = e & GSP_ENTRY_AT;
+        if (f->know_at[i] && (e & 0xfff) == 0x60d && x >= at && x < at + n) { complain(f, "a client's memory is taken away that it remembers"); return; }
+    }
+}
+int fake_file(struct fake *f) { return f->fd; }
 void fake_runner(struct fake *f, u32 (*fn)(void *arg, const struct fake_launch *l, u64 *at), void *arg) { f->run = fn, f->run_arg = arg; }
 void *fake_window(struct fake *f)
 {
@@ -480,7 +509,7 @@ static void answer(struct fake *f)
         if (a->cls != 0xca6f) snprintf(t, sizeof t, "class 0x%x", a->cls), words(f, t, a + 1, a->size, 0);
         if (a->cls && find(f, a->client, a->parent) < 0) a->status = 0x57; /* object not found */
         else if (a->cls && (a->status = new_object(f, a))) {}
-        else if (f->nobj == 256) a->status = 0x1a;
+        else if (f->nobj == f->most) a->status = 0x1a;
         else f->obj[f->nobj].cls = a->cls, f->obj[f->nobj].flags = a->cls == 0x90f1 ? ((struct gsp_vaspace *)(a + 1))->flags : 0, f->obj[f->nobj].client = a->client, f->obj[f->nobj].parent = a->parent, f->obj[f->nobj++].handle = a->cls ? a->object : a->client;
     } else if (f->fn == RPC_CONTROL) {
         struct gsp_control *c = (struct gsp_control *)m;
@@ -495,9 +524,10 @@ static void answer(struct fake *f)
         else if (c->cmd == GSP_COPY_SERVER_RESERVED_PDES && f->obj[o].cls == 0x90f1 && c->size == sizeof(struct gsp_levels)) c->status = share(f, (struct gsp_levels *)p);
         else if (c->cmd == GSP_UNSET_PAGE_DIRECTORY && f->obj[o].cls == 0x80 && c->size == sizeof(struct gsp_unset_dir)) {
             int v = find(f, c->client, p[0]);
-            if (v < 0 || f->obj[v].cls != 0x90f1 || p[1] != 1 || !f->rooted) c->status = 0x40; /* not a state for that */
-            else f->rooted = 0;
-            for (int i = 0; i < CHANNELS; i++) if (f->ch[i].used && f->ch[i].client == c->client) c->status = 0x40, f->rooted = 1;
+            int s = space(f, c->client);
+            if (v < 0 || f->obj[v].cls != 0x90f1 || p[1] != 1 || s < 0) c->status = 0x40; /* not a state for that */
+            for (int i = 0; i < f->nch; i++) if (f->ch[i].used && f->ch[i].client == c->client) c->status = 0x40;
+            if (!c->status) f->space[s] = f->space[--f->nspace], f->rooted = 0;
         }
         else if (c->cmd == 0x2080fffe) for (u32 i = 0; i < c->size; i++) ((u8 *)p)[i] = (u8)(((u8 *)p)[i] + 1);
         else c->status = 0x56; /* not supported */
@@ -521,8 +551,8 @@ static void answer(struct fake *f)
         note(f, "page tables"), words(f, "tables", d, sizeof *d, at);
         if (v < 0 || o < 0 || f->obj[v].cls != 0x90f1 || f->obj[o].cls != 0x80) result = 0x57;
         else if (d->entries != 2 || d->flags != 8 || d->pasid != ~0u || d->pasid2 != ~0u || d->subdevice != 1 || d->channel || d->pad || d->at % PG) result = 0x1f;
-        else if (f->rooted) result = 0x40;
-        else f->rooted = 1, f->root_of = d->client, f->root = d->at, fake_tables(f);
+        else if (space(f, d->client) >= 0 || f->nspace == MOST) result = 0x40;
+        else f->space[f->nspace].client = d->client, f->space[f->nspace++].root = d->at, use(f, d->client), fake_tables(f);
     } else if (f->fn == RPC_UNLOADING) {
         words(f, "unload", m, f->have, 0);
         if (f->fault == FAKE_NO_UNLOAD) return;
@@ -657,6 +687,23 @@ static void start(struct fake *f) /* What the FMC does, and the firmware after i
     if (f->fault != FAKE_NO_DONE) say(f, EV_INIT_DONE, f->fault == FAKE_DONE_BAD ? 0x40 : 0, "", 0);
 }
 
+/* what it does by itself while programs in other processes ring its doorbell (v: what they wrote, 0: nothing) */
+void fake_rung(struct fake *f, u32 v)
+{
+    int known = !v;
+    for (int i = 0; i < f->nch; i++) {
+        struct chan *c = &f->ch[i];
+        if (!c->used) continue;
+        known |= c->id == (int)(v & 0xfff) && c->runlist == (v >> 16 & 127);
+        if (v && c->on) c->reg[0][0x7fe] = 1; /* (one may have written over what another wrote: so all look) */
+    }
+    if (!known && !f->freed) complain(f, "the doorbell of channel %u of runlist %u", v & 0xfff, v >> 16 & 127);
+    if (v) f->bells++;
+    f->freed = 0;
+    if (f->master) work(f), commands(f, SLOTS);
+    while (go(f)) {}
+}
+
 /* ---- the FSP ---- */
 static void packet(struct fake *f)
 {
@@ -773,7 +820,7 @@ int fake_reset(struct fake *f)
     if (f->fault == FAKE_NO_RESET) return -1;
     note(f, "reset");
     f->resets++, f->wpr2 = f->fault == FAKE_STUCK, f->up = f->locked = f->halted = 0, f->looks = f->slow ? 5 : 0;
-    f->qhead = f->qtail = f->mhead = f->mtail = 0, f->nobj = 0, f->rooted = 0, f->golden = 0, memset(f->common, 0, sizeof f->common), memset(f->ch, 0, CHANNELS * sizeof *f->ch), f->own_at = 1 /* none */, forget(f), f->forgot = 0;
+    f->qhead = f->qtail = f->mhead = f->mtail = 0, f->nobj = 0, f->rooted = 0, f->nspace = 0, f->golden = 0, memset(f->common, 0, sizeof f->common), memset(f->ch, 0, (size_t)f->nch * sizeof *f->ch), f->own_at = 1 /* none */, forget(f), f->forgot = 0;
     return 0;
 }
 
@@ -822,6 +869,7 @@ void fake_set(struct fake *f, const char *name, unsigned v)
     else if (!strcmp(name, "dry")) f->dry = (int)v;
     else if (!strcmp(name, "many")) f->many = (int)v;
     else if (!strcmp(name, "strange")) f->nprog = 0;
+    else if (!strcmp(name, "channels")) free(f->ch), f->ch = calloc((size_t)(f->nch = (int)v), sizeof *f->ch), f->most = 4096;
     else if (!strcmp(name, "calls")) f->calls = (int)v, f->strict = 0;
     else complain(f, "no setting %s", name);
 }
@@ -834,7 +882,7 @@ void fake_code(struct fake *f, const void *code, size_t size, int kind) { f->pro
 struct fake *fake_new(void)
 {
     struct fake *f = calloc(1, sizeof *f);
-    if (f) f->mb = 32768, f->window = 256, f->own_at = 1, f->strict = 1, f->ch = calloc(CHANNELS, sizeof *f->ch);
+    if (f) f->mb = 32768, f->window = 256, f->own_at = 1, f->strict = 1, f->most = 256, f->ch = calloc((size_t)(f->nch = 40), sizeof *f->ch);
     return f;
 }
 void fake_del(struct fake *f)

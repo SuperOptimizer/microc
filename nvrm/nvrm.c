@@ -541,8 +541,13 @@ static u64 va_take(struct nvrm_dev *d, u64 size, u64 align, int region)
    -p): said with a refusal of device memory, so the one that filled the card is named */
 static void gpu_holders(struct nvrm_dev *d, char *out, size_t cap)
 {
-    if (d->own) { /* (one process a card) */
-        snprintf(out, cap, "%d", (int)getpid());
+    if (d->own) { /* (one process, or those that the card's server knows) */
+        struct own_holder h[64];
+        int n = own_holders(d->own, h, 64);
+        size_t o = 0;
+        out[0] = 0;
+        for (int i = 0; i < n && o + 40 < cap; i++)
+            o += (size_t)snprintf(out + o, cap - o, "%s%u %llu MiB", i ? ", " : "", h[i].pid, h[i].bytes >> 20);
         return;
     }
     static struct { u32 idType, id, count; u32 pid[950]; } pp;
@@ -1947,17 +1952,16 @@ lmem:
             long waited = 0;
             if (wait_ms < 0)
                 wait_ms = getenv("NVRM_OOM_WAIT_MS") ? atol(getenv("NVRM_OOM_WAIT_MS")) : 15000;
+            const long most = d->own && !own_shared(d->own) ? 0 : wait_ms; /* (0: nobody else is there who could give some back) */
             alloc_quiet = 1;
             while (!nvrm_alloc(d, d->lmem_size, NVRM_VRAM, &d->lmem_va) && !d->lmem_va) {
-                if (d->own)
-                    wait_ms = 0; /* (nobody else is there who could give some back) */
-                if (waited == 0 && wait_ms) {
+                if (waited == 0 && most) {
                     char who[700];
                     gpu_holders(d, who, sizeof who);
                     fprintf(stderr, "mcuda: nvrm: the device is full (its processes, pid and memory: %s); waiting up to %ld ms for its memory\n",
-                            who[0] ? who : "?", wait_ms);
+                            who[0] ? who : "?", most);
                 }
-                if (waited >= wait_ms) {
+                if (waited >= most) {
                     alloc_quiet = 0;
                     return fail("%llu bytes of device memory for local memory refused for %ld ms (the device full)",
                                 (unsigned long long)d->lmem_size, waited);
@@ -2364,7 +2368,7 @@ struct nvrm_kernel *nvrm_module_kernel(struct nvrm_module *m, const char *name, 
         if (wait_ms < 0)
             wait_ms = getenv("NVRM_OOM_WAIT_MS") ? atol(getenv("NVRM_OOM_WAIT_MS")) : 15000;
         alloc_quiet = 1;
-        while (lmem_grow(m->d, k->slm + 0x240) && waited < (m->d->own ? 0 : wait_ms))
+        while (lmem_grow(m->d, k->slm + 0x240) && waited < (m->d->own && !own_shared(m->d->own) ? 0 : wait_ms))
             usleep(200000), waited += 200;
         alloc_quiet = 0;
         if (k->slm + 0x240 > m->d->lmem_slm)

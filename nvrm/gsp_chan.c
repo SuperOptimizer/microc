@@ -17,7 +17,7 @@ typedef gsp_u8 u8;
 typedef gsp_u32 u32;
 typedef gsp_u64 u64;
 enum {
-    FIRST = 0xc1e00004, CLIENT = 0xc1e00005,             /* the client for the golden image; ours */
+    FIRST = 0xc1e00004, CLIENT = 0xc1e00005,             /* the client for the golden image; ours, and from there on those of gsp_open_beside */
     DEVICE = 0xcf000001, SUBDEVICE, SPACE, CHANNEL, COMPUTE, COPY, GROUP, SHARE, /* objects, the same numbers in both */
     MADE = 0xcf000100,                                   /* and of the n-th channel, 8 * n on: itself, its engine, its context */
     CHANNELS = 32,
@@ -59,6 +59,8 @@ struct gsp_gpu {
     struct gsp_shape shape;
     int first, client, attached, group; /* what there is: the client for the golden image; ours; its page tables; its channels */
     int nmade, kernels, runs;
+    u32 me;                      /* our client's number */
+    u32 id[CHANNELS], engine[CHANNELS]; /* each channel's: how errors name it */
     u8 alone[CHANNELS]; /* those without a group */
     struct queue q[2];
 };
@@ -85,7 +87,7 @@ static int client(struct gsp_gpu *u, u32 c)
     if (!e) e = gsp_rm_alloc(u->g, c, DEVICE, SUBDEVICE, GSP_SUBDEVICE, &s, sizeof s);
     return e ? refused(u, "the device", e) : 0;
 }
-long gsp_gpu_control(struct gsp_gpu *u, u32 cmd, void *p, u32 size) { return gsp_rm_control(u->g, CLIENT, SUBDEVICE, cmd, p, size); }
+long gsp_gpu_control(struct gsp_gpu *u, u32 cmd, void *p, u32 size) { return gsp_rm_control(u->g, u->me, SUBDEVICE, cmd, p, size); }
 static long ask(struct gsp_gpu *u, u32 cmd, void *p, u32 size) { return gsp_rm_control(u->g, FIRST, SUBDEVICE, cmd, p, size); }
 
 /* what we have to know of the card: the engines' runlists, how many threads it holds, how much state it has */
@@ -194,7 +196,7 @@ static int ready(struct gsp_gpu *u)
     struct gsp_vaspace s = {0};
     struct gsp_group g = {0};
     struct gsp_ctxshare x = {0};
-    if (client(u, CLIENT)) return -1;
+    if (client(u, u->me)) return -1;
     struct gsp_sm_order *o = calloc(1, sizeof *o);
     long e = o ? gsp_gpu_control(u, GSP_GET_SM_ORDER, o, sizeof *o) : 0;
     if (o) u->shape.sms = o->v[0].sms;
@@ -202,15 +204,15 @@ static int ready(struct gsp_gpu *u)
     if (!o) return gsp_say(u->g, 0, "no memory");
     if (e) return refused(u, "the list of SMs", e);
     s.flags = GSP_VASPACE_EXTERNAL, s.base = 0x1000, s.size = 0x1fffffb000000;
-    e = gsp_rm_alloc(u->g, CLIENT, DEVICE, SPACE, GSP_VASPACE, &s, sizeof s);
-    if (!e) e = gsp_mem_attach(u->m, CLIENT, DEVICE, SPACE);
+    e = gsp_rm_alloc(u->g, u->me, DEVICE, SPACE, GSP_VASPACE, &s, sizeof s);
+    if (!e) e = gsp_mem_attach(u->m, u->me, DEVICE, SPACE);
     if (e) return refused(u, "our address space", e);
     u->attached = 1;
     g.engine = GSP_ENGINE_GRAPHICS, g.vaspace = SPACE;
-    if ((e = gsp_rm_alloc(u->g, CLIENT, DEVICE, GROUP, GSP_GROUP, &g, sizeof g))) return refused(u, "a group of channels", e);
+    if ((e = gsp_rm_alloc(u->g, u->me, DEVICE, GROUP, GSP_GROUP, &g, sizeof g))) return refused(u, "a group of channels", e);
     u->group = 1;
     x.vaspace = SPACE, x.flags = 1;
-    if ((e = gsp_rm_alloc(u->g, CLIENT, GROUP, SHARE, GSP_CTXSHARE, &x, sizeof x))) return refused(u, "a context", e);
+    if ((e = gsp_rm_alloc(u->g, u->me, GROUP, SHARE, GSP_CTXSHARE, &x, sizeof x))) return refused(u, "a context", e);
     return 0;
 }
 /* A channel's engine, once the channel is there. The graphics engine has one state for the whole group: its places are told
@@ -219,21 +221,21 @@ static int engine(struct gsp_gpu *u, u32 chan, int what)
 {
     struct gsp_promote p = {0};
     long e;
-    if (what != GSP_KERNELS) return (e = gsp_rm_alloc(u->g, CLIENT, chan, chan + 1, GSP_COPY_B, 0, 0)) ? refused(u, "a copy engine", e) : 0;
+    if (what != GSP_KERNELS) return (e = gsp_rm_alloc(u->g, u->me, chan, chan + 1, GSP_COPY_B, 0, 0)) ? refused(u, "a copy engine", e) : 0;
     for (int k = 0; k < STATES && !u->kernels; k++) if (state[k].how & OWN) {
         if (!u->state[k].size && gsp_mem_alloc(u->m, u->size[k], GSP_VRAM | GSP_WHOLE, 0, &u->state[k])) return -1;
         place(&p.e[p.n], &u->state[k], u->size[k]), p.e[p.n++].id = (gsp_u16)state[k].id;
     }
-    if (p.n && promote(u, CLIENT, chan, &p)) return -1;
-    if ((e = gsp_rm_alloc(u->g, CLIENT, chan, chan + 1, GSP_COMPUTE_B, 0, 0))) return refused(u, "the compute engine", e);
+    if (p.n && promote(u, u->me, chan, &p)) return -1;
+    if ((e = gsp_rm_alloc(u->g, u->me, chan, chan + 1, GSP_COMPUTE_B, 0, 0))) return refused(u, "the compute engine", e);
     memset(&p, 0, sizeof p);
     for (int k = 0; k < STATES; k++) p.e[p.n].va = u->state[k].va, p.e[p.n++].id = (gsp_u16)state[k].id;
-    return promote(u, CLIENT, chan, &p);
+    return promote(u, u->me, chan, &p);
 }
 int gsp_run(struct gsp_gpu *u)
 {
     u8 on[2] = {1, 0};
-    long e = gsp_rm_control(u->g, CLIENT, GROUP, GSP_SCHEDULE, on, sizeof on);
+    long e = gsp_rm_control(u->g, u->me, GROUP, GSP_SCHEDULE, on, sizeof on);
     return e ? refused(u, "the start of the channels", e) : (u->runs = 1, 0);
 }
 int gsp_ring(struct gsp_gpu *u, int what, struct gsp_ring *r)
@@ -253,24 +255,26 @@ int gsp_ring(struct gsp_gpu *u, int what, struct gsp_ring *r)
     else c.ctxshare = SHARE;
     if (what == GSP_KERNELS && u->kernels) { /* (those of one context would take turns) */
         x.vaspace = SPACE, x.flags = 1, c.ctxshare = mine = chan + 2;
-        if ((e = gsp_rm_alloc(u->g, CLIENT, GROUP, mine, GSP_CTXSHARE, &x, sizeof x))) return refused(u, "a context", e);
+        if ((e = gsp_rm_alloc(u->g, u->me, GROUP, mine, GSP_CTXSHARE, &x, sizeof x))) return refused(u, "a context", e);
     }
     c.internal = GSP_INTERNAL_NO_NOTIFIERS;
-    bad = channel(u, own, r, CLIENT, alone ? DEVICE : GROUP, chan, ENTRIES, &c), there = !bad;
-    if (!bad && alone && (e = gsp_rm_control(u->g, CLIENT, chan, GSP_BIND, &c.engine, 4))) bad = refused(u, "a channel's engine", e);
+    bad = channel(u, own, r, u->me, alone ? DEVICE : GROUP, chan, ENTRIES, &c), there = !bad;
+    if (!bad && alone && (e = gsp_rm_control(u->g, u->me, chan, GSP_BIND, &c.engine, 4))) bad = refused(u, "a channel's engine", e);
     if (!bad) bad = engine(u, chan, what);
-    if (!bad && (e = gsp_rm_control(u->g, CLIENT, chan, GSP_GET_TOKEN, &r->id, 4))) bad = refused(u, "a channel's number", e);
-    if (!bad && alone && (e = gsp_rm_control(u->g, CLIENT, chan, GSP_SCHEDULE_ONE, on, sizeof on))) bad = refused(u, "the start of a channel", e);
+    if (!bad && (e = gsp_rm_control(u->g, u->me, chan, GSP_GET_TOKEN, &r->id, 4))) bad = refused(u, "a channel's number", e);
+    if (!bad && alone && (e = gsp_rm_control(u->g, u->me, chan, GSP_SCHEDULE_ONE, on, sizeof on))) bad = refused(u, "the start of a channel", e);
     if (!bad && !alone && u->runs) bad = gsp_run(u);
     if (!bad) {
         r->engine = alone ? (u32)what : GSP_ENGINE_GRAPHICS;
         r->token = r->id | list << 16 | GSP_DOORBELL_RUNLIST; /* (the firmware says only the number) */
+        u->id[u->nmade] = r->id, u->engine[u->nmade] = r->engine;
         u->alone[u->nmade++] = (u8)alone, u->kernels += what == GSP_KERNELS;
         return 0;
     }
     /* what there is of it goes again; its memory only if the firmware has let go of the channel */
-    if (there && gsp_rm_free(u->g, CLIENT, alone ? DEVICE : GROUP, chan)) return u->alone[u->nmade++] = (u8)alone, -1;
-    if (mine) gsp_rm_free(u->g, CLIENT, GROUP, mine);
+    u->engine[u->nmade] = 0;
+    if (there && gsp_rm_free(u->g, u->me, alone ? DEVICE : GROUP, chan)) return u->alone[u->nmade++] = (u8)alone, -1;
+    if (mine) gsp_rm_free(u->g, u->me, GROUP, mine);
     gsp_mem_free(u->m, own);
     return -1;
 }
@@ -432,13 +436,43 @@ static int set_up(struct gsp_gpu *u)
     return gsp_wait(u, 2000000);
 }
 
-struct gsp_gpu *gsp_open_bare(struct gsp *g)
+static struct gsp_gpu *blank(struct gsp *g)
 {
     struct gsp_gpu *u = calloc(1, sizeof *u);
-    if (!u) return gsp_say(g, 0, "no memory"), (struct gsp_gpu *)0;
-    u->g = g, u->b = gsp_bus(g);
-    if ((u->m = gsp_mem_open(g)) && !golden(u) && !ready(u)) return u;
+    if (!u) return gsp_say(g, 0, "no memory"), u;
+    return u->g = g, u->b = gsp_bus(g), u->me = CLIENT, u;
+}
+struct gsp_gpu *gsp_open_first(struct gsp *g)
+{
+    struct gsp_gpu *u = blank(g);
+    if (!u || ((u->m = gsp_mem_open(g)) && !golden(u))) return u;
     gsp_shut(u);
+    return 0;
+}
+struct gsp_gpu *gsp_open_bare(struct gsp *g)
+{
+    struct gsp_gpu *u = gsp_open_first(g);
+    if (!u || !ready(u)) return u;
+    gsp_shut(u);
+    return 0;
+}
+struct gsp_gpu *gsp_open_beside(struct gsp_gpu *f, int n)
+{
+    struct gsp_gpu *u = blank(f->g);
+    int bad = !u;
+    if (bad) return 0;
+    u->me = CLIENT + 1 + (u32)n;
+    memcpy(u->size, f->size, sizeof u->size), memcpy(u->copy, f->copy, sizeof u->copy);
+    u->per_tpc = f->per_tpc, u->local_size = f->local_size, u->runlist = f->runlist, u->methods = f->methods, u->shape = f->shape;
+    if (!(u->m = gsp_mem_beside(f->m))) bad = 1;
+    for (int i = 0; i < STATES && !bad; i++) if (!(state[i].how & OWN)) bad = gsp_mem_also(u->m, &f->state[i], &u->state[i]);
+    if (!bad && !ready(u)) return u;
+    gsp_shut(u);
+    return 0;
+}
+int gsp_is_ours(struct gsp_gpu *u, const struct gsp_rc *r)
+{
+    for (int i = 0; i < u->nmade; i++) if (u->id[i] == r->channel && u->engine[i] == r->engine) return 1;
     return 0;
 }
 struct gsp_gpu *gsp_open(struct gsp *g)
@@ -452,11 +486,11 @@ int gsp_halt(struct gsp_gpu *u)
 {
     /* the channels first: then nothing uses the address space */
     if (u->first && gsp_rm_free(u->g, FIRST, 0, FIRST)) return -1;
-    if (u->group && gsp_rm_free(u->g, CLIENT, DEVICE, GROUP)) return -1;
-    for (int i = 0; u->client && i < u->nmade; i++) if (u->alone[i] && gsp_rm_free(u->g, CLIENT, DEVICE, MADE + 8 * (u32)i)) return -1; else u->alone[i] = 0;
+    if (u->group && gsp_rm_free(u->g, u->me, DEVICE, GROUP)) return -1;
+    for (int i = 0; u->client && i < u->nmade; i++) if (u->alone[i] && gsp_rm_free(u->g, u->me, DEVICE, MADE + 8 * (u32)i)) return -1; else u->alone[i] = 0;
     u->group = 0;
-    if (u->attached && gsp_mem_detach(u->m, CLIENT, DEVICE, SPACE)) return -1;
-    if (u->client && gsp_rm_free(u->g, CLIENT, 0, CLIENT)) return -1;
+    if (u->attached && gsp_mem_detach(u->m, u->me, DEVICE, SPACE)) return -1;
+    if (u->client && gsp_rm_free(u->g, u->me, 0, u->me)) return -1;
     u->first = u->attached = u->client = 0, u->q[0].on = u->q[1].on = 0;
     return 0;
 }

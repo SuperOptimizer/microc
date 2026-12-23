@@ -10,6 +10,11 @@ int own_wanted(void);
 int own_count(void);
 struct own;
 struct own *own_open(int n, char *why); /* the n-th; its firmware is in the directory NVRM_FW, or /lib/firmware/nvidia */
+/* If the card has a server (nvgsp serve; its socket is in the directory NVRM_SERVE, or /run/nvrm; 0: do not ask), through
+   that; then other processes may have it, too, and this is 1: */
+int own_shared(struct own *o);
+struct own_holder { gsp_u32 pid; gsp_u64 bytes; };
+int own_holders(struct own *o, struct own_holder *h, int most); /* who has how much of its memory: how many */
 void own_close(struct own *o);          /* the memory goes, too, that it was asked for or lent */
 void own_forget(void);                  /* in the child of a fork: they are the parent's */
 
@@ -21,6 +26,7 @@ struct own_card {
     gsp_u64 seen; /* how much of its memory the CPU sees */
 };
 void own_card(struct own *o, struct own_card *c);
+void own_card_of(struct gsp *g, struct gsp_gpu *u, const struct gsp_bus *b, struct own_card *c); /* (for serve.c) */
 void own_left(struct own *o, gsp_u64 *all, gsp_u64 *left);
 int own_pstate(struct own *o); /* 0, 2, ...; -1 */
 

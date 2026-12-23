@@ -1,9 +1,12 @@
 /* gsptool.c - nvgsp: starts a card's firmware through VFIO, says what the card says of itself, makes page tables, has
    the card copy and add something, and stops it again (gsp.h; docs/nvrm.md, "Without the kernel driver").
+     nvgsp serve [CARD [DIR]]   has the card for all programs (of the same user, or root's) that want it, until it is
+                          stopped (Ctrl-C, SIGTERM): then more than one can have it at a time (share.h)
      nvgsp [CARD [DIR]]   CARD: a PCI address, or #N, the N-th NVIDIA GPU that vfio-pci has (default #0)
                           DIR: the firmware (default: NVRM_FW, or /lib/firmware/nvidia); scripts/firmware.sh gets it */
-#include "gsp.h"
+#include "share.h"
 #include "gsp_vadd.h"
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -109,14 +112,23 @@ static int work(struct gsp *g, const struct gsp_bus *bus)
     return e || wrong;
 }
 
+static volatile int end;
+static void ended(int s) { (void)s, end = 1; }
+
 int main(int argc, char **argv)
 {
+    int server = argc > 1 && !strcmp(argv[1], "serve");
+    if (server) argc--, argv++, setvbuf(stdout, 0, _IOLBF, 0);
     const char *card = argc > 1 ? argv[1] : "#0", *dir = argc > 2 ? argv[2] : getenv("NVRM_FW");
     char why[256] = "";
     struct gsp_bus b;
     int bad = 0;
-    if (argc > 3 || card[0] == '-') return fprintf(stderr, "usage: nvgsp [PCI-ADDRESS | #N [FIRMWARE-DIR]]\n"), 2;
+    if (argc > 3 || card[0] == '-') return fprintf(stderr, "usage: nvgsp [serve] [PCI-ADDRESS | #N [FIRMWARE-DIR]]\n"), 2;
     if (!dir) dir = "/lib/firmware/nvidia";
+    if (server) {
+        signal(SIGINT, ended), signal(SIGTERM, ended);
+        return serve(card, dir, &end, say, why) ? fprintf(stderr, "nvgsp: %s: %s\n", card, why), 1 : 0;
+    }
     if (gsp_vfio_open(&b, card, why)) return fprintf(stderr, "nvgsp: %s: %s\n", card, why), 1;
     b.say = say;
     gsp_u64 t = b.now(b.at);

@@ -62,8 +62,8 @@ struct gsp {
     volatile u32 *cmd_read, *stat_read;  /* how far the GSP has read of the commands, and we of what it says */
     u32 cmd_seq, stat_seq;
     struct gsp_static info;
-    struct gsp_rc rc;                    /* the first channel that was stopped */
-    int stopped;
+    struct gsp_rc rc[64];                /* the channels that were stopped: the first is always there, of the others the last */
+    unsigned stopped;
     u64 out[RECORD / 8], in[RECORD / 8]; /* a record being put together, and the last one received */
 };
 
@@ -353,10 +353,10 @@ static int event(struct gsp *g)
     if (r->fn == EV_ERROR_LOG && n >= 12 && g->b.say) {
         snprintf(t, sizeof t, "Xid %u (channel %d): %.*s", p[0], (int)p[2], (int)(n - 12 < 256 ? n - 12 : 256), (const char *)(p + 3));
         g->b.say(g->b.at, t);
-    } else if (r->fn == EV_RC_TRIGGERED && n >= sizeof g->rc) {
+    } else if (r->fn == EV_RC_TRIGGERED && n >= sizeof *g->rc) {
         const struct gsp_rc *c = (const struct gsp_rc *)p;
         snprintf(t, sizeof t, "channel %u was stopped: error %u, engine %u, address 0x%llx", c->channel, c->type, c->engine, (u64)c->at_hi << 32 | c->at_lo);
-        if (!g->stopped++) g->rc = *c;
+        g->rc[g->stopped < 64 ? g->stopped : 1 + (g->stopped - 1) % 63] = *c, g->stopped++;
         if (g->b.say) g->b.say(g->b.at, t);
     } else if (r->fn == EV_MMU_FAULT && g->b.say) g->b.say(g->b.at, "a fault of the card's memory");
     return 0;
@@ -605,7 +605,12 @@ int gsp_poll(struct gsp *g)
         if (event(g)) return -1;
     return k;
 }
-const struct gsp_rc *gsp_stopped(struct gsp *g) { return g->stopped ? &g->rc : 0; }
+const struct gsp_rc *gsp_stopped(struct gsp *g) { return g->stopped ? g->rc : 0; }
+unsigned gsp_errors(struct gsp *g) { return g->stopped; }
+const struct gsp_rc *gsp_error(struct gsp *g, unsigned n)
+{
+    return n >= g->stopped || (n && g->stopped - n > 63) ? 0 : &g->rc[n < 64 ? n : 1 + (n - 1) % 63];
+}
 const char *gsp_why(struct gsp *g) { return g->why; }
 const struct gsp_static *gsp_info(struct gsp *g) { return &g->info; }
 const char *gsp_chip(struct gsp *g) { return g->chip; }

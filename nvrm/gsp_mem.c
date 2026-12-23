@@ -35,12 +35,13 @@ struct table {
     struct table *sub[512];
 };
 struct pool { u64 at; int used; u64 taken[8]; struct pool *next; }; /* 2 MB of tables */
+struct store { struct ranges vram; u64 all; struct pool *pool; int users; }; /* the card's memory: for all its address spaces */
 struct gsp_mem {
     struct gsp *g;
     const struct gsp_bus *b;
-    struct ranges vram, va;
-    u64 all;
-    struct pool *pool;
+    struct store *s;
+    struct ranges va;
+    u64 held;                    /* bytes of the card's memory that the buffers here have */
     struct table *root, *gone;   /* gone: no longer needed, but the card does not know yet */
 };
 
@@ -49,13 +50,13 @@ static int no(struct gsp_mem *m, const char *what, u64 n) { return gsp_say(m->g,
 /* ---- pages for tables ---- */
 static u64 page_take(struct gsp_mem *m)
 {
-    struct pool *p = m->pool;
+    struct pool *p = m->s->pool;
     while (p && p->used == 512) p = p->next;
     if (!p) { /* from the start of the memory: there the CPU sees it */
-        u64 at = ranges_find(&m->vram, HUGE_, HUGE_, 0, m->b->vram_size, 0);
+        u64 at = ranges_find(&m->s->vram, HUGE_, HUGE_, 0, m->b->vram_size, 0);
         if (at == RANGES_NONE || !(p = calloc(1, sizeof *p))) return RANGES_NONE;
-        if (ranges_take(&m->vram, at, HUGE_)) return free(p), RANGES_NONE;
-        p->at = at, p->next = m->pool, m->pool = p;
+        if (ranges_take(&m->s->vram, at, HUGE_)) return free(p), RANGES_NONE;
+        p->at = at, p->next = m->s->pool, m->s->pool = p;
     }
     int i = 0;
     while (p->taken[i / 64] >> i % 64 & 1) i++;
@@ -64,12 +65,12 @@ static u64 page_take(struct gsp_mem *m)
 }
 static void page_give(struct gsp_mem *m, u64 at)
 {
-    struct pool **q = &m->pool, *p;
+    struct pool **q = &m->s->pool, *p;
     while ((*q)->at != (at & ~(u64)(HUGE_ - 1))) q = &(*q)->next;
     p = *q;
     int i = (int)((at - p->at) / PG);
     p->taken[i / 64] &= ~(1ull << i % 64);
-    if (!--p->used) ranges_give(&m->vram, p->at, HUGE_), *q = p->next, free(p);
+    if (!--p->used) ranges_give(&m->s->vram, p->at, HUGE_), *q = p->next, free(p);
 }
 
 /* ---- tables ---- */
@@ -264,26 +265,27 @@ static void drop(struct gsp_mem *m, struct gsp_buf *b) /* the memory of a buffer
 {
     if (b->kind == GSP_HOST) m->b->dma_free(m->b->at, b->cpu, b->size);
     else if (b->kind == GSP_LENT) m->b->take_back(m->b->at, b->cpu, b->size);
-    else for (int i = 0; i < b->nseg; i++) ranges_give(&m->vram, b->seg[i].at, b->seg[i].size);
+    else if (b->kind != GSP_ALSO && b->kind != GSP_REACHED) for (int i = 0; i < b->nseg; i++) ranges_give(&m->s->vram, b->seg[i].at, b->seg[i].size), m->held -= b->seg[i].size;
     free(b->seg), memset(b, 0, sizeof *b);
 }
 static int vram(struct gsp_mem *m, struct gsp_buf *b, u64 page, int whole, int seen)
 {
     /* From the end, what only the card sees; from the start, what the CPU sees, too: with a small BAR1 that is scarce.
        In whole pages of the size that is wanted, or in smaller ones, if there are no more of those. */
-    u64 hi = seen ? m->b->vram_size : gsp_vram(m->g), had = m->vram.left, at, n;
+    u64 hi = seen ? m->b->vram_size : gsp_vram(m->g), had = m->s->vram.left, at, n;
     for (u64 left = b->size; left; left -= n) {
         n = left, at = RANGES_NONE;
-        if (left >= VAST && !seen) at = ranges_find(&m->vram, n, VAST, 0, hi, 1);
-        if (at == RANGES_NONE) at = ranges_find(&m->vram, n, page, 0, hi, !seen);
+        if (left >= VAST && !seen) at = ranges_find(&m->s->vram, n, VAST, 0, hi, 1);
+        if (at == RANGES_NONE) at = ranges_find(&m->s->vram, n, page, 0, hi, !seen);
         if (at == RANGES_NONE) {
-            if (had < b->size || whole || !(n = ranges_largest(&m->vram, page, 0, hi, &at))) {
+            if (had < b->size || whole || !(n = ranges_largest(&m->s->vram, page, 0, hi, &at))) {
                 if (had >= b->size && page > PG) { page = page > BIG ? BIG : PG, n = 0; continue; }
-                return gsp_say(m->g, 0, "no %llu KB of the card's memory%s: %llu of %llu MB are free", b->size >> 10, seen ? " in one piece where the CPU sees it" : whole ? " in one piece" : "", had >> 20, m->all >> 20);
+                return gsp_say(m->g, 0, "no %llu KB of the card's memory%s: %llu of %llu MB are free", b->size >> 10, seen ? " in one piece where the CPU sees it" : whole ? " in one piece" : "", had >> 20, m->s->all >> 20);
             }
         }
-        if (ranges_take(&m->vram, at, n)) return no(m, "no memory", 0);
-        if (add(b, at, n)) return ranges_give(&m->vram, at, n), no(m, "no memory", 0);
+        if (ranges_take(&m->s->vram, at, n)) return no(m, "no memory", 0);
+        if (add(b, at, n)) return ranges_give(&m->s->vram, at, n), no(m, "no memory", 0);
+        m->held += n;
     }
     if (seen) b->cpu = (char *)(size_t)m->b->vram + b->seg[0].at;
     return 0;
@@ -314,6 +316,29 @@ int gsp_mem_lend(struct gsp_mem *m, void *p, u64 size, u64 va, struct gsp_buf *b
     free(page);
     if (bad) ranges_give(&m->va, va, size), memset(b, 0, sizeof *b);
     return bad ? -1 : 0;
+}
+/* what is there already, as it is: the pieces of another buffer, or an address of the computer's memory for the card */
+static int again(struct gsp_mem *m, const struct gsp_seg *s, int n, u64 size, int kind, u64 va, struct gsp_buf *b)
+{
+    memset(b, 0, sizeof *b);
+    if (va ? ranges_take(&m->va, va, size) : !(va = gsp_va_take(m, size, size >= HUGE_ ? HUGE_ : BIG))) return va ? no(m, "the addresses from 0x%llx are not free", va) : -1;
+    b->size = size, b->kind = kind, b->va = va;
+    int bad = 0;
+    for (int i = 0; i < n && !bad; i++) if ((bad = add(b, s[i].at, s[i].size))) no(m, "no memory", 0);
+    if (!bad && !(bad = gsp_map(m, va, b->seg, b->nseg, kind == GSP_REACHED))) return 0;
+    return drop(m, b), ranges_give(&m->va, va, size), -1;
+}
+int gsp_mem_also(struct gsp_mem *m, const struct gsp_buf *of, struct gsp_buf *b)
+{
+    if (of->kind != GSP_VRAM && of->kind != GSP_VRAM_SEEN) return no(m, "not the card's memory", 0);
+    return again(m, of->seg, of->nseg, of->size, GSP_ALSO, 0, b);
+}
+int gsp_mem_reached(struct gsp_mem *m, const struct gsp_seg *s, int n, u64 va, struct gsp_buf *b)
+{
+    u64 size = 0, odd = va;
+    for (int i = 0; i < n; i++) size += s[i].size, odd |= s[i].at | s[i].size | (s[i].size > 1ull << 46);
+    if (!size || !va || odd % PG || size > 1ull << 46) return memset(b, 0, sizeof *b), no(m, "no memory of %llu bytes", size);
+    return again(m, s, n, size, GSP_REACHED, va, b);
 }
 int gsp_mem_look(struct gsp_mem *m, const struct gsp_buf *b, void *where)
 {
@@ -353,37 +378,53 @@ int gsp_mem_free(struct gsp_mem *m, struct gsp_buf *b)
     if (gsp_unmap(m, b->va, b->size)) return -1; /* (then the card may still use it: it stays) */
     return ranges_give(&m->va, b->va, b->size), drop(m, b), 0;
 }
-void gsp_mem_left(struct gsp_mem *m, u64 *left, u64 *all) { *left = m->vram.left, *all = m->all; }
+u64 gsp_mem_held(struct gsp_mem *m) { return m->held; }
+void gsp_mem_left(struct gsp_mem *m, u64 *left, u64 *all) { *left = m->s->vram.left, *all = m->s->all; }
 
-struct gsp_mem *gsp_mem_open(struct gsp *g)
+/* an address space with nothing in it, but its first table */
+static struct gsp_mem *space(struct gsp *g, struct store *s)
 {
-    const struct gsp_static *s = gsp_info(g);
-    struct gsp_mem *m = calloc(1, sizeof *m);
-    int bad = !m;
+    struct gsp_mem *m = s ? calloc(1, sizeof *m) : 0;
     if (!m) return gsp_say(g, 0, "no memory"), m;
-    m->g = g, m->b = gsp_bus(g);
-    if (!m->b->vram) return free(m), gsp_say(g, 0, "the card's memory (BAR1) cannot be reached"), (struct gsp_mem *)0;
-    for (u32 i = 0; i < s->nregions && i < 16; i++) {
-        const struct gsp_fb_region *r = &s->region[i];
-        u64 at = (r->base + BIG - 1) & ~(u64)(BIG - 1), end = (r->limit < gsp_vram(g) ? r->limit + 1 : gsp_vram(g)) & ~(u64)(BIG - 1);
-        if (!r->reserved && !r->protected_ && end > at) bad |= ranges_give(&m->vram, at, end - at);
-    }
+    m->g = g, m->b = gsp_bus(g), m->s = s, s->users++;
     /* all that a caller can ask for: not the first page, nor the firmware's own part */
-    bad |= ranges_give(&m->va, PG, GSP_VA_ITS - PG) || ranges_give(&m->va, GSP_VA_ITS + GSP_VA_ITS_SIZE, (1ull << 57) - GSP_VA_ITS - GSP_VA_ITS_SIZE);
-    m->all = m->vram.left;
-    if (bad) gsp_say(g, 0, "the firmware's list of the card's memory makes no sense");
+    int bad = ranges_give(&m->va, PG, GSP_VA_ITS - PG) || ranges_give(&m->va, GSP_VA_ITS + GSP_VA_ITS_SIZE, (1ull << 57) - GSP_VA_ITS - GSP_VA_ITS_SIZE);
+    if (bad) gsp_say(g, 0, "no memory");
     else if ((m->root = table(m, 0, 0, 0))) return m;
     return gsp_mem_close(m), (struct gsp_mem *)0;
 }
-static void burn(struct table *t)
+struct gsp_mem *gsp_mem_beside(struct gsp_mem *m) { return space(m->g, m->s); }
+struct gsp_mem *gsp_mem_open(struct gsp *g)
 {
-    for (int i = 0; t && i < 512; i++) burn(t->sub[i]);
-    free(t);
+    const struct gsp_static *s = gsp_info(g);
+    int bad = 0;
+    if (!gsp_bus(g)->vram) return gsp_say(g, 0, "the card's memory (BAR1) cannot be reached"), (struct gsp_mem *)0;
+    struct store *st = calloc(1, sizeof *st);
+    if (!st) return gsp_say(g, 0, "no memory"), (struct gsp_mem *)0;
+    for (u32 i = 0; i < s->nregions && i < 16; i++) {
+        const struct gsp_fb_region *r = &s->region[i];
+        u64 at = (r->base + BIG - 1) & ~(u64)(BIG - 1), end = (r->limit < gsp_vram(g) ? r->limit + 1 : gsp_vram(g)) & ~(u64)(BIG - 1);
+        if (!r->reserved && !r->protected_ && end > at) bad |= ranges_give(&st->vram, at, end - at);
+    }
+    st->all = st->vram.left;
+    if (!bad) return space(g, st);
+    gsp_say(g, 0, "the firmware's list of the card's memory makes no sense");
+    return free(st->vram.r), free(st), (struct gsp_mem *)0;
+}
+static void burn(struct gsp_mem *m, struct table *t)
+{
+    for (int i = 0; t && i < 512; i++) burn(m, t->sub[i]);
+    if (t) t->next = m->gone, m->gone = t;
 }
 void gsp_mem_close(struct gsp_mem *m)
 {
-    burn(m->root);
-    for (struct table *t; (t = m->gone);) m->gone = t->next, free(t);
-    for (struct pool *p; (p = m->pool);) m->pool = p->next, free(p);
-    free(m->vram.r), free(m->va.r), free(m);
+    struct store *s = m->s;
+    struct table *root = m->root, *t;
+    int last = !--s->users;
+    if (root) burn(m, root);
+    if (!last && root) forget(m); /* (the pages are for others now. If the card does not answer, they are nobody's) */
+    while ((t = m->gone)) m->gone = t->next, free(t);
+    for (struct pool *p; last && (p = s->pool);) s->pool = p->next, free(p);
+    if (last) free(s->vram.r), free(s);
+    free(m->va.r), free(m);
 }

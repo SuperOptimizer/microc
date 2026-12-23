@@ -26,6 +26,14 @@ struct gsp_bus {
     void (*take_back)(void *at, void *p, size_t size);
     /* a part of BAR1, from off on, at the address `where`, which is free (munmap ends it). 0, or -1 */
     int (*look)(void *at, void *where, gsp_u64 off, size_t size);
+    /* for a server (serve.c), whose clients reach the card themselves; all may be 0. A file of the card's to be mapped, and
+       from where in it: -1, there is none */
+    int (*file)(void *at, int which, gsp_u64 *off);
+    /* with an I/O MMU: addresses for the card, nothing there yet, for size bytes that a client has at p: it maps them
+       (gsp_vfio_map). 0: none; and back: what the client did not take away before goes, too */
+    gsp_u64 (*room)(void *at, gsp_u64 p, gsp_u64 size);
+    void (*room_back)(void *at, gsp_u64 iova, gsp_u64 size);
+    unsigned (*tick)(void *at);                                   /* (a card that is not there goes on with its work; us until the next) */
     void (*wait)(void *at, unsigned us);
     gsp_u64 (*now)(void *at);                                     /* us */
     void (*say)(void *at, const char *line);                      /* what the card reports by itself; may be 0 */
@@ -35,6 +43,8 @@ struct gsp_bus {
     int combined;                                                 /* what is written there goes in lines of 64 bytes, not one by one */
     unsigned domain, bus, dev, fn;
 };
+
+enum { GSP_FILE_VRAM, /* BAR1 */ GSP_FILE_DOOR, /* the page of BAR0 with the doorbell */ GSP_FILE_BOX /* where gsp_vfio_map maps */ };
 
 struct gsp;
 /* Starts the firmware in the directory fw (flat, or as linux-firmware has it under nvidia/): 0, or the card is as after
@@ -67,6 +77,8 @@ enum { /* kinds */
     GSP_VRAM_SEEN,                               /* in one piece, where the CPU sees it, too */
     GSP_HOST,                                    /* the computer's */
     GSP_LENT,                                    /* the computer's, and the caller's (gsp_mem_lend only) */
+    GSP_ALSO,                                    /* another buffer's (gsp_mem_also) */
+    GSP_REACHED,                                 /* the computer's, of which only the card's address is known (gsp_mem_reached) */
     GSP_WHOLE = 16                               /* | GSP_VRAM: in one piece */
 };
 struct gsp_seg { gsp_u64 at, size; };
@@ -77,6 +89,7 @@ struct gsp_buf {
     struct gsp_seg *seg;                         /* where it is, in the card's memory or as the card sees the computer's */
 };
 struct gsp_mem *gsp_mem_open(struct gsp *g);     /* 0: gsp_why */
+struct gsp_mem *gsp_mem_beside(struct gsp_mem *m); /* another address space for the same card, whose memory they share */
 /* All of it is forgotten; the buffers were freed before, and nothing uses the address space any more: the firmware is told
    (gsp_mem_detach), or stopped. */
 void gsp_mem_close(struct gsp_mem *m);
@@ -85,6 +98,10 @@ int gsp_mem_alloc(struct gsp_mem *m, gsp_u64 size, int kind, gsp_u64 va, struct 
 gsp_u64 gsp_mem_size(gsp_u64 size);              /* what b->size will be */
 /* memory that is there already, for the card at the address va, until gsp_mem_free. Whole pages. 0, or -1 */
 int gsp_mem_lend(struct gsp_mem *m, void *p, gsp_u64 size, gsp_u64 va, struct gsp_buf *b);
+/* a buffer of the card's memory in this address space, too, at an address of our choice: it has to be there for as long. 0, or -1 */
+int gsp_mem_also(struct gsp_mem *m, const struct gsp_buf *of, struct gsp_buf *b);
+/* the computer's memory, of which the card sees these pieces: somebody else saw to that. 0, or -1 */
+int gsp_mem_reached(struct gsp_mem *m, const struct gsp_seg *s, int n, gsp_u64 va, struct gsp_buf *b);
 /* a GSP_VRAM_SEEN is at the address `where` for the CPU, too, until munmap. 0, or -1 */
 int gsp_mem_look(struct gsp_mem *m, const struct gsp_buf *b, void *where);
 int gsp_mem_free(struct gsp_mem *m, struct gsp_buf *b); /* -1: the card may still use it, so it is still there */
@@ -104,6 +121,7 @@ long gsp_mem_attach(struct gsp_mem *m, gsp_u32 client, gsp_u32 device, gsp_u32 v
 long gsp_mem_detach(struct gsp_mem *m, gsp_u32 client, gsp_u32 device, gsp_u32 vaspace);
 /* bytes that are free; all that there are for us */
 void gsp_mem_left(struct gsp_mem *m, gsp_u64 *left, gsp_u64 *all);
+gsp_u64 gsp_mem_held(struct gsp_mem *m);         /* bytes of the card's memory in buffers of this address space */
 
 /* ---- work (gsp_chan.c) ---- */
 /* The card made ready for work: an address space (gsp_gpu_mem), and in it a queue for kernels and one for copies. What is
@@ -114,6 +132,12 @@ struct gsp_mem *gsp_gpu_mem(struct gsp_gpu *u);
 /* For a caller that fills rings itself (nvrm.c): the same without the two queues. gsp_ring makes one; those for the
    graphics engine (GSP_KERNELS, GSP_COPIES) run after gsp_run, or at once if that was before. */
 struct gsp_gpu *gsp_open_bare(struct gsp *g);
+/* For several callers with an address space, channels and errors of their own each: gsp_open_first makes what they share
+   and stays until all others are gone; gsp_open_beside is for one of them, as gsp_open_bare; n is its number: 0 to
+   GSP_MOST - 1, nobody else's */
+#define GSP_MOST 256
+struct gsp_gpu *gsp_open_first(struct gsp *g);
+struct gsp_gpu *gsp_open_beside(struct gsp_gpu *first, int n);
 enum { GSP_COPIES = 0,                           /* copies in turns with the kernels */
        GSP_KERNELS = 1,                          /* kernels: the second and later ones beside the first's */
        GSP_COPY0 = 9, GSP_COPY9 = 18 };          /* a copy engine that has nothing to do with the kernels, if there is that one */
@@ -143,6 +167,9 @@ int gsp_launch(struct gsp_gpu *u, const struct gsp_launch *l);
 int gsp_wait(struct gsp_gpu *u, gsp_u64 us);
 /* an error of a channel that the firmware has told us of: the first; 0: none */
 const struct gsp_rc *gsp_stopped(struct gsp *g);
+const struct gsp_rc *gsp_error(struct gsp *g, unsigned n); /* the n-th of them, from 0 on; 0: there were not so many (or 64 since) */
+unsigned gsp_errors(struct gsp *g);              /* how many there were */
+int gsp_is_ours(struct gsp_gpu *u, const struct gsp_rc *r); /* is it one of these channels? */
 
 /* for gsp_mem.c and gsp_chan.c */
 long gsp_rpc(struct gsp *g, gsp_u32 fn, void *p, gsp_u32 size);      /* 0, the firmware's status, or -1 */
@@ -154,6 +181,14 @@ const struct gsp_bus *gsp_bus(struct gsp *g);
 int gsp_vfio_open(struct gsp_bus *b, const char *addr, char *why);
 void gsp_vfio_close(struct gsp_bus *b);
 int gsp_vfio_count(void);                        /* how many "#n" there are */
+int gsp_vfio_name(const char *addr, char name[16]); /* the address of it, or of "#n". 0, or -1 */
+/* For a client of a server: memory of its own, whole pages, for the card at iova (gsp_bus.room), with the file GSP_FILE_BOX:
+   0; -1 and why; or 1: something is there already, which nobody can take away (its process ended). Without an I/O MMU: where
+   the card sees each page: 0, or -1 and why; until gsp_vfio_nowhere. */
+int gsp_vfio_map(int box, void *p, gsp_u64 size, gsp_u64 iova, char *why);
+void gsp_vfio_unmap(int box, void *p, gsp_u64 size, gsp_u64 iova);
+int gsp_vfio_where(void *p, gsp_u64 size, gsp_u64 *page, char *why);
+void gsp_vfio_nowhere(void *p, gsp_u64 size);
 /* in the child of a fork: only its copies of the files go; the card is the parent's */
 void gsp_vfio_forget(struct gsp_bus *b);
 #endif

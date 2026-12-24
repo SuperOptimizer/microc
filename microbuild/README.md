@@ -79,3 +79,7 @@ Make keeps working during a migration as a thin shim over `microbuild`.
 ## Public repository
 Run `git config core.hooksPath hooks`: the hooks scan every commit for secrets and site specifics (`tools/secretscan.py`,
 with the site's own patterns in the gitignored `.secret-patterns`).
+
+## Licence
+
+MIT, see LICENSE.

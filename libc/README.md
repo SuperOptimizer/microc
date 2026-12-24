@@ -42,3 +42,7 @@ dynamic-linking suites) exercise the library in depth.
 This repository is public: `tools/check-public.sh` (run by `make test`, and as a pre-commit hook:
 `ln -s ../../tools/pre-commit .git/hooks/pre-commit`) refuses IP addresses, home directories and e-mail addresses
 other than no-reply ones, plus any pattern in the gitignored `.private-patterns`.
+
+## Licence
+
+MIT, see LICENSE.

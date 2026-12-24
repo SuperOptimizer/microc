@@ -18,7 +18,9 @@
 #   JOBS=N  so many programs built at a time, and without GPU=1 run at a time (default 1)
 D=$1; shift
 NATIVE=; case $(uname -s) in MINGW*|MSYS*|CYGWIN*|Windows) NATIVE=1; X64_OS=windows;; esac
-S=cuda/tests/cuda; T=${X64_OUT:-build/x64cuda}
+# (where a clone's file BUILD is the directory build too, as on Windows: out)
+build=build; [ -d build ] || [ ! -e build ] || build=out
+S=cuda/tests/cuda; T=${X64_OUT:-$build/x64cuda}
 JOBS=${JOBS:-1}
 R=${X64_DIR:-/root/x64}/cuda
 CC="$D/mcc --target=x86_64-linux-gnu -mno-glibc"

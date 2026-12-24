@@ -49,6 +49,7 @@ int main(int c, char **v)
         return n != 16 ? 1 : fstat(9, &st) ? 2 : lseek(9, 0, SEEK_CUR) != atoi(v[1]) ? 3 : 0;
     }
     setvbuf(stdout, 0, _IOLBF, 0);
+    unlink("order"); unlink("n");
     int f = open("lk", O_RDWR | O_CREAT, 0644);
     printf("taken by a program that ended: %d, held against another open file %d, another process %d\n", run("ex", f), other(LOCK_EX), run("other", -1));
     printf("the same open file has it: %d %d\n", lock(f, LOCK_EX), run("ex", f));

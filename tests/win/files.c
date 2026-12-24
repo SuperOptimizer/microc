@@ -41,7 +41,7 @@ int main(void)
     char p[2048] = "long", b[256];
     struct stat st;
     mkdir(p, 0755);
-    for (int i = 0; i < 12; i++) { strcat(p, "/a_directory_whose_name_is_long_enough"); if (mkdir(p, 0755)) break; }
+    for (int i = 0; i < 12; i++) { strcat(p, "/a_directory_whose_name_is_long_enough"); if (mkdir(p, 0755) && errno != EEXIST) break; }
     strcat(p, "/file: with*odd?\"names\"|.");
     fd = open(p, O_RDWR | O_CREAT, 0644);
     printf("a path of %d, made %d\n", (int)strlen(p) > 400, fd >= 0);
@@ -62,6 +62,7 @@ int main(void)
     close(open("new", O_RDWR | O_CREAT, 0644)); close(open("ro", O_RDWR | O_CREAT, 0644)); chmod("ro", 0444);
     printf("renamed over a read-only file %d, from one %d\n", rename("new", "ro"), (chmod("ro", 0444), rename("ro", "new")));
     chmod("new", 0644);
+    unlink("ap");
     fd = open("ap", O_RDWR | O_CREAT | O_APPEND, 0644);
     write(fd, "one", 3); lseek(fd, 0, SEEK_SET); write(fd, "two", 3);
     printf("appended %s\n", text("ap"));

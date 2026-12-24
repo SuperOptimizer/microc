@@ -13,8 +13,9 @@ static long grow(long n)
     return UP(k, 65536);
 }
 
-/* what is mapped from a section, and what is reserved and gets its memory at the first touch */
-struct region { char *base; long size, view, section, off, asked; U4 prot; char shared, lazy; };
+/* what is mapped from a section, and what is reserved and gets its memory at the first touch. span: what the program was
+   given, from base; a file's mapping may be longer than the file (size), which is what Windows maps */
+struct region { char *base; long size, view, section, off, asked, span; U4 prot; char shared, lazy; };
 #define NREGION 4096
 static struct region regions[NREGION];
 static int nregion;
@@ -26,6 +27,44 @@ static struct region *region_new(void)
 {
     for (int i = 0; i < nregion; i++) if (!regions[i].base) return &regions[i];
     return nregion < NREGION ? &regions[nregion++] : 0;
+}
+/* What was unmapped of a reservation of which the rest is still in use. Windows gives a reservation back whole or not at
+   all, and a page unmapped looks like one never touched: noted here until all of it is. (No room: it is never given back.)
+   Under rlock */
+static struct hole { char *lo, *hi; } holes[1024];
+static int nholes;
+static void hole_cut(char *lo, char *hi)
+{
+    for (int i = nholes; i-- > 0; ) {
+        struct hole *const h = &holes[i], was = *h;
+        if (was.hi <= lo || was.lo >= hi) continue;
+        if (was.lo < lo) h->hi = lo;
+        else if (was.hi > hi) h->lo = hi;
+        else *h = holes[--nholes];
+        if (was.lo < lo && was.hi > hi && nholes < ARRAY(holes)) holes[nholes++] = (struct hole){hi, was.hi};
+    }
+}
+/* [lo, hi) goes too: whether nothing of the reservation [from, to) is left */
+static int hole_add(char *lo, char *hi, const char *from, const char *to)
+{
+    for (int i = nholes; i-- > 0; ) {
+        const struct hole h = holes[i];
+        if (h.hi < lo || h.lo > hi || h.hi <= from || h.lo >= to) continue;
+        if (h.lo < lo) lo = h.lo;
+        if (h.hi > hi) hi = h.hi;
+        holes[i] = holes[--nholes];
+    }
+    if (lo <= from && hi >= to) return 1;
+    if (nholes < ARRAY(holes)) holes[nholes++] = (struct hole){lo, hi};
+    return 0;
+}
+/* memory that was unmapped there is in use again */
+static void reused(char *a, long n)
+{
+    if (!nholes) return;
+    __lock(&rlock);
+    hole_cut(a, a + n);
+    __unlock(&rlock);
 }
 static struct region *region_at(const char *a)
 {
@@ -51,13 +90,14 @@ static int is_free(char *a, long n)
     return 1;
 }
 
-/* [p, p + n), reserved, gets its memory as it is touched; 0: too many regions, and it is given back */
-static int region_lazy(long p, long n)
+/* [p, p + n), reserved, gets its memory as it is touched; asked: as much of it as the program knows of. 0: too many
+   regions, and it is given back */
+static int region_lazy(long p, long n, long asked)
 {
     __lock(&rlock);
     struct region *r = region_new();
     if (r) {
-        r->size = n; r->view = r->section = r->off = 0; r->prot = 4; r->shared = 0; r->lazy = 1;
+        r->size = n; r->view = r->section = r->off = 0; r->asked = r->span = asked; r->prot = 4; r->shared = 0; r->lazy = 1;
         __atomic_store_n(&r->base, (char *)p, __ATOMIC_RELEASE);
     }
     __unlock(&rlock);
@@ -80,10 +120,26 @@ int __w_lazy_fault(char *a)
     if (m.base + m.size < e) e = m.base + m.size;
     return K(VirtualAlloc, L(b), e - b, COMMIT, 4) != 0;
 }
-void __w_touch(char *p, long n)
+/* the same for all of [p, p + n), which Windows is to read or write itself: it does not fault its way through. How much
+   of it had none (0: that was not what was wrong) */
+int __w_lazy_commit(char *p, long n)
 {
-    for (long i = 0; i < n; i += 4096) (void)*(volatile char *)(p + i);
-    if (n > 0) (void)*(volatile char *)(p + n - 1);
+    int did = 0;
+    struct minfo m;
+    if (!nregion) return 0;
+    for (char *a = (char *)(L(p) & ~4095L), *e = p + n; a < e; ) {
+        if (!K(VirtualQuery, L(a), L(&m), sizeof m) || m.state == FREE) break;
+        if (m.state == COMMIT) { a = m.base + m.size; continue; }
+        if (!__w_lazy_fault(a)) break;
+        did = 1;
+    }
+    return did;
+}
+int __w_lazy(const char *p, long n)
+{
+    if (!nregion || n <= 0) return 0;
+    for (int i = 0; i < nregion; i++) if (regions[i].base && regions[i].lazy && p < regions[i].base + regions[i].size && p + n > regions[i].base) return 1;
+    return 0;
 }
 int __w_shared(const void *a)
 {
@@ -98,13 +154,24 @@ static void view_drop(struct region *r)
     r->base = 0;
 }
 
+/* how long an allocation is */
+static long extent(char *ab)
+{
+    struct { void *base; U4 prot, type; long size, commit, r[2]; } i = {0};
+    long got = 0;
+    struct minfo m;
+    if (!(int)K(NtQueryVirtualMemory, -1, L(ab), 3 /* MemoryRegionInformation */, L(&i), sizeof i, L(&got)) && i.base == ab && i.size > 0) return i.size;
+    char *q = ab;
+    while (K(VirtualQuery, L(q), L(&m), sizeof m) && m.abase == ab && m.state != FREE) q += m.size;
+    return q - ab;
+}
 long __w_munmap(char *a, long n)
 {
     struct minfo m;
     if (n <= 0 || (L(a) & 4095)) return -EINVAL;
     n = UP(n, 4096);
+    __lock(&rlock); /* (two threads that unmap the halves of one allocation: the second gives it back, once) */
     if (nregion) {
-        __lock(&rlock);
         for (int i = 0; i < nregion; i++) {
             struct region *r = &regions[i];
             char *base = r->base;
@@ -114,28 +181,36 @@ long __w_munmap(char *a, long n)
             else { U4 old; char *lo = a > base ? a : base, *hi = a + n < base + r->size ? a + n : base + r->size;
                    K(VirtualProtect, L(lo), hi - lo, 1, L(&old)); } /* part of a view: Windows keeps it */
         }
-        __unlock(&rlock);
     }
     while (n > 0) {
-        if (!K(VirtualQuery, L(a), L(&m), sizeof m)) return -EINVAL;
+        if (!K(VirtualQuery, L(a), L(&m), sizeof m)) { __unlock(&rlock); return -EINVAL; }
         long k = L(m.size) - (a - m.base);
         if (k > n) k = n;
         if (m.state != FREE && m.type != MAPPED) {
             char *q = m.abase, *ab = q;
             const U4 ap = m.aprot;
             struct region *r = nregion ? region_at(a) : 0;
+            if (r && !r->lazy) r = 0;
             if (m.state == COMMIT) K(VirtualFree, L(a), k, 0x4000);
-            /* the allocation goes when nothing of it is left (one made PROT_NONE is reserved on purpose: whole or not at all) */
-            const int keep = ap == 1 || (r && r->lazy);
-            int left = keep && !(a == ab && k == n);
-            while (!left && K(VirtualQuery, L(q), L(&m), sizeof m) && m.abase == ab && m.state != FREE) {
-                left = keep ? q >= a + n && m.state == COMMIT : m.state == COMMIT;
+            /* the allocation goes when nothing of it is left: of one whose pages get their memory later (made PROT_NONE, or
+               as it is touched) when all that was given to the program was unmapped, else when no page has memory */
+            int left = 0;
+            if (r) left = !hole_add(a, a + k, ab, ab + r->span);
+            else if (ap == 1) left = !hole_add(a, a + k, ab, ab + extent(ab));
+            else while (!left && K(VirtualQuery, L(q), L(&m), sizeof m) && m.abase == ab && m.state != FREE) {
+                left = m.state == COMMIT;
                 q += m.size;
             }
-            if (!left) { if (r && r->lazy) r->base = 0; K(VirtualFree, L(ab), 0, 0x8000); }
+            if (!left) {
+                if (r) r->base = 0;
+                for (int i = 0; ap == 1 && i < nregion; i++) /* (it was a mapping's part behind its file's end) */
+                    if (regions[i].base && regions[i].section && ab > regions[i].base && ab < regions[i].base + regions[i].span) regions[i].span = ab - regions[i].base;
+                K(VirtualFree, L(ab), 0, 0x8000);
+            }
         }
         a += k; n -= k;
     }
+    __unlock(&rlock);
     return 0;
 }
 
@@ -149,11 +224,40 @@ static long map_section(long section, long off, long n, long view, U4 pageprot, 
     if (!p) { const long e = r ? __w_err() : -ENOMEM; __unlock(&rlock); return e; }
     struct minfo m;
     K(VirtualQuery, p, L(&m), sizeof m);
-    r->size = n ? n : L(m.size); r->view = view; r->section = section; r->off = off; r->asked = n; r->prot = pageprot;
+    r->size = n ? n : L(m.size); r->view = view; r->section = section; r->off = off; r->asked = n; r->span = UP(r->size, 4096); r->prot = pageprot;
     r->shared = (char)shared; r->lazy = 0;
     __atomic_store_n(&r->base, (char *)p, __ATOMIC_RELEASE);
     __unlock(&rlock);
     return p + view;
+}
+
+/* n bytes from a file's section, of which there are fewer (have; both from off): the addresses behind the file's end are the
+   mapping's too, and nothing else may come to lie there. So a place is found for all of it, the file is mapped at its
+   beginning and the rest reserved: from the next multiple of 64 KB, for in between Windows puts nothing. (Between the
+   two steps another thread's allocation may take the place: then again) */
+static long map_short(long section, long off, long have, long n, long view, U4 pageprot, int shared)
+{
+    const long front = UP(have, 65536);
+    long p = -ENOMEM;
+    for (int i = 0; i < 100; i++) {
+        long at = 0;
+        if (front < n) {
+            if (!(at = reserve(n, RESERVE, 1))) return -ENOMEM;
+            K(VirtualFree, at, 0, 0x8000);
+        }
+        p = map_section(section, off, have, view, pageprot, shared, at);
+        if (p == -ENOMEM || (p < 0 && p > -4096 && !at)) return p;
+        if (p < 0 && p > -4096) continue;
+        const int ok = !at || K(VirtualAlloc, at + front, n - front, RESERVE, 1);
+        __lock(&rlock);
+        struct region *r = region_at((char *)p);
+        if (r && ok) r->span = n;
+        else if (r) K(UnmapViewOfFile, at), r->base = 0; /* (the section stays, for the next try) */
+        __unlock(&rlock);
+        if (ok) return p;
+        p = -ENOMEM;
+    }
+    return p;
 }
 
 /* A file, shared, at a, where memory was reserved (PROT_NONE). Windows gives a reservation back whole or not at all and
@@ -205,7 +309,8 @@ long __w_mmap(long addr, long n, long prot, long fl, long fd, long off)
             K(GetFileSizeEx, o->h, L(&sz));
             const long s = sz > off ? K(CreateFileMappingW, o->h, L(__w_inherit), shw ? 4 : 2, 0, 0, 0) : 0;
             if (s) {
-                p = map_section(s, off - view, sz - off < n ? 0 : n + view, view, shw ? 4 : (prot & 2) ? 8 : 2, (int)(fl & 1), 0);
+                const U4 pp = shw ? 4 : (prot & 2) ? 8 : 2;
+                p = sz - off < n ? map_short(s, off - view, sz - off + view, n + view, view, pp, (int)(fl & 1)) : map_section(s, off - view, n + view, view, pp, (int)(fl & 1), 0);
                 if (p < 0 && p > -4096) K(CloseHandle, s);
                 else {
                     __w_drop(o);
@@ -220,6 +325,7 @@ long __w_mmap(long addr, long n, long prot, long fl, long fd, long off)
     if (fixed && !anon && (fl & 1)) { /* a file over what was reserved for it (cuMemMap on the CPU's run time) */
         struct ofd *o = __w_fd(fd);
         if (!o) return -EBADF;
+        reused((char *)addr, n);
         p = o->kind == F_FILE ? map_over((char *)addr, n, o, off) : -ENODEV;
         __w_drop(o);
         if (p > 0 && prot != 3) __w_mprotect((char *)p, n, prot);
@@ -229,6 +335,7 @@ long __w_mmap(long addr, long n, long prot, long fl, long fd, long off)
         struct minfo m;
         long done = 0;
         if (addr & 4095) return -EINVAL;
+        reused((char *)addr, n);
         while (done < n) { /* what is there: reserved, committed or free, piece by piece */
             char *a = (char *)addr + done;
             if (!K(VirtualQuery, L(a), L(&m), sizeof m)) return -EINVAL;
@@ -252,7 +359,7 @@ long __w_mmap(long addr, long n, long prot, long fl, long fd, long off)
         if (!is_free((char *)addr, n)) return -EEXIST;
         if (prot && anon && (fl & 0x4000)) { /* (the sanitizer's shadow: 16 TB) */
             p = K(VirtualAlloc, addr, n, RESERVE, 4);
-            return !p ? -EEXIST : region_lazy(p, n) ? p : -ENOMEM;
+            return !p ? -EEXIST : region_lazy(p, n, n) ? p : -ENOMEM;
         }
         p = K(VirtualAlloc, addr, n, prot || !anon ? COMMIT | RESERVE : RESERVE, prot || !anon ? 4 : 1);
         if (!p) return -EEXIST;
@@ -265,11 +372,11 @@ long __w_mmap(long addr, long n, long prot, long fl, long fd, long off)
             p = whole == n ? reserve(n, COMMIT | RESERVE, 4) : reserve(whole, RESERVE, 4);
             if (!p && whole != UP(n, 65536)) p = reserve(whole = UP(n, 65536), RESERVE, 4); /* (addresses run out after all) */
             if (p && whole != n && !K(VirtualAlloc, p, n, COMMIT, 4)) { K(VirtualFree, p, 0, 0x8000); p = 0; }
-        } else if (!commit) p = reserve(whole, RESERVE, 1);
+        } else if (!commit) p = reserve(n, RESERVE, 1); /* (as long as asked: munmap tells by it when all is unmapped) */
         if (!p && commit && anon) { /* MAP_NORESERVE, or more than Windows will promise: committed as it is touched */
             p = reserve(whole, RESERVE, 4);
             if (!p) return -ENOMEM;
-            return region_lazy(p, whole) ? p : -ENOMEM;
+            return region_lazy(p, whole, n) ? p : -ENOMEM;
         }
         if (!p) return -ENOMEM;
     }
@@ -284,15 +391,33 @@ long __w_mmap(long addr, long n, long prot, long fl, long fd, long off)
     return p;
 }
 
+/* a lies in a file's mapping, behind the file's end: where the mapping ends, else 0 */
+static char *past_file(const char *a)
+{
+    char *e = 0;
+    if (!nregion) return 0;
+    __lock(&rlock);
+    for (int i = 0; i < nregion && !e; i++) {
+        const struct region *r = &regions[i];
+        if (r->base && r->section && a >= r->base + UP(r->size, 4096) && a < r->base + r->span) e = r->base + r->span;
+    }
+    __unlock(&rlock);
+    return e;
+}
 long __w_mprotect(char *a, long n, long prot)
 {
     struct minfo m;
     U4 old;
     n = UP(n, 4096);
+    reused(a, n);
     while (n > 0) {
-        if (!K(VirtualQuery, L(a), L(&m), sizeof m) || m.state == FREE) return -ENOMEM;
+        if (!K(VirtualQuery, L(a), L(&m), sizeof m)) return -ENOMEM;
         long k = L(m.size) - (a - m.base);
+        char *const end = m.state == COMMIT ? 0 : past_file(a);
+        if (end && k > end - a) k = end - a;
         if (k > n) k = n;
+        if (end) { a += k; n -= k; continue; } /* (what a mapping has behind its file's end stays without memory) */
+        if (m.state == FREE) return -ENOMEM;
         if (m.state == RESERVE) { if (prot && !K(VirtualAlloc, L(a), k, COMMIT, vprot(prot))) return -ENOMEM; }
         else if (!(int)K(VirtualProtect, L(a), k, m.type == MAPPED && m.aprot == 8 && (prot & 2) ? 8 : vprot(prot), L(&old))) return -EACCES;
         if (prot & 4) K(FlushInstructionCache, -1, L(a), k);
@@ -301,6 +426,15 @@ long __w_mprotect(char *a, long n, long prot)
     return 0;
 }
 
+/* what was given of a lazy region, from its beginning, is n long now */
+static void given(long a, long old, long n)
+{
+    if (!nregion) return;
+    __lock(&rlock);
+    struct region *r = region_at((char *)a);
+    if (r && r->lazy && L(r->base) + r->span == a + old) r->span = a + n - L(r->base);
+    __unlock(&rlock);
+}
 long __w_mremap(long a, long old, long n, long fl)
 {
     struct minfo m;
@@ -308,7 +442,8 @@ long __w_mremap(long a, long old, long n, long fl)
     old = UP(old, 4096); n = UP(n, 4096);
     if (n == old) return a;
     if (n < old) { /* (the end alone: the allocation stays) */
-        if (K(VirtualQuery, a, L(&m), sizeof m) && m.type != MAPPED) K(VirtualFree, a + n, old - n, 0x4000);
+        given(a, old, n);
+        if (K(VirtualQuery, a, L(&m), sizeof m) && m.type != MAPPED) { if (m.aprot == 1) __w_munmap((char *)a + n, old - n); else K(VirtualFree, a + n, old - n, 0x4000); }
         return a;
     }
     /* in place: what is reserved behind it, or free */
@@ -320,7 +455,7 @@ long __w_mremap(long a, long old, long n, long fl)
             const long k = L(m.size) < need ? L(m.size) : need;
             if (K(VirtualAlloc, at, k, COMMIT, 4)) at += k, need -= k;
         }
-        if (!need) return a;
+        if (!need) { given(a, old, n); return a; }
         /* (what follows is an allocation of its own: munmap goes through as many as there are) */
         if (!(at & 65535) && ab && is_free((char *)at, UP(need, 65536)) && K(VirtualAlloc, at, UP(need, 65536), RESERVE, 4)) {
             if (K(VirtualAlloc, at, need, COMMIT, 4)) return a;
@@ -454,6 +589,16 @@ int __w_fork_maps(long parent)
         }
     }
     return 1;
+}
+/* a section another process made, and the section of a mapping, to hand on */
+long __w_section_map(long section, long n) { return map_section(section, 0, n, 0, 4, 1, 0); }
+long __w_section_of(const void *a)
+{
+    __lock(&rlock);
+    const struct region *r = region_at(a);
+    const long s = r ? r->section : 0;
+    __unlock(&rlock);
+    return s;
 }
 void __w_maps_handles(void (*f)(long h, void *), void *ctx)
 {

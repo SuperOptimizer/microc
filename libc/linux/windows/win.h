@@ -46,7 +46,10 @@ long __w_mremap(long a, long old, long n, long fl);
 long __w_madvise(char *a, long n, long what);
 int __w_lazy_fault(char *a); /* memory promised and not yet committed: 1 if it is now */
 int __w_shared(const void *a); /* in a mapping other processes may share */
-void __w_touch(char *p, long n);
+int __w_lazy_commit(char *p, long n);    /* all of that memory that lies there; 1 if there was any */
+int __w_lazy(const char *p, long n);     /* some of it lies there */
+long __w_section_map(long section, long n);
+long __w_section_of(const void *a);
 int __w_fork_memory(long parent, char *sp, char *stack_lo); /* in the child: the parent's private memory */
 int __w_fork_maps(long parent);                             /* and its mappings, once the data is there */
 void __w_maps_handles(void (*f)(long h, void *), void *ctx);
@@ -59,13 +62,17 @@ struct ofd {
     volatile int refs, lock;
     int kind, flags;     /* flags: open's */
     long par;            /* F_FILE: a second, overlapped handle, for pread and pwrite */
-    long find, pos;      /* F_DIR: the search, how many names were given; F_MEM: the position; F_DEV: which */
+    long find, pos;      /* F_DIR: the search, how many names were given; F_DEV: which */
     volatile int eof;    /* F_DIR; F_SOCK: a listener (its pos is 1) that was shut down */
     int fam, type;       /* F_SOCK: the family and type */
     W *path;
-    char *mem;
-    long memlen, rcvto, sndto; /* F_SOCK: time limits in ms, 0 none */
+    struct memf *mem;    /* F_MEM */
+    long rcvto, sndto;   /* F_SOCK: time limits in ms, 0 none */
+    U8 id;               /* F_FILE: what flock knows this open file by, in every process that has it: 0 none yet */
+    long tok, tab;       /* and the handles that keep the lock (winlock.c) */
 };
+/* the text of a file that Windows has not: shared memory, so that a child reads on where its parent stopped */
+struct memf { long pos, len; char b[]; };
 #define NFD 8192
 struct fdtab { struct ofd *o[NFD]; unsigned char cloexec[NFD]; int top; };
 extern struct fdtab __w_fds;
@@ -76,6 +83,10 @@ int __w_fdput(struct ofd *o, int from, int cloexec);
 long __w_close(long fd);
 long __w_rw(struct ofd *o, int wr, char *buf, long n);
 void __w_fd_fork(void);
+int __w_lock_id(struct ofd *o); /* flock: before another process gets the file; 0: not possible */
+long __w_flock(struct ofd *o, long op);
+#define LOCKED 0x4000000000000000L /* locks lie where nobody reads: Windows' are enforced */
+long __w_lock_range(struct ofd *o, long op, long off, long n); /* op: 1 exclusive | 2 wait | 0 shared; 8 unlock */
 int __w_pipe_state(struct ofd *o); /* bits of poll */
 int __w_fifo_state(struct ofd *o);
 
@@ -156,7 +167,8 @@ char *__win_set_zone(char *base, long bytes);
 #define ZONE_KEPT 0xC000L
 void __w_zone(char *lo); /* makes [lo - ZONE, lo) that */
 void __win_set_fs(void *fs);
-char **__w_start_args(long *sp, long max, const W *cl);
+U8 __w_line_sum(const W *cl); /* of a command line */
+extern U8 __w_line_exact;      /* the one that a program of ours made for this process, or 0 */
 void __w_take_slot(void);
 
 /* ---- the rest ---- */

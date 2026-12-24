@@ -329,11 +329,16 @@ long __w_virtual(const char *path)
         else return -ENOENT;
     } else return -ENOENT;
 made:
-    if (!t.p) t.p = __w_alloc(16);
+    fd = __w_mmap(0, L(sizeof(struct memf)) + t.n, 3, 0x21, -1, 0);
+    if (fd < 0 && fd > -4096) { __w_free(t.p); return fd; }
+    struct memf *m = (struct memf *)fd;
+    m->len = t.n;
+    if (t.n) memcpy(m->b, t.p, (size_t)t.n);
+    __w_free(t.p);
     fd = __w_fdnew(0, F_MEM, 0, 0);
-    if (fd < 0) { __w_free(t.p); return fd; }
+    if (fd < 0) { __w_munmap((char *)m, L(sizeof *m) + m->len); return fd; }
     struct ofd *o = __w_fd(fd);
-    o->mem = t.p; o->memlen = t.n;
+    o->mem = m;
     __w_drop(o);
     return fd;
 }

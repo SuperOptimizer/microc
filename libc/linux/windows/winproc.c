@@ -167,7 +167,7 @@ void __w_exit(int code)
 }
 
 /* ---- starting a program ---- */
-struct hlist { long h[NFD + 64]; long n; };
+struct hlist { long h[3 * NFD + 64]; long n; };
 static void hl_add(long h, void *l_)
 {
     struct hlist *l = l_;
@@ -305,18 +305,46 @@ static long find_on_path(const char *name, char **envp, W *w)
     return -ENOENT;
 }
 
-static long spawn_as(const W *app, char **argv, char **envp, int is_ours, struct pinfo *pi, const W *cwd)
+/* What stands in the block beside the descriptors: entries behind the last of them that are not marked as open, which other
+   programs pass over. Eight bytes each, and in the word that is ours for each descriptor what they are and of which one */
+enum { X_LINE = 0xE1, X_ID, X_TOK, X_TAB, X_MEM, X_DEV };
+#define NSLOT 5000 /* (the block is at most 64 KB) */
+struct slots { long n; U4 x[NSLOT]; long v[NSLOT]; };
+static void slot(struct slots *s, long top, U4 what, long fd, long v)
+{
+    if (top + s->n >= NSLOT) return;
+    s->x[s->n] = what << 24 | (U4)fd; s->v[s->n++] = v;
+}
+/* for a program not ours a file that Windows has not is copied into one that goes when it is closed */
+__attribute__((noinline)) static long mem_file(const struct memf *m)
+{
+    W w[PATHW], f[PATHW];
+    U4 did;
+    const long zero = 0, n = m->len - m->pos;
+    K(GetTempPathW, PATHW, L(w));
+    if (!(int)K(GetTempFileNameW, L(w), L(((const W[]){'m', 'e', 'm', 0})), 0, L(f))) return 0;
+    const long h = K(CreateFileW, L(f), 0xC0010000L, 7, L(__w_inherit), 2, 0x04000100, 0);
+    if (h == BAD) return 0;
+    if (n > 0) K(WriteFile, h, L(m->b + m->pos), n, L(&did), 0);
+    K(SetFilePointerEx, h, zero, 0, 0);
+    return h;
+}
+
+/* line: the command line as it is to be (cmd.exe's); else it is made of argv */
+static long spawn_as(const W *app, char **argv, const W *line, char **envp, int is_ours, struct pinfo *pi, const W *cwd)
 {
     struct fdtab *t = __w_me.vf ? __w_me.vf->fds : &__w_fds;
     struct hlist *hl = __w_alloc(sizeof *hl);
     struct sinfo si = {0};
-    long top = 0, r, args = 0;
-    size_t need = 64;
+    long top = 0, r, args = 0, copy[8], ncopy = 0;
+    size_t need = 64 + (line ? __w_len(line) : 0);
+    struct slots *sl = __w_alloc(sizeof *sl);
     for (char **a = argv; *a; a++) need += strlen(*a) * 2 + 4;
     W *cmd = __w_alloc((need + 8) * 2), *o = cmd, *env = env_block(envp);
     unsigned char *blob = __w_alloc(65536);
-    if (!hl || !cmd || !env || !blob) return -ENOMEM;
-    for (char **a = argv; *a; a++) {
+    if (!hl || !cmd || !env || !blob || !sl) return -ENOMEM;
+    if (line) { memcpy(o, line, __w_len(line) * 2); o += __w_len(line); }
+    else for (char **a = argv; *a; a++) {
         const long n = L(strlen(*a)) + 1;
         W *w = __w_alloc((size_t)n * 2);
         if (!w) return -ENOMEM;
@@ -340,11 +368,28 @@ static long spawn_as(const W *app, char **argv, char **envp, int is_ours, struct
         hl_add(args, hl);
         cmd[8000] = 0;
     }
-    for (int i = 0; i < t->top && i < 5000; i++) if (t->o[i] && !t->cloexec[i] && t->o[i]->h && t->o[i]->kind != F_DIR && t->o[i]->kind != F_MEM) top = i + 1;
+    for (int i = 0; i < t->top && i < NSLOT - 1; i++) if (t->o[i] && !t->cloexec[i] && t->o[i]->h && t->o[i]->kind != F_DIR && t->o[i]->kind != F_MEM) top = i + 1;
     if (top < 3) top = 3;
-    *(int *)blob = (int)top;
-    unsigned char *fl = blob + 4, *hs = fl + top;
-    U4 *extra = (U4 *)(hs + 8 * top);
+    if (is_ours) slot(sl, top, X_LINE, 0, L(__w_line_sum(cmd)));
+    for (int i = 0; i < t->top; i++) {
+        struct ofd *f = t->o[i];
+        if (!f || t->cloexec[i]) continue;
+        if (is_ours && (f->kind == F_MEM || f->kind == F_DEV)) {
+            const long v = f->kind == F_DEV ? f->pos | (long)f->flags << 8 : __w_section_of(f->mem);
+            if (top + sl->n >= NSLOT) { r = -EMFILE; goto out; }
+            slot(sl, top, f->kind == F_DEV ? X_DEV : X_MEM, i, v);
+            if (f->kind == F_MEM) hl_add(v, hl);
+        } else if (f->kind == F_FILE && top + sl->n + 3 <= NSLOT && __w_lock_id(f)) { /* (a lock that the child takes is the open file's, and stays) */
+            hl_add(f->tok, hl); hl_add(f->tab, hl);
+            if (is_ours) slot(sl, top, X_ID, i, L(f->id)), slot(sl, top, X_TOK, i, f->tok), slot(sl, top, X_TAB, i, f->tab);
+        }
+    }
+    const long all = top + sl->n;
+    *(int *)blob = (int)all;
+    unsigned char *fl = blob + 4, *hs = fl + all;
+    U4 *extra = (U4 *)(hs + 8 * all);
+    memcpy(hs + 8 * top, sl->v, (size_t)sl->n * 8);
+    memcpy(extra + top, sl->x, (size_t)sl->n * 4);
     for (long i = 0; i < top; i++) {
         const struct ofd *f = t->o[i];
         long h = BAD;
@@ -356,18 +401,57 @@ static long spawn_as(const W *app, char **argv, char **envp, int is_ours, struct
             memcpy(extra + i, &x, 4);
         }
         memcpy(hs + 8 * i, &h, 8);
-        if (i < 3) si.std[i] = h == BAD ? 0 : h;
+        if (i < 3) {
+            if (h == BAD && !is_ours && f && !t->cloexec[i] && f->kind == F_MEM && (h = mem_file(f->mem)) != 0) copy[ncopy++] = h, hl_add(h, hl);
+            si.std[i] = h == BAD ? 0 : h;
+        }
     }
-    struct trailer tr = {.nfd = (U4)top, .args = args};
+    struct trailer tr = {.nfd = (U4)all, .args = args};
     memcpy(tr.magic, magic_fds, 8);
     for (char **a = argv; *a; a++) tr.nargs++;
-    memcpy((char *)(extra + top), &tr, sizeof tr);
+    memcpy((char *)(extra + all), &tr, sizeof tr);
     si.blob = blob;
-    si.nblob = (unsigned short)(4 + 13 * top + L(sizeof tr));
+    si.nblob = (unsigned short)(4 + 13 * all + L(sizeof tr));
     r = create(app, cmd, env, cwd, &si, hl, 0, pi);
+    while (ncopy) K(CloseHandle, copy[--ncopy]);
 out:
     if (args) K(CloseHandle, args);
-    __w_free(hl); __w_free(cmd); __w_free(env); __w_free(blob);
+    __w_free(hl); __w_free(cmd); __w_free(env); __w_free(blob); __w_free(sl);
+    return r;
+}
+
+/* A .bat or .cmd file: cmd.exe reads the line, and in it & | < > ^ and more mean something unless they stand in quotes;
+   within them only % and the quote itself do, and nothing can take a line's end. What cannot be said is refused. (cmd is
+   named here, for by itself Windows would start it with the user's own settings) */
+__attribute__((noinline)) static long batch(const W *bat, char **argv, char **envp, struct pinfo *pi, const W *cwd)
+{
+    size_t need = __w_len(bat) + 64;
+    int pc = 0;
+    for (const W *p = bat; *p; p++) pc += *p == '%';
+    if (pc > 1) return -EINVAL;
+    for (char **a = argv; *a; a++) { if (a != argv && strpbrk(*a, "\"%\r\n")) return -EINVAL; need += strlen(*a) * 2 + 4; }
+    W *l = __w_alloc(need * 2), *o = l, w[PATHW];
+    if (!l) return -ENOMEM;
+    o += widen("cmd.exe /d /e:on /v:off /s /c \"\"", o, 64);
+    memcpy(o, bat, __w_len(bat) * 2); o += __w_len(bat);
+    *o++ = '"';
+    for (char **a = argv + (*argv != 0); *a; a++) {
+        const char *p = *a;
+        while ((*p & 0x80) || (*p | 32) - 'a' + 0u < 26 || *p - '0' + 0u < 10 || (*p && strchr("#$*+-./:?@\\_", *p))) p++;
+        *o++ = ' ';
+        if (*p || p == *a) {
+            size_t bs = 0;
+            *o++ = '"'; o += widen(*a, o, L(strlen(*a)) + 1);
+            while (o[-1 - L(bs)] == '\\') bs++;
+            while (bs--) *o++ = '\\'; /* (as programs read it) */
+            *o++ = '"';
+        } else o += widen(*a, o, L(strlen(*a)) + 1);
+    }
+    *o++ = '"'; *o = 0;
+    K(GetSystemDirectoryW, L(w), PATHW - 16);
+    memcpy(w + __w_len(w), (const W[]){'\\', 'c', 'm', 'd', '.', 'e', 'x', 'e', 0}, 18);
+    const long r = o - l > 8000 ? -E2BIG : spawn_as(w, argv, l, envp, 0, pi, cwd); /* (cmd's own limit: 8191) */
+    __w_free(l);
     return r;
 }
 
@@ -388,7 +472,7 @@ static long start(const char *path, char **argv, char **envp, struct pinfo *pi, 
             const size_t n = __w_len(w);
             memcpy(w + n, (const W[]){'\\', 'c', 'm', 'd', '.', 'e', 'x', 'e', 0}, 18);
             char *a[] = {"cmd", "/d", "/s", "/c", argv[2], 0};
-            return spawn_as(w, a, envp, 0, pi, cwd);
+            return spawn_as(w, a, 0, envp, 0, pi, cwd);
         }
     }
     if (r) return r;
@@ -398,12 +482,10 @@ static long start(const char *path, char **argv, char **envp, struct pinfo *pi, 
     K(CloseHandle, h);
     b[got] = 0;
     if (got > 64 && b[0] == 'M' && b[1] == 'Z')
-        return spawn_as(w, argv, envp, !memcmp(b + 64 + 24 + 240, ".lead\0\0", 8), pi, cwd);
+        return spawn_as(w, argv, 0, envp, !memcmp(b + 64 + 24 + 240, ".lead\0\0", 8), pi, cwd);
     const size_t n = __w_len(w);
-    if (n > 4 && w[n - 4] == '.' && ((w[n - 3] | 32) == 'b' || (w[n - 3] | 32) == 'c')) { /* .bat, .cmd */
-        for (char **a = argv; *a; a++) if (strpbrk(*a, "\"%")) return -EINVAL; /* (cmd would read them its own way) */
-        return spawn_as(w, argv, envp, 0, pi, cwd);
-    }
+    if (n > 4 && w[n - 4] == '.' && ((w[n - 3] | 32) == 'b' || (w[n - 3] | 32) == 'c')) /* .bat, .cmd */
+        return batch(w, argv, envp, pi, cwd);
     if (got > 2 && b[0] == '#' && b[1] == '!' && depth < 4) {
         char *p = (char *)b + 2, *in, *arg = 0;
         int k = 0, ac = 0;
@@ -512,17 +594,22 @@ long __w_fork(void)
     long r;
     fk.fs = __win_fs(); fk.lo = t->lo; fk.hi = t->hi; fk.insys = t->insys;
     fk.sp = (char *)fk.jb[6];
-    memcpy(fk.dll, __w_forked_dlls, sizeof fk.dll);
     memcpy(b.magic, magic_fork, 8);
     K(DuplicateHandle, -1, -1, -1, L(&b.parent), 0x1410, 1, 0); /* to read this process's memory */
     b.ready = K(CreateEventW, L(__w_inherit), 1, 0, 0);
     K(GetModuleFileNameW, 0, L(app), PATHW);
     if (!hl || !b.parent || !b.ready) r = -ENOMEM;
     else {
-        for (int i = 0; i < __w_fds.top; i++) if (__w_fds.o[i] && __w_fds.o[i]->kind != F_DIR) hl_add(__w_fds.o[i]->h, hl);
+        for (int i = 0; i < __w_fds.top; i++) {
+            struct ofd *o = __w_fds.o[i];
+            if (!o || o->kind == F_DIR) continue;
+            hl_add(o->h, hl);
+            if (o->kind == F_FILE && __w_lock_id(o)) hl_add(o->tok, hl), hl_add(o->tab, hl);
+        }
         __w_maps_handles(hl_add, hl);
         hl_add(b.parent, hl); hl_add(b.ready, hl);
         for (int i = 0; i < 3; i++) si.std[i] = __w_fds.o[i] && __w_fds.o[i]->kind != F_DIR ? __w_fds.o[i]->h : 0;
+        memcpy(fk.dll, __w_forked_dlls, sizeof fk.dll);
         si.blob = (unsigned char *)&b; si.nblob = sizeof b;
         W *cl = (W *)K0(GetCommandLineW), *cmd = __w_alloc((__w_len(cl) + 1) * 2);
         memcpy(cmd, cl, __w_len(cl) * 2);
@@ -611,6 +698,32 @@ void __w_start_fds(const unsigned char *blob, long nblob)
         K(SetHandleInformation, h, 1, 1);
         __w_fds.o[i] = o;
         if (i >= __w_fds.top) __w_fds.top = (int)i + 1;
+    }
+    for (long i = 3; tr && i < top; i++) { /* what is no descriptor (slot, above) */
+        U4 x;
+        long v;
+        if (blob[4 + i] & 1) continue;
+        memcpy(&x, blob + 4 + 9 * top + 4 * i, 4); memcpy(&v, blob + 4 + top + 8 * i, 8);
+        const U4 what = x >> 24, fd = x & 0xffffff;
+        if (what == X_LINE) __w_line_exact = (U8)v;
+        if (what < X_ID || what > X_DEV || fd >= NFD) continue;
+        struct ofd *o = __w_fds.o[fd];
+        if (what == X_MEM || what == X_DEV) {
+            if (o || !(o = __w_alloc(sizeof *o))) continue;
+            o->refs = 1;
+            if (what == X_DEV) o->kind = F_DEV, o->pos = v & 255, o->flags = (int)(v >> 8);
+            else {
+                const long m = __w_section_map(v, 0);
+                if (m < 0 && m > -4096) { __w_free(o); continue; }
+                K(SetHandleInformation, v, 1, 1);
+                o->kind = F_MEM; o->mem = (struct memf *)m;
+            }
+            __w_fds.o[fd] = o;
+            if ((int)fd >= __w_fds.top) __w_fds.top = (int)fd + 1;
+        } else if (o && o->kind == F_FILE) {
+            if (what == X_ID) o->id = (U8)v;
+            else { K(SetHandleInformation, v, 1, 1); if (what == X_TOK) o->tok = v; else o->tab = v; }
+        }
     }
     if (tr && tr->args) {
         extern char *__w_given_args;

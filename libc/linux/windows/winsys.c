@@ -2,7 +2,7 @@
    Everything above __syscall is the Linux library unchanged. A program is one image at a fixed address (mcc's pe.c);
    the loader fills in __win_iat, and every other entry point is found by name. Text is UTF-8, paths may use either
    slash and a drive ("C:/x"); /tmp is %TEMP%, /dev/null NUL, /mnt/c/x and /c/x C:\x. This file: descriptors, files,
-   paths, the start, and the table of calls; winmem.c, winsig.c, winproc.c, winnet.c and winvirt.c the rest. */
+   paths, the start, and the table of calls; winmem.c, winsig.c, winproc.c, winnet.c, winlock.c and winvirt.c the rest. */
 #include "win.h"
 #include <termios.h>
 
@@ -69,7 +69,7 @@ long __w_errno(U4 e)
     case 206: return -ENAMETOOLONG;
     case 267: return -ENOTDIR;
     case 995: return -EINTR;
-    case 998: return -EFAULT;
+    case 998: case 1784: return -EFAULT;
     case 1142: return -EMLINK;
     case 1224: return -EBUSY;
     case 1314: return -EPERM;
@@ -119,8 +119,9 @@ void __w_drop(struct ofd *o)
     if (o->find) K(FindClose, o->find);
     if (o->par && o->par != BAD) K(CloseHandle, o->par);
     if (o->h && o->h != BAD) { if (o->kind == F_SOCK) __w_sock_close(o->h); else K(CloseHandle, o->h); }
+    if (o->tok) K(CloseHandle, o->tok), K(CloseHandle, o->tab);
     __w_free(o->path);
-    __w_free(o->mem);
+    if (o->mem) __w_munmap((char *)o->mem, L(sizeof *o->mem) + o->mem->len);
     __w_free(o);
 }
 long __w_fdnew(long h, int kind, int flags, W *path)
@@ -414,13 +415,14 @@ static long prw(struct ofd *o, int wr, char *buf, long n, long pos)
         const long k = n - done > 0x40000000 ? 0x40000000 : n - done;
         struct ov ov = {0, 0, (U4)(pos + done), (U4)((U8)(pos + done) >> 32), ev};
         U4 did = 0, e = 0;
+        if (wr && __w_lazy(buf + done, k)) __w_lazy_commit(buf + done, k); /* (never touched: zeros) */
         int ok = (int)(wr ? K(WriteFile, h, L(buf + done), k, L(&did), L(&ov)) : K(ReadFile, h, L(buf + done), k, L(&did), L(&ov)));
         if (!ok && (e = __w_last()) == 997) {
             ok = (int)K(GetOverlappedResult, h, L(&ov), L(&did), 1);
             if (!ok) e = __w_last();
         }
         if (!ok) {
-            if (e == 998 && !wr && __w_lazy_fault(buf + done)) { __w_touch(buf + done, k); continue; }
+            if ((e == 998 || e == 1784) && __w_lazy_commit(buf + done, k)) continue;
             if (e != 38) r = __w_errno(e);
             break;
         }
@@ -430,14 +432,12 @@ static long prw(struct ofd *o, int wr, char *buf, long n, long pos)
     if (p == BAD) { K(SetFilePointerEx, h, keep, 0, 0); __unlock(&o->lock); }
     return done ? done : r;
 }
-#define LOCKED 0x4000000000000000L /* locks lie where nobody reads: Windows' are enforced */
 /* ---- FIFOs: a file (its attribute "system", its first bytes a mark) that holds a ring, the same for whoever opens it;
    the head is moved under a lock on the file. Who else has it open is not known, so it has no end of file, and only
    opening it for both reading and writing (as the pools of jobs of make do) is served: ENXIO otherwise ---- */
 #define FIFO_CAP 65536
 struct fifo { char magic[8]; U8 r, w; };
 static const char fifo_magic[9] = "MCCFIFO1";
-static long lock_range(struct ofd *o, long op, long off, long n);
 static long at_rw(long h, int wr, void *p, long n, long pos)
 {
     struct ov ov = {0, 0, (U4)pos, (U4)((U8)pos >> 32), 0};
@@ -480,7 +480,7 @@ static long fifo_rw(struct ofd *o, int wr, char *buf, long n)
         long k = 0, r = 0;
         /* (looked at first without the lock, so that who waits is not in the way) */
         if (__w_fifo_state(o) & (wr ? 4 : 1)) {
-            if ((r = lock_range(o, 3, LOCKED, 1))) return done ? done : r;
+            if ((r = __w_lock_range(o, 3, LOCKED, 1))) return done ? done : r;
             r = at_rw(o->h, 0, &f, sizeof f, 0);
             if (!r) {
                 k = wr ? FIFO_CAP - (long)(f.w - f.r) : (long)(f.w - f.r);
@@ -494,7 +494,7 @@ static long fifo_rw(struct ofd *o, int wr, char *buf, long n)
                 *at += (U8)k;
                 if (!r && k) r = at_rw(o->h, 1, &f, sizeof f, 0);
             }
-            lock_range(o, 8, LOCKED, 1);
+            __w_lock_range(o, 8, LOCKED, 1);
             if (r) return done ? done : r;
             done += k;
         }
@@ -516,6 +516,26 @@ int __w_pipe_state(struct ofd *o)
     if (pipe_info(o->h, i)) return 4;
     if (i[8] != 3) return 4 | 8; /* not connected: POLLERR */
     return i[7] ? 4 : 0;
+}
+/* The room that a pipe says it has is less by what a read that waits has asked for: a reader that waits for 64 KB makes an
+   empty pipe look full to a writer that will not wait. So a reader waits with a read of nothing, which ends when there is
+   something, and asks for no more than there is (and never for a whole pipe's worth, should another reader be faster). */
+static long pipe_read(struct ofd *o, char *buf, long n)
+{
+    for (;;) {
+        U4 avail = 0, did = 0, e;
+        long k = n > 0x40000000 ? 0x40000000 : n;
+        if (__w_sig()) return -EINTR;
+        if ((int)K(PeekNamedPipe, o->h, 0, 0, 0, L(&avail), 0)) {
+            if (!avail && (o->flags & 04000)) return -EAGAIN;
+            if (k > avail) k = avail;
+            if (k > 61440) k = 61440;
+        } else if (__w_last() == 109) return 0;
+        if ((int)K(ReadFile, o->h, L(buf), k, L(&did), 0) || (e = __w_last()) == 234 /* a part of a message */) { if (did) return did; continue; }
+        if ((e == 998 || e == 1784) && __w_lazy_commit(buf, k)) continue;
+        const long r = __w_errno(e);
+        return r == -EPIPE ? 0 : r;
+    }
 }
 static long console_read(struct ofd *o, char *buf, long n)
 {
@@ -548,21 +568,24 @@ long __w_rw(struct ofd *o, int wr, char *buf, long n)
         memset(buf, 0, (size_t)n);
         return n;
     case F_MEM: {
-        __lock(&o->lock);
-        long k = o->memlen - o->pos;
-        if (k > n) k = n;
-        if (k < 0) k = 0;
-        memcpy(buf, o->mem + o->pos, (size_t)k);
-        o->pos += k;
-        __unlock(&o->lock);
+        struct memf *m = o->mem;
+        long at = __atomic_load_n(&m->pos, __ATOMIC_SEQ_CST), k;
+        do {
+            k = m->len - at;
+            if (k > n) k = n;
+            if (k < 0) k = 0;
+        } while (!__atomic_compare_exchange_n(&m->pos, &at, at + k, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST));
+        memcpy(buf, m->b + at * (k > 0), (size_t)k);
         return k;
     }
     case F_PIPE:
         if (!n) return 0;
+        if (!wr) return pipe_read(o, buf, n);
         if (o->flags & 04000) { /* not blocking */
-            const int s = __w_pipe_state(o);
-            if (!wr && !(s & 0x11)) return -EAGAIN;
-            if (wr) { U4 i[10]; if (!(s & 0xc)) return -EAGAIN; if (!pipe_info(o->h, i) && i[8] == 3 && n > i[7]) n = i[7]; if (!n) return -EAGAIN; }
+            U4 i[10];
+            if (!(__w_pipe_state(o) & 0xc)) return -EAGAIN;
+            if (!pipe_info(o->h, i) && i[8] == 3 && n > i[7]) n = i[7];
+            if (!n) return -EAGAIN;
         }
         if (__w_sig()) return -EINTR;
         break;
@@ -573,16 +596,16 @@ long __w_rw(struct ofd *o, int wr, char *buf, long n)
     while (done < n) {
         const long k = n - done > 0x40000000 ? 0x40000000 : n - done;
         did = 0;
+        if (wr && __w_lazy(buf + done, k)) __w_lazy_commit(buf + done, k); /* (never touched: zeros) */
         if (!(int)(wr ? K(WriteFile, o->h, L(buf + done), k, L(&did), 0) : K(ReadFile, o->h, L(buf + done), k, L(&did), 0))) {
             const U4 e = __w_last();
-            if (e == 998 && !wr && __w_lazy_fault(buf + done)) { __w_touch(buf + done, k); continue; }
+            if ((e == 998 || e == 1784) && __w_lazy_commit(buf + done, k)) continue;
             const long r = __w_errno(e);
             if (done || (!wr && (r == -EPIPE || !r))) return done;
             if (wr && r == -EPIPE) __w_raise(SIGPIPE);
             return r;
         }
         done += did;
-        if (!did && o->kind == F_PIPE && !wr) continue; /* (somebody wrote nothing) */
         if (!did || !wr || o->kind != F_FILE) { if (wr && did && done < n) continue; break; }
     }
     return done;
@@ -596,7 +619,7 @@ static long do_rw(long fd, int wr, char *buf, long n, long pos, int at)
     if (!at) r = __w_rw(o, wr, buf, n);
     else if (pos < 0 || n < 0) r = -EINVAL;
     else if (o->kind == F_FILE) r = (o->flags & 3) == (wr ? 0 : 1) ? -EBADF : prw(o, wr, buf, n, pos);
-    else if (o->kind == F_MEM && !wr) { r = pos < o->memlen ? o->memlen - pos : 0; if (r > n) r = n; memcpy(buf, o->mem + (r ? pos : 0), (size_t)r); }
+    else if (o->kind == F_MEM && !wr) { r = pos < o->mem->len ? o->mem->len - pos : 0; if (r > n) r = n; memcpy(buf, o->mem->b + (r ? pos : 0), (size_t)r); }
     else if (o->kind == F_DEV) r = __w_rw(o, wr, buf, n);
     else r = o->kind == F_DIR ? -EISDIR : -ESPIPE;
     __w_drop(o);
@@ -940,8 +963,9 @@ static long stack_limit(long want)
 
 __attribute__((noinline)) static long rename_to(const W *w, const W *w2, long flags)
 {
-    /* over a file that is open, as POSIX has it (FileRenameInfoEx); else the plain way */
-    struct { U4 flags, pad; long root; U4 len; W name[PATHW]; } ri = {(flags & 1) ? 2 : 3, 0, 0, (U4)(__w_len(w2) * 2), {0}};
+    /* over a file that is open or may not be written, as POSIX has it (FileRenameInfoEx: replace, POSIX semantics, ignore
+       the read-only attribute); else the plain way */
+    struct { U4 flags, pad; long root; U4 len; W name[PATHW]; } ri = {(flags & 1) ? 2 : 0x43, 0, 0, (U4)(__w_len(w2) * 2), {0}};
     int tries = 0;
     memcpy(ri.name, w2, ri.len);
     for (;;) {
@@ -953,7 +977,12 @@ __attribute__((noinline)) static long rename_to(const W *w, const W *w2, long fl
             e = ok ? 0 : __w_last();
             K(CloseHandle, h);
             if (ok) return 0;
-            if ((e == 87 || e == 50 || e == 1) && (int)K(MoveFileExW, L(w), L(w2), (flags & 1) ? 0 : 1)) return 0;
+            if (e == 87 || e == 50 || e == 1) {
+                const U4 ro = (flags & 1) ? 0 : (U4)K(GetFileAttributesW, L(w2)), was = ro != ~0u && (ro & 17) == 1 ? ro : 0;
+                if (was) K(SetFileAttributesW, L(w2), (was & ~1u) ? was & ~1u : 0x80);
+                if ((int)K(MoveFileExW, L(w), L(w2), (flags & 1) ? 0 : 1)) return 0;
+                if (was) K(SetFileAttributesW, L(w2), was);
+            }
         }
         const U4 a = (U4)K(GetFileAttributesW, L(w)), b = (U4)K(GetFileAttributesW, L(w2));
         if (h != BAD && a != ~0u && b != ~0u) {
@@ -982,7 +1011,7 @@ static long unlink_at(const W *w, int dir)
         if (!busy(e, &tries)) { if (at & 1) K(SetFileAttributesW, L(w), at); return __w_errno(e); }
     }
 }
-static long lock_range(struct ofd *o, long op, long off, long n) /* op: 1 exclusive | 2 wait | 0 shared; 8 unlock */
+long __w_lock_range(struct ofd *o, long op, long off, long n)
 {
     struct ov ov = {0, 0, (U4)off, (U4)((U8)off >> 32), 0};
     if (op & 8) { K(UnlockFileEx, o->h, 0, (U4)n, (U4)((U8)n >> 32), L(&ov)); return 0; }
@@ -1019,10 +1048,10 @@ static long do_fcntl(long fd, long cmd, long arg)
         if (l->whence == 2) pos = file_size(o);
         const long at = LOCKED + pos + l->start, n = l->len ? l->len : LOCKED - 1 - pos - l->start;
         if (cmd == 5) {
-            if (!lock_range(o, l->type == 1, at, n)) { lock_range(o, 8, at, n); l->type = 2; } else l->pid = -1;
+            if (!__w_lock_range(o, l->type == 1, at, n)) { __w_lock_range(o, 8, at, n); l->type = 2; } else l->pid = -1;
         } else {
-            lock_range(o, 8, at, n);
-            if (l->type != 2) r = lock_range(o, (l->type == 1) | (cmd == 7 ? 2 : 0), at, n);
+            __w_lock_range(o, 8, at, n);
+            if (l->type != 2) r = __w_lock_range(o, (l->type == 1) | (cmd == 7 ? 2 : 0), at, n);
         }
         break;
     }
@@ -1195,8 +1224,8 @@ static long call(long n, long a, long b, long c, long d, long e, long f)
             if (c < 0 || c > 2 || !(int)K(SetFilePointerEx, o->h, b, L(&r), c)) r = -EINVAL;
         seek:;
         } else if (o->kind == F_MEM) {
-            r = b + (c == 1 ? o->pos : c == 2 ? o->memlen : 0);
-            if (r < 0 || c > 2) r = -EINVAL; else o->pos = r;
+            r = b + (c == 1 ? o->mem->pos : c == 2 ? o->mem->len : 0);
+            if (r < 0 || c > 2) r = -EINVAL; else o->mem->pos = r;
         } else if (o->kind == F_DEV) r = 0;
         __w_drop(o);
         return r;
@@ -1260,11 +1289,7 @@ static long call(long n, long a, long b, long c, long d, long e, long f)
     }
     case 73: /* flock */
         if (!(o = __w_fd(a))) return -EBADF;
-        r = 0;
-        if (o->kind == F_FILE) {
-            lock_range(o, 8, LOCKED - 16, 1); /* (what it held is given up, or turned into the other kind) */
-            if (!(b & 8)) r = lock_range(o, ((b & 2) ? 1 : 0) | ((b & 4) ? 0 : 2), LOCKED - 16, 1);
-        }
+        r = o->kind == F_FILE ? __w_flock(o, b) : 0;
         __w_drop(o);
         return r;
     case 269: case 439: {
@@ -1471,6 +1496,13 @@ static void to_slashes(char *s)
     for (; *s; s++) if (*s == '\\') *s = '/';
 }
 
+U8 __w_line_exact;
+U8 __w_line_sum(const W *cl)
+{
+    U8 h = 0xcbf29ce484222325;
+    for (; *cl; cl++) h = (h ^ *cl) * 0x100000001b3;
+    return h | 1;
+}
 /* the command line taken apart as Microsoft's C run time does; the words, in UTF-8 */
 static long split_args(const W *cl, char **argv, long max)
 {
@@ -1548,7 +1580,9 @@ static void start1(void *p)
         for (; *s; s++) if (*s == '\\') *s = '/';
         if (s - (char *)sp[1] > 4 && s[-4] == '.' && (s[-3] | 32) == 'e' && (s[-2] | 32) == 'x' && (s[-1] | 32) == 'e' && s[-5] != '/') s[-4] = 0;
     }
-    for (long i = 2; i <= argc; i++) if (!__w_given_args) to_slashes((char *)sp[i]);
+    /* (not what a program of ours passed: its arguments arrive as they are. cmd.exe hands on what it was started with to
+       what it starts, so the line must be the one that was meant) */
+    if (!__w_given_args && __w_line_exact != __w_line_sum(cl)) for (long i = 2; i <= argc; i++) to_slashes((char *)sp[i]);
     __w_argv = (char **)sp + 1;
     sp[0] = argc;
     nsp = argc + 2;

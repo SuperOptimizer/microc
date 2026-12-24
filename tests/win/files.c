@@ -59,6 +59,9 @@ int main(void)
     printf("removed while open %d, gone %d\n", unlink("a"), access("a", F_OK));
     printf("still written %zd\n", pwrite(g, "x", 1, 0));
     close(fd); close(g);
+    close(open("new", O_RDWR | O_CREAT, 0644)); close(open("ro", O_RDWR | O_CREAT, 0644)); chmod("ro", 0444);
+    printf("renamed over a read-only file %d, from one %d\n", rename("new", "ro"), (chmod("ro", 0444), rename("ro", "new")));
+    chmod("new", 0644);
     fd = open("ap", O_RDWR | O_CREAT | O_APPEND, 0644);
     write(fd, "one", 3); lseek(fd, 0, SEEK_SET); write(fd, "two", 3);
     printf("appended %s\n", text("ap"));

@@ -1,0 +1,21 @@
+taken by a program that ended: 0, held against another open file 1, another process 1
+the same open file has it: 0 0
+turned into a shared one: 0, shared 0, not exclusive 1
+given up by a child: 0, free 0
+by a forked child: 0, held 1
+given up here 0, free 0
+taken here, given up by a child: 0, free 0
+closed: free 0
+held by the child alone: 1, killed: free 0
+sh: 0 0 0 0
+/proc/meminfo 0 and on at 21
+/etc/passwd 0 and on at 21
+/proc/cpuinfo 0 and on at 21
+/dev/zero 0 and on at 0
+/dev/urandom 0 and on at 0
+/dev/full 7
+another's program: 0
+a read of 100 waits: poll 1, write 2, read 2
+a read of 65536 waits: poll 1, write 2, read 2
+a read of 1048576 waits: poll 1, write 2, read 2
+full after 65536, then -1, read 65536, then -1 1

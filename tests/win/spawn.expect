@@ -10,4 +10,5 @@ redirected 4 to a file
 system 6
 pclose 0
 sorted 3 2 1 
+batch 0 5 <1"a&echo:INJECTED"> <2"x|y<z>^&"> <3plain> 1 1 1
 nothing left: 1

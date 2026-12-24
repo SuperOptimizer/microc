@@ -4,6 +4,7 @@ renamed over an open file 0
 the old one still reads 5, the name gives second
 removed while open 0, gone -1
 still written 1
+renamed over a read-only file 0, from one 0
 appended onetwo
 link 1 to ap reads onetwo
 written 16777216

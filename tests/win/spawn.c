@@ -8,7 +8,7 @@
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
-static char *args[] = {"-child", "", "a b", "\"q\"", "back\\", "sp ace\\", "\\\\\"x", "tab\there", "new\nline", "*?.c", "%PATH%", "^&|<>", "\xc3\xa4\xe2\x82\xac", "'", 0};
+static char *args[] = {"-child", "", "a b", "\"q\"", "back\\", "sp ace\\", "\\\\\"x", "tab\there", "new\nline", "*?.c", "%PATH%", "^&|<>", ".\\{3\\}", ".\\d+", "..\\1", "C:\\x", "\xc3\xa4\xe2\x82\xac", "'", 0};
 enum { NA = sizeof args / sizeof *args - 1 };
 static int child(int c, char **v)
 {
@@ -69,6 +69,18 @@ int main(int c, char **v)
     printf("system %d\n", WEXITSTATUS(system("test \"$(echo a b | tr a-z A-Z)\" = 'A B' && exit 6")));
     f = popen("sort -r > sorted.txt", "w"); fputs("1\n3\n2\n", f); printf("pclose %d\n", pclose(f));
     f = popen("tr '\\n' ' ' < sorted.txt", "r"); fgets(b, sizeof b, f); pclose(f); printf("sorted %s\n", b);
+    /* a batch file: what cmd.exe would read as its own arrives as it is, or is refused */
+    f = fopen("args.bat", "w"); fputs("@echo off\r\necho 1%1\r\necho 2%2\r\necho 3%3\r\nexit 5\r\n", f); fclose(f);
+    char *t[] = {"args.bat", "a&echo:INJECTED", "x|y<z>^&", "plain", 0};
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_addopen(&fa, 1, "bat.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    printf("batch %d", posix_spawn(&p, "./args.bat", &fa, 0, t, environ));
+    waitpid(p, &st, 0);
+    printf(" %d", WEXITSTATUS(st));
+    f = fopen("bat.txt", "r"); while (fgets(b, sizeof b, f)) b[strcspn(b, "\r\n")] = 0, printf(" <%s>", b); fclose(f);
+    static char *const no[] = {"a\"b", "%PATH%", "a\nb"};
+    for (int i = 0; i < 3; i++) { t[1] = no[i]; printf(" %d", posix_spawn(&p, "./args.bat", &fa, 0, t, environ) == EINVAL); }
+    puts("");
     printf("nothing left: %d\n", waitpid(-1, &st, WNOHANG) == -1 && errno == ECHILD);
     return 0;
 }

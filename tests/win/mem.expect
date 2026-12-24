@@ -1,0 +1,12 @@
+longer than the file: 0 wrong
+memory put behind its end: 0 wrong, given back 1
+6000 times 8 MB, a part touched: failed at 0
+3000 times 64 GB reserved, a page used: failed at 0
+3000 times in three parts: failed at 0
+used again before the rest went: 7, 0 wrong
+then all given back: 1
+unmapped by two threads: 0 left
+grown and shrunk: 0 wrong, given back 1
+write 2097152 pwrite 4096 to a pipe 4096, 0 wrong
+from a pipe 4096 0, from a file 4096 3
+from no memory -1 1

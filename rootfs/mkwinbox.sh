@@ -2,7 +2,9 @@
 # MCC=mcc mkwinbox.sh BIN: mbox (the shell and the Unix tools) as a Windows program in the directory BIN, by the name of
 # every tool in it (hard links: Windows' users may make no symbolic ones)
 set -e
-BIN=$1; T=${OBJ:-build/winbox}
+# (where a clone's file BUILD is the directory build too, as on Windows: out)
+build=build; [ -d build ] || [ ! -e build ] || build=out
+BIN=$1; T=${OBJ:-$build/winbox}
 mkdir -p $T "$BIN"
 CC="${MCC:-mcc} --target=x86_64-windows ${FPFLAGS--ffast-math}"
 pids=

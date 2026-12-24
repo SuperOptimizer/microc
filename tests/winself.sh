@@ -12,7 +12,7 @@ f=0
 is() { if [ "$2" = "$3" ]; then echo "ok $1"; else echo "FAIL $1: $2"; f=1; fi; }
 $D/mcc --target=x86_64-windows ${FPFLAGS--ffast-math} -o "$W/one/mcc.exe" src/*.c || exit 1
 cp -R $D/windows-x64/include "$W/one/windows-x64/"; cp $D/windows-x64/lib/crt1.o $D/windows-x64/lib/libc.a "$W/one/windows-x64/lib/"
-MCC=$D/mcc OBJ=build/winbox sh rootfs/mkwinbox.sh "$W/bin" || exit 1
+MCC=$D/mcc OBJ=$W/winbox sh rootfs/mkwinbox.sh "$W/bin" || exit 1
 cp -R src sass libc cuda "$W/"
 cd "$W" || exit 1
 cat > go.sh <<'XE'

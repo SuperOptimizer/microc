@@ -85,7 +85,7 @@ long __w_flock(struct ofd *o, long op) /* 1 shared, 2 exclusive, 8 unlock; 4 wit
         __w_lock_range(o, 8, AT, 1); /* (what it held is given up, or turned into the other kind) */
         return un ? 0 : __w_lock_range(o, ex | ((op & 4) ? 0 : 2), AT, 1);
     }
-    for (long waits = 0; ; waits++) {
+    for (;;) {
         int mine = -1, busy = 0;
         K(WaitForSingleObject, mutex, 0xffffffffL);
         for (int i = t->n; i-- > 0; ) {
@@ -117,7 +117,7 @@ long __w_flock(struct ofd *o, long op) /* 1 shared, 2 exclusive, 8 unlock; 4 wit
     done:
         K(ReleaseMutex, mutex);
         if (r != -EAGAIN || (op & 4)) break;
-        const struct timespec ms = {0, (waits < 500 ? 2 : 10) * 1000000};
+        const struct timespec ms = {0, 2000000};
         if (__w_sleep(&ms) == -EINTR) { r = -EINTR; break; }
     }
     K(UnmapViewOfFile, L(t));

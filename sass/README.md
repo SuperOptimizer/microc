@@ -62,3 +62,7 @@ This repository is public. `make test` runs `tools/check-public.sh`, which refus
 
 Install the hook with `ln -s ../../tools/pre-commit .git/hooks/pre-commit`. Site details come from the environment.
 For example, `exp/px/go.sh` takes the remote GPU as `PX_REMOTE=user@host:` and the scp command as `PX_SCP`.
+
+## Licence
+
+MIT, see LICENSE.

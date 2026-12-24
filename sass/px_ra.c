@@ -396,8 +396,8 @@ static int copy_of(const struct px_minsn *mi, int v)
 static int px_uhalf(void)
 {
     static int on = -1;
-    if (on < 0) on = getenv("PX_UHALF") && atoi(getenv("PX_UHALF")) > 0;
-    return on;
+    if (on < 0) on = getenv("PX_UHALF") ? atoi(getenv("PX_UHALF")) : 0;   /* (2: the block index alone, not the halves) */
+    return on > 0 ? on : 0;
 }
 static int ur_pure(const struct px_minsn *mi)
 {
@@ -485,7 +485,7 @@ static unsigned char *uniform(const struct px_mfunc *o)
        straight line: h0 / h1 the writes of the low and high half, nh all writes. dconv-wgrad mxf4's addresses, the operand
        pointers plus such offsets, went to the frame and were loaded in the MMA loop: mega2 a4's q5c28be6325adc8fb 6 LDLs an
        iteration, 64 bytes of frame, ptxas none) */
-    const int uhalf = px_uhalf();
+    const int uhalf = px_uhalf() == 1;
     int *h0 = uhalf ? (int *)malloc((size_t)(nv + 1) * 3 * sizeof(int)) : 0, *h1 = h0 ? h0 + nv + 1 : 0, *nh = h0 ? h1 + nv + 1 : 0;
     for (i = 0; h0 && i <= nv; i++)
         h0[i] = h1[i] = -1, nh[i] = 0;

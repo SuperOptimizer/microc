@@ -141,12 +141,16 @@ int px_fast(void)
     return v;
 }
 
+/* px_compile1t's: the most instructions a kernel held to fewer registers under PX_FAST has (0: PX_FASTTIGHT), and
+   whether the loop for one block more is left out */
+static int px_cc_tight, px_cc_notb;
+
 static int px_fasttight(void)
 {
     static int v = -1;
     if (v < 0)
         v = getenv("PX_FASTTIGHT") ? atoi(getenv("PX_FASTTIGHT")) : 1500;
-    return v;
+    return px_cc_tight ? px_cc_tight : v;
 }
 
 static int px_cc_forcesv = -1; /* px_compile1's: the order px_isel makes for this whole making (px_isel_forcesv) */
@@ -161,6 +165,7 @@ static int px_codelocal(const struct px_code *c)
 }
 
 static int px_compile1p(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err);
+static int px_compile1t(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err);
 /* (px_pickcost of the code px_compile1p kept: px_compile1 weighs it again where it has frame operations) */
 static const void *k1_in;
 static int k1_n;
@@ -190,7 +195,7 @@ static int px_compile1k(const struct px_module *m, const struct px_func *f, stru
     int r, r2, sv, nl, ldl, s2r;
     double k1, k2, wfr;
     k1_in = 0;
-    r = px_compile1p(m, f, out, err);
+    r = px_compile1t(m, f, out, err);
     if (!r || getenv("PX_SCHEDV") || getenv("PX_NOSVTRY") || !(nl = px_codelocal(out)))
         return r;
     k1 = k1_in && k1_in == (const void *)out->in && k1_n == out->n && k1_f == f ? k1_cost : px_pickcost(f, out);
@@ -243,6 +248,7 @@ static void p3_drop(void)
     p3.f = 0;
 }
 
+static int k1_order3; /* px_compile1p kept the PTX's order */
 static int px_compile1p(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err)
 {
     struct px_code c3;
@@ -250,6 +256,7 @@ static int px_compile1p(const struct px_module *m, const struct px_func *f, stru
     long s4, s3;
     double k4, k3;
     int r, r3, pick = getenv("PX_LS_PICK") ? atoi(getenv("PX_LS_PICK")) : 110;
+    k1_order3 = 0;
     if (getenv("PX_SCHEDV") || px_isel_schedv(f) != 4 || pick <= 0 || (px_fast() && getenv("PX_FAST_NOPICK")))
         return px_compile1c(m, f, out, err);
     p3_keep = 1;
@@ -285,11 +292,79 @@ static int px_compile1p(const struct px_module *m, const struct px_func *f, stru
         px_code_free(out);
         *out = c3;
         k1_in = out->in, k1_n = out->n, k1_f = f, k1_cost = k3;
+        k1_order3 = 1;
     } else {
         px_code_free(&c3);
         k1_in = out->in, k1_n = out->n, k1_f = f, k1_cost = k4;
     }
     return r;
+}
+
+/* PX_FAST and a kernel of more than PX_FASTTIGHT instructions: px_compile1d's tries for fewer registers are not made for
+   it, and nwc's large stores ran one block for three. They are made here, without the loop for one block more and with
+   it, each in the order px_compile1p kept, and taken only where px_pickcost - the stalls over the blocks that fit -
+   weighs less than PX_TIGHTPICK percent (95) of the best so far. That loop alone looks at the instructions and not at
+   their stalls: the ink net's 32x64x16777216 GEMM went from 216 registers to 168 for a block its launch did not have,
+   9.9 -> 30.0 ms. PX_NOTIGHTPICK: not; not above PX_TIGHTMAX instructions (20000). */
+static struct { /* what a kernel's first px_compile1t kept (0 neither, 1 one block more, 2 fewer registers) */
+    char name[128];
+    int n, sm, env, kept;
+} k1_t;
+static int px_compile1t(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err)
+{
+    struct px_code c2;
+    const char *e2 = 0;
+    int r = px_compile1p(m, f, out, err), w, ldl, s2r, order3, seen;
+    const int pick = getenv("PX_TIGHTPICK") ? atoi(getenv("PX_TIGHTPICK")) : 95;
+    const int most = getenv("PX_TIGHTMAX") ? atoi(getenv("PX_TIGHTMAX")) : 20000;
+    double k1, k2, wfr;
+    if (!r || !px_fast() || !f->maxntid[0] || getenv("PX_FAST_NOPICK") || getenv("PX_NOTIGHTPICK") || getenv("PX_NOTIGHT") ||
+        getenv("PX_SCHEDV") || out->n <= px_fasttight() || out->n > most)
+        return r;
+    /* (four blocks fit already, the most px_pickcost counts: nothing to win) */
+    if (65536 / ((((long)f->maxntid[0] * (f->maxntid[1] ? f->maxntid[1] : 1) * (f->maxntid[2] ? f->maxntid[2] : 1) + 63) / 64 * 64) * ((out->nregs + 2 + 7) / 8 * 8)) >= 4)
+        return r;
+    /* (not a kernel with a tensor product: its blocks share the unit they wait for, which px_pickcost's division by them
+       does not know. nwc's bf16 dconv 32x32 at 192^3: 76 registers and three blocks weighed 7% less than 124 and two, and
+       took 10.8 ms for 8.3; for an fp8 or fp4 one px_compile1d makes neither try) */
+    for (w = 0; w < f->nst; w++)
+        if (f->st[w].name && !strncmp(f->st[w].name, "mma.", 4))
+            return r;
+    /* (px_compile_in makes a kernel two to eleven times: decided at the first, only the kind kept then is made after) */
+    seen = k1_t.name[0] && !strncmp(k1_t.name, f->name, sizeof k1_t.name - 1) && k1_t.n == f->nst && k1_t.sm == sass_sm && k1_t.env == px_env_gen;
+    if (!seen) {
+        memset(k1_t.name, 0, sizeof k1_t.name);
+        strncpy(k1_t.name, f->name, sizeof k1_t.name - 1);
+        k1_t.n = f->nst, k1_t.sm = sass_sm, k1_t.env = px_env_gen, k1_t.kept = 0;
+    } else if (!k1_t.kept)
+        return r;
+    k1 = k1_in && k1_in == (const void *)out->in && k1_n == out->n && k1_f == f ? k1_cost : px_pickcost(f, out);
+    ldl = cc_ldl, s2r = cc_s2r, wfr = cc_wfr, order3 = k1_order3;
+    for (w = 1; w >= 0; w--) {
+        if (seen && k1_t.kept != w + 1)
+            continue;
+        px_cc_tight = most, px_cc_notb = w, px_cc_force3 = order3;
+        r = px_compile1c(m, f, &c2, &e2);
+        px_cc_tight = px_cc_notb = px_cc_force3 = 0;
+        if (!r)
+            continue;
+        k2 = px_pickcost(f, &c2);
+        if (getenv("PX_LSLOG"))
+            fprintf(stderr, "px: %s: %s: weighed %.0f (%d registers), kept so far %.0f (%d registers)\n", f->name,
+                    w ? "fewer registers" : "one block more", k2, c2.nregs, k1, out->nregs);
+        if (k2 * 100 < k1 * pick) {
+            px_code_free(out);
+            *out = c2;
+            k1 = k2;
+            ldl = cc_ldl, s2r = cc_s2r, wfr = cc_wfr;
+            if (!seen)
+                k1_t.kept = w + 1;
+        } else
+            px_code_free(&c2);
+    }
+    cc_ldl = ldl, cc_s2r = s2r, cc_wfr = wfr;
+    k1_in = out->in, k1_n = out->n, k1_f = f, k1_cost = k1;
+    return 1;
 }
 
 static int px_compile1c(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err)
@@ -695,7 +770,7 @@ static int px_compile1d(const struct px_module *m, const struct px_func *f, stru
        up fwd 8%); one that declares it all, only while the blocks' memory fits 101376 bytes. And no further than 768 threads at once (PX_TIGHTTHR): 1024, four blocks of 256, are no faster than three
        (the forward kernel 8.3 ms with 64 stated; the kron kernel a fifth slower). PX_NOTIGHTB; not after
        PX_NOTIGHT, PX_MAXREG or PX_REGLIM, nor a kernel of more than PX_TIGHTMAX instructions. */
-    while ((!px_fast() || o->ni <= px_fasttight()) && !(!getenv("PX_NOLSFP8") && px_isel_fp8mma(f)) && !getenv("PX_NOTIGHT") && !getenv("PX_NOTIGHTB") && !getenv("PX_MAXREG") && !getenv("PX_REGLIM") && f->maxntid[0] &&
+    while (!px_cc_notb && (!px_fast() || o->ni <= px_fasttight()) && !(!getenv("PX_NOLSFP8") && px_isel_fp8mma(f)) && !getenv("PX_NOTIGHT") && !getenv("PX_NOTIGHTB") && !getenv("PX_MAXREG") && !getenv("PX_REGLIM") && f->maxntid[0] &&
            o->ni <= (getenv("PX_TIGHTMAX") ? atoi(getenv("PX_TIGHTMAX")) : 20000)) {
         long thr = 1, w, b, lim, smem = 0;
         int n1 = o->ni, l1 = 0, tr, l2 = 0, smext = 0, slack, tbn, tls;

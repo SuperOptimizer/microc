@@ -6,7 +6,9 @@
 set -e
 only=$*
 cd "$(dirname "$0")/../.."
-L=libc/ext/SOURCES.txt; E=${EXT:-build/ext}
+# (where a clone's file BUILD is the directory build too, as on Windows: out)
+build=build; [ -d build ] || [ ! -e build ] || build=out
+L=libc/ext/SOURCES.txt; E=${EXT:-$build/ext}
 mkdir -p $E/dl
 # (Git's tar on Windows cannot make the symbolic links that lie in zstd's tests; nothing here builds tests)
 skip=; case $(uname -s) in MINGW*|MSYS*) skip="--exclude=*/tests";; esac

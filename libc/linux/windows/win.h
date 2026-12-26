@@ -45,6 +45,9 @@ long __w_mprotect(char *a, long n, long prot);
 long __w_mremap(long a, long old, long n, long fl);
 long __w_madvise(char *a, long n, long what);
 int __w_lazy_fault(char *a); /* memory promised and not yet committed: 1 if it is now */
+extern char *__w_nomem;      /* where a touch got none, after a wait */
+void __w_memsay(char *b, const char *s); /* "s: Windows has promised .." into b, 160 bytes or more */
+void __w_say(const char *s); /* to standard error */
 int __w_shared(const void *a); /* in a mapping other processes may share */
 int __w_lazy_commit(char *p, long n);    /* all of that memory that lies there; 1 if there was any */
 int __w_lazy(const char *p, long n);     /* some of it lies there */

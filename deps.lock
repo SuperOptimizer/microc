@@ -3,7 +3,7 @@
 # microc's split-out dependencies, vendored at pinned revisions (mkdeps.sh; the format is microbuild's). One row per dep:
 microbuild https://github.com/SuperOptimizer/microbuild fb4275cc49330e42d05ab9d12248e1eb0b363a03 microbuild
 microcuda https://github.com/SuperOptimizer/microcuda ddeb81e82efeec4b3a0a271d8fe79c1c82949241 cuda
-microlibc https://github.com/SuperOptimizer/microlibc 21eee43e6b900277a9193b94a52775d3bc2dc2c4 libc
+microlibc https://github.com/SuperOptimizer/microlibc e3992dd2fc60341f20f2902c365c14135c344f3d libc
 microrootfs https://github.com/SuperOptimizer/microrootfs 836abd5d5471da9df74bbf80b435890cc8e0b894 rootfs
 nvrm https://github.com/SuperOptimizer/nvrm 16a3bd07af3567e4ae58b7d74c3fb8f4b6e41dcf nvrm
 sassy https://github.com/SuperOptimizer/sassy 64775bcae87a47493e5978c35af084f8b8b3d387 sass

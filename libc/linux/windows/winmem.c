@@ -105,6 +105,42 @@ static int region_lazy(long p, long n, long asked)
     return r != 0;
 }
 
+/* Windows promises no more than the memory and its page file hold, touched or not, and a program with much memory on a GPU
+   has as much again promised to it: the limit comes with gigabytes still free. Whoever is refused at the first touch cannot
+   be told, so it waits a while for others to give some back (a trainer that writes its state), and then the report of its
+   death says what was missing (winsig.c) instead of an address alone */
+struct meminfo { U4 len, load; U8 ram, ramfree, all, allfree, virt, virtfree, ext; };
+char *__w_nomem;   /* where a touch got no memory at last */
+void __w_memsay(char *b, const char *s)
+{
+    struct meminfo m = {.len = sizeof m};
+    K(GlobalMemoryStatusEx, L(&m));
+    const U8 n[2] = {(m.all - m.allfree) >> 20, m.all >> 20};
+    b = stpcpy(stpcpy(b, s), ": Windows has promised ");
+    for (int k = 0; k < 2; k++) {   /* (in GB, a decimal) */
+        char d[24], *q = d + 23;
+        U8 v = n[k] * 10 / 1024, i = 0;
+        *q = 0;
+        do { if (i++ == 1) *--q = '.'; *--q = (char)('0' + v % 10); v /= 10; } while (v || i < 2);
+        b = stpcpy(stpcpy(b, q), k ? " GB of memory and page file" : " of its ");
+    }
+    strcpy(b, "\n");
+}
+static int commit_wait(char *b, char *e)
+{
+    enum { STEP = 50, MOST = 30000 };
+    for (int ms = 0;; ms += STEP) {
+        if (K(VirtualAlloc, L(b), e - b, COMMIT, 4)) return 1;
+        const int err = (int)K(GetLastError, 0);
+        if ((err != 1455 && err != 8 && err != 1450) || ms >= MOST) return 0; /* (no more to promise; no memory; no resources) */
+        if (ms == 1000) {
+            static int said;
+            char s[200];
+            if (!__atomic_exchange_n(&said, 1, __ATOMIC_ACQ_REL)) __w_memsay(s, "waiting for memory, 30 s at most"), __w_say(s);
+        }
+        K(Sleep, STEP);
+    }
+}
 int __w_lazy_fault(char *a)
 {
     /* (no lock: the thread that faults may hold it. An entry is complete before its base is stored) */
@@ -118,7 +154,9 @@ int __w_lazy_fault(char *a)
     if (m.state == COMMIT) return (m.prot & 0xcc) != 0; /* another thread was first */
     if (m.base > b) b = m.base;
     if (m.base + m.size < e) e = m.base + m.size;
-    return K(VirtualAlloc, L(b), e - b, COMMIT, 4) != 0;
+    if (commit_wait(b, e)) return 1;
+    __atomic_store_n(&__w_nomem, b, __ATOMIC_RELEASE);
+    return 0;
 }
 /* the same for all of [p, p + n), which Windows is to read or write itself: it does not fault its way through. How much
    of it had none (0: that was not what was wrong) */
@@ -376,7 +414,10 @@ long __w_mmap(long addr, long n, long prot, long fl, long fd, long off)
         if (!p && commit && anon) { /* MAP_NORESERVE, or more than Windows will promise: committed as it is touched */
             p = reserve(whole, RESERVE, 4);
             if (!p) return -ENOMEM;
-            return region_lazy(p, whole, n) ? p : -ENOMEM;
+            /* (a small one waits for its memory here: it may be a stack, and a thread that has none for the next page of its
+               stack is ended by Windows without a word: no handler can run on it) */
+            if ((fl & 0x4000) || n > 16 << 20) return region_lazy(p, whole, n) ? p : -ENOMEM;
+            if (!commit_wait((char *)p, (char *)p + n)) { K(VirtualFree, p, 0, 0x8000); return -ENOMEM; }
         }
         if (!p) return -ENOMEM;
     }

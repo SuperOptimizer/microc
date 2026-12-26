@@ -260,7 +260,7 @@ void __win_sigrun(struct frame *f)
 }
 
 /* ---- exceptions ---- */
-static void say(const char *s) { U4 did; K(WriteFile, K(GetStdHandle, -12), L(s), strlen(s), L(&did), 0); }
+void __w_say(const char *s) { U4 did; K(WriteFile, K(GetStdHandle, -12), L(s), strlen(s), L(&did), 0); }
 static char *hex(char *p, U8 v)
 {
     *p++ = '0'; *p++ = 'x';
@@ -280,7 +280,9 @@ static void report(int sig, U8 addr, U8 rip)
     memcpy(p, ": address ", 10); p = hex(p + 10, addr);
     memcpy(p, ", code at ", 10); p = hex(p + 10, rip);
     *p++ = '\n'; *p = 0;
-    say(b);
+    __w_say(b);
+    const char *const g = __atomic_load_n(&__w_nomem, __ATOMIC_ACQUIRE);
+    if (g && sig == SIGSEGV && addr >= (U8)g && addr < (U8)g + 0x200000) __w_memsay(b, "out of memory"), __w_say(b);
 }
 /* Ended by a signal: the exit code says so to a parent of our kind (winproc.c), and & 255 is what a shell says. */
 void __w_die(int sig)

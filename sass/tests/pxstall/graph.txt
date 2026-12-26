@@ -1,0 +1,19 @@
+in 5 2 8 16 16 16
+in 5 2 8 8 8 8
+in 5 2 1 4 4 4
+op mul 1 1 0 0 0 0 0
+op concat 1 3 3 0 0 0 0
+op muls 4 -1 0 0 0 0 1.1378465810011082
+op relu 5 -1 0 0 0 0 0
+op sub 0 0 0 0 0 0 0
+op logsoftmax 6 -1 3 0 0 0 0
+op concat 8 4 4 0 0 0 0
+op mul 9 9 0 0 0 0 0
+op sum 0 -1 2 1 0 0 0
+op gnorm 2 -1 1 0 0 0 0
+op conv 9 -1 8 3 1 0 0
+op add 13 13 0 0 0 0 0
+op clamp 13 -1 0 0 0 0 0.58538403405448003
+op relu 15 -1 0 0 0 0 0
+op lse 15 -1 3 0 0 0 0
+op conv 4 -1 8 3 1 0 0

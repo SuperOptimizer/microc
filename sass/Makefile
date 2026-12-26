@@ -61,6 +61,7 @@ test: check-public
 	@CC=$(CC) sh tests/pxasm.sh
 	@CC=$(CC) sh tests/pxreduce.sh
 	@CC=$(CC) sh tests/pxstale.sh
+	@CC=$(CC) sh tests/pxstall.sh
 	@CC=$(CC) sh tests/pxhazard.sh
 	@CC=$(CC) sh tests/golden.sh
 	@if [ -n "$(MCC)" ]; then sh tests/pxhost.sh $(dir $(MCC)); fi

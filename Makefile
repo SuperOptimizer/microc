@@ -58,6 +58,7 @@ test: $(MCC) $(LIBC)
 	@cd sass && sh tests/pxreduce.sh
 	@cd sass && sh tests/pxasm.sh
 	@cd sass && sh tests/pxstale.sh
+	@cd sass && sh tests/pxstall.sh
 	@cd sass && sh tests/pxhazard.sh
 	@cd sass && sh tests/golden.sh
 	@if [ "$(TEST_GPU)" = 1 ]; then cd sass && sh tests/pxdiff.sh; fi

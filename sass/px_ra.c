@@ -4269,10 +4269,16 @@ static int ur_pro(const struct px_mfunc *o, const unsigned char *unif, int nunif
     return n;
 }
 
+static int ra_stall(void)
+{
+    const char *e = getenv("PX_RASTALL");
+    return e && atoi(e) > 0 ? atoi(e) : 200;
+}
 static int ra_run(struct px_mfunc *o, const char **err, int ncache)
 {
     unsigned char *nospill = 0;
     int nns = 0, *vict = 0, nvict, round, capv = 0, pro = 0, rok;
+    int least = 0x7fffffff, still = 0; /* (the fewest victims of any round so far, and the rounds since) */
     long *slot = 0; /* of a register in memory: its place from R1, else -1 */
     long top = o->frame;
     unsigned char *unif, *cheap;
@@ -4568,6 +4574,19 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
                     ra_umdframe++;
             if (ra_umdframe)
                 break; /* (px_ra runs it again without) */
+        }
+        /* (each round puts what found no register in the frame, and in the end all fits. One of nwc's random kernels never
+           did (tests/pxstall): 20 values into the frame in every round, for ever, and a compile that hangs says nothing.
+           PX_RASTALL rounds without fewer victims than any round before (default 200; of 6000 kernels of nwc's the longest
+           such run is 87): given up, with an error. px_cc tries the function another way then, and says so where none fits) */
+        if (nvict < least)
+            least = nvict, still = 0;
+        else if (++still >= ra_stall()) {
+            static char ebuf[256];
+            sprintf(ebuf, "%.100s: the registers do not fit: %d values into the frame in round %d still, never fewer than %d", o->f ? o->f->name : "?", nvict, round, least);
+            *err = ebuf;
+            if (getenv("PX_SPILLLOG")) fprintf(stderr, "px: %s\n", ebuf);
+            break;
         }
         if (getenv("PX_URLOG")) {
             int nu_ = 0, nf_ = 0, nuf = 0;
